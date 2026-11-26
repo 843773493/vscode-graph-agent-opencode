@@ -10,9 +10,9 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import ResourceAssociationMissing
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.services.orchestration import terminal_steering_service as steering_module
-from app.services.orchestration.terminal_steering_service import (
-    TerminalSteeringService,
+from app.services.orchestration import terminal_completion_notification_service as steering_module
+from app.services.orchestration.terminal_completion_notification_service import (
+    TerminalCompletionNotificationService,
 )
 
 
@@ -65,7 +65,7 @@ class _FakeTerminalClient:
             if resource_ids is None or terminal["terminal_id"] in resource_ids
         ]
 
-    async def claim_terminal_steering(
+    async def claim_terminal_completion_notification(
         self,
         terminal_id: str,
         *,
@@ -77,13 +77,13 @@ class _FakeTerminalClient:
             terminal["completion_event_id"],
             terminal["command_start_sequence"],
         )
-        if terminal["steering_dispatched"]:
+        if terminal["completion_notification_dispatched"]:
             return {"claimed": False}
         self.claimed.add(terminal_id)
-        terminal["steering_dispatching"] = True
+        terminal["completion_notification_dispatching"] = True
         return {"claimed": True}
 
-    async def finish_terminal_steering(
+    async def finish_terminal_completion_notification(
         self,
         terminal_id: str,
         *,
@@ -100,8 +100,8 @@ class _FakeTerminalClient:
             self.finish_failures -= 1
             raise ConnectionError("finish 回执丢失")
         self.finished.append((terminal_id, dispatched))
-        terminal["steering_dispatching"] = False
-        terminal["steering_dispatched"] = dispatched
+        terminal["completion_notification_dispatching"] = False
+        terminal["completion_notification_dispatched"] = dispatched
         if not dispatched:
             self.claimed.remove(terminal_id)
         return {"terminal_id": terminal_id}
@@ -146,7 +146,7 @@ class _FakeSessionMessageOrchestrator:
         *,
         source_id: str,
         idempotency_key: str,
-        delivery_policy: str = "after_turn",
+        queue_dispatch_policy: str = "after_execution",
         thread_id: str,
     ) -> None:
         if self.terminal_client is not None:
@@ -157,7 +157,7 @@ class _FakeSessionMessageOrchestrator:
             {
                 "session_id": session_id,
                 "message": message,
-                "delivery_policy": delivery_policy,
+                "queue_dispatch_policy": queue_dispatch_policy,
                 "thread_id": thread_id,
                 "source_id": source_id,
                 "idempotency_key": idempotency_key,
@@ -186,8 +186,8 @@ def terminal_with_unobserved_command_completion() -> dict[str, object]:
         "model_backgrounded": True,
         "last_command_status": "completed",
         "completion_observed_by_model": False,
-        "steering_dispatching": False,
-        "steering_dispatched": False,
+        "completion_notification_dispatching": False,
+        "completion_notification_dispatched": False,
         "completion_event_id": "terminal_completed:term_completed:4",
         "command_start_sequence": 1,
     }
@@ -208,11 +208,11 @@ def session_orchestrator(
 
 
 @pytest.fixture
-def terminal_steering_service(
+def terminal_completion_notification_service(
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-) -> TerminalSteeringService:
-    return TerminalSteeringService(
+) -> TerminalCompletionNotificationService:
+    return TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
     )
@@ -243,7 +243,7 @@ async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
         else TerminalRequestError(method="GET", path="/api/terminals",
             status=503 if availability == "unavailable" else 409, response_body=availability)
     )
-    service = TerminalSteeringService(
+    service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
@@ -266,7 +266,7 @@ async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
 @pytest.mark.parametrize("status", [403, 404, 500])
 async def test_monitor_reports_non_transition_http_failures(
     terminal_client: _FakeTerminalClient,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
     status: int,
 ) -> None:
     from app.abstractions.terminal.resources import TerminalRequestError
@@ -274,7 +274,7 @@ async def test_monitor_reports_non_transition_http_failures(
     error = TerminalRequestError(method="GET", path="/api/terminals", status=status, response_body="失败")
     terminal_client.sweep_error = error
     with pytest.raises(TerminalRequestError) as failed:
-        await terminal_steering_service._run()
+        await terminal_completion_notification_service._run()
     assert failed.value is error
 
 
@@ -282,14 +282,14 @@ async def test_monitor_reports_non_transition_http_failures(
 async def test_scan_dispatches_one_terminal_completion_message(
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
-    await terminal_steering_service.scan_once()
-    await terminal_steering_service.scan_once()
+    await terminal_completion_notification_service.scan_once()
+    await terminal_completion_notification_service.scan_once()
 
     assert len(session_orchestrator.calls) == 1
     assert session_orchestrator.calls[0]["session_id"] == "session_owner"
-    assert session_orchestrator.calls[0]["delivery_policy"] == "after_turn"
+    assert session_orchestrator.calls[0]["queue_dispatch_policy"] == "after_execution"
     message = session_orchestrator.calls[0]["message"]
     assert message.metadata["structured_prompt_kind"] == (
         "terminal_execution_completed"
@@ -302,12 +302,12 @@ async def test_partial_change_only_dispatches_selected_completion_without_orphan
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_client.terminals.append({**terminal_with_unobserved_command_completion,
                                       "terminal_id": "term_other"})
     terminal_client.sweep_error = AssertionError("局部变化不应扫描孤儿")
-    await terminal_steering_service.scan_once(frozenset({"term_completed"}))
+    await terminal_completion_notification_service.scan_once(frozenset({"term_completed"}))
     assert terminal_client.finished == [("term_completed", True)]
     assert len(session_orchestrator.calls) == 1
 
@@ -315,7 +315,7 @@ async def test_partial_change_only_dispatches_selected_completion_without_orphan
 @pytest.mark.asyncio
 async def test_continuous_partial_events_do_not_postpone_periodic_full_reconciliation(
     terminal_client: _FakeTerminalClient,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     partials = 0
@@ -335,14 +335,14 @@ async def test_continuous_partial_events_do_not_postpone_periodic_full_reconcili
             partials += 1
 
     monkeypatch.setattr(terminal_client, "runtime_changes", changes)
-    monkeypatch.setattr(terminal_steering_service, "scan_once", scan)
-    terminal_steering_service._reconcile_interval_seconds = 0.03
-    await terminal_steering_service.start()
+    monkeypatch.setattr(terminal_completion_notification_service, "scan_once", scan)
+    terminal_completion_notification_service._reconcile_interval_seconds = 0.03
+    await terminal_completion_notification_service.start()
     try:
         await asyncio.wait_for(reconciled.wait(), 0.5)
         assert partials > 0
     finally:
-        await terminal_steering_service.shutdown()
+        await terminal_completion_notification_service.shutdown()
 
 
 @pytest.mark.asyncio
@@ -350,7 +350,7 @@ async def test_continuous_partial_events_do_not_postpone_periodic_full_reconcili
 async def test_released_thread_association_does_not_kill_completion_monitor(
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
     monkeypatch: pytest.MonkeyPatch,
     released_at: str,
 ) -> None:
@@ -368,8 +368,8 @@ async def test_released_thread_association_does_not_kill_completion_monitor(
             yield operation
 
     monkeypatch.setattr(terminal_client, "operation", released_operation)
-    await terminal_steering_service.scan_once()
-    await terminal_steering_service.scan_once()
+    await terminal_completion_notification_service.scan_once()
+    await terminal_completion_notification_service.scan_once()
     assert len(session_orchestrator.calls) == (0 if released_at == "claim" else 1)
     assert not terminal_client.finished
 
@@ -379,14 +379,14 @@ async def test_pending_claim_retries_original_event_after_finish_failure(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_client.finish_failures = 1
 
     with pytest.raises(ExceptionGroup, match="未收敛"):
-        await terminal_steering_service.scan_once()
-    assert terminal_with_unobserved_command_completion["steering_dispatching"] is True
-    await terminal_steering_service.scan_once()
+        await terminal_completion_notification_service.scan_once()
+    assert terminal_with_unobserved_command_completion["completion_notification_dispatching"] is True
+    await terminal_completion_notification_service.scan_once()
 
     assert len(session_orchestrator.calls) == 2
     assert (
@@ -397,7 +397,7 @@ async def test_pending_claim_retries_original_event_after_finish_failure(
         session_orchestrator.calls[0]["message"].metadata
         == session_orchestrator.calls[1]["message"].metadata
     )
-    assert terminal_with_unobserved_command_completion["steering_dispatched"] is True
+    assert terminal_with_unobserved_command_completion["completion_notification_dispatched"] is True
     assert terminal_client.finished == [("term_completed", True)]
 
 
@@ -405,12 +405,12 @@ async def test_pending_claim_retries_original_event_after_finish_failure(
 async def test_scan_releases_claim_when_dispatch_fails(
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     session_orchestrator.error = RuntimeError("dispatch failed")
 
     with pytest.raises(RuntimeError, match="dispatch failed"):
-        await terminal_steering_service.scan_once()
+        await terminal_completion_notification_service.scan_once()
 
     assert terminal_client.finished == [("term_completed", False)]
 
@@ -420,11 +420,11 @@ async def test_scan_ignores_completion_already_observed_by_model(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_with_unobserved_command_completion["completion_observed_by_model"] = True
 
-    await terminal_steering_service.scan_once()
+    await terminal_completion_notification_service.scan_once()
 
     assert session_orchestrator.calls == []
     assert terminal_client.finished == []
@@ -435,7 +435,7 @@ async def test_monitor_retries_when_terminal_manager_is_temporarily_unavailable(
     None
 ):
     terminal_client = _FlakyTerminalClient(failures=2)
-    service = TerminalSteeringService(
+    service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=_FakeSessionMessageOrchestrator(),  # type: ignore[arg-type]
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
@@ -452,13 +452,13 @@ async def test_monitor_retries_when_terminal_manager_is_temporarily_unavailable(
 async def test_orphan_failure_is_reported_after_other_completion_is_dispatched(
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_client.sweep_error = ExceptionGroup(
         "孤儿失败", [ConnectionError("丢失删除回执")]
     )
     with pytest.raises(ExceptionGroup, match="未收敛"):
-        await terminal_steering_service.scan_once()
+        await terminal_completion_notification_service.scan_once()
     assert len(session_orchestrator.calls) == 1
     assert terminal_client.finished == [("term_completed", True)]
 
@@ -468,7 +468,7 @@ async def test_source_session_delete_race_does_not_block_other_completion(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
-    terminal_steering_service: TerminalSteeringService,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     other = {
         **terminal_with_unobserved_command_completion,
@@ -477,7 +477,7 @@ async def test_source_session_delete_race_does_not_block_other_completion(
     }
     terminal_client.terminals.append(other)
     terminal_client.closed_session = "session_owner"
-    await terminal_steering_service.scan_once()
+    await terminal_completion_notification_service.scan_once()
     assert [call["session_id"] for call in session_orchestrator.calls] == [
         "other-session"
     ]
@@ -489,7 +489,7 @@ def protected_scan_monitor(
     terminal_client: _FakeTerminalClient,
     session_orchestrator: _FakeSessionMessageOrchestrator,
     monkeypatch: pytest.MonkeyPatch,
-) -> tuple[TerminalSteeringService, asyncio.Event, asyncio.Event, list[str]]:
+) -> tuple[TerminalCompletionNotificationService, asyncio.Event, asyncio.Event, list[str]]:
     entered, release = asyncio.Event(), asyncio.Event()
     calls: list[str] = []
     terminal_client.terminals.clear()
@@ -505,7 +505,7 @@ def protected_scan_monitor(
         return []
 
     monkeypatch.setattr(terminal_client, "sweep_orphans", scan)
-    service = TerminalSteeringService(
+    service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
         reconcile_interval_seconds=3600,
@@ -515,7 +515,7 @@ def protected_scan_monitor(
 
 @pytest.mark.parametrize("close_count", [1, 2], ids=["single", "overlap"])
 async def test_shutdown_does_not_poll_again_after_protected_scan_consumes_cancellation(
-    protected_scan_monitor: tuple[TerminalSteeringService, asyncio.Event, asyncio.Event, list[str]],
+    protected_scan_monitor: tuple[TerminalCompletionNotificationService, asyncio.Event, asyncio.Event, list[str]],
     close_count: int,
 ) -> None:
     service, entered, release, calls = protected_scan_monitor
@@ -547,7 +547,7 @@ async def test_shutdown_does_not_poll_again_after_protected_scan_consumes_cancel
 
 @pytest.mark.parametrize("failed_before_close", [False, True], ids=["during-close", "already-failed"])
 async def test_shutdown_propagates_original_monitor_failure_once(
-    protected_scan_monitor: tuple[TerminalSteeringService, asyncio.Event, asyncio.Event, list[str]],
+    protected_scan_monitor: tuple[TerminalCompletionNotificationService, asyncio.Event, asyncio.Event, list[str]],
     terminal_client: _FakeTerminalClient,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -589,7 +589,7 @@ async def test_shutdown_propagates_original_monitor_failure_once(
 
 @pytest.mark.parametrize("late_failure", [False, True], ids=["success", "late-failure"])
 async def test_cancelled_shutdown_observer_keeps_original_monitor_for_retry(
-    protected_scan_monitor: tuple[TerminalSteeringService, asyncio.Event, asyncio.Event, list[str]],
+    protected_scan_monitor: tuple[TerminalCompletionNotificationService, asyncio.Event, asyncio.Event, list[str]],
     terminal_client: _FakeTerminalClient,
     monkeypatch: pytest.MonkeyPatch,
     late_failure: bool,
@@ -639,7 +639,7 @@ async def test_cancelled_shutdown_observer_keeps_original_monitor_for_retry(
 @pytest.mark.parametrize("failure_type", [None, OSError, TimeoutError, ConnectionError],
                          ids=["success", "failure", "timeout", "connection"])
 async def test_shutdown_timeout_retains_original_monitor_and_late_result(
-    protected_scan_monitor: tuple[TerminalSteeringService, asyncio.Event, asyncio.Event, list[str]],
+    protected_scan_monitor: tuple[TerminalCompletionNotificationService, asyncio.Event, asyncio.Event, list[str]],
     terminal_client: _FakeTerminalClient,
     monkeypatch: pytest.MonkeyPatch,
     failure_type: type[Exception] | None,
@@ -704,7 +704,7 @@ async def test_idle_monitor_waits_for_change_without_repeated_resource_queries(
         return result
 
     monkeypatch.setattr(terminal_client, "list_resources", read)
-    service = TerminalSteeringService(terminal_client=terminal_client,
+    service = TerminalCompletionNotificationService(terminal_client=terminal_client,
         session_orchestrator=session_orchestrator, reconcile_interval_seconds=60)
     await service.start()
     try:

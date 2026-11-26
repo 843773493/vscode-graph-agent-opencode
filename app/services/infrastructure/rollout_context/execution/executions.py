@@ -22,6 +22,7 @@ from app.domain.itemized.enums import (
     TurnStatus,
 )
 from app.domain.itemized.errors import ItemSchemaError
+from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.records import (
     CanonicalItemRecord,
 )
@@ -77,6 +78,7 @@ class RolloutExecutionsMixin:
         loss_reason: str | None = None,
         failure: Mapping[str, object] | None = None,
         completion_deadline: datetime | None = None,
+        interrupt_request_id: str | None = None,
     ) -> int:
         """原子收敛 execution/model/assembly/Turn 与可选 output item。"""
         session_id = strict_text(session_id, field="session_id")
@@ -84,6 +86,9 @@ class RolloutExecutionsMixin:
             session_id, strict_text(thread_id, field="thread_id")
         )
         turn_id = strict_optional_text(turn_id, field="turn_id")
+        interrupt_request_id = strict_optional_text(interrupt_request_id, field="interrupt_request_id")
+        if interrupt_request_id is not None and (turn_id is None or outcome != "cancelled"):
+            raise ValueError("用户打断身份只随原用户 execution 的 cancelled 终态提交")
         strict_text(execution_id, field="execution_id")
         outcome = strict_text(outcome, field="execution outcome")
         turn_status = strict_optional_text(turn_status, field="Turn.status")
@@ -103,6 +108,8 @@ class RolloutExecutionsMixin:
             {"execution_id": execution_id, "reason": loss_reason}
             if loss_reason is not None else {}
         )
+        if interrupt_request_id is not None:
+            terminal_metadata.update(interrupt_request_id=interrupt_request_id, after_interrupt_requested=True)
         if failure is not None:
             if outcome in {ControlOutcome.COMPLETED.value, ControlOutcome.COMPLETED_EMPTY.value}:
                 raise ValueError("成功 execution 不得携带 failure")
@@ -393,6 +400,14 @@ class RolloutExecutionsMixin:
                 for index, item in enumerate(items)
             )
             connection.execute("BEGIN IMMEDIATE")
+            if outcome in {"completed", "completed_empty"}:
+                if connection.execute(
+                    "SELECT 1 FROM execution_steers WHERE checkpoint_ns=? AND execution_id=? "
+                    "AND status='pending' LIMIT 1", (checkpoint_ns, execution_id),
+                ).fetchone() is not None:
+                    raise SteerPendingError("执行尚有已接受的 steer 输入，不能正常结束")
+            else:
+                self.settle_pending_steers(connection, execution_id, reason=outcome, checkpoint_ns=checkpoint_ns)
             commit_id, _offset = self._storage._append_v2_records_transaction(
                 connection,
                 owner_thread_id,

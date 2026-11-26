@@ -181,7 +181,7 @@ async def _assert_workspace_completion(
     pid = int(external["os_pid"])
     assert pid == external["os_pid"] and pid > 0
     # 暂停独立轮询，确保本次完成查询是唯一提交终态的观察者。
-    await container.terminal_steering_service.shutdown()
+    await container.terminal_completion_notification_service.shutdown()
     store.release_thread_references(sid, tid)
     # 真实外部owner已停止；Python业务记录只能由本次完成查询核实并提交。
     stopped = await owner._transport.stop_resource(rid)

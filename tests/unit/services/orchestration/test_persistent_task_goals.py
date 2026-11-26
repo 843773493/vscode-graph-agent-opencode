@@ -164,12 +164,12 @@ class _Orchestrator:
         thread_id,
         source_id,
         idempotency_key,
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
         background=False,
     ):
         assert background is True
         self.calls.append(
-            (session_id, message.content, message.metadata, delivery_policy)
+            (session_id, message.content, message.metadata, queue_dispatch_policy)
         )
         self.accepted[idempotency_key] = SimpleNamespace(job_id=f"dispatched-{len(self.calls)}")
 
@@ -556,8 +556,8 @@ async def test_budget_limited_goal_dispatches_codex_aligned_wrap_up_prompt(
     current = await goal_service.get("sess_1")
     assert current.status == GoalStatus.budget_limited
     assert len(session_orchestrator.calls) == 1
-    _, content, metadata, delivery_policy = session_orchestrator.calls[0]
-    assert delivery_policy == "after_turn"
+    _, content, metadata, queue_dispatch_policy = session_orchestrator.calls[0]
+    assert queue_dispatch_policy == "after_execution"
     assert metadata["structured_prompt_kind"] == "goal_budget_limited"
     assert metadata["goal_budget_limited"] is True
     assert "累计时间：37 秒" in content
@@ -590,7 +590,7 @@ async def test_active_objective_edit_queues_internal_goal_message(
 
     assert goal_runtime.store.usage_state(original.goal_id).accounted_jobs[running.job_id].execution.control_revision == original.control_revision
     assert len(session_orchestrator.calls) == 1
-    assert session_orchestrator.calls[0][3] == "after_turn"
+    assert session_orchestrator.calls[0][3] == "after_execution"
     assert "取代此前的 Goal" in session_orchestrator.calls[0][1]
     assert "新目标" in session_orchestrator.calls[0][1]
     assert "<untrusted_objective " in session_orchestrator.calls[0][1]

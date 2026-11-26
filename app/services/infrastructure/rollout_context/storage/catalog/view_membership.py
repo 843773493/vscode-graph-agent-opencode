@@ -157,6 +157,7 @@ class RolloutViewMembershipMixin:
         branch_id: str | None = None,
         require_view: bool = False,
         source_kind: Literal["canonical", "display_only"] = "canonical",
+        context_selected: bool = True,
     ) -> bool:
         """把 canonical item 幂等加入 active view，并集中分配 item ordinal。
 
@@ -286,7 +287,8 @@ class RolloutViewMembershipMixin:
         # display_only 区分展示来源，不取消上下文资格；pending notice 仍须由
         # execution fence 和 acceptance 消费选集决定是否进入本次请求。
         append_members(connection, view_id, (
-            (item_id, next_ordinal + offset, 1, source_kind, 1, next_context + offset)
+            (item_id, next_ordinal + offset, 1, source_kind, int(context_selected),
+             next_context + offset if context_selected else None)
             for offset, item_id in enumerate(pending)
         ))
         return True
@@ -412,13 +414,6 @@ class RolloutViewMembershipMixin:
                 parent_turn_sequences.setdefault(strict_text(turn, field="messages.turn_id"), set()).add(
                     strict_non_negative_int(sequence, field="messages.message_sequence"),
                 )
-        last_turn_ordinal = strict_non_negative_int(
-            connection.execute(
-                "SELECT COALESCE(MAX(logical_turn_ordinal), 0) FROM context_view_turns WHERE view_id=?",
-                (parent_view_id,),
-            ).fetchone()[0],
-            field="context_view_turns.logical_turn_ordinal",
-        )
         # 完整性只取决于本次选集；每个 Turn 核一次，不能对未完整选入的 Turn 逐消息重扫。
         for value in dict.fromkeys(turn_by_sequence.get(sequence) for sequence in materialized_sequences):
             if value is None:
@@ -477,61 +472,16 @@ class RolloutViewMembershipMixin:
                 if not inherited_turn or row[7] is not None:
                     raise RuntimeError(f"context view 丢失 canonical final message: {view_id}/{value}")
                 final_sequence = None
-            # fork 的稀疏 Turn 坐标沿父 view 保留；局部历史刷新不能混入重编号坐标。
-            if inherited_turn:
-                ordinal = strict_non_negative_int(row[6], field="context_view_turns.logical_turn_ordinal")
-            else:
-                last_turn_ordinal += 1
-                ordinal = last_turn_ordinal
+            ordinal = (
+                strict_non_negative_int(row[6], field="context_view_turns.logical_turn_ordinal")
+                if inherited_turn else 0
+            )
             rows.append((
                 value, ordinal, user_sequence, final_sequence,
                 strict_text(row[5], field="turn_records.root_input_item_id") if row[5] is not None else None,
             ))
         turn_ids = [row[0] for row in rows]
-        head_turn = rows[-1][0] if rows else None
-        head_message_sequence = (
-            max(materialized_sequences) if materialized_sequences else 0
-        )
-        view_cursor = connection.execute(
-            "INSERT INTO context_views(view_id, branch_id, parent_view_id, view_kind, head_turn_id, head_message_sequence, logical_turn_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                view_id,
-                branch_id,
-                parent_view_id,
-                view_kind,
-                head_turn,
-                head_message_sequence,
-                len(rows),
-                timestamp,
-            ),
-        )
-        if view_cursor.rowcount != 1:
-            raise RuntimeError(f"context view 插入失败: {view_id}")
-        _insert_view_ranges(connection, view_id, parent_view_id, sequence_values, view_kind)
-        if parent_view_id:
-            insert_view_jumps(connection, view_id, parent_view_id)
-        for turn_id, ordinal, user_sequence, final_sequence, root_item_id in rows:
-            turn_cursor = connection.execute(
-                "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, user_message_sequence, final_message_sequence, root_input_item_id, fork_lineage_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    view_id,
-                    turn_id,
-                    ordinal,
-                    user_sequence,
-                    final_sequence,
-                    root_item_id,
-                    _json(
-                        {
-                            "source_view_id": parent_view_id,
-                            "source_branch_id": branch_id,
-                        }
-                    ),
-                ),
-            )
-            if turn_cursor.rowcount != 1:
-                raise RuntimeError(
-                    f"context view turn 插入失败: {view_id}/{turn_id}"
-                )
+        members = []
         candidate_item_ids: set[str] = set()
         if ordered_context_item_ids is not None:
             candidate_item_ids.update(ordered_context_item_ids)
@@ -621,11 +571,26 @@ class RolloutViewMembershipMixin:
             if len(context_order) != len(set(context_order)) or set(context_order) - set(item_rows_by_id):
                 raise ValueError("context selection 含重复或不属于该历史 view 的 item")
             context_order = [item_id for item_id in context_order if item_id not in backing_only_ids]
+            # 显式 checkpoint/compaction 选集也不能把未应用补充输入重新提升为模型输入。
+            unapplied_steers = {row[0] for row in connection.execute(
+                f"SELECT item_id FROM execution_steers WHERE item_id IN ({placeholders}) AND status<>'applied'",
+                tuple(candidate_item_ids),
+            )}
+            context_order = [item_id for item_id in context_order if item_id not in unapplied_steers]
+            if parent_view_id is not None:
+                # checkpoint、rewind 和历史投影都沿来源选集保留截断输出的排除事实。
+                steered_outputs = {row[0] for row in connection.execute(
+                    "SELECT member.item_id FROM context_view_items member "
+                    "JOIN item_catalog i ON i.item_id=member.item_id JOIN model_calls m "
+                    "ON m.model_call_id=json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id') "
+                    "WHERE member.view_id=? AND member.context_selected=0 AND m.outcome='interrupted'",
+                    (parent_view_id,),
+                )}
+                context_order = [item_id for item_id in context_order if item_id not in steered_outputs]
             context_ordinals = {item_id: ordinal for ordinal, item_id in enumerate(context_order)}
             # 展示坐标跨普通 checkpoint 保持稳定；不可见 backing 也保留原行，
             # 使连续空 checkpoint 不丢失高水位，且不会因 raw message 候选而复活。
             next_logical_item_ordinal = max((row[1] for row in inherited_members.values()), default=-1) + 1
-            members = []
             for item_id, semantic_kind, turn_id, turn_scope, execution_id in ordered_item_rows:
                 if item_id in backing_only_ids:
                     members.append(inherited_members[item_id])
@@ -682,6 +647,60 @@ class RolloutViewMembershipMixin:
                 else:
                     logical_item_ordinal = inherited[1]
                 members.append((item_id, logical_item_ordinal, 1, source_kind, int(item_id in context_ordinals), context_ordinals.get(item_id)))
+        # 完整 Turn 可能在 rewind 后才补回；坐标必须服从本次 root membership，
+        # 不能将补回的前序 Turn 编到末尾。已有稀疏坐标足够时保持原值，
+        # 插入前序 Turn 导致冲突时只在新 view 中后移后继，不修改父 view。
+        member_ordinals = {member[0]: member[1] for member in members}
+        rows.sort(key=lambda row: member_ordinals[strict_text(row[4], field="turn_records.root_input_item_id")])
+        last_turn_ordinal = 0
+        for index, (turn_id, ordinal, user_sequence, final_sequence, root_item_id) in enumerate(rows):
+            last_turn_ordinal = max(last_turn_ordinal + 1, ordinal)
+            rows[index] = (turn_id, last_turn_ordinal, user_sequence, final_sequence, root_item_id)
+        head_turn = rows[-1][0] if rows else None
+        head_message_sequence = (
+            max(materialized_sequences) if materialized_sequences else 0
+        )
+        view_cursor = connection.execute(
+            "INSERT INTO context_views(view_id, branch_id, parent_view_id, view_kind, head_turn_id, head_message_sequence, logical_turn_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                view_id,
+                branch_id,
+                parent_view_id,
+                view_kind,
+                head_turn,
+                head_message_sequence,
+                len(rows),
+                timestamp,
+            ),
+        )
+        if view_cursor.rowcount != 1:
+            raise RuntimeError(f"context view 插入失败: {view_id}")
+        _insert_view_ranges(connection, view_id, parent_view_id, sequence_values, view_kind)
+        if parent_view_id:
+            insert_view_jumps(connection, view_id, parent_view_id)
+        for turn_id, ordinal, user_sequence, final_sequence, root_item_id in rows:
+            turn_cursor = connection.execute(
+                "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, user_message_sequence, final_message_sequence, root_input_item_id, fork_lineage_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    view_id,
+                    turn_id,
+                    ordinal,
+                    user_sequence,
+                    final_sequence,
+                    root_item_id,
+                    _json(
+                        {
+                            "source_view_id": parent_view_id,
+                            "source_branch_id": branch_id,
+                        }
+                    ),
+                ),
+            )
+            if turn_cursor.rowcount != 1:
+                raise RuntimeError(
+                    f"context view turn 插入失败: {view_id}/{turn_id}"
+                )
+        if candidate_item_ids:
             replace_members(connection, view_id, members)
         return view_id
 

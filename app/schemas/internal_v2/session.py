@@ -418,6 +418,7 @@ class SessionInterruptResultDTO(BaseModel):
     session_id: str
     thread_id: CanonicalThreadId
     job_id: str
+    execution_id: str
     status: str
     interrupt_request_id: str
     phase: str

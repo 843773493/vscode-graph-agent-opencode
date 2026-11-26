@@ -766,6 +766,11 @@ message ThreadExecutionControlDTO {
   string state = 5;
   bool advancement_paused = 6;
   bool can_resume = 7;
+  optional bool can_steer = 8;
+  optional string steer_unavailable_reason = 9;
+  optional int64 steer_revision = 10;
+  repeated ExecutionSteerReceiptDTO pending_steers = 11;
+  optional string turn_id = 12;
 }
 
 message JobDTO {
@@ -794,7 +799,7 @@ message JobDispatchSnapshotDTO {
   int64 queued_jobs_ahead = 6;
   int64 queued_job_count = 7;
   int64 pending_job_count = 8;
-  optional string delivery_policy = 9;
+  optional string queue_dispatch_policy = 9;
   optional int64 enqueue_sequence = 10;
   optional int64 queue_snapshot_version = 11;
   string thread_id = 12;
@@ -1097,6 +1102,29 @@ message MessageSubmissionResultDTO {
   string operation_id = 3;
   string status = 4;
   optional MessageRunAccepted accepted = 5;
+}
+
+message ExecutionSteerRequest {
+  string operation_id = 1;
+  MessageCreateRequest message = 2;
+}
+
+// applied 表示首次成功封存，不表示 Provider 已经接收或回答。
+message ExecutionSteerReceiptDTO {
+  string operation_id = 1;
+  string session_id = 2;
+  string thread_id = 3;
+  string execution_id = 4;
+  string job_id = 5;
+  string turn_id = 6;
+  string message_id = 7;
+  string item_id = 8;
+  string status = 9;
+  int64 revision = 10;
+  string created_at = 11;
+  optional string reason = 12;
+  optional string assembly_id = 13;
+  optional string model_call_id = 14;
 }
 
 message ExtensionCatalogBindingAuditDTO {
@@ -1431,12 +1459,12 @@ message PendingRequestDTO {
   string session_id = 3;
   string content = 4;
   repeated AttachmentRef attachments = 5;
-  string delivery_policy = 6;
+  string queue_dispatch_policy = 6;
   int64 enqueue_sequence = 7;
   int64 position = 8;
   optional string status = 9;
   optional string waiting_reason = 10;
-  optional string last_boundary = 11;
+  optional string last_dispatch_boundary = 11;
   string agent_id = 12;
   string message_created_at = 13;
   optional google.protobuf.Struct message_metadata = 14;
@@ -1491,15 +1519,18 @@ message UserQuestionPageDTO {
 }
 
 message PendingRequestPolicyUpdateRequest {
-  string delivery_policy = 1;
-  optional int64 expected_snapshot_version = 2;
+  reserved 2;
+  reserved "expected_snapshot_version";
+  string queue_dispatch_policy = 1;
+  string thread_id = 3;
+  int64 expected_thread_revision = 4;
 }
 
 message PendingRequestSummaryDTO {
   string job_id = 1;
   string message_id = 2;
   int64 enqueue_sequence = 3;
-  string delivery_policy = 4;
+  string queue_dispatch_policy = 4;
   string status = 5;
   google.protobuf.Timestamp updated_at = 6;
   string thread_id = 7;
@@ -1559,7 +1590,7 @@ message RunOptions {
   optional int64 max_steps = 5;
   optional int64 timeout_seconds = 6;
   optional google.protobuf.Struct context = 7;
-  optional string delivery_policy = 8;
+  optional string queue_dispatch_policy = 8;
 }
 
 message RuntimeDrainBlockerDTO {
@@ -2191,6 +2222,7 @@ message SessionInterruptResultDTO {
   optional google.protobuf.Timestamp interrupted_at = 6;
   string interrupt_request_id = 7;
   string thread_id = 8;
+  string execution_id = 9;
 }
 
 message SessionListResultDTO {
@@ -2211,7 +2243,7 @@ message CommunicationPayload {
   string content = 1;
   string kind = 2;
   optional string reply_to_communication_id = 3;
-  string delivery_policy = 4;
+  string queue_dispatch_policy = 4;
 }
 
 message CommunicationDiscoveryRequest {
@@ -3313,6 +3345,8 @@ message TurnUserMessageDTO {
   optional google.protobuf.Struct metadata = 5;
   // canonical 用户消息的不可变创建时刻，接口为带时区 ISO8601；沿消息 response_metadata.created_at，保留显式时区偏移，无时区时按 UTC 解释，缺失时报错。复制保留源消息时间事实。
   google.protobuf.Timestamp created_at = 6;
+  // 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。
+  optional ExecutionSteerReceiptDTO steer = 7;
 }
 
 message TurnUserMessageSummaryDTO {
@@ -3322,6 +3356,7 @@ message TurnUserMessageSummaryDTO {
   optional int64 attachment_count = 4;
   // 对应用户消息详情的 created_at，接口为带时区 ISO8601；摘要直接复用详情时间，保留显式时区偏移，详情对无时区值按 UTC 解释，复制保留源消息时间事实。
   google.protobuf.Timestamp created_at = 5;
+  optional ExecutionSteerReceiptDTO steer = 6;
 }
 
 message UiSnapshotResultDTO {
@@ -3662,7 +3697,7 @@ message TaskActionDTO {
   string type_id = 2;
   optional string target_uri = 3;
   optional string delivery_mode = 4;
-  optional string delivery_policy = 5;
+  optional string queue_dispatch_policy = 5;
   optional SessionGenerationActionConfigDTO generation = 6;
 }
 
@@ -4019,7 +4054,7 @@ message ContextContentReferenceDTO {
 message ThreadItemInspectionRequest {
   optional string item_id = 1;
   optional string message_id = 2;
-  // content_metadata 仅返回沿原正文投影取得的格式／资源引用，content 才交付正文。
+  // content_metadata 返回格式／资源引用；content 供编辑器打开；raw_content 保留 canonical Item 文本原文。
   string operation = 3;
   optional ContextContentReferenceDTO content_ref = 4;
 }

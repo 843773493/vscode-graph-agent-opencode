@@ -1,8 +1,8 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import React, { useRef, useState } from "react";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
-import type { DeliveryPolicy } from "../../types/backend";
-import { DELIVERY_POLICY_LABELS } from "../deliveryPolicyPresentation";
+import type { QueueDispatchPolicy } from "../../types/backend";
+import { QUEUE_DISPATCH_POLICY_LABELS } from "../queueDispatchPolicyPresentation";
 import type { ExecutionControlAction } from "../../api/jobs";
 
 type StopAction = Exclude<ExecutionControlAction, "resume">;
@@ -21,9 +21,12 @@ export default function ComposerActionButtons({
   controlReady = false,
   advancementPaused = false,
   onSend,
+  onSteer,
+  canSteer = false,
+  steerUnavailableReason = "idle",
   onAlternate,
   onToggleDefault,
-  defaultDeliveryPolicy,
+  defaultQueueDispatchPolicy,
 }: {
   hasContent: boolean;
   sendBlocked?: boolean;
@@ -37,9 +40,12 @@ export default function ComposerActionButtons({
   controlReady?: boolean;
   advancementPaused?: boolean;
   onSend: () => void;
+  onSteer?: () => void;
+  canSteer?: boolean;
+  steerUnavailableReason?: string;
   onAlternate: () => void;
   onToggleDefault: () => void;
-  defaultDeliveryPolicy: DeliveryPolicy;
+  defaultQueueDispatchPolicy: QueueDispatchPolicy;
 }): React.ReactNode {
   const moreRef = useRef<HTMLDivElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -62,7 +68,7 @@ export default function ComposerActionButtons({
       {(hasContent || showInterrupt) && (
         <div ref={moreRef} className="composer-more-control">
           <button type="button" className="composer-icon-button" aria-label={t('composer.actions.more')}
-            title={showInterrupt ? `${t('composer.actions.more')}\n${t('composer.actions.default', DELIVERY_POLICY_LABELS[defaultDeliveryPolicy])}` : t('composer.actions.more')}
+            title={showInterrupt ? `${t('composer.actions.more')}\n${t('composer.actions.default', QUEUE_DISPATCH_POLICY_LABELS[defaultQueueDispatchPolicy])}` : t('composer.actions.more')}
             aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
             <span className="codicon codicon-ellipsis" aria-hidden="true" />
           </button>
@@ -84,9 +90,9 @@ export default function ComposerActionButtons({
               {hasContent ? <button id="clearInputButton" type="button" role="menuitem" className="composer-view-menu-item" autoFocus
                 onClick={() => { setMoreOpen(false); onClear(); }}>{t('composer.actions.clear')}</button> : null}
               {showInterrupt ? <button type="button" role="menuitem" className="composer-view-menu-item" autoFocus={!hasContent}
-                title={t('composer.actions.changeDefault', DELIVERY_POLICY_LABELS[defaultDeliveryPolicy])}
+                title={t('composer.actions.changeDefault', QUEUE_DISPATCH_POLICY_LABELS[defaultQueueDispatchPolicy])}
                 onClick={() => { setMoreOpen(false); onToggleDefault(); }}>
-                {t('composer.actions.default', DELIVERY_POLICY_LABELS[defaultDeliveryPolicy])}
+                {t('composer.actions.default', QUEUE_DISPATCH_POLICY_LABELS[defaultQueueDispatchPolicy])}
               </button> : null}
             </div>
           </AnchoredOverlay>
@@ -153,6 +159,12 @@ export default function ComposerActionButtons({
             : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
           items[next]?.focus();
         }}>
+          {hasContent && <button type="button" role="menuitem" className="composer-view-menu-item"
+            disabled={controlDisabled || sendBlocked || !canSteer || !onSteer}
+            title={canSteer ? t("composer.steer.hint") : t(`composer.steer.unavailable.${steerUnavailableReason}`)}
+            onClick={() => { setControlMenu(null); onSteer?.(); }}>
+            {t("composer.steer.action")}
+          </button>}
           {canResume && <button type="button" role="menuitem" className="composer-view-menu-item"
             disabled={controlDisabled} onClick={() => { setControlMenu(null); onControl("resume"); }}>
             {t("composer.execution.resume")}

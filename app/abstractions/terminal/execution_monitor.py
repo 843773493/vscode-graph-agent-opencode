@@ -8,11 +8,11 @@ from app.abstractions.workspace_resources import ResourceChanges
 
 
 class TerminalMonitorOperation(Protocol):
-    async def claim_terminal_steering(
+    async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> dict[str, object]: ...
 
-    async def finish_terminal_steering(
+    async def finish_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
         dispatched: bool,
     ) -> dict[str, object]: ...

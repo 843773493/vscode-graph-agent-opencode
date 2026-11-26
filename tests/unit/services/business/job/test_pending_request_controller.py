@@ -93,14 +93,18 @@ async def test_thread_pending_reads_keep_exact_active_slot_and_session_controls(
     assert summaries.request_count == 1 and summaries.truncated is False
     assert [(item.message_id, item.thread_id) for item in summaries.requests] == [("msg_main_queued", main_thread)]
 
-    # Session 变更仍控制全体 thread，返回聚合快照。
+    # 策略修改只返回目标 Thread；聚合读取不成为它的 CAS 依据。
+    child = await service.list_pending(session_id, thread_id=child_thread)
+    with pytest.raises(ValueError, match="不属于目标 Thread"):
+        await service.update_pending_policy(session_id, "msg_child_queued", queue_dispatch_policy="after_execution_interrupt",
+            thread_id=main_thread, expected_thread_revision=main.thread_revision)
     changed = await service.update_pending_policy(
-        session_id, "msg_child_queued", delivery_policy="after_tool_result",
-        expected_snapshot_version=main.snapshot_version,
+        session_id, "msg_child_queued", queue_dispatch_policy="after_execution_interrupt",
+        thread_id=child_thread, expected_thread_revision=child.thread_revision,
     )
-    assert changed.thread_id is None
-    assert [(item.message_id, item.delivery_policy) for item in changed.requests] == [
-        ("msg_child_queued", "after_tool_result"), ("msg_main_queued", "after_turn"),
+    assert changed.thread_id == child_thread
+    assert [(item.message_id, item.queue_dispatch_policy) for item in changed.requests] == [
+        ("msg_child_queued", "after_execution_interrupt"),
     ]
 
 
@@ -122,7 +126,7 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
     )
     monkeypatch.setattr(service, "_start_job_task", lambda job: setattr(job, "task", _DummyTask()))
 
-    async def accepted(content, message_id, delivery_policy="after_turn"):
+    async def accepted(content, message_id, queue_dispatch_policy="after_execution"):
         binding = service.reserve_user_execution_identity()
         now = datetime.now(UTC)
         pending_input_owner.accept_user_message(MessageDTO(
@@ -130,33 +134,33 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
             content=content, created_at=now, updated_at=now,
         ), execution_identity=binding, queue_input=ExecutionQueueInput(
             execution_binding=binding, message_id=message_id, agent_id="default", model=None,
-            delivery_policy=delivery_policy, gateway_id=None, request_id=None, created_at=now.isoformat(),
+            queue_dispatch_policy=queue_dispatch_policy, gateway_id=None, request_id=None, created_at=now.isoformat(),
         ))
         return await service.start_job(
             session_id, content, thread_id=thread_id, message_id=message_id,
-            message_created_at=now.isoformat(), execution_binding=binding, delivery_policy=delivery_policy,
+            message_created_at=now.isoformat(), execution_binding=binding, queue_dispatch_policy=queue_dispatch_policy,
         )
 
     active = await accepted("active", "msg_active")
     queued = await accepted("queued", "msg_queued")
-    tail = await accepted("tail", "msg_tail", "after_interrupt")
-    snapshot = await service.list_pending(session_id)
+    tail = await accepted("tail", "msg_tail", "after_execution_interrupt")
+    snapshot = await service.list_pending(session_id, thread_id=thread_id)
     assert [item.message_id for item in snapshot.requests] == ["msg_queued", "msg_tail"]
     assert [item.enqueue_sequence for item in snapshot.requests] == [2, 3]
     assert all(item.status == "queued" for item in snapshot.requests)
     changed = await service.update_pending_policy(
-        session_id, "msg_tail", delivery_policy="after_tool_result",
-        expected_snapshot_version=snapshot.snapshot_version,
+        session_id, "msg_tail", queue_dispatch_policy="after_execution_interrupt",
+        thread_id=thread_id, expected_thread_revision=snapshot.thread_revision,
     )
-    assert [(item.message_id, item.content, item.delivery_policy) for item in changed.requests] == [
-        ("msg_queued", "queued", "after_turn"), ("msg_tail", "tail", "after_tool_result"),
+    assert [(item.message_id, item.content, item.queue_dispatch_policy) for item in changed.requests] == [
+        ("msg_queued", "queued", "after_execution"), ("msg_tail", "tail", "after_execution_interrupt"),
     ]
     exact = await service.list_pending(session_id, thread_id=thread_id)
     reordered = await service.reorder_pending(session_id, thread_id,
         message_ids=("msg_tail", "msg_queued"), expected_thread_revision=exact.thread_revision)
     assert [item.message_id for item in reordered.requests] == ["msg_tail", "msg_queued"]
     assert [item.enqueue_sequence for item in reordered.requests] == [3, 2]
-    assert [item.delivery_policy for item in reordered.requests] == ["after_tool_result", "after_turn"]
+    assert [item.queue_dispatch_policy for item in reordered.requests] == ["after_execution_interrupt", "after_execution"]
     with saver._storage.storage.read_connection(session_id, thread_id, "") as connection:
         original = connection.execute("SELECT turn_id,turn_ordinal,root_input_item_id FROM turn_records ORDER BY turn_ordinal").fetchall()
     removed = await service.remove_pending(session_id, "msg_queued")
@@ -380,8 +384,9 @@ def test_execution_bindings_reject_reused_identity_values():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("thread_scope", [False, True])
 async def test_pending_request_uses_safe_display_content(job_service_factory,
-    monkeypatch, session_lifecycle_guard
+    monkeypatch, session_lifecycle_guard, thread_scope,
 ):
     service = _service(monkeypatch, session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
     session_id = "session_internal_display"
@@ -410,7 +415,7 @@ async def test_pending_request_uses_safe_display_content(job_service_factory,
         message_metadata=prepared.metadata,
     )
 
-    snapshot = await service.list_pending(session_id)
+    snapshot = await service.list_pending(session_id, thread_id=f"thr_{session_id}" if thread_scope else None)
 
     internal = next(
         item for item in snapshot.requests if item.message_id == "msg_internal"
@@ -418,6 +423,7 @@ async def test_pending_request_uses_safe_display_content(job_service_factory,
     assert internal.content == "生成分支已结束，主会话正在处理返回结果。"
     assert "generated_session_result" not in internal.content
     assert "secret_route" not in internal.message_metadata
+    assert "boxteam_session_model" not in internal.message_metadata
 
 
 @pytest.mark.asyncio
@@ -443,8 +449,8 @@ async def test_stale_policy_update_is_rejected(job_service_factory, monkeypatch,
         await service.update_pending_policy(
             session_id,
             "msg_queued",
-            delivery_policy="after_interrupt",
-            expected_snapshot_version=(queued.queue_snapshot_version or 0) - 1,
+            queue_dispatch_policy="after_execution_interrupt",
+            thread_id=f"thr_{session_id}", expected_thread_revision=(queued.queue_snapshot_version or 0) - 1,
         )
 
 
@@ -474,7 +480,7 @@ async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_facto
         thread_id=f"thr_{session_id}",
         message_id="msg_queued",
         message_created_at="2026-07-17T00:00:01+00:00",
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
     )
     await service.start_job(
         session_id,
@@ -482,7 +488,7 @@ async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_facto
         thread_id=f"thr_{session_id}",
         message_id="msg_tail",
         message_created_at="2026-07-17T00:00:02+00:00",
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
     )
 
     wait_reason_before = {
@@ -544,7 +550,7 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
                 role=MessageRole.user, content=message_id, created_at=now, updated_at=now,
             ), execution_identity=binding, queue_input=ExecutionQueueInput(
                 execution_binding=binding, message_id=message_id, agent_id="default", model=None,
-                delivery_policy="after_turn", gateway_id=None, request_id=None, created_at=now.isoformat(),
+                queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat(),
             ))
             jobs[message_id] = await service.start_job(
                 session_id, message_id, thread_id=thread, message_id=message_id,
@@ -561,8 +567,8 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
     assert service._jobs[jobs["msg_main_queued"].job_id].status == "cancelled"
     assert service._jobs[jobs["msg_main_tail"].job_id].status == "cancelled"
     child_snapshot = await service.list_pending(session_id, thread_id=child)
-    assert [(item.message_id, item.enqueue_sequence, item.position, item.delivery_policy) for item in child_snapshot.requests] == [
-        (item.message_id, item.enqueue_sequence, item.position, item.delivery_policy) for item in sibling.requests
+    assert [(item.message_id, item.enqueue_sequence, item.position, item.queue_dispatch_policy) for item in child_snapshot.requests] == [
+        (item.message_id, item.enqueue_sequence, item.position, item.queue_dispatch_policy) for item in sibling.requests
     ]
     assert child_snapshot.active_job_id == sibling.active_job_id
     assert [item.input.message_id for item in (await store.load(session_id)).records] == ["msg_child_queued", "msg_child_tail"]

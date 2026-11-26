@@ -1,6 +1,9 @@
-.settings-editor.boxteam-settings.no-results:not(.narrow-width) > .settings-body .settings-toc-container,
-.settings-editor.boxteam-settings.no-results > .settings-body .settings-tree-container {
+.settings-editor.boxteam-settings.no-results:not(.narrow-width) > .settings-body .settings-toc-container {
   display: block;
+}
+
+.settings-editor.boxteam-settings.no-results > .settings-body .settings-tree-container {
+  display: flex;
 }
 
 .settings-editor.boxteam-settings .settings-tree-container > .no-results-message {

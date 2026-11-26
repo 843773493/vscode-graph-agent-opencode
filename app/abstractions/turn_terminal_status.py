@@ -81,6 +81,7 @@ class TurnTerminalStatusWriter(Protocol):
         thread_id: str,
         job_id: str,
         status: str,
+        interrupt_request_id: str | None = None,
     ) -> bool: ...
 
     def mark_turn_terminal_status(

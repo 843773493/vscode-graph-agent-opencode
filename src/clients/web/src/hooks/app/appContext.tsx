@@ -11,7 +11,7 @@ import type {
   Agent,
   MessageReplayRequest,
   ModelReference,
-  DeliveryPolicy,
+  QueueDispatchPolicy,
   SessionResourceAction,
   SessionResourceKind,
   SessionFileChange,
@@ -45,14 +45,15 @@ export interface AppContextType {
   sendMessage: (
     content: string,
     attachments?: AttachmentRef[],
-    deliveryPolicy?: DeliveryPolicy,
+    queueDispatchPolicy?: QueueDispatchPolicy,
+    executionId?: string,
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   clearPendingRequests: () => Promise<void>;
   updatePendingRequestPolicy: (
     messageId: string,
-    deliveryPolicy: DeliveryPolicy,
-    expectedSnapshotVersion?: number,
+    queueDispatchPolicy: QueueDispatchPolicy,
+    expectedThreadRevision?: number,
   ) => Promise<void>;
   loadAroundTurn: LoadAroundTurn;
   loadNewerMessages: () => Promise<void>;

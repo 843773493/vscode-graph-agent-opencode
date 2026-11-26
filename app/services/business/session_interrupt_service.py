@@ -163,6 +163,7 @@ class SessionInterruptService:
                     if not isinstance(result, str):
                         raise RuntimeError("内部中断缺少接受事实或终态拒绝")
                     return SessionInterruptResultDTO(
+                        execution_id=admission.execution_id,
                         session_id=session_id, thread_id=thread_id, job_id=active_job.job_id,
                         status={"completed_empty": "completed", "execution_lost": "failed"}.get(result, result),
                         interrupt_request_id=interrupt_request_id, phase=phase,
@@ -213,6 +214,7 @@ class SessionInterruptService:
                         message_stream.turn_stream_id
                     )
                     return SessionInterruptResultDTO(
+                        execution_id=admission.execution_id,
                         session_id=session_id,
                         thread_id=thread_id,
                         job_id=active_job.job_id,
@@ -237,6 +239,7 @@ class SessionInterruptService:
                 control_result = await self._job_service.control(
                     active_job.job_id,
                     JobControlRequest(action=ControlAction.cancel),
+                    interrupt_request_id=interrupt_request_id,
                 )
 
         if self._job_event_bus is not None:
@@ -254,6 +257,7 @@ class SessionInterruptService:
             )
 
         return SessionInterruptResultDTO(
+                        execution_id=admission.execution_id,
             session_id=session_id,
             thread_id=thread_id,
             job_id=active_job.job_id,

@@ -75,7 +75,7 @@ async def test_pending_request_legacy_controls_are_removed(
             "run": {
                 "mode": "single_agent",
                 "agent_id": "default",
-                "delivery_policy": "immediate",
+                "queue_dispatch_policy": "immediate",
             },
         }),
     )

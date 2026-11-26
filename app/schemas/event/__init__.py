@@ -23,7 +23,10 @@ from pydantic import (
 from app.core.resource_uri import parse_session_artifact_uri
 from app.domain.itemized.execution_admission import ExecutionBinding
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
-from app.schemas.internal_v2.pending_request import DeliveryBoundary, DeliveryPolicy
+from app.schemas.internal_v2.pending_request import (
+    QueueDispatchBoundary,
+    QueueDispatchPolicy,
+)
 from app.schemas.internal_v2.session_changes import SessionChangeFileURI
 
 # assistant 文本流的载体闭集：``markdown`` 为可见正文，``reasoning`` 为思考内容。
@@ -85,7 +88,7 @@ class JobCreatedPayload(BaseModel):
     execution_binding: ExecutionBinding | None = None
     gateway_id: str | None = None
     request_id: str | None = None
-    delivery_policy: DeliveryPolicy | None = None
+    queue_dispatch_policy: QueueDispatchPolicy | None = None
     enqueue_sequence: int | None = Field(default=None, ge=1)
     queue_snapshot_version: int = Field(default=0, ge=0)
 
@@ -129,8 +132,8 @@ class StatusChangePayload(BaseModel):
     pending_job_count: int | None = Field(default=None, ge=1)
     message_id: str | None = None
     enqueue_sequence: int | None = Field(default=None, ge=1)
-    delivery_policy: DeliveryPolicy | None = None
-    boundary: DeliveryBoundary | None = None
+    queue_dispatch_policy: QueueDispatchPolicy | None = None
+    boundary: QueueDispatchBoundary | None = None
     queue_snapshot_version: int = Field(default=0, ge=0)
 
 

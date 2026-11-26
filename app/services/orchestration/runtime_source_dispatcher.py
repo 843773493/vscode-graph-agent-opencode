@@ -37,7 +37,7 @@ from app.prompting import PromptSection, internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO, JobDispatchStatus
 from app.schemas.internal_v2.message import MessageRunAccepted
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -190,7 +190,7 @@ class RuntimeSourceDispatcher:
     async def submit(
         self, session_id: str, thread_id: str, message: PreparedInternalMessage,
         *, source_id: str, idempotency_key: str,
-        delivery_policy: DeliveryPolicy = "after_turn",
+        queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
     ) -> MessageRunAccepted:
@@ -239,7 +239,7 @@ class RuntimeSourceDispatcher:
                     preimage_hash=sha256_jcs({
                         "session_id": session_id, "thread_id": thread_id,
                         "source_id": source_id, "prompt": message.content,
-                        "metadata": message_metadata, "delivery_policy": delivery_policy,
+                        "metadata": message_metadata, "queue_dispatch_policy": queue_dispatch_policy,
                     }).rsplit(":", 1)[1],
                     recovery_ref=intent.execution_id,
                 )
@@ -255,7 +255,7 @@ class RuntimeSourceDispatcher:
                     admission_idempotency_key=intent.admission_idempotency_key,
                     agent_id=session.current_agent_id, message_created_at=created_at,
                     gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
-                    delivery_policy=delivery_policy,
+                    queue_dispatch_policy=queue_dispatch_policy,
                     lease_id=lease.lease_id, lifecycle_generation=lease.captured_lifecycle_generation,
                     lease_fencing_token=lease.fencing_token,
                 )
@@ -324,7 +324,7 @@ class RuntimeSourceDispatcher:
                     agent_id=wakeup.agent_id, message_id=message_id,
                     message_created_at=wakeup.message_created_at,
                     message_metadata=dict(message.response_metadata),
-                    delivery_policy=cast(DeliveryPolicy, wakeup.delivery_policy),
+                    queue_dispatch_policy=cast(QueueDispatchPolicy, wakeup.queue_dispatch_policy),
                 )
             accepted = MessageRunAccepted(message_id=message_id, job_id=wakeup.job_id, turn_id=None,
                                           status=dispatch.job_status, dispatch=dispatch, thread_id=wakeup.thread_id)

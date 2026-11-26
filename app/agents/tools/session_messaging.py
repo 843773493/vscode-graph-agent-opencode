@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.abstractions.communication import SessionCommunicationProtocol
 from app.agents.tool_invocation_context import ToolInvocationContext
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.services.business.communication.admission import CommunicationPayload
 
 
@@ -23,7 +23,7 @@ class SendMessageInput(BaseModel):
     target_workspace_id: str | None = None
     kind: Literal["question", "reply", "progress", "result"] = "result"
     reply_to_communication_id: str | None = None
-    delivery_policy: DeliveryPolicy = "after_turn"
+    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
 
 def create_send_message_to_session_tool(
@@ -37,7 +37,7 @@ def create_send_message_to_session_tool(
         target_workspace_id: str | None = None,
         kind: Literal["question", "reply", "progress", "result"] = "result",
         reply_to_communication_id: str | None = None,
-        delivery_policy: DeliveryPolicy = "after_turn",
+        queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
     ) -> dict[str, object]:
         """向目标 main thread 发送通信；成功表示目标已持久接收，execution 由唯一 worker 准入。
 
@@ -46,11 +46,11 @@ def create_send_message_to_session_tool(
         binding = invocation_context.thread_binding
         if binding is None or binding.session_id != sender_session_id:
             raise RuntimeError("send 缺少精确 source thread binding")
-        payload = CommunicationPayload(content, kind, reply_to_communication_id, delivery_policy)
+        payload = CommunicationPayload(content, kind, reply_to_communication_id, queue_dispatch_policy)
         receipt = await communication_service.send(
             session_id=binding.session_id, thread_id=binding.thread_id,
             send_operation_id=invocation_context.require_operation_id("send"),
             target_session_id=target_session_id, target_workspace_id=target_workspace_id, payload=payload,
         )
-        return {**receipt.model_dump(mode="json"), "kind": kind, "reply_required": kind == "question", "reply_to_communication_id": reply_to_communication_id, "delivery_policy": delivery_policy}
+        return {**receipt.model_dump(mode="json"), "kind": kind, "reply_required": kind == "question", "reply_to_communication_id": reply_to_communication_id, "queue_dispatch_policy": queue_dispatch_policy}
     return send_message_to_session

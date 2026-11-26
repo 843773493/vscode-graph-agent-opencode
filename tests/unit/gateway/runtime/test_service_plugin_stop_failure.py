@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -24,6 +24,7 @@ from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginInstanceStatus,
     PluginSlotStatusDTO,
+    ServicePluginManifest,
 )
 from tests.support.plugin_package import native_plugin_target
 
@@ -200,6 +201,61 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
         assert restarted.instance.package_version == "2.0.0"
         assert restarted.instance.instance_id == "instance-2" and len(processes) == 2
         assert owner.references("stop.probe", "1.0.0") == []
+
+
+async def test_adopted_channel_slot_reconciles_unchanged_accounts_once(
+    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _, binding = blocked_plugin
+    slot = owner.slots[owner.key(binding)]
+    declaration = ServicePluginManifest.model_validate({
+        "id": "probe",
+        "name": "Probe",
+        "instance_scope": "gateway",
+        "runtime": "python",
+        "entrypoint": ["entry.py"],
+        "management_protocol_version": 1,
+        "requires": [
+            {"extension_point": "configuration", "version": 1},
+            {"extension_point": "services", "version": 1},
+            {"extension_point": "channels", "version": 1},
+        ],
+        "contributes": {
+            "configuration": {"type": "object", "additionalProperties": False},
+            "services": [{
+                "service_id": "channels",
+                "service_type": "channel",
+                "protocol": "http",
+            }],
+            "channels": [{
+                "id": "probe.mock",
+                "name": "Probe",
+                "service_id": "channels",
+                "contract_version": 1,
+                "registration_methods": ["credentials"],
+                "capabilities": ["direct_text"],
+            }],
+        },
+    })
+    slot.declaration = declaration
+    slot.channel_registrations = {"probe.mock": object()}
+    slot.channel_configuration_revision = None
+    hooks = Mock()
+    hooks.reconcile = AsyncMock()
+    hooks.deactivate = AsyncMock()
+    owner.channel_hooks = hooks
+    monkeypatch.setattr(owner, "declaration", lambda _binding: declaration)
+    persist = Mock()
+    monkeypatch.setattr(owner, "_persist_record", persist)
+
+    await owner.apply_binding(binding, revision="adopted-current", parameters={})
+    await owner.apply_binding(binding, revision="unrelated", parameters={})
+
+    hooks.reconcile.assert_awaited_once_with(slot, {}, "adopted-current")
+    assert slot.channel_configuration_revision == "adopted-current"
+    assert slot.revision == "unrelated"
+    persist.assert_called_once_with(owner.key(binding), slot)
 
 
 @pytest.mark.parametrize("stage", ["start", "publish"])

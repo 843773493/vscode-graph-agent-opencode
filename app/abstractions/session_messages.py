@@ -12,7 +12,7 @@ from app.domain.itemized.execution_admission import (
     UserExecutionIdentity,
 )
 from app.schemas.internal_v2.message import MessageDTO, MessageRunAccepted
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 
 
 @runtime_checkable
@@ -30,7 +30,7 @@ class SessionMessageOrchestratorProtocol(Protocol):
     async def submit_runtime_event(
         self, session_id: str, message: PreparedInternalMessage, *,
         thread_id: str, source_id: str, idempotency_key: str,
-        delivery_policy: DeliveryPolicy = "after_turn",
+        queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
     ) -> MessageRunAccepted: ...

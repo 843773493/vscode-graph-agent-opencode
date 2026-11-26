@@ -37,6 +37,7 @@ class ModelCallOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     MODEL_CALL_OUTCOME_UPSTREAM_ERROR: _ClassVar[ModelCallOutcome]
     MODEL_CALL_OUTCOME_EXECUTION_LOST: _ClassVar[ModelCallOutcome]
     MODEL_CALL_OUTCOME_USER_INTERRUPT: _ClassVar[ModelCallOutcome]
+    MODEL_CALL_OUTCOME_INTERRUPTED: _ClassVar[ModelCallOutcome]
 
 class ToolExecutionStatus(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -89,6 +90,7 @@ MODEL_CALL_OUTCOME_VALIDATION_FAILED: ModelCallOutcome
 MODEL_CALL_OUTCOME_UPSTREAM_ERROR: ModelCallOutcome
 MODEL_CALL_OUTCOME_EXECUTION_LOST: ModelCallOutcome
 MODEL_CALL_OUTCOME_USER_INTERRUPT: ModelCallOutcome
+MODEL_CALL_OUTCOME_INTERRUPTED: ModelCallOutcome
 TOOL_EXECUTION_STATUS_UNSPECIFIED: ToolExecutionStatus
 TOOL_EXECUTION_STATUS_RUNNING: ToolExecutionStatus
 TOOL_EXECUTION_STATUS_COMPLETED: ToolExecutionStatus
@@ -152,20 +154,22 @@ class ModelRetrying(_message.Message):
     def __init__(self, model_call_id: _Optional[str] = ..., attempt: _Optional[int] = ..., reason: _Optional[str] = ...) -> None: ...
 
 class ModelFailed(_message.Message):
-    __slots__ = ("model_call_id", "attempt", "outcome", "error_code", "message", "retryable")
+    __slots__ = ("model_call_id", "attempt", "outcome", "error_code", "message", "retryable", "completion_reason")
     MODEL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
     ATTEMPT_FIELD_NUMBER: _ClassVar[int]
     OUTCOME_FIELD_NUMBER: _ClassVar[int]
     ERROR_CODE_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_FIELD_NUMBER: _ClassVar[int]
     RETRYABLE_FIELD_NUMBER: _ClassVar[int]
+    COMPLETION_REASON_FIELD_NUMBER: _ClassVar[int]
     model_call_id: str
     attempt: int
     outcome: ModelCallOutcome
     error_code: str
     message: str
     retryable: bool
-    def __init__(self, model_call_id: _Optional[str] = ..., attempt: _Optional[int] = ..., outcome: _Optional[_Union[ModelCallOutcome, str]] = ..., error_code: _Optional[str] = ..., message: _Optional[str] = ..., retryable: _Optional[bool] = ...) -> None: ...
+    completion_reason: str
+    def __init__(self, model_call_id: _Optional[str] = ..., attempt: _Optional[int] = ..., outcome: _Optional[_Union[ModelCallOutcome, str]] = ..., error_code: _Optional[str] = ..., message: _Optional[str] = ..., retryable: _Optional[bool] = ..., completion_reason: _Optional[str] = ...) -> None: ...
 
 class BlockStarted(_message.Message):
     __slots__ = ("block_id", "block_index", "carrier_type", "projection", "activity_timing")

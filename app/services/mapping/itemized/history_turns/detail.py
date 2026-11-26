@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.tool_call_identity import matches_tool_call_id
 from app.schemas.internal_v2.common import JobStatus
+from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.turn import (
     TurnActivityStatsDTO,
@@ -63,7 +64,10 @@ def build_detail(
     # root 不可见时仍使用原消息时间；Turn 索引时间只作为活动统计基准。
     created_at = (
         projection_time(projection, "user_created_at")
-        if not user_messages and projection is not None
+        if projection is not None and (not user_messages or (
+            "root_message_id" in projection
+            and all(item.id != projection["root_message_id"] for item in user_messages)
+        ))
         else first_message_at
     )
     final = (
@@ -212,6 +216,13 @@ def build_detail(
             for item in decoded_tool_items
         ]
     )
+    projected_users = [user_message(session_id, turn_id, item, index)
+                       for index, item in enumerate(user_messages)]
+    receipts = projection.get("steer_receipts", {}) if projection is not None else {}
+    for item in projected_users:
+        receipt = receipts.get(item.message_id)
+        if receipt is not None:
+            item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
     detail = TurnDetailDTO(
         failure=projection.get("failure") if projection is not None else None,
         turn_id=turn_id,
@@ -235,10 +246,7 @@ def build_detail(
             for index, item in enumerate(user_messages)
         ],
         merged_job_ids=[],
-        user_messages=[
-            user_message(session_id, turn_id, item, index)
-            for index, item in enumerate(user_messages)
-        ],
+        user_messages=projected_users,
         response_preview=final_text[:1000],
         preview_truncated=len(final_text) > 1000 or final_text_truncated,
         assistant_text=assistant_text,

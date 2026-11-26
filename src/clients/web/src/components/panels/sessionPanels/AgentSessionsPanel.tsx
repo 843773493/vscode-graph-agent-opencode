@@ -69,6 +69,7 @@ interface AgentSessionsPanelProps {
     workspaceId: string,
     sourceSessionId: string,
   ) => Promise<void>;
+  onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
   onOpenDiagnostic: (title: string, detail: string) => void;
@@ -149,6 +150,7 @@ export default function AgentSessionsPanel({
   onDeleteSession,
   onSetSessionParent,
   onForkSessionContext,
+  onBindChannel,
   onStatusChange,
   onError,
   onOpenDiagnostic,
@@ -550,6 +552,7 @@ export default function AgentSessionsPanel({
             onSetSessionParent(workspaceId, sessionId, parentSessionId)
           }
           onForkSessionContext={onForkSessionContext}
+          onBindChannel={onBindChannel}
           onCreateWorkspaceSession={async (workspaceId, targetWorkspaceName) => {
             if (workspaceId !== activeGatewayWorkspaceId) {
               await onActivateWorkspace(workspaceId);

@@ -153,7 +153,7 @@ async def test_queue_freezes_selected_model_as_plain_json(services) -> None:
     frozen = ExecutionQueueInput(
         execution_binding=UserExecutionIdentity(turn_id="turn-one", job_id="job-one", admission_idempotency_key="admission-one"),
         message_id="message-one", agent_id=session.current_agent_id,
-        model=session.current_model.model_dump(mode="json"), delivery_policy="after_turn",
+        model=session.current_model.model_dump(mode="json"), queue_dispatch_policy="after_execution",
         gateway_id=None, request_id=None, created_at=session.created_at.isoformat(),
     )
     serialized = json.loads(json.dumps(asdict(frozen)))

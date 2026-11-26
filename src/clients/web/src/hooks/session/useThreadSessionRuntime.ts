@@ -97,8 +97,10 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     apiPort: 0, currentSessionId: owner.sessionId, currentMainThreadId: state.currentSession?.thread_id ?? null,
     currentWorkspaceId: owner.workspaceKey, setState,
   });
+  const refreshTurnInputs = useCallback((turnId: string) =>
+    history.loadTurnDetails([turnId], null, true, ["user", "metadata"]), [history.loadTurnDetails]);
   const execution = useSessionExecutionSnapshot({ active, apiPort: 0, currentSessionId: owner.sessionId,
-    currentThreadId: owner.threadId, currentSessionCacheKey: scopeKey, currentWorkspaceId: owner.workspaceKey, setState });
+    currentThreadId: owner.threadId, currentSessionCacheKey: scopeKey, currentWorkspaceId: owner.workspaceKey, setState, readState, refreshTurnInputs });
   const refreshStatus = useCallback(() => {
     history.refreshTurnHistory();
     void execution.confirmExecutionSnapshot();
@@ -149,6 +151,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     currentSessionCacheKey: scopeKey, defaultGatewayWorkspaceId: owner.workspaceKey,
     contentView: state.contentView, setState, refreshAgentStateSnapshot: content.refreshAgentStateSnapshot,
     createSession: lifecycle.createSession,
+    receiveExecutionSteer: execution.receiveExecutionSteer,
   });
   const refreshAgents = useCallback(async (workspaceKey: string) => {
     if (workspaceKey !== owner.workspaceKey) throw new Error("Agent 刷新请求与会话工作区不一致");

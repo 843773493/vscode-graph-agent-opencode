@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 MONITOR_CLOSE_WAIT_SECONDS = 30.0
 
 
-class TerminalSteeringService:
+class TerminalCompletionNotificationService:
     def __init__(
         self,
         *,
@@ -49,11 +49,11 @@ class TerminalSteeringService:
 
     async def start(self) -> None:
         if self._task is not None:
-            raise RuntimeError("TerminalSteeringService 已经启动")
+            raise RuntimeError("TerminalCompletionNotificationService 已经启动")
         self._stop_requested = False
         self._task = asyncio.create_task(
             self._run(),
-            name="terminal-steering-monitor",
+            name="terminal-completion-notification-monitor",
         )
         self._task.add_done_callback(self._report_failure)
 
@@ -115,7 +115,7 @@ class TerminalSteeringService:
             holder_id=f"terminal-monitor:{terminal_id}",
             operation_id=completion_event_id,
         ) as operation:
-            claim = await operation.claim_terminal_steering(
+            claim = await operation.claim_terminal_completion_notification(
                 terminal_id,
                 completion_event_id=completion_event_id,
                 command_start_sequence=command_start_sequence,
@@ -133,7 +133,7 @@ class TerminalSteeringService:
                 holder_id=f"terminal-monitor:{terminal_id}",
                 operation_id=completion_event_id,
             ) as completion:
-                await completion.finish_terminal_steering(
+                await completion.finish_terminal_completion_notification(
                     terminal_id,
                     completion_event_id=completion_event_id,
                     command_start_sequence=command_start_sequence,
@@ -158,7 +158,7 @@ class TerminalSteeringService:
                 ),
                 source_id=f"terminal:{terminal_id}:completion",
                 idempotency_key=completion_event_id,
-                delivery_policy="after_turn",
+                queue_dispatch_policy="after_execution",
                 thread_id=thread_id,
             )
             dispatched = True
@@ -229,10 +229,10 @@ class TerminalSteeringService:
             and terminal_resource.get("model_backgrounded") is True
             and terminal_resource.get("last_command_status") == "completed"
             and (
-                terminal_resource.get("steering_dispatching") is True
+                terminal_resource.get("completion_notification_dispatching") is True
                 or terminal_resource.get("completion_observed_by_model") is not True
             )
-            and terminal_resource.get("steering_dispatched") is not True
+            and terminal_resource.get("completion_notification_dispatched") is not True
         )
 
     @staticmethod
@@ -251,9 +251,9 @@ class TerminalSteeringService:
         error = task.exception()
         if error is not None:
             logger.critical(
-                "终端 steering 监控异常退出",
+                "终端完成通知 监控异常退出",
                 exc_info=(type(error), error, error.__traceback__),
             )
 
 
-__all__ = ["TerminalSteeringService"]
+__all__ = ["TerminalCompletionNotificationService"]

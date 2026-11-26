@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from boxteam.gateway.v2 import (
+    channels_pb2,
     plugin_commands_pb2,
     secrets_pb2,
     service_plugin_pb2,
@@ -34,6 +35,7 @@ from google.protobuf.descriptor_pool import Default, DescriptorPool
 from pydantic.json_schema import JsonSchemaValue
 
 from app.protocol.schema import assert_public_schema
+from app.schemas.gateway import channels as channel_schemas
 from app.schemas.gateway.plugin_commands import (
     PluginCommandCallRequest,
     PluginCommandCancelRequest,
@@ -61,6 +63,7 @@ from app.schemas.gateway.plugin_private_inputs import (
 from app.schemas.gateway.service_plugin import (
     InstalledPluginPackageDTO,
     PluginBinding,
+    PluginChannelContribution,
     PluginConfigurationSchemaDTO,
     PluginConfigurationSchemasDTO,
     PluginConfigurationSchemasRequest,
@@ -129,6 +132,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
         "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
         "MessageRunRequest", "MessageRunAccepted", "MessageSubmissionResultDTO",
+        "ExecutionSteerRequest", "ExecutionSteerReceiptDTO",
         "SessionForkRequest", "SessionForkSourcePointDTO", "SessionForkResultDTO",
         "SessionForkTransferRequest", "SessionForkTransferResultDTO",
         "SessionCreateRequest", "SessionUpdateRequest", "SessionDTO", "SessionInformationSnapshotDTO",
@@ -232,12 +236,19 @@ GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
                  "GatewaySkillSourceMetadataDTO", "GatewaySkillSourcesMetadataDTO")
 }
 
+GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
+    name: f"{channels_pb2.DESCRIPTOR.package}.{name}"
+    for name in ("ChannelSnapshotRequest", "ChannelSnapshotDTO", "ChannelRegistrationFlowRequest",
+                 "ChannelAccountMutationRequest", "ChannelBindingMutationRequest")
+}
+
 HTTP_JSON_DESCRIPTORS = dict(HTTP_JSON_DESCRIPTORS) | {
     name: f"{gateway_skill_sources_pb2.DESCRIPTOR.package}.{name}"
     for name in ("GatewaySkillSourceMetadataDTO", "GatewaySkillSourcesMetadataDTO")
 }
 
 SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
+    "ChannelSnapshotDTO": channels_pb2.DESCRIPTOR.message_types_by_name["ChannelSnapshotDTO"],
     "UserQuestionSummaryDTO": public_pb2.DESCRIPTOR.message_types_by_name["UserQuestionSummaryDTO"],
     "PluginCommandSnapshotDTO": plugin_commands_pb2.DESCRIPTOR.message_types_by_name["PluginCommandSnapshotDTO"],
     "PluginRuntimeStatusDTO": service_plugin_pb2.DESCRIPTOR.message_types_by_name["PluginRuntimeStatusDTO"],
@@ -291,10 +302,14 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
     """核对 Gateway 控制面公开结构，保留原生目录输入及 URI 业务校验。"""
     _assert_http_schemas(document, GATEWAY_HTTP_JSON_DESCRIPTORS, pool)
     descriptor_pool = pool if pool is not None else Default()
+    for name in channels_pb2.DESCRIPTOR.message_types_by_name:
+        model = getattr(channel_schemas, name)
+        message = descriptor_pool.FindMessageTypeByName(f"boxteam.gateway.v2.{name}")
+        assert_public_schema(model.model_json_schema(), message)
     for model in (
         PluginExtensionRequirement, PluginServiceContribution, PluginToolBinding, PluginSkillContribution,
         PluginCommandContribution, PluginMenuContribution, PluginKeybindingContribution,
-        PluginDebuggerContribution, PluginContributions,
+        PluginDebuggerContribution, PluginChannelContribution, PluginContributions,
         ServicePluginManifest, PluginPackageManifest, PluginBinding, PluginInstanceStatus, PluginTarget,
         InstallPluginRequest, PluginVersionRequest, RestartPluginRequest,
         PluginPrivateInputReference, PluginPrivateInputWriteRequest,

@@ -14,6 +14,7 @@ from langgraph.types import Command, StateSnapshot
 from app.abstractions.session_changes import SessionChangesRecorderProtocol
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.execution_steering import SteerPendingError
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -116,6 +117,7 @@ async def run_agent_with_retries(
     requires_session_question_reply: bool,
     question_source: GlobalThreadAddress | None,
     question_communication_id: str | None,
+    finalize: Callable[[AgentEventStreamResult, bool], Awaitable[None]],
     resume_from_checkpoint: bool = False,
     approval_waiter: Callable[[StateSnapshot], Awaitable[Command]] | None = None,
 ) -> StepAgentRetryResult:
@@ -123,8 +125,8 @@ async def run_agent_with_retries(
         raise ValueError("Agent retry 的 Session/Thread/Job/Turn 与 execution admission 不一致")
 
     def register_retry(*, message_id: str, kind: str, reminder: str, metadata: dict[str, object]) -> None:
-        checkpointer.register_execution_retry_source(
-            admission, message_id=message_id,
+        checkpointer.register_execution_source(
+            admission, source_id=f"retry:{message_id}", message_id=message_id,
             message=internal_retry_message(kind=kind, reminder=reminder, metadata=metadata),
         )
 
@@ -227,6 +229,12 @@ async def run_agent_with_retries(
             reason=(None if validation_succeeded else "AgentLoop 最终业务校验未通过"),
         )
         if validation_succeeded:
+            try:
+                await finalize(stream_result, has_final_output)
+            except SteerPendingError:
+                # 最终校验后仍可接受补充；原成功调用保留为中间结果，不重置业务重试预算。
+                next_input_messages = []
+                continue
             break
         await message_stream_runtime.retrying("AgentLoop 最终业务校验未通过")
         if has_final_output and missing_custom_tool_names:

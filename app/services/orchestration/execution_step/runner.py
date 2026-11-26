@@ -59,6 +59,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     UserExecutionIdentity,
 )
+from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
 from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
@@ -69,6 +70,7 @@ from app.services.business.message_display import DISPLAY_CONTENT_METADATA_KEY
 from app.services.infrastructure.message_stream_store import (
     MessageStreamWriter,
 )
+from app.services.orchestration.event_stream.contracts import AgentEventStreamResult
 from app.services.orchestration.event_stream.model_events import (
     last_model_token_usage,
 )
@@ -500,7 +502,8 @@ class StepRunner:
             turn_scope = self.execution_scope_registry.create(
                 message_stream_writer.turn_stream_id
                 if message_stream_writer is not None
-                else admission.execution_id
+                else admission.execution_id,
+                admission=admission,
             )
             turn_scope_token = set_current_turn_execution_scope(turn_scope)
             control_inbox = await AgentControlInbox.open(
@@ -630,6 +633,25 @@ class StepRunner:
 
             if isinstance(execution_binding, InternalExecutionIntent) and execution_binding.input_reference_json is not None:
                 next_input_messages = []
+            async def finalize_result(stream_result: AgentEventStreamResult, has_final_output: bool) -> None:
+                nonlocal assistant_finalize_task
+                final_message_id = stream_result.final_message_id if has_final_output else None
+                settled.clear()
+                if has_final_output:
+                    assistant_finalize_task = asyncio.create_task(asyncio.to_thread(
+                        finalize_assistant_checkpoint,
+                        checkpointer=checkpointer, thread_id=thread_id,
+                        message_id=final_message_id,
+                        on_finalize=model_call_adapter.converge_final_message,
+                    ))
+                    try:
+                        await asyncio.shield(assistant_finalize_task)
+                    except SteerPendingError:
+                        # 原事务未提交终态；这次预期让出不属于取消排空的失败任务。
+                        assistant_finalize_task = None
+                        raise
+                await model_call_adapter.converge_final_checkpoint(final_message_id)
+
             retry_result = await run_agent_with_retries(
                 agent=runtime_lease.runtime.agent,
                 checkpointer=checkpointer,
@@ -656,6 +678,7 @@ class StepRunner:
                 requires_session_question_reply=requires_session_question_reply,
                 question_source=question_source,
                 question_communication_id=question_communication_id,
+                finalize=finalize_result,
                 resume_from_checkpoint=resume_checkpoint_id is not None,
                 approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(
                     snapshot, job_id=job_id, session_id=session_id,
@@ -676,17 +699,6 @@ class StepRunner:
                 set_interruptible_phase("text")
                 set_active_tool_name(None)
             turn_token_usage = last_model_token_usage(turn_token_usage_parts)
-            final_message_id = retry_result.stream_result.final_message_id if has_final_output else None
-            settled.clear()
-            if has_final_output:
-                assistant_finalize_task = asyncio.create_task(asyncio.to_thread(
-                    finalize_assistant_checkpoint,
-                    checkpointer=checkpointer, thread_id=thread_id,
-                    message_id=final_message_id,
-                    on_finalize=model_call_adapter.converge_final_message,
-                ))
-                await asyncio.shield(assistant_finalize_task)
-            await model_call_adapter.converge_final_checkpoint(final_message_id)
 
             # provider delta hook 可能晚于 model.completed 到达；stream.completed
             # 是整轮消息流的最终原子边界，提交前必须再次收口 runtime 中仍在

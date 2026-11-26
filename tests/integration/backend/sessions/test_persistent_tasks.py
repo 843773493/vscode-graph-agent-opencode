@@ -49,7 +49,7 @@ def _configuration(target: str, mode: Literal["context_only", "context_and_run"]
         "condition": {"type_id": "builtin.always", "version": "1", "script": None, "rule": None, "model": None},
         "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "task-original-private：服务已经就绪。"},
         "action": {"type_id": "builtin.runtime_source", "version": "1", "target_uri": target,
-                   "delivery_mode": mode, "delivery_policy": "after_turn"},
+                   "delivery_mode": mode, "queue_dispatch_policy": "after_execution"},
         "policies": {"completion": "continuous", "misfire": "skip", "match_mode": "each_match"}, "token_budget": None,
     }
 

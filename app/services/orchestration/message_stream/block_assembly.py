@@ -146,6 +146,8 @@ class MessageStreamBlockAssemblyMixin:
         model_call_id: str | None = None,
     ) -> None:
         effective_model_call_id = self._resolve_model_call_id(model_call_id)
+        if effective_model_call_id in self._completed_model_call_ids:
+            return
         content = getattr(chunk, "content", None)
         if isinstance(content, list):
             for block in content:
@@ -173,23 +175,8 @@ class MessageStreamBlockAssemblyMixin:
                 )
 
     def _resolve_model_call_id(self, model_call_id: str | None) -> str | None:
-        """解析 provider delta 的模型调用归属。
-
-        ``on_chat_model_start`` 事件提供当前模型调用的权威边界。部分 provider
-        hook 在 Agent 工具循环中会复用上一层 run_id；当该 run_id 已完成且不再
-        有对应 accumulator 时，迟到 delta 必须归入当前调用。尚未 start 的新
-        调用如果已经有自己的 accumulator，则继续保留显式身份，覆盖合法乱序。
-        """
-        if model_call_id is None:
-            return self.current_model_call_id
-        current_model_call_id = self.current_model_call_id
-        if current_model_call_id is None or model_call_id == current_model_call_id:
-            return model_call_id
-        if model_call_id in self._canonical_block_accumulators:
-            return model_call_id
-        if model_call_id in self._completed_model_call_ids:
-            return current_model_call_id
-        return model_call_id
+        """显式调用身份不改绑；闭合后的迟到输出不能污染后继调用。"""
+        return self.current_model_call_id if model_call_id is None else model_call_id
 
     def visible_text_for_model_call(self, model_call_id: str | None = None) -> str:
         """返回消息流已经提交的当前模型调用可见正文。

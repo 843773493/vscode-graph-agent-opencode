@@ -45,6 +45,7 @@ interface AgentSessionsContextMenusProps {
     workspaceId: string,
     sourceSessionId: string,
   ) => Promise<void>;
+  onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
   onCreateWorkspaceSession: (workspaceId: string, workspaceName: string) => Promise<void>;
   onRequestCreateSessionFolder: (
     workspaceId: string,
@@ -76,6 +77,7 @@ export default function AgentSessionsContextMenus({
   onUnbindSession,
   onBindClipboardSession,
   onForkSessionContext,
+  onBindChannel,
   onCreateWorkspaceSession,
   onRequestCreateSessionFolder,
   onCopySessionInformation,
@@ -256,6 +258,16 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-clippy agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.sessions.bindChild')}</span>
           </button>
+          {onBindChannel ? <button type="button" role="menuitem" onClick={() => {
+            const target = sessionMenu;
+            onCloseSessionMenu();
+            void onBindChannel(target.workspaceId, target.sessionId).catch((cause: unknown) => {
+              if (!isErrorReported(cause)) onError(errorMessage(cause));
+            });
+          }}>
+            <span className="codicon codicon-link agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('channels.bind')}</span>
+          </button> : null}
           <button
             type="button"
             role="menuitem"

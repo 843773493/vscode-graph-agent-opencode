@@ -239,6 +239,15 @@ async def process_agent_event_stream(
         tracked_model_run_ids.add(run_id)
         tracked_model_run_order.append(run_id)
 
+    async def close_model_scope(run_id: str) -> None:
+        model_scope = model_scopes_by_run_id.pop(run_id, None)
+        if execution_scope is not None and model_scope is not None:
+            execution_scope.clear_active_operation(model_scope)
+            scope_token = model_scope_tokens_by_run_id.pop(run_id, None)
+            if scope_token is not None:
+                reset_current_turn_execution_scope(scope_token)
+            await model_scope.close()
+
     def record_latest_model_part(part: AgentStreamContentPart) -> None:
         if part.part_id not in latest_model_parts_by_id:
             latest_model_part_ids_in_order.append(part.part_id)
@@ -357,6 +366,8 @@ async def process_agent_event_stream(
                 )
 
             if progress_reporter is not None:
+                if event_type == "on_chat_model_start" and is_model_event:
+                    progress_reporter("model_request_started")
                 if is_model_event:
                     progress_reporter("model")
                 elif is_model_failed_event:
@@ -367,6 +378,21 @@ async def process_agent_event_stream(
             if is_model_failed_event:
                 if not isinstance(data, dict):
                     raise TypeError("模型失败自定义事件 data 必须是 dict")
+                if data.get("completion_reason") == "steer":
+                    model_run_id = str(data["model_call_id"])
+                    boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                    if boundary is None or boundary.model_call_id != model_run_id:
+                        raise RuntimeError("模型 steer 收尾缺少原响应边界")
+                    if message_stream_runtime is not None and message_stream_runtime.current_model_call_id == model_run_id:
+                        await message_stream_runtime.steer_model(model_run_id)
+                    await close_model_scope(model_run_id)
+                    latest_model_part_ids_in_order.clear()
+                    latest_model_parts_by_id.clear()
+                    collected_text_parts.clear()
+                    latest_model_output_seen = latest_model_reasoning_seen = False
+                    final_message_id = None
+                    boundary.settled.set_result(None)
+                    continue
                 await publish(EventType.MODEL_FAILED, dict(data))
                 if message_stream_runtime is not None:
                     error_type = data.get("error_type")
@@ -389,6 +415,9 @@ async def process_agent_event_stream(
 
             if event_type == "on_chat_model_start" and is_chat_model_run_name(name):
                 model_run_id = event_run_id(event)
+                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                if boundary is not None and boundary.model_call_id == model_run_id:
+                    boundary.started = True
                 latest_model_part_ids_in_order.clear()
                 latest_model_parts_by_id.clear()
                 latest_model_output_seen = False
@@ -450,6 +479,12 @@ async def process_agent_event_stream(
 
             if event_type == "on_chat_model_end" and is_chat_model_run_name(name):
                 model_run_id = event_run_id(event)
+                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                if boundary is not None and boundary.model_call_id == model_run_id:
+                    if not await asyncio.shield(boundary.decision):
+                        continue
+                else:
+                    boundary = None
                 output_message = _model_output_message(data.get("output"))
                 original_id = _field_value(output_message, "id")
                 final_message_id = original_id if isinstance(original_id, str) and original_id else None
@@ -524,16 +559,9 @@ async def process_agent_event_stream(
                     record_model_content_parts([part])
                 if message_stream_runtime is not None:
                     await message_stream_runtime.finish_model()
-                model_scope = model_scopes_by_run_id.pop(event_run_id(event), None)
-                if execution_scope is not None and model_scope is not None:
-                    execution_scope.clear_active_operation(model_scope)
-                    scope_token = model_scope_tokens_by_run_id.pop(
-                        event_run_id(event),
-                        None,
-                    )
-                    if scope_token is not None:
-                        reset_current_turn_execution_scope(scope_token)
-                    await model_scope.close()
+                await close_model_scope(model_run_id)
+                if boundary is not None:
+                    boundary.settled.set_result(None)
                 continue
 
             if event_type == "on_tool_start":

@@ -30,6 +30,10 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueRecord,
     MessageSubmissionConflictError,
 )
+from app.domain.itemized.execution_steering import (
+    ExecutionSteerReceipt,
+    SteerConflictError,
+)
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import (
     CanonicalItemRecord,
@@ -192,6 +196,30 @@ class MessageService:
         accept = getattr(self._checkpointer, "accept_turn", None)
         if not callable(accept):
             raise TypeError("MessageService 缺少 v2 Turn acceptance owner")
+        payload, extensions = self._user_input_content(message)
+        accepted = accept(
+            message.session_id, thread_id=message.thread_id,
+            accepted_ingress_id=message.message_id,
+            acceptance_idempotency_key=f"message:{message.message_id}",
+            job_id=execution_identity.job_id,
+            admission_idempotency_key=execution_identity.admission_idempotency_key,
+            payload=payload,
+            payload_kind="text" if isinstance(payload, str) else "structured_content",
+            turn_id=execution_identity.turn_id,
+            root_item_id=f"item-{message.message_id}",
+            extensions=extensions, queue_input=queue_input,
+        )
+        if self._attachment_store is not None and accepted["job_id"] == execution_identity.job_id:
+            self._attachment_store.complete_message_ingests(
+                message.session_id, thread_id=message.thread_id, message_id=message.message_id,
+                messages=self._checkpointer,
+            )
+        return self._checkpointer.execution_queue_record(
+            message.session_id, message.thread_id, accepted["job_id"],
+        )
+
+    def _user_input_content(self, message: MessageDTO) -> tuple[object, dict[str, object]]:
+        """普通根输入与非 root 补充共用唯一正文、附件预览及标注构造。"""
         metadata = dict(message.metadata)
         metadata.pop("display_content", None)
         metadata.pop("boxteam_session_model", None)
@@ -209,26 +237,36 @@ class MessageService:
             attachment_diagnostics=built.diagnostics,
         )
         payload = user_input_payload(built.content, response.get("attachments"))
-        accepted = accept(
-            message.session_id, thread_id=message.thread_id,
-            accepted_ingress_id=message.message_id,
-            acceptance_idempotency_key=f"message:{message.message_id}",
-            job_id=execution_identity.job_id,
-            admission_idempotency_key=execution_identity.admission_idempotency_key,
-            payload=payload,
-            payload_kind="text" if isinstance(payload, str) else "structured_content",
-            turn_id=execution_identity.turn_id,
-            root_item_id=f"item-{message.message_id}",
-            extensions=message_annotations(response), queue_input=queue_input,
+        return payload, message_annotations(response)
+
+    def accept_execution_steer(self, message: MessageDTO, *, execution_id: str,
+                               operation_id: str, submission_hash: str) -> ExecutionSteerReceipt:
+        if message.role != MessageRole.user or self._checkpointer is None:
+            raise ValueError("接受补充输入必须提供真实 user 消息和 canonical owner")
+        payload, extensions = self._user_input_content(message)
+        receipt = self._checkpointer.accept_execution_steer(
+            message.session_id, message.thread_id, execution_id=execution_id,
+            operation_id=operation_id, message_id=message.message_id, submission_hash=submission_hash,
+            payload=payload, payload_kind="text" if isinstance(payload, str) else "structured_content",
+            extensions=extensions,
         )
-        if self._attachment_store is not None and accepted["job_id"] == execution_identity.job_id:
+        if self._attachment_store is not None:
             self._attachment_store.complete_message_ingests(
                 message.session_id, thread_id=message.thread_id, message_id=message.message_id,
                 messages=self._checkpointer,
             )
-        return self._checkpointer.execution_queue_record(
-            message.session_id, message.thread_id, accepted["job_id"],
-        )
+        return receipt
+
+    def execution_steer(self, session_id: str, thread_id: str, execution_id: str,
+                         operation_id: str, *, submission_hash: str | None = None) -> ExecutionSteerReceipt | None:
+        if self._checkpointer is None:
+            raise RuntimeError("补充操作查询缺少 canonical input owner")
+        receipt = self._checkpointer.execution_steer(session_id, thread_id, operation_id)
+        if receipt is not None and (receipt.execution_id != execution_id or (
+            submission_hash is not None and receipt.submission_hash != submission_hash
+        )):
+            raise SteerConflictError("operation_id 已用于不同目标或补充输入")
+        return receipt
 
     def message_submission(
         self, session_id: str, thread_id: str, operation_id: str, *,
@@ -308,9 +346,9 @@ class MessageService:
         return saver.execution_queue_record(job.session_id, job.thread_id, job.job_id)
 
     def accepted_job_message(
-        self, reference: PendingRequestControl, *, display: bool,
+        self, reference: PendingRequestControl,
     ) -> MessageDTO:
-        """FIFO 恢复和展示共用 canonical 输入投影；队列引用不提供正文。"""
+        """从 canonical owner 读取执行原文；公开队列另行采用统一展示投影。"""
         saver = self._checkpointer
         if saver is None:
             raise RuntimeError("MessageService 缺少 canonical input reader")
@@ -329,7 +367,7 @@ class MessageService:
                 or admission.turn_id != reference.turn_id):
             raise ValueError("待处理队列引用与权威 admission 不一致")
         dto = checkpoint_message_to_dto(reference.session_id, reference.thread_id, 0, human)
-        if display or isinstance(binding, UserExecutionIdentity):
+        if isinstance(binding, UserExecutionIdentity):
             return dto
         if not isinstance(human.content, str):
             raise TypeError("冻结内部输入必须投影为文本")

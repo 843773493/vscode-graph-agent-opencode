@@ -20,7 +20,7 @@ from pydantic import (
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.time_schedule import MisfirePolicy, TimeSchedule
 from app.schemas.internal_v2.goal import SessionGoalDTO, SessionGoalSnapshotDTO
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.session_navigation.models import (
     SessionGenerationActionConfigDTO,
     SessionGenerationExecuteResultDTO,
@@ -136,7 +136,7 @@ class RuntimeSourceActionDTO(TaskComponentDTO):
     type_id: Literal["builtin.runtime_source"]
     target_uri: _TaskThreadURI
     delivery_mode: Literal["context_only", "context_and_run"]
-    delivery_policy: DeliveryPolicy = "after_turn"
+    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
 
 class SessionGenerationActionDTO(TaskComponentDTO):

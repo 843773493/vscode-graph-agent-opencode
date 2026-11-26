@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -76,6 +76,18 @@ logger = logging.getLogger(__name__)
 Slot = tuple[str, str, str | None]
 
 
+class ChannelRuntimeHooks(Protocol):
+    """通道领域 owner 注入的最小生命周期接口。"""
+
+    async def activate(self, slot: PluginSlot, parameters: dict[str, JsonValue] | None) -> None: ...
+
+    async def reconcile(
+        self, slot: PluginSlot, parameters: dict[str, JsonValue], configuration_revision: str,
+    ) -> None: ...
+
+    async def deactivate(self, slot: PluginSlot) -> None: ...
+
+
 class _ProcessRecord(BaseModel):
     """原句柄的接管材料，只用于找回实例，不能作为 enabled 来源。"""
 
@@ -115,6 +127,38 @@ def workspace_default_bindings(payload: dict[str, object]) -> list[PluginBinding
     return gateway_plugin_bindings({"plugins": {"runtime": defaults}})
 
 
+def _without_channel_account_entries(values: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """只移除账号事实叶；其余插件参数变化仍沿原实例替换。"""
+
+    projected = dict(values)
+    channels = values.get("channels")
+    if not isinstance(channels, dict):
+        return projected
+    projected_channels = dict(channels)
+    accounts = channels.get("accounts")
+    if isinstance(accounts, dict):
+        projected_accounts = {
+            key: value for key, value in accounts.items() if key != "entries"
+        }
+        if projected_accounts:
+            projected_channels["accounts"] = projected_accounts
+        else:
+            projected_channels.pop("accounts", None)
+    if projected_channels:
+        projected["channels"] = projected_channels
+    else:
+        projected.pop("channels", None)
+    return projected
+
+
+def _only_channel_accounts_changed(
+    previous: dict[str, JsonValue], candidate: dict[str, JsonValue],
+) -> bool:
+    return previous != candidate and (
+        _without_channel_account_entries(previous) == _without_channel_account_entries(candidate)
+    )
+
+
 @dataclass(slots=True)
 class PluginSlot:
     binding: PluginBinding
@@ -134,6 +178,8 @@ class PluginSlot:
     state: str = "stopped"
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     commands: dict[str, PluginCommandRegistration] = field(default_factory=dict)
+    channel_registrations: dict[str, object] = field(default_factory=dict)
+    channel_configuration_revision: str | None = None
     observation_error: str | None = None
     exit_waiter: asyncio.Task[None] | None = None
     command_validators: dict[str, tuple[Draft202012Validator, Draft202012Validator]] = field(init=False)
@@ -170,6 +216,7 @@ class GatewayPluginRuntime:
         self.private_inputs = PluginPrivateInputStore(directory=home / "credentials/plugins",
             gateway_id=gateway_id, workspace_id=None)
         self.workspace_parameters: Callable[[PluginBinding, str], Awaitable[dict[str, JsonValue]]] | None = None
+        self.channel_hooks: ChannelRuntimeHooks | None = None
         self.changed = asyncio.Event()
 
     def _publish(self) -> None:
@@ -395,21 +442,61 @@ class GatewayPluginRuntime:
             previous = self.slots.get(key)
             values = parameters
             parameters_revision = config_revision({"parameters": values})
+            same_parameters = (
+                previous is not None
+                and previous.binding == binding
+                and previous.parameters_revision == parameters_revision
+                and not restart
+            )
+            needs_adopted_channel_reconcile = (
+                same_parameters
+                and previous.state == "ready"
+                and previous.declaration is not None
+                and bool(previous.declaration.contributes.channels)
+                and bool(previous.channel_registrations)
+                and previous.channel_configuration_revision is None
+                and previous.error is None
+            )
             # revision 已由原配置 owner 核验；无关配置提交不要求给插件重复交接。
             if restart and (previous is None or previous.binding != binding):
                 raise ValueError("重启基线已失效，请读取原绑定")
-            if (previous is not None and previous.binding == binding
-                    and previous.parameters_revision == parameters_revision and not restart):
+            if same_parameters:
+                assert previous is not None
                 # 接管的 ready 实例在此恢复贡献；失败绑定不能借无关配置提交补发。
                 if previous.state == "ready":
                     self.skill_sources.publish_plugin(binding, self.packages)
-                previous.parameters = values
-                previous.revision = revision
-                self._publish()
-                return previous.describe()
+                if not needs_adopted_channel_reconcile:
+                    previous.parameters = values
+                    previous.revision = revision
+                    self._publish()
+                    return previous.describe()
             declaration = self.declaration(binding)
             if restart and (not binding.enabled or declaration.runtime is None):
                 raise ValueError("只有已开启的代码插件可以重启")
+            if (previous is not None and previous.binding == binding and previous.state == "ready"
+                    and not restart and declaration.contributes.channels
+                    and (needs_adopted_channel_reconcile
+                         or _only_channel_accounts_changed(previous.parameters, values))):
+                if self.channel_hooks is None:
+                    raise RuntimeError("通道账号协调 owner 尚未装配")
+                candidate = PluginSlot(binding, revision, declaration, self.gateway_id, parameters=values,
+                    package_digest=previous.package_digest)
+                runtime_parameters = await self._start_parameters(candidate, delivered_parameters)
+                try:
+                    await self.channel_hooks.reconcile(previous, runtime_parameters, revision)
+                except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                    previous.error = bounded_failure_text(f"通道账号协调失败: {failure_message(error)}")
+                    report_failure(error, detail=f"插件通道账号协调失败: slot={key}", diagnostic_logger=logger)
+                else:
+                    previous.error = None
+                    previous.channel_configuration_revision = revision
+                previous.binding = binding
+                previous.parameters = values
+                previous.parameters_revision = parameters_revision
+                previous.revision = revision
+                self._persist_record(key, previous)
+                self._publish()
+                return previous.describe()
             slot = PluginSlot(binding, revision, declaration, self.gateway_id, parameters=values,
                 package_digest=self.packages.get(binding.package_id, binding.package_version).digest,
                 log_id=previous.log_id if previous is not None and not binding.enabled else None)
@@ -465,6 +552,26 @@ class GatewayPluginRuntime:
 
         identity = sha256(json.dumps([self.gateway_id, *key]).encode()).hexdigest()
         return self.directory / f"{identity}.json"
+
+    def _persist_record(self, key: Slot, slot: PluginSlot) -> None:
+        if slot.receipt is None or slot.base_url is None or slot.token is None:
+            raise RuntimeError("插件实例缺少持久接管身份")
+        record_path = self._record(key)
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = record_path.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream:
+            restrict_private_path_access(temporary, descriptor=stream.fileno())
+            stream.write(_ProcessRecord(
+                binding=slot.binding,
+                revision=slot.revision,
+                parameters_revision=slot.parameters_revision,
+                process_id=slot.receipt.process_id,
+                created_at=psutil.Process(slot.receipt.process_id).create_time(),
+                instance_id=slot.receipt.instance_id,
+                base_url=slot.base_url,
+                token=slot.token,
+            ).model_dump_json())
+        temporary.replace(record_path)
 
     def _check_receipt(self, slot: PluginSlot, receipt: PluginInstanceStatus, instance_id: str) -> None:
         assert slot.declaration is not None
@@ -526,6 +633,9 @@ class GatewayPluginRuntime:
         environment["BOXTEAM_PLUGIN_COMMANDS"] = json.dumps([
             command.model_dump(mode="json") for command in slot.declaration.contributes.commands
         ])
+        environment["BOXTEAM_PLUGIN_CHANNELS"] = json.dumps([
+            channel.model_dump(mode="json") for channel in slot.declaration.contributes.channels
+        ], ensure_ascii=False)
         environment["BOXTEAM_PLUGIN_PARAMETERS"] = json.dumps(parameters, ensure_ascii=False)
         environment["BOXTEAM_RUNTIME_LOGGING"] = json.dumps(self.settings()["logging"])
         environment["BOXTEAM_RUNTIME_OBSERVATION"] = json.dumps({"instance_id": instance_id,
@@ -584,14 +694,10 @@ class GatewayPluginRuntime:
                 slot.commands = await self._command_registrations(slot, instance_id, slot.base_url, token)
                 slot.process.confirm_service_identity(receipt.process_id)
                 slot.receipt, slot.state = receipt, "ready"
-                record_path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = record_path.with_suffix(".tmp")
-                with temporary.open("w", encoding="utf-8") as stream:
-                    restrict_private_path_access(temporary, descriptor=stream.fileno())
-                    stream.write(_ProcessRecord(binding=slot.binding, revision=slot.revision, parameters_revision=slot.parameters_revision,
-                        process_id=receipt.process_id, created_at=psutil.Process(receipt.process_id).create_time(),
-                        instance_id=instance_id, base_url=slot.base_url, token=token).model_dump_json())
-                temporary.replace(record_path)
+                if self.channel_hooks is not None and slot.declaration.contributes.channels:
+                    await self.channel_hooks.activate(slot, parameters)
+                    slot.channel_configuration_revision = slot.revision
+                self._persist_record(key, slot)
                 self._watch_exit(slot)
                 return
         except BaseException as error:
@@ -631,6 +737,8 @@ class GatewayPluginRuntime:
         slot.process = AdoptedManagedProcess(receipt.process_id, ownership)
         slot.process_version = record.binding.package_version
         slot.receipt, slot.base_url, slot.token, slot.state = receipt, record.base_url, record.token, "ready"
+        if self.channel_hooks is not None and slot.declaration.contributes.channels:
+            await self.channel_hooks.activate(slot, None)
         self._watch_exit(slot)
         return slot
 
@@ -691,6 +799,12 @@ class GatewayPluginRuntime:
         slot.stopped.set()
         if slot.process is not None:
             slot.state = "stopping"
+        channel_error: Exception | None = None
+        if self.channel_hooks is not None and slot.channel_registrations:
+            try:
+                await self.channel_hooks.deactivate(slot)
+            except Exception as error:  # noqa: BLE001 — 仍须继续结清原进程，结尾报告通道释放失败。
+                channel_error = error
         await self._release_exit_waiter(slot)
         self._publish()
         if slot.process is not None:
@@ -721,6 +835,8 @@ class GatewayPluginRuntime:
             self._record(key).unlink(missing_ok=True)
         slot.state = "stopped"
         self._publish()
+        if channel_error is not None:
+            raise RuntimeError("插件通道观察与发送准入未完整撤销") from channel_error
 
     def service(self, binding: PluginBinding, *, service_id: str, instance_id: str,
                 websocket: bool = False) -> tuple[str, str, asyncio.Event, str]:

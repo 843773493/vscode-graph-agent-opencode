@@ -79,7 +79,7 @@ async def test_completion_checkpoint_and_mailbox_precede_dispatch(wait_case):
     async def submitted(*args, **kwargs):
         assert get_current_gateway_id() == "gateway_0123456789abcdef0123456789abcdef"
         assert get_current_request_id() == "original-request"
-        assert kwargs["delivery_policy"] == "after_turn" and kwargs["idempotency_key"] == "bgt_wait"
+        assert kwargs["queue_dispatch_policy"] == "after_execution" and kwargs["idempotency_key"] == "bgt_wait"
         message = args[2]
         assert message.metadata["structured_prompt_kind"] == "mcp_connection_completed"
         assert "结果未知" in message.content

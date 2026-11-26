@@ -14,6 +14,7 @@ import {
 import {
   applyTurnDetails,
   applyHistoryFragment,
+  applyTurnInputHistory,
   decideTurnProjectionEpoch,
   markTurnsLoading,
   upsertTurns,
@@ -166,7 +167,8 @@ export function useTurnDetailLoader({
             turnTimelinesBySession: writeTurnTimelineCache(
               previous.turnTimelinesBySession,
               sessionCacheKey,
-              applyTurnDetails(
+              include?.includes("user") && include.every(field => field === "user" || field === "metadata")
+                ? applyTurnInputHistory(timeline, page) : applyTurnDetails(
                 upsertTurns(timeline, page.summaries ?? []),
                 {
                   items: page.items,

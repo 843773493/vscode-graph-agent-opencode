@@ -421,16 +421,25 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
     with pytest.raises(ValueError, match="同事务 assembly"), connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        bind_sealed_registration(connection, registered)
+        snapshot_json = store_snapshot(connection, snapshot.to_dict())
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     assert (
         read_registration(connection, session, draft.thread_id, draft.plan_id).plan_state
         == "unsealed"
     )
+    # 绑定前清单若发生变化必须拒绝；回滚后不得留下半封存记录。
+    with pytest.raises(ValueError, match="同事务 assembly"), connection:
+        connection.execute("BEGIN IMMEDIATE")
+        registered = preflight()
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        connection.execute("UPDATE context_assemblies SET snapshot_json = ' {}'")
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
+    assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (0,)
     with pytest.raises(RuntimeError, match="injected crash"), connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered)
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
         assert (
             read_registration(connection, session, draft.thread_id, draft.plan_id).plan_state
             == "sealed"
@@ -446,12 +455,12 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered)
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        bind_sealed_registration(connection, registered)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     with pytest.raises(ValueError, match="同一 plan 已封存为不同请求") as error:
         preflight(
             damaged,
@@ -489,6 +498,7 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
 
 
 def _insert_snapshot(connection, snapshot):
+    snapshot_json = store_snapshot(connection, snapshot.to_dict())
     # 本用例验证 registry 的事务 port，不冒充完整 storage commit/selection 写入。
     connection.execute(
         "INSERT INTO context_assemblies(assembly_id, session_id, thread_id, turn_id, execution_id, plan_id, "
@@ -505,9 +515,11 @@ def _insert_snapshot(connection, snapshot):
             snapshot.request_hash,
             snapshot.history_view_revision,
             snapshot.source_overlay_epoch,
-            store_snapshot(connection, snapshot.to_dict()),
+            snapshot_json,
         ),
     )
+
+    return snapshot_json
 
 
 @pytest.mark.parametrize(
@@ -862,8 +874,8 @@ def test_tool_registry_binding_is_atomic_and_plan_cannot_get_second_assembly(
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight_seal(connection, snapshot, **seal_options)
-        _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered)
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     assert connection.execute(
         "SELECT assembly_id FROM tool_set_snapshots"
     ).fetchall() == [("tools-assembly",)]

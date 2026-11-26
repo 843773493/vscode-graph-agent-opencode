@@ -52,7 +52,7 @@ class CommunicationOutboxRecord:
     reply_to_communication_id: str | None
     payload_hash: str
     content: str
-    delivery_policy: str
+    queue_dispatch_policy: str
     request_id: str
     target_ref: str
     state: str
@@ -88,7 +88,7 @@ class CommunicationInboxRecord:
     reply_to_communication_id: str | None
     payload_hash: str
     content: str
-    delivery_policy: str
+    queue_dispatch_policy: str
     request_id: str
     admission_id: str
     wakeup_key: str

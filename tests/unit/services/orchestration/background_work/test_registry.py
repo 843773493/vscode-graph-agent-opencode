@@ -177,8 +177,9 @@ def session_stop_factory(background_case):
             policies["stop"] = policies["stop"].model_copy(update={"background_task": stop_action})
         return SessionStopService(sessions=sessions,
             jobs=SimpleNamespace(run_session_control_operation=run_control,
-                stop_session_jobs=AsyncMock(), notify_boundary=AsyncMock()),
+                stop_session_jobs=AsyncMock(), notify_execution_boundary=AsyncMock()),
             interrupt=SimpleNamespace(interrupt=AsyncMock(return_value=SessionInterruptResultDTO(
+        execution_id="execution_interrupt",
                 session_id=session_id, thread_id=thread_id, job_id="main-job", status="cancelled",
                 interrupt_request_id="interrupt-main", phase="completed"))),
             resources=SessionResourceProviderRegistry((BackgroundTaskResourceProvider(task_registry=registry),)),

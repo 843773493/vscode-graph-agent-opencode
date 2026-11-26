@@ -24,15 +24,16 @@ from app.schemas.internal_v2.job import (
 T = TypeVar("T")
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.pending_request import (
-    DeliveryBoundary,
-    DeliveryPolicy,
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
+    QueueDispatchBoundary,
+    QueueDispatchPolicy,
 )
 
 
 @runtime_checkable
 class JobServiceProtocol(Protocol):
+    def notify_execution_input_changed(self, session_id: str) -> None: ...
     def advancement_paused(self, session_id: str, thread_id: str) -> bool: ...
 
     def stream_thread_control(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadExecutionControlDTO]: ...
@@ -106,6 +107,7 @@ class JobServiceProtocol(Protocol):
         self,
         job_id: str,
         control_request: JobControlRequest,
+        *, interrupt_request_id: str | None = None,
     ) -> JobControlResponseDTO: ...
 
     async def stop_session_jobs(
@@ -137,8 +139,9 @@ class JobServiceProtocol(Protocol):
         session_id: str,
         message_id: str,
         *,
-        delivery_policy: DeliveryPolicy,
-        expected_snapshot_version: int | None = None,
+        queue_dispatch_policy: QueueDispatchPolicy,
+        thread_id: str,
+        expected_thread_revision: int,
     ) -> PendingRequestListDTO: ...
 
     async def remove_pending(
@@ -164,14 +167,14 @@ class JobServiceProtocol(Protocol):
         attachments: list[AttachmentRef] | None = None,
         message_created_at: str,
         message_metadata: dict[str, object] | None = None,
-        delivery_policy: DeliveryPolicy = "after_turn",
+        queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
     ) -> JobDispatchSnapshotDTO: ...
 
-    async def notify_boundary(
+    async def notify_execution_boundary(
         self,
         session_id: str,
-        boundary: DeliveryBoundary,
+        boundary: QueueDispatchBoundary,
         *,
         thread_id: str,
-        tool_result_available: bool = True,
+        execution_id: str,
     ) -> PendingRequestListDTO: ...

@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from io import StringIO
+from typing import Protocol
 
 from langchain_core.messages import AIMessage
 
@@ -40,7 +41,8 @@ NormalizedBlockObserver = Callable[[str, Mapping[str, object]], Awaitable[None]]
 CanonicalItemSink = Callable[[Sequence[CanonicalItemRecord]], Awaitable[None]]
 ToolResultSink = Callable[[ToolResultCompletion], Awaitable[CanonicalItemRecord]]
 ModelCallRegistrar = Callable[[str, int, str], Awaitable[str | None]]
-ModelCallOutcomeSink = Callable[[str, str], Awaitable[None]]
+class ModelCallOutcomeSink(Protocol):
+    async def __call__(self, model_call_id: str, outcome: str, *, completion_reason: str | None = None) -> None: ...
 
 
 class MessageStreamRuntime(

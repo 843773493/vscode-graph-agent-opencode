@@ -60,19 +60,19 @@ class TerminalOperations(ResourceOperations):
     async def mark_terminal_backgrounded(self, terminal_id: str) -> TerminalSnapshot:
         return await self._call(terminal_id, lambda: self._owner._transport.mark_terminal_backgrounded(terminal_id))
 
-    async def claim_terminal_steering(
+    async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.claim_terminal_steering(
+        return await self._call(terminal_id, lambda: self._owner._transport.claim_terminal_completion_notification(
             terminal_id, completion_event_id=completion_event_id,
             command_start_sequence=command_start_sequence,
         ))
 
-    async def finish_terminal_steering(
+    async def finish_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
         dispatched: bool,
     ) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.finish_terminal_steering(
+        return await self._call(terminal_id, lambda: self._owner._transport.finish_terminal_completion_notification(
             terminal_id, completion_event_id=completion_event_id,
             command_start_sequence=command_start_sequence, dispatched=dispatched,
         ))

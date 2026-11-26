@@ -77,6 +77,15 @@ export interface PluginDebuggerContribution {
   capabilities: string[];
 }
 
+export interface PluginChannelContribution {
+  id: string;
+  name: string;
+  service_id: string;
+  contract_version: number;
+  registration_methods: string[];
+  capabilities: string[];
+}
+
 export interface PluginContributions {
   commands: PluginCommandContribution[];
   menus: PluginMenuContribution[];
@@ -85,6 +94,7 @@ export interface PluginContributions {
   services: PluginServiceContribution[];
   debuggers: PluginDebuggerContribution[];
   skills: PluginSkillContribution[];
+  channels: PluginChannelContribution[];
 }
 
 export interface ServicePluginManifest {
@@ -788,6 +798,64 @@ export const PluginDebuggerContribution: MessageFns<PluginDebuggerContribution> 
   },
 };
 
+function createBasePluginChannelContribution(): PluginChannelContribution {
+  return { id: "", name: "", service_id: "", contract_version: 0, registration_methods: [], capabilities: [] };
+}
+
+export const PluginChannelContribution: MessageFns<PluginChannelContribution> = {
+  fromJSON(object: any): PluginChannelContribution {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
+      contract_version: isSet(object.contract_version) ? globalThis.Number(object.contract_version) : 0,
+      registration_methods: globalThis.Array.isArray(object?.registration_methods)
+        ? object.registration_methods.map((e: any) => globalThis.String(e))
+        : [],
+      capabilities: globalThis.Array.isArray(object?.capabilities)
+        ? object.capabilities.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PluginChannelContribution): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.service_id !== "") {
+      obj.service_id = message.service_id;
+    }
+    if (message.contract_version !== 0) {
+      obj.contract_version = Math.round(message.contract_version);
+    }
+    if (message.registration_methods?.length) {
+      obj.registration_methods = message.registration_methods;
+    }
+    if (message.capabilities?.length) {
+      obj.capabilities = message.capabilities;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginChannelContribution>, I>>(base?: I): PluginChannelContribution {
+    return PluginChannelContribution.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginChannelContribution>, I>>(object: I): PluginChannelContribution {
+    const message = createBasePluginChannelContribution();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.service_id = object.service_id ?? "";
+    message.contract_version = object.contract_version ?? 0;
+    message.registration_methods = object.registration_methods?.map((e) => e) || [];
+    message.capabilities = object.capabilities?.map((e) => e) || [];
+    return message;
+  },
+};
+
 function createBasePluginContributions(): PluginContributions {
   return {
     commands: [],
@@ -797,6 +865,7 @@ function createBasePluginContributions(): PluginContributions {
     services: [],
     debuggers: [],
     skills: [],
+    channels: [],
   };
 }
 
@@ -821,6 +890,9 @@ export const PluginContributions: MessageFns<PluginContributions> = {
         : [],
       skills: globalThis.Array.isArray(object?.skills)
         ? object.skills.map((e: any) => PluginSkillContribution.fromJSON(e))
+        : [],
+      channels: globalThis.Array.isArray(object?.channels)
+        ? object.channels.map((e: any) => PluginChannelContribution.fromJSON(e))
         : [],
     };
   },
@@ -848,6 +920,9 @@ export const PluginContributions: MessageFns<PluginContributions> = {
     if (message.skills?.length) {
       obj.skills = message.skills.map((e) => PluginSkillContribution.toJSON(e));
     }
+    if (message.channels?.length) {
+      obj.channels = message.channels.map((e) => PluginChannelContribution.toJSON(e));
+    }
     return obj;
   },
 
@@ -863,6 +938,7 @@ export const PluginContributions: MessageFns<PluginContributions> = {
     message.services = object.services?.map((e) => PluginServiceContribution.fromPartial(e)) || [];
     message.debuggers = object.debuggers?.map((e) => PluginDebuggerContribution.fromPartial(e)) || [];
     message.skills = object.skills?.map((e) => PluginSkillContribution.fromPartial(e)) || [];
+    message.channels = object.channels?.map((e) => PluginChannelContribution.fromPartial(e)) || [];
     return message;
   },
 };

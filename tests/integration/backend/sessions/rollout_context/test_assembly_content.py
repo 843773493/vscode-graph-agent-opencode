@@ -24,6 +24,9 @@ from app.services.infrastructure.rollout_context.assembly.content_store import (
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_key,
 )
+from app.services.infrastructure.rollout_context.assembly.plans.registry import (
+    read_registration,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -45,12 +48,6 @@ from app.services.infrastructure.rollout_context.storage.catalog.context_notices
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     ASSEMBLY_CONTENT_SCHEMA_SQL,
-    EXECUTION_QUEUE_SCHEMA_SQL,
-    EXECUTION_SCHEDULING_MIGRATION_SQL,
-    SKILL_SELECTION_MIGRATION_SQL,
-    TEAM_OBSERVATIONS_MIGRATION_SQL,
-    VIEW_CREATION_MIGRATION_SQL,
-    VIEW_MEMBERSHIP_MIGRATION_SQL,
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
@@ -462,7 +459,7 @@ def test_cold_assembly_shares_one_canonical_file_and_closes_after_damage(
         assert damaged != raw
         try:
             jsonl.write_bytes(damaged)
-            with pytest.raises(RuntimeError, match="v2 item JSONL schema/content 非法"):
+            with pytest.raises(RuntimeError, match="canonical item JSONL schema/content 非法"):
                 cold.get_context_assembly(session, thread, assembly_id=original.assembly_id)
             assert len(opened) == 1
             assert all(stream.closed for stream in opened)
@@ -512,28 +509,13 @@ def test_schema21_upgrade_preserves_historical_jcs_hashes_and_jsonl(shared_assem
     assert [(key, canonical_json_bytes(load_snapshot(connection, raw)).decode()) for key, raw in connection.execute("SELECT assembly_id,snapshot_json FROM context_assemblies ORDER BY assembly_id")] == old
     assert jsonl.read_bytes() == before
     assert connection.execute("SELECT schema_version,database_state FROM database_meta").fetchone() == (22, "active")
-    saver._storage.storage.migrate_schema(thread, session_id=session, to_version=23,
-                                         migration_name="view_membership", migration_sql=VIEW_MEMBERSHIP_MIGRATION_SQL)
-    saver._storage.storage.migrate_schema(thread, session_id=session, to_version=24,
-                                         migration_name="execution_queue_023_024", migration_sql=EXECUTION_QUEUE_SCHEMA_SQL)
-    saver._storage.storage.migrate_schema(thread, session_id=session, to_version=25,
-                                         migration_name="skill_selection_024_025", migration_sql=SKILL_SELECTION_MIGRATION_SQL)
-
-    saver._storage.storage.migrate_schema(
-        thread, session_id=session, to_version=26,
-        migration_name="view_creation_025_026", migration_sql=VIEW_CREATION_MIGRATION_SQL,
-    )
-    saver._storage.storage.migrate_schema(
-        thread, session_id=session, to_version=27,
-        migration_name="execution_queue_026_027", migration_sql=EXECUTION_SCHEDULING_MIGRATION_SQL,
-    )
-    saver._storage.storage.migrate_schema(
-        thread, session_id=session, to_version=28,
-        migration_name="team_observations_027_028", migration_sql=TEAM_OBSERVATIONS_MIGRATION_SQL,
-    )
-    cold = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
-    for original in (first, second):
-        assert cold.get_context_assembly(session, thread, assembly_id=original.assembly_id).to_dict() == original.to_dict()
+    # 独立连接通过真实 registry reader 核验目标 22 的内容与 seal hash；
+    # 当前运行时只接收当前 schema，不把无关后续升级混入本次格式转换测试。
+    with sqlite3.connect(saver._storage.storage.index_path(session, thread_id=thread)) as cold:
+        for original in (first, second):
+            restored = read_registration(cold, session, thread, original.plan_id).sealed_snapshot
+            assert restored is not None
+            assert restored.to_dict() == original.to_dict()
 
 
 def test_interrupted_content_migration_restores_old_manifest_and_backup(shared_assemblies, monkeypatch):
@@ -698,8 +680,8 @@ def test_seal_failure_rolls_back_content_nodes_and_assembly(production_context, 
     assemblies = connection.execute("SELECT * FROM context_assemblies ORDER BY assembly_id").fetchall()
     bind = sealing.bind_sealed_registration
 
-    def interrupted(db, seal):
-        bind(db, seal)
+    def interrupted(db, seal, *, snapshot_json):
+        bind(db, seal, snapshot_json=snapshot_json)
         raise RuntimeError("封存节点发布前中断")
 
     monkeypatch.setattr(sealing, "bind_sealed_registration", interrupted)

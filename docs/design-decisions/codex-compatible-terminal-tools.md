@@ -678,7 +678,7 @@ Terminal Execution 的最小权威字段：
   "latest_sequence": 18,
   "completion_event_id": null,
   "completion_observed_by_model": false,
-  "steering_dispatched": false
+  "completion_notification_dispatched": false
 }
 ```
 

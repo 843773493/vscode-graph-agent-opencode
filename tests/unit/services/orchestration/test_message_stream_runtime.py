@@ -1371,6 +1371,43 @@ async def test_tool_message_waits_for_its_start_before_claiming_same_argument_ca
 
 
 @pytest.mark.asyncio
+async def test_steer_closes_only_original_call_and_rejects_late_output(stream_writer) -> None:
+    writer = stream_writer()
+    items = AsyncMock()
+    outcomes = AsyncMock()
+    runtime = MessageStreamRuntime(writer, canonical_item_sink=items, canonical_turn_id="turn_1",
+                                   model_call_outcome_sink=outcomes)
+    await runtime.start_model("old", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="半截回答"), model_call_id="old")
+    await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
+        {"index": 0, "id": "call", "name": "shell", "args": '{"command":'},
+    ]), model_call_id="old")
+    await runtime.steer_model("old")
+    await runtime.start_model("new", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="旧调用迟到内容"), model_call_id="old")
+    await runtime.accept_message_chunk(AIMessageChunk(content="新的回答"), model_call_id="new")
+    await runtime.finish_model()
+
+    canonical = [item for call in items.await_args_list for item in call.args[0]]
+    assert [item.status for item in canonical if item.semantic_kind == "assistant_output"] == ["partial", "completed"]
+    assert "迟到" not in str([item.payload for item in canonical])
+    outcomes.assert_awaited_once_with("old", "interrupted", completion_reason="steer")
+    state = {"stream_status": "open"}
+    for sequence, call in enumerate(writer.commit.await_args_list, 1):
+        event_type, payload = call.args
+        raw = {"type": event_type, "payload": payload, "event_seq": sequence, **call.kwargs}
+        state = apply_event(state, raw)
+    assert state.get("failure") is None
+    assert state["current_model_call_id"] == "new"
+    assert state["stream_status"] == "open"
+    old = next(call for call in state["model_calls"] if call["model_call_id"] == "old")
+    assert (old["outcome"], old["completion_reason"]) == ("interrupted", "steer")
+    assert state.get("tool_executions", []) == []
+    calls = state["tool_calls"]
+    assert len(calls) == 1 and calls[0]["status"] == "incomplete" and calls[0]["completion_reason"] == "steer"
+
+
+@pytest.mark.asyncio
 async def test_late_provider_delta_after_model_sealed_does_not_reappend_canonical_item(stream_writer) -> None:
     writer = stream_writer()
     canonical_sink = AsyncMock()

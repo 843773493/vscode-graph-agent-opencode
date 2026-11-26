@@ -4,7 +4,8 @@ import { dispatchToConversationProjection } from "../conversations/pendingQueue"
 import type { FrozenMessageSubmission } from "./storage";
 
 /** 本地提交只显示接收等待；取得回执后完全采用原 Job 的调度事实。 */
-export function submissionConversation(record: FrozenMessageSubmission, accepted: MessageRunAccepted | null): ConversationView {
+export function submissionConversation(record: FrozenMessageSubmission, accepted: MessageRunAccepted | null): ConversationView | null {
+  if (record.executionId !== undefined) return null;
   const { request, owner, createdAt } = record;
   const operationId = request.operation_id;
   const terminal = accepted && ["completed", "failed", "cancelled", "timed_out"].includes(accepted.status);
@@ -27,7 +28,8 @@ export function submissionConversation(record: FrozenMessageSubmission, accepted
   };
 }
 
-export function mergeSubmissionConversation(existing: ConversationView[], conversation: ConversationView) {
+export function mergeSubmissionConversation(existing: ConversationView[], conversation: ConversationView | null) {
+  if (conversation === null) return existing;
   const live = existing.find(item => conversation.jobId ? item.jobId === conversation.jobId : item.pendingSubmissionId === conversation.pendingSubmissionId);
   if (live?.jobId && !conversation.jobId) return existing;
   const keepLive = live && (Boolean(live.turnStatus) || live.status === "done"

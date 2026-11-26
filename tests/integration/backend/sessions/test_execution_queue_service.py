@@ -13,23 +13,38 @@ from pathlib import Path
 import portalocker
 import pytest
 from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
+from app.core.checkpoint_config import build_checkpoint_config
+from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_prefixed_id
 from app.core.session_lifecycle_gate import SessionLifecycleGate
+from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.execution_steering import SteerConflictError, SteerPendingError
+from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.prompting import internal_message_factory
 from app.schemas.internal_v2.message import MessageDTO
+from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceOwnerKey,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
+    ContextSourceManager,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     EXECUTION_PAUSE_SCHEMA_SQL,
@@ -45,6 +60,9 @@ from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.integration.backend.sessions.itemized_projection_helpers import (
+    copy_rollout_snapshot,
+)
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema24,
 )
@@ -69,7 +87,7 @@ class QueueCase:
         message_id = create_prefixed_id("msg")
         binding = (InternalExecutionIntent(message_id, create_prefixed_id("exec"), identity.admission_idempotency_key)
                    if internal else identity)
-        frozen = ExecutionQueueInput(binding, message_id, "default", model, "after_turn",
+        frozen = ExecutionQueueInput(binding, message_id, "default", model, "after_execution",
                                      "frozen-gateway", "frozen-request", now.isoformat())
         if internal:
             prepared = internal_message_factory.build(kind="checkpoint_reminder", control=text)
@@ -85,8 +103,16 @@ class QueueCase:
     def legacy(self, records) -> Path:
         """只为显式旧格式迁移准备输入；关键 acceptance 仍由产品入口生成。"""
         assert all(record.input.model is None for record in records), "v5 无法表达完整模型引用"
-        controls = [self.store._control(record, position=index, snapshot_version=7).model_dump(mode="json")
-                    | {"provider_id": None} for index, record in enumerate(records)]
+        controls = [{
+            "job_id": record.cursor.admission.job_id, "execution_binding": asdict(record.input.execution_binding),
+            "message_id": record.input.message_id, "session_id": self.session, "thread_id": self.thread,
+            "turn_id": record.cursor.admission.turn_id, "agent_id": record.input.agent_id,
+            "gateway_id": record.input.gateway_id, "request_id": record.input.request_id,
+            "delivery_policy": "after_turn", "last_boundary": None,
+            "enqueue_sequence": record.cursor.commit_id, "position": index, "status": "queued",
+            "snapshot_version": 7, "created_at": record.input.created_at, "updated_at": record.updated_at,
+            "provider_id": None,
+        } for index, record in enumerate(records)]
         path = self.workspace.session_dir(self.session) / "pending_requests.json"
         path.write_text(json.dumps({"version": 5, "request_count": len(controls), "snapshot_version": 7})
                         + "\n" + json.dumps(controls) + "\n")
@@ -107,7 +133,7 @@ async def queue_case(request: pytest.FixtureRequest) -> AsyncIterator[QueueCase]
     messages = MessageService(main_thread_resolver=workspace.resolver.main_thread_id, checkpointer=saver,
                               workspace_root=workspace.workspace_root)
     store = ExecutionQueueService(sessions_dir=workspace.sessions_root, owner=saver,
-        input_reader=lambda reference: messages.accepted_job_message(reference, display=False))
+        input_reader=lambda reference: messages.accepted_job_message(reference))
     try:
         yield QueueCase(workspace, saver, messages, store, session, workspace.resolver.main_thread_id(session))
     finally:
@@ -120,7 +146,7 @@ async def test_cold_projection_reads_canonical_body_and_frozen_identity(queue_ca
     model = {"provider_id": "frozen-provider", "model_id": "frozen-model"}
     record = case.accept(internal=internal, model=model)
     batch = await case.store.load(case.session)
-    loaded = await case.store.project(batch.records[0], position=0, snapshot_version=batch.snapshot_version)
+    loaded = await case.store.read_input(batch.records[0], position=0, snapshot_version=batch.snapshot_version)
     assert batch.records == (record,)
     assert loaded.snapshot_version == batch.snapshot_version > 0
     assert (loaded.job_id, loaded.execution_binding, loaded.message_id) == (
@@ -128,7 +154,13 @@ async def test_cold_projection_reads_canonical_body_and_frozen_identity(queue_ca
     assert (loaded.gateway_id, loaded.request_id, loaded.message_metadata["boxteam_session_model"]) == (
         "frozen-gateway", "frozen-request", model)
     assert loaded.turn_id == record.cursor.admission.turn_id
-    assert loaded.content == case.messages.accepted_job_message(loaded, display=False).content
+    assert loaded.content == case.messages.accepted_job_message(loaded).content
+    public = (await case.store.snapshot(case.session, case.thread)).requests[0]
+    if internal:
+        assert public.content == "" and "不可变正文" not in public.model_dump_json()
+        assert "boxteam_session_model" not in public.message_metadata
+    else:
+        assert public.content == loaded.content
     with case.saver._storage.storage.read_connection(case.session, case.thread) as connection:
         serialized, = connection.execute("SELECT input_json FROM execution_queue").fetchone()
     assert "不可变正文" not in serialized and "content" not in json.loads(serialized)
@@ -160,6 +192,12 @@ async def test_queue_version_tracks_original_main_and_child_revisions(queue_case
     child_revision = case.saver.execution_queue_snapshot(case.session, child.thread).revision
     assert child_revision > 0
     assert await case.store.snapshot_version(case.session) == main_revision + child_revision
+
+    # child 已改变聚合水位，main 的原 Thread revision 仍然有效。
+    await case.store.update_policy(case.session, case.thread, first.cursor.admission.job_id,
+        "after_execution_interrupt", expected_thread_revision=main_revision)
+    assert (await case.store.record(case.session, case.thread, first.cursor.admission.job_id)).queue_dispatch_policy == "after_execution_interrupt"
+    main_revision = case.saver.execution_queue_revision(case.session, case.thread)
 
     claim = await case.store.claim(first)
     assert claim is not None
@@ -277,11 +315,12 @@ async def test_summaries_never_read_body_and_policy_is_durable_cas(queue_case: Q
     summary = await cold.load_summaries(case.session, thread_id=case.thread, limit=2)
     assert summary.request_count == 10 and summary.truncated
     assert [item.enqueue_sequence for item in summary.requests] == [record.cursor.commit_id for record in records[:2]]
-    reference = case.store._control(records[0], position=0, snapshot_version=summary.snapshot_version)
-    await cold.update_policy(reference, "after_interrupt", expected_snapshot_version=summary.snapshot_version)
+    job_id = records[0].cursor.admission.job_id
+    revision = case.saver.execution_queue_revision(case.session, case.thread)
+    await cold.update_policy(case.session, case.thread, job_id, "after_execution_interrupt", expected_thread_revision=revision)
     with pytest.raises(RuntimeError, match="过期"):
-        await cold.update_policy(reference, "after_turn", expected_snapshot_version=summary.snapshot_version)
-    assert (await cold.record(case.session, case.thread, reference.job_id)).delivery_policy == "after_interrupt"
+        await cold.update_policy(case.session, case.thread, job_id, "after_execution", expected_thread_revision=revision)
+    assert (await cold.record(case.session, case.thread, job_id)).queue_dispatch_policy == "after_execution_interrupt"
 
 
 async def test_holder_generation_and_terminal_commit_protect_same_fifo(queue_case: QueueCase):
@@ -308,20 +347,187 @@ async def test_holder_generation_and_terminal_commit_protect_same_fifo(queue_cas
         await recovered.close()
     successor = await case.store.claim(second)
     assert successor is not None
-    await successor.close()
+    try:
+        with pytest.raises(RuntimeError, match="通知已过期"):
+            await successor.start(completed_execution_id=create_prefixed_id("exec"))
+        assert (await case.store.record(case.session, case.thread, second.cursor.admission.job_id)).phase == "claimed"
+        await successor.start(completed_execution_id=first.cursor.admission.execution_id)
+        assert (await case.store.record(case.session, case.thread, second.cursor.admission.job_id)).phase == "started"
+    finally:
+        await successor.close()
+
+
+@pytest.mark.parametrize("control", ["pause", "cancel"])
+async def test_steer_preserves_root_and_receipt_until_original_control_settles_it(queue_case: QueueCase, control: str):
+    case = queue_case
+    record = case.accept()
+    admission = record.cursor.admission
+    claim = await case.store.claim(record)
+    assert claim is not None
+    try:
+        await claim.start()
+        arguments = {"execution_id": admission.execution_id, "operation_id": "steer-operation",
+                     "message_id": "msg-steer-input", "submission_hash": "frozen-steer-preimage",
+                     "payload": "补充本轮要求", "payload_kind": "text"}
+        receipt = case.saver.accept_execution_steer(case.session, case.thread, **arguments)
+        assert receipt.status == "pending" and receipt.turn_id == admission.turn_id
+        page = case.saver.load_history(case.session, case.thread,
+            TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
+        inputs = page.items[0].user_messages
+        assert [(item.message_id, item.content, item.steer.status if item.steer else None) for item in inputs] == [
+            (record.input.message_id, "不可变正文", None), (receipt.message_id, "补充本轮要求", "pending"),
+        ]
+        assert case.saver.accept_execution_steer(case.session, case.thread, **arguments) == receipt
+        with pytest.raises(SteerConflictError, match="不同目标或输入"):
+            case.saver.accept_execution_steer(case.session, case.thread,
+                **{**arguments, "submission_hash": "another-input"})
+        assert case.saver.pending_execution_steers(case.session, case.thread, admission.execution_id) == (receipt,)
+        with case.saver._storage.storage.read_connection(case.session, case.thread) as connection:
+            root_id, = connection.execute("SELECT root_input_item_id FROM turn_records WHERE turn_id=?",
+                                         (admission.turn_id,)).fetchone()
+            assert root_id == f"item-{record.input.message_id}"
+            item = case.saver._storage.storage.read_items(case.session, case.thread,
+                item_ids=(receipt.item_id,), connection=connection)[0]
+            assert (item.turn_scope, item.payload, item.turn_id) == ("turn_member", "补充本轮要求", admission.turn_id)
+            assert connection.execute("SELECT visible,context_selected FROM context_view_items WHERE item_id=?",
+                                      (receipt.item_id,)).fetchall() == [(1, 0)]
+        if control == "pause":
+            await case.store.pause(case.session, case.thread, execution_id=admission.execution_id)
+        else:
+            case.saver.mark_job_terminal_status(session_id=case.session, thread_id=case.thread,
+                                               job_id=admission.job_id, status="cancelled")
+        restarted = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
+        settled = restarted.execution_steer(case.session, case.thread, receipt.operation_id)
+        assert settled.status == "not_applied" and settled.reason == ("paused" if control == "pause" else "cancelled")
+        assert settled.revision > receipt.revision
+        assert restarted.accept_execution_steer(case.session, case.thread, **arguments) == settled
+        assert restarted.pending_execution_steers(case.session, case.thread, admission.execution_id) == ()
+        history = restarted.load_history(case.session, case.thread,
+            TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
+        historical = history.items[0].user_messages[1].steer
+        assert (historical.operation_id, historical.status, historical.revision) == (settled.operation_id, settled.status, settled.revision)
+    finally:
+        await claim.close()
+
+
+async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
+    queue_case: QueueCase, frozen_provider_activation, frozen_provider_wire, fork_deadlines,
+):
+    case = queue_case
+    record = case.accept()
+    admission = record.cursor.admission
+    claim = await case.store.claim(record)
+    assert claim is not None
+    try:
+        await claim.start()
+        receipts = [case.saver.accept_execution_steer(case.session, case.thread,
+            execution_id=admission.execution_id, operation_id=f"steer-{index}", message_id=f"msg-steer-{index}",
+            submission_hash=f"input-{index}", payload=f"补充要求{index}", payload_kind="text") for index in (1, 2)]
+        tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
+        manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
+        with (session_thread_owner_scope(MutationIntentOwner(case.session, case.thread), langgraph_thread_id=case.thread),
+              execution_admission_scope(admission, langgraph_thread_id=case.thread)):
+            # 通过真实 checkpoint writer 冻结未应用状态；后续 seal 不能回写它。
+            _, root = case.saver.accepted_user_message(case.session, thread_id=case.thread,
+                job_id=admission.job_id, message_id=record.input.message_id)
+            checkpoint = empty_checkpoint()
+            checkpoint["channel_values"] = {"messages": [root]}
+            checkpoint["channel_versions"] = {"messages": "1"}
+            checkpoint["updated_channels"] = ["messages"]
+            config = case.saver.put(build_checkpoint_config(case.thread), checkpoint, {"source": "loop", "step": 0}, {})
+            storage = case.saver._storage.storage
+            with storage.open_read_snapshot(case.session, case.thread) as snapshot:
+                pinned_view = case.saver._storage.checkpoints.active_view_id(snapshot)
+            unsteered = case.saver.compose_committed_context_plan(case.session, case.thread,
+                plan_id="without-steer", tool_set=tools)
+            registered = case.saver.create_context_plan(case.session,
+                replace(unsteered, plan_creation_idempotency_key="create-without-steer"))
+            with pytest.raises(SteerPendingError, match="尚未包含"):
+                case.saver.seal_context_plan(case.session, case.thread, registered.draft,
+                    turn_id=admission.turn_id, execution_id=admission.execution_id, provider_version="test-provider",
+                    wire_profile=None, wire_params=None, seal_idempotency_key="without-steer")
+            assert [case.saver.execution_steer(case.session, case.thread, r.operation_id).status for r in receipts] == ["pending", "pending"]
+
+            snapshots = []
+            request_messages = [root]
+            for index in (1, 2):
+                waiting, additions, operation = case.saver.steer_request_messages(admission,
+                    known_message_ids=frozenset(message.id for message in request_messages))
+                assert [entry.operation_id for entry in waiting] == [r.operation_id for r in receipts[index - 1:]]
+                assert operation == receipts[index - 1].operation_id
+                assert [message.id for message in additions] == [receipts[index - 1].message_id]
+                request_messages.extend(additions)
+                advanced = empty_checkpoint()
+                advanced["channel_values"] = {"messages": request_messages}
+                advanced["channel_versions"] = {"messages": str(index + 1)}
+                advanced["updated_channels"] = ["messages"]
+                case.saver.put(config, advanced, {"source": "loop", "step": index}, {})
+                assert case.saver.execution_steer(case.session, case.thread, operation).status == "pending"
+                prepared = case.saver.prepare_context_for_provider(case.session, case.thread,
+                    turn_id=admission.turn_id, execution_id=admission.execution_id,
+                    plan_creation_idempotency_key=f"create-steer-{index}", seal_idempotency_key=f"seal-steer-{index}",
+                    request_messages=request_messages, context_source_manager=manager, tool_set_supplier=lambda: tools,
+                    **frozen_provider_wire("steer-provider", "chat_completions"),
+                    **frozen_provider_activation(case.saver, plan_creation_idempotency_key=f"create-steer-{index}"))
+                sealed = prepared["snapshot"]
+                snapshots.append(sealed)
+                included = {entry.ref.ref_id for entry in sealed.selection if entry.included}
+                assert {r.item_id for r in receipts[:index]} <= included
+                assert not ({r.item_id for r in receipts[index:]} & included)
+                receipt = case.saver.execution_steer(case.session, case.thread, receipts[index - 1].operation_id)
+                assert (receipt.status, receipt.assembly_id, receipt.model_call_id) == ("applied", sealed.assembly_id, sealed.model_call_id)
+                if index == 1:
+                    for mode in ("full_rollout_copy", "view_prefix_fork"):
+                        target = await case.workspace.create_session("补充输入捕获历史")
+                        await copy_rollout_snapshot(case.saver, case.session, target,
+                            fork_deadlines=fork_deadlines, mode=mode,
+                            anchor_item_id=receipts[0].item_id if mode == "view_prefix_fork" else None)
+                        cold = RolloutCheckpointSaver(case.workspace.sessions_root)
+                        thread = cold._storage.storage.main_thread_id(target)
+                        assert cold.execution_steer_snapshot(target, thread).pending == ()
+                        assert cold.execution_steer(target, thread, receipts[1].operation_id) is None
+                        assert await case.store.records(target) == ()
+                        copied = cold.load_history(target, thread,
+                            TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
+                        expected = [(receipts[0].operation_id, "applied")]
+                        if mode == "full_rollout_copy":
+                            expected.append((receipts[1].operation_id, "pending"))
+                        assert [(message.steer.operation_id, message.steer.status) for message in copied.items[0].user_messages
+                                if message.steer is not None] == expected
+            assert snapshots[0].model_call_id != snapshots[1].model_call_id
+            restored = case.saver.get_tuple(config)
+            assert [message.id for message in restored.checkpoint["channel_values"]["messages"]] == [root.id]
+            with storage.read_connection(case.session, case.thread) as connection:
+                assert connection.execute("SELECT item_id FROM context_view_items WHERE view_id=? AND context_selected=1",
+                    (pinned_view,)).fetchall() == [(f"item-{record.input.message_id}",)]
+            cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
+            for original, sealed in zip(receipts, snapshots, strict=True):
+                assert cold.execution_steer(case.session, case.thread, original.operation_id).assembly_id == sealed.assembly_id
+                assert cold.get_context_assembly(case.session, case.thread, assembly_id=sealed.assembly_id) == sealed
+    finally:
+        await claim.close()
 
 
 @pytest.mark.parametrize("internal", [False, True])
-async def test_v5_migration_reuses_original_admission_and_is_idempotent(queue_case: QueueCase, internal: bool):
+async def test_v5_input_is_frozen_and_unregistered_current_import_preserves_original(queue_case: QueueCase, internal: bool):
+    from app.services.infrastructure.pending_queue_migration import (
+        PendingQueueV5Migration,
+    )
+
     case = queue_case
     original = case.accept(internal=internal)
     path = case.legacy([original])
     with pytest.raises(RuntimeError, match="migrate_schema"):
         await case.store.records()
-    assert await case.store.migrate_all() == 1
-    assert not path.exists() and await case.store.migrate_all() == 0
-    recovered, = await case.store.records()
-    assert recovered.cursor == original.cursor and recovered.input == original.input
+    original_bytes = path.read_bytes()
+    _, (source,) = PendingQueueV5Migration._read_control_snapshot(case.session, path)
+    assert source.delivery_policy == "after_turn" and source.execution_binding == original.input.execution_binding
+    with pytest.raises(RuntimeError, match="pending-migration-required"):
+        await case.store.check_legacy_inputs()
+    with pytest.raises(RuntimeError, match=rf"pending-migration-unsupported: source=5/json, target={ROLLOUT_SCHEMA_VERSION}/sqlite"):
+        await case.store.migrate_all()
+    assert path.read_bytes() == original_bytes
+    assert case.saver.execution_queue_snapshot(case.session, case.thread).records == ()
 
 
 async def test_v5_provider_only_selection_preserves_original_and_publishes_nothing(queue_case: QueueCase):
@@ -332,14 +538,18 @@ async def test_v5_provider_only_selection_preserves_original_and_publishes_nothi
     controls[-1]["provider_id"] = "frozen-provider"
     path.write_text(header + "\n" + json.dumps(controls) + "\n")
     original = path.read_bytes()
-    with pytest.raises(ValueError, match="pending v5 缺少完整模型引用"):
+    with pytest.raises(RuntimeError, match="pending-migration-unsupported"):
         await case.store.migrate_schema(case.session)
     assert path.read_bytes() == original
     assert case.saver.execution_queue_snapshot(case.session, case.thread).records == ()
 
 
-@pytest.mark.parametrize("failure", ["version", "binding", "hash", "order", "identity"])
+@pytest.mark.parametrize("failure", ["version", "binding", "order", "current_fields"])
 async def test_v5_invalid_input_preserves_original_and_publishes_nothing(queue_case: QueueCase, failure: str):
+    from app.services.infrastructure.pending_queue_migration import (
+        PendingQueueV5Migration,
+    )
+
     case = queue_case
     records = [case.accept(), case.accept("后继")]
     path = case.legacy(records)
@@ -349,16 +559,14 @@ async def test_v5_invalid_input_preserves_original_and_publishes_nothing(queue_c
         metadata["version"] = 4
     elif failure == "binding":
         values[0].pop("execution_binding")
-    elif failure == "hash":
-        values[0]["execution_binding"]["admission_idempotency_key"] = "wrong-admission"
     elif failure == "order":
         values.reverse()
     else:
-        values[0]["thread_id"] = create_prefixed_id("thr")
+        values[0]["queue_dispatch_policy"] = values[0].pop("delivery_policy")
     path.write_text(json.dumps(metadata) + "\n" + json.dumps(values) + "\n")
     original = path.read_bytes()
     with pytest.raises((RuntimeError, ValueError, KeyError)):
-        await case.store.migrate_schema(case.session)
+        PendingQueueV5Migration._read_control_snapshot(case.session, path)
     assert path.read_bytes() == original
     assert case.saver.execution_queue_snapshot(case.session, case.thread).records == ()
 
@@ -405,8 +613,8 @@ async def test_schema_23_to_29_preserves_original_bytes_and_requires_remaining_u
     with storage._connect(case.thread, session_id=case.session) as connection:
         assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (29,)
         assert connection.execute("SELECT COUNT(*) FROM execution_queue").fetchone() == (0,)
-    # v5导入不能跳过尚未登记到当前结构的升级；当前库的成功导入由独立用例覆盖。
-    with pytest.raises(RuntimeError, match=rf"schema-incompatible.*current=29, target={ROLLOUT_SCHEMA_VERSION}"):
+    # 旧有序迁移保留历史结构；未登记的 v5→当前转换在写库前拒绝。
+    with pytest.raises(RuntimeError, match="pending-migration-unsupported"):
         await case.store.migrate_schema(case.session)
     assert path.read_bytes() == pending_original
     assert storage.jsonl_path(case.session, thread_id=case.thread).read_bytes() == original

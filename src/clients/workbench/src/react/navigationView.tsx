@@ -5,6 +5,7 @@ import AgentSessionsPanel, { type SessionNavigationActions } from '../../../web/
 import WarmConfirmProvider, { useWarmConfirm } from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import SessionNameDialog from '../../../web/src/components/overlays/SessionNameDialog.js';
 import SessionContextForkDialog from '../../../web/src/components/overlays/SessionContextForkDialog.js';
+import ChannelBindingDialog from '../../../web/src/components/workspace/gateway/channels/ChannelBindingDialog.js';
 import type { WorkspaceDetailsTarget } from '../../../web/src/components/workspace/WorkspaceDetailsDialog.js';
 import { useSessionCatalogActions } from '../../../web/src/hooks/shell/useSessionCatalogActions.js';
 import { useSessionInformationClipboard } from '../../../web/src/hooks/session/useSessionInformationClipboard.js';
@@ -50,6 +51,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   const confirm = useWarmConfirm();
   const [workspaceDetails, setWorkspaceDetails] = useState<WorkspaceDetailsTarget | null>(null);
   const [diagnostic, setDiagnostic] = useState<{ title: string; detail: string } | null>(null);
+  const [channelTarget, setChannelTarget] = useState<(GatewayWorkspaceRequestTarget & { session_id: string; entryGatewayId: string; sessionTitle?: string; workspaceName: string }) | null>(null);
   const [activeEditor, setActiveEditor] = useState(() => editors.activeEditor);
   const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(() => {
     const input = editors.activeEditor;
@@ -108,10 +110,14 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   }, [state.gatewayWorkspaces, state.browserViewScope]);
   useEffect(() => onGatewayTokenInvalidated(0, () => {
     setWorkspaceDetails(null);
+    setChannelTarget(null);
   }), []);
   useEffect(() => {
     if (workspaceDetails && state.browserViewScope !== workspaceDetails.entryGatewayId) setWorkspaceDetails(null);
   }, [state.browserViewScope, workspaceDetails]);
+  useEffect(() => {
+    if (channelTarget && state.browserViewScope !== channelTarget.entryGatewayId) setChannelTarget(null);
+  }, [state.browserViewScope, channelTarget]);
   const backendActions = useManagedBackendConfirmation({ apiPort: 0,
     onStart: runtime.startManagedGatewayWorkspaceBackend, onStop: runtime.stopManagedGatewayWorkspaceBackend,
     onSafeRestart: runtime.safeRestartManagedGatewayWorkspaceBackend, onForceRestart: runtime.forceRestartManagedGatewayWorkspaceBackend,
@@ -218,6 +224,13 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       onSelectSession={id => { if (state.activeGatewayWorkspaceId) void openSession(state.activeGatewayWorkspaceId, id).catch(cause => reportError(String(cause))); }}
       onRenameSession={(...args) => runSessionAction('rename', ...args)} onDeleteSession={(...args) => runSessionAction('delete', ...args)} onSetSessionParent={actions.changeSessionParent}
       onForkSessionContext={(workspaceKey, sessionId) => commands.executeCommand(sessionActionCommands.fork, { owner: workspaceOwnerFromKey(workspaceKey), sessionId })}
+      onBindChannel={async (workspaceKey, sessionId) => {
+        const route = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
+        if (!state.browserViewScope) throw new Error(t('channels.identityChanged'));
+        if (route.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', route.status));
+        setChannelTarget({ gateway_id: route.gateway_id, workspace_id: route.workspace_id,
+          session_id: sessionId, entryGatewayId: state.browserViewScope, sessionTitle: state.sessions.find(item => item.session_id === sessionId && item.workspace_id === route.workspace_id)?.title, workspaceName: route.name });
+      }}
       onStatusChange={setStatus} onError={reportError} onOpenDiagnostic={(title, detail) => setDiagnostic({ title, detail })}
       isOpen workspaceName={state.workspaceName ?? ''} gatewayWorkspaces={state.gatewayWorkspaces} gatewayWorkspacesStale={state.gatewayWorkspacesStale}
       activeGatewayWorkspaceId={state.activeGatewayWorkspaceId} removingGatewayWorkspaceIds={state.removingGatewayWorkspaceIds}
@@ -246,6 +259,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     <SessionNameDialog open={actions.nameDialog !== null} title={t('navigation.sessions.rename')} label={t('navigation.sessions.name')} initialValue={actions.nameDialog?.initialTitle ?? ''}
       confirmText={t('navigation.save')} submitting={actions.nameDialogSubmitting} error={actions.nameDialogError} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
     <SessionContextForkDialog state={actions.forkDialog} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
+    {channelTarget ? <ChannelBindingDialog key={JSON.stringify(channelTarget)} target={channelTarget} onClose={() => setChannelTarget(null)} /> : null}
     {diagnostic ? <div className="native-navigation-dialog" role="dialog" aria-label={diagnostic.title}>
       <button type="button" className="sidebar-icon-button" aria-label={t('navigation.diagnostic.close')} onClick={() => setDiagnostic(null)}><span className="codicon codicon-close" /></button>
       <h3>{diagnostic.title}</h3><pre>{diagnostic.detail}</pre>

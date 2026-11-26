@@ -120,7 +120,9 @@ def apply_event(
             payload,
             status="completed" if event_type == "model.completed" else "failed",
         )
-        if event_type == "model.failed":
+        if event_type == "model.failed" and payload.get("completion_reason") == "steer" and payload.get("outcome") == "interrupted":
+            next_state["active_state"] = None
+        elif event_type == "model.failed":
             next_state["failure"] = dict(payload)
     elif event_type == "model.retrying":
         next_state["agent_loop_status"] = "retrying"

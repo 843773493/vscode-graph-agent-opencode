@@ -44,7 +44,7 @@ def running_job_dispatch_snapshot(
         queued_jobs_ahead=0,
         queued_job_count=queued_job_count,
         pending_job_count=queued_job_count + 1,
-        delivery_policy=None,
+        queue_dispatch_policy=None,
         enqueue_sequence=None,
         queue_snapshot_version=queue_snapshot_version,
     )

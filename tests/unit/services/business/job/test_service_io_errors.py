@@ -91,8 +91,8 @@ async def test_job_io_failure_has_public_reason_and_original_diagnostic(
         assert raised.value is native_error
         await service.drain_finalizations()
     else:
-        enqueue_job(service, job, "after_turn")
-        assert await service._start_next_pending(session_id, thread_id=job.thread_id)
+        enqueue_job(service, job, "after_execution")
+        assert await service._dispatch_next_queued_execution(session_id, thread_id=job.thread_id)
         await asyncio.wait_for(job.task, 2)
     expected = (
         f"执行数据库失败: error={type(native_error).__name__}, sqlite_errorcode={getattr(native_error, 'sqlite_errorcode', None)}, reason={native_error}"

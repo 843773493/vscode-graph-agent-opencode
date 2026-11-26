@@ -190,7 +190,7 @@ async def test_resource_cancel_stop_and_crash_reconcile_are_independent(
 
 
 @pytest.mark.asyncio
-async def test_control_race_accepts_interrupt_once_and_rejects_steer(
+async def test_control_race_accepts_interrupt_once_and_rejects_resume(
     runtime_context: tuple[MessageStreamStore, SessionCatalogPathResolver, str, Path],
 ) -> None:
     store, _, session_id, _ = runtime_context
@@ -204,15 +204,15 @@ async def test_control_race_accepts_interrupt_once_and_rejects_steer(
         idempotency_key="idem_interrupt",
         payload={"reason": "user_requested"},
     )
-    steer = await inbox.accept(
-        command_id="cmd_steer",
-        kind="steer",
-        idempotency_key="idem_steer",
+    resume = await inbox.accept(
+        command_id="cmd_resume",
+        kind="resume",
+        idempotency_key="idem_resume",
     )
 
     results = await asyncio.gather(
         coordinator.process(interrupt),
-        coordinator.process(steer),
+        coordinator.process(resume),
     )
     assert results[0]["type"] == "interrupt.requested"
     assert results[1]["status"] == "rejected"

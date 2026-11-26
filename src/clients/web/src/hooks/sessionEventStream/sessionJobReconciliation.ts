@@ -11,6 +11,7 @@ import { cloneMaps } from "../../state/appStateMaps";
 import { hasSessionOwner, replaceSessionMetadata } from "../../state/session/sessions";
 import type {
   Job,
+  JobStatus,
   PendingRequestList,
   TraceEvent,
 } from "../../types/backend";

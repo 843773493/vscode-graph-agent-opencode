@@ -536,7 +536,7 @@ class PersistentTaskRuntime:
                     else:
                         await self._orchestrator.submit_runtime_event(
                             session_id, message, thread_id=thread_id, source_id=source_id, idempotency_key=run.run_id,
-                            delivery_policy=action.delivery_policy,
+                            queue_dispatch_policy=action.queue_dispatch_policy,
                             context_mode=context_mode, background=True,
                         )
                         wakeup = self._dispatcher.submitted(session_id, thread_id, idempotency_key=run.run_id)
@@ -661,7 +661,7 @@ class PersistentTaskRuntime:
                 try:
                     await self._orchestrator.submit_runtime_event(
                         session_id, message, thread_id=thread_id, source_id=f"persistent-task-check:{run.task_id}",
-                        idempotency_key=key, delivery_policy="after_turn", background=True,
+                        idempotency_key=key, queue_dispatch_policy="after_execution", background=True,
                     )
                 except (NotFoundError, ValueError) as error:
                     raise TaskCheckError(failure_detail(error, stage="model-check-admission",

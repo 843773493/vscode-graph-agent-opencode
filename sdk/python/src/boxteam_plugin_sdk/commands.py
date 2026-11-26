@@ -58,7 +58,7 @@ class PluginServiceContribution(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    service_type: Literal["mcp", "terminal", "browser", "debug"]
+    service_type: Literal["mcp", "terminal", "browser", "debug", "channel"]
     protocol: Literal["streamable-http", "http", "websocket", "dap"]
     ui: PluginServiceUi | None = None
 
@@ -69,6 +69,7 @@ class PluginServiceContribution(BaseModel):
             "terminal": {"http", "websocket"},
             "browser": {"http", "websocket"},
             "debug": {"dap"},
+            "channel": {"http"},
         }
         if self.protocol not in allowed[self.service_type]:
             raise ValueError("服务协议与 service_type 不匹配")

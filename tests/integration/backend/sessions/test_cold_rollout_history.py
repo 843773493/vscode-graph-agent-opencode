@@ -278,16 +278,17 @@ async def test_public_pending_and_job_control_preserve_real_thread_owner(
             assert [row["message_id"] for row in main_pending["requests"]] == [queued[main]["message_id"]]
             assert main_pending["requests"][0]["thread_id"] == main
 
+            child_pending = await request("GET", base + f"/pending-requests?thread_id={child}")
             changed = await request("PATCH", base + f"/pending-requests/{queued[child]['message_id']}/policy", json={
-                "delivery_policy": "after_tool_result", "expected_snapshot_version": aggregate["snapshot_version"],
+                "queue_dispatch_policy": "after_execution_interrupt", "thread_id": child,
+                "expected_thread_revision": child_pending["thread_revision"],
             })
-            policies = {row["message_id"]: (row["thread_id"], row["delivery_policy"]) for row in changed["requests"]}
-            assert policies[queued[child]["message_id"]] == (child, "after_tool_result")
-            assert policies[queued[main]["message_id"]] == (main, "after_turn")
+            assert changed["thread_id"] == child
+            policies = {row["message_id"]: (row["thread_id"], row["queue_dispatch_policy"]) for row in changed["requests"]}
+            assert policies[queued[child]["message_id"]] == (child, "after_execution_interrupt")
+            assert queued[main]["message_id"] not in policies
             removed = await request("DELETE", base + f"/pending-requests/{queued[main]['message_id']}")
-            assert {row["message_id"]: row["thread_id"] for row in removed["requests"]} == {
-                queued[child]["message_id"]: child, child_tail["message_id"]: child,
-            }
+            assert removed["thread_id"] == main and removed["requests"] == []
 
             cancelled = await request("POST", f"/api/v1/jobs/{child_tail['job_id']}/control", json={"action": "cancel"})
             assert (cancelled["session_id"], cancelled["thread_id"], cancelled["job_id"], cancelled["status"]) == (

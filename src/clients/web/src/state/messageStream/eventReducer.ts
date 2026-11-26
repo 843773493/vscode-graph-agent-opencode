@@ -170,8 +170,13 @@ export function applyMessageStreamEvent(
         ? { ...block, projection: "intermediate" } : block);
       break;
     case "model.failed":
-      state.agentLoopStatus = "failed";
-      state.failure = failureFromPayload(payload);
+      if (payload.outcome === "interrupted" && payload.completion_reason === "steer") {
+        state.agentLoopStatus = "validating";
+        state.activeState = null;
+      } else {
+        state.agentLoopStatus = "failed";
+        state.failure = failureFromPayload(payload);
+      }
       upsertModelCall(
         state,
         event.model_call_id && !payload.model_call_id

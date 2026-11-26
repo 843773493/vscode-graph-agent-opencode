@@ -15,10 +15,14 @@ export function formatItemDuration(elapsed: number): string {
     + t("chat.activity.itemSeconds", hours || minutes ? pad(rest) : rest);
 }
 
-/** 只维护正在显示的一个 Item；没有新样本的交接允许暂缺数字。 */
-function useItemElapsed(item: LiveActivityItem | undefined, running: boolean): number | undefined {
+export type ItemElapsedBaseline = {id: string; elapsed: number; at: number};
+
+/** 只维护正在显示的一个 Item；折叠切换可沿用过程内的临时基线。 */
+function useItemElapsed(item: LiveActivityItem | undefined, running: boolean,
+  sharedBaseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>): number | undefined {
   const [clock, setClock] = React.useState<{id: string; elapsed: number}>();
-  const baseline = React.useRef<{id: string; elapsed: number; at: number}>();
+  const localBaseline = React.useRef<ItemElapsedBaseline>();
+  const baseline = sharedBaseline ?? localBaseline;
   React.useEffect(() => {
     if (!running || !item) { baseline.current = undefined; setClock(undefined); return; }
     if (baseline.current?.id !== item.id) { baseline.current = undefined; setClock(undefined); }
@@ -39,19 +43,20 @@ function useItemElapsed(item: LiveActivityItem | undefined, running: boolean): n
     visibility();
     document.addEventListener("visibilitychange", visibility);
     return () => { if (timer !== undefined) clearInterval(timer); document.removeEventListener("visibilitychange", visibility); };
-  }, [item?.id, item?.elapsed, item?.receivedAt, item?.sampleCurrent, running]);
+  }, [baseline, item?.id, item?.elapsed, item?.receivedAt, item?.sampleCurrent, running]);
   return running && clock?.id === item?.id ? clock?.elapsed : undefined;
 }
 
 /** 秒级更新仅发生在标题的这个小区域，不重渲染详情或时间线。 */
-export default function LiveActivityLabel({item, running, status}: {
+export default function LiveActivityLabel({item, running, status, baseline}: {
   item?: LiveActivityItem; running: boolean; status?: string;
+  baseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>;
 }): React.ReactNode {
   const visible = React.useContext(TranscriptVisibilityContext);
   const itemStatus = item?.status === "waiting" ? t("chat.activity.waiting")
     : item?.status === "stopping" ? t("chat.activity.stopping")
       : ["paused", "unknown"].includes(item?.status ?? "") ? t("chat.activity.connectionUnconfirmed") : undefined;
-  const elapsed = useItemElapsed(item, running && visible && !itemStatus);
+  const elapsed = useItemElapsed(item, running && visible && !itemStatus, baseline);
   const description = !item ? undefined : status || itemStatus ? status ?? itemStatus : item.kind === "thinking"
     ? t("chat.process.thinkingRunning")
     : item.ui?.activity?.running[getLocale()] ?? t("chat.process.toolRunning");

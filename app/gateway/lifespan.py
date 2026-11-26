@@ -34,6 +34,11 @@ from app.core.path_utils import (
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import get_gateway_local_token
+from app.gateway.channels.configuration import ChannelAccountConfigurationOwner
+from app.gateway.channels.runtime import ChannelPluginRuntimeBridge
+from app.gateway.channels.service import ChannelService
+from app.gateway.channels.state import ChannelStateOwner
+from app.gateway.channels.workspace import ChannelWorkspaceBridge
 from app.gateway.config import (
     GatewayConfig,
     GatewayConfigReloadService,
@@ -101,6 +106,7 @@ from app.gateway.server.bootstrap import (
     _restore_managed_local_runtimes,
     create_registry,
 )
+from app.schemas.gateway.channels import ChannelNetworkProxy
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.services.infrastructure.config.state import build_secret_binding_summary
 
@@ -401,6 +407,62 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                 max_keepalive_connections=100,
             ),
         )
+        channel_state = ChannelStateOwner(gateway_state)
+        channel_configuration = ChannelAccountConfigurationOwner(
+            reload=gateway_config_reload,
+            runtime=service_plugins,
+        )
+        channel_workspace = ChannelWorkspaceBridge(
+            registry=registry,
+            client=app.state.streaming_http_client,
+        )
+
+        def channel_network_proxy() -> ChannelNetworkProxy | None:
+            network = gateway_config_reload.config.payload.get("network")
+            if not isinstance(network, dict):
+                raise TypeError("Gateway active 配置缺少 network 对象")
+            proxy = network.get("proxy")
+            if not isinstance(proxy, dict):
+                raise TypeError("Gateway active 配置缺少 network.proxy 对象")
+            mode = proxy.get("mode")
+            if mode in {"direct", "environment"}:
+                return None
+            if mode != "explicit" or not isinstance(proxy.get("url"), str):
+                raise ValueError("Gateway active 代理配置模式或 URL 无效")
+            return ChannelNetworkProxy(proxy_url=proxy["url"])
+
+        channel_service = ChannelService(
+            gateway_id=gateway_id,
+            state=channel_state,
+            configuration=channel_configuration,
+            workspace=channel_workspace,
+            network_proxy=channel_network_proxy,
+        )
+        channel_runtime = ChannelPluginRuntimeBridge(
+            runtime=service_plugins,
+            network_proxy=channel_network_proxy,
+            on_event=channel_service.on_event,
+            on_statuses=channel_service.on_statuses,
+            on_runtime_change=channel_service.on_runtime_change,
+            preserve_for_handoff=should_preserve_for_handoff,
+        )
+        channel_service.bind_runtime(channel_runtime)
+        service_plugins.channel_hooks = channel_runtime
+        app.state.channel_service = channel_service
+
+        async def close_channels() -> None:
+            errors: list[Exception] = []
+            try:
+                await channel_runtime.close()
+            except Exception as error:  # noqa: BLE001 — 回复观察仍须继续释放。
+                errors.append(error)
+            try:
+                await channel_service.close()
+            except Exception as error:  # noqa: BLE001 — 两个 owner 的失败都须保留。
+                errors.append(error)
+            if errors:
+                raise ExceptionGroup("Gateway 通道 owner 未完整关闭", errors)
+
         app.state.gateway_resource_catalog_service = GatewayResourceCatalogService(
             registry=registry,
             http_client=app.state.http_client,
@@ -598,6 +660,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             async def finish_startup() -> None:
                 nonlocal runtime_generation_record, pending_consumer_result, pending_promotion_committed
                 await service_plugins.apply(gateway_config_reload.config.payload, gateway_config_reload.config.revision)
+                await channel_service.start()
                 workspace_plugin_bindings.start()
                 if startup_candidate_ref:
                     listener_ready.set()
@@ -739,6 +802,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                     pending_consumer_result = None
                 listener_ready.set()
             async def before_http_shutdown() -> None:
+                await close_channels()
                 if not should_preserve_for_handoff():
                     # Backend 清理资源仍经 Gateway；监听与插件必须存活到实际退出。
                     restore_tasks = [managed_runtime_restore_task]
@@ -797,6 +861,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                 raise BaseExceptionGroup("Gateway 启动失败且恢复不完整", [error, *recovery_errors]) from None
             raise
         finally:
+            channel_shutdown_error: Exception | None = None
+            try:
+                await close_channels()
+            except Exception as error:
+                channel_shutdown_error = error
+                logger.exception("Gateway 关闭通道 owner 失败")
             for task in set(managed_runtime_restore_tasks.values()):
                 task.cancel()
             await asyncio.gather(*set(managed_runtime_restore_tasks.values()), return_exceptions=True)
@@ -842,6 +912,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                 await app.state.session_catalog_search_service.stop()
             logger.info("Gateway 正在关闭 HTTP 连接池")
             shutdown_errors: list[Exception] = []
+            if channel_shutdown_error is not None:
+                shutdown_errors.append(channel_shutdown_error)
             if log_prune_task is not None:
                 log_prune_task.cancel()
                 try:

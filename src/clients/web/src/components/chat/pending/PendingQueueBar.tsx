@@ -2,11 +2,11 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import { errorMessage } from "../../../utils/errorMessage";
 import {
-  DELIVERY_POLICIES,
-  DELIVERY_POLICY_LABELS,
-} from "../../deliveryPolicyPresentation";
+  QUEUE_DISPATCH_POLICIES,
+  QUEUE_DISPATCH_POLICY_LABELS,
+} from "../../queueDispatchPolicyPresentation";
 
-import type { DeliveryPolicy } from "../../../types/backend";
+import type { QueueDispatchPolicy } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { queuedThreadMessages } from "../../../state/threadStatus";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
@@ -22,8 +22,8 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   onRemove: (messageId: string) => Promise<void>;
   onChangePolicy: (
     messageId: string,
-    policy: DeliveryPolicy,
-    expectedSnapshotVersion?: number,
+    policy: QueueDispatchPolicy,
+    expectedThreadRevision?: number,
   ) => Promise<void>;
 }): React.ReactNode {
   const userMessage = conversation.userMessage;
@@ -37,7 +37,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
     setError(false);
   }, [userMessage?.content, userMessage?.message_id]);
 
-  if (!userMessage || !conversation.deliveryPolicy) {
+  if (!userMessage || !conversation.queueDispatchPolicy) {
     return null;
   }
 
@@ -88,8 +88,8 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
             type="button"
             className="chat-pending-direction-button"
             disabled={actionRunning}
-            aria-label={DELIVERY_POLICY_LABELS[conversation.deliveryPolicy]}
-            title={DELIVERY_POLICY_LABELS[conversation.deliveryPolicy]}
+            aria-label={QUEUE_DISPATCH_POLICY_LABELS[conversation.queueDispatchPolicy]}
+            title={QUEUE_DISPATCH_POLICY_LABELS[conversation.queueDispatchPolicy]}
             aria-expanded={directionOpen}
             aria-haspopup="menu"
             onClick={() => setDirectionOpen((open) => !open)}
@@ -111,24 +111,24 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
       </div>
       {directionOpen ? (
         <div className="chat-pending-direction-menu" role="menu" aria-label={t("chat.pending.directionMenu")}>
-          {DELIVERY_POLICIES.map((policy) => (
+          {QUEUE_DISPATCH_POLICIES.map((policy) => (
             <button
               key={policy}
               type="button"
               role="menuitemradio"
-              aria-checked={conversation.deliveryPolicy === policy}
-              disabled={actionRunning || conversation.deliveryPolicy === policy}
+              aria-checked={conversation.queueDispatchPolicy === policy}
+              disabled={actionRunning || conversation.queueDispatchPolicy === policy}
               onClick={() => {
                 setDirectionOpen(false);
                 void runAction(() => onChangePolicy(
                   userMessage.message_id,
                   policy,
-                  conversation.queueSnapshotVersion,
+                  conversation.queueThreadRevision,
                 ));
               }}
             >
-              <span>{DELIVERY_POLICY_LABELS[policy]}</span>
-              {conversation.deliveryPolicy === policy ? <span aria-hidden="true">✓</span> : null}
+              <span>{QUEUE_DISPATCH_POLICY_LABELS[policy]}</span>
+              {conversation.queueDispatchPolicy === policy ? <span aria-hidden="true">✓</span> : null}
             </button>
           ))}
         </div>
@@ -150,8 +150,8 @@ export default function PendingQueueBar({
   onRemove: (messageId: string) => Promise<void>;
   onChangePolicy: (
     messageId: string,
-    policy: DeliveryPolicy,
-    expectedSnapshotVersion?: number,
+    policy: QueueDispatchPolicy,
+    expectedThreadRevision?: number,
   ) => Promise<void>;
 }): React.ReactNode {
   const queued = React.useMemo(

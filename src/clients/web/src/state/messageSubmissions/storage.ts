@@ -1,4 +1,4 @@
-import type { MessageRunRequest } from "../../types/backend";
+import type { MessageRunRequest, ExecutionSteerRequest } from "../../types/backend";
 import { workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { browserViewKey, readBrowserView, updateBrowserView } from "../browserViewStore";
 
@@ -8,13 +8,15 @@ export interface MessageSubmissionOwner {
   threadId: string;
 }
 
-export interface FrozenMessageSubmission {
+interface SubmissionRecord {
   owner: MessageSubmissionOwner;
-  request: MessageRunRequest;
   createdAt: string;
   state: "unconfirmed" | "rejected";
   error?: string;
 }
+export type FrozenQueuedMessageSubmission = SubmissionRecord & { executionId?: undefined; request: MessageRunRequest };
+export type FrozenSteerSubmission = SubmissionRecord & { executionId: string; request: ExecutionSteerRequest };
+export type FrozenMessageSubmission = FrozenQueuedMessageSubmission | FrozenSteerSubmission;
 
 export function messageSubmissionKey(owner: MessageSubmissionOwner): string {
   const workspace = workspaceOwnerFromKey(owner.workspaceKey);
@@ -26,10 +28,12 @@ export async function loadMessageSubmissions(owner: MessageSubmissionOwner): Pro
 }
 
 /** 正文和内联附件一次冻结；列表只含未交接操作，不能当作消息历史缓存淘汰。 */
-export async function freezeMessageSubmission(owner: MessageSubmissionOwner, request: MessageRunRequest): Promise<FrozenMessageSubmission> {
+export function freezeMessageSubmission(owner: MessageSubmissionOwner, request: MessageRunRequest): Promise<FrozenQueuedMessageSubmission>;
+export function freezeMessageSubmission(owner: MessageSubmissionOwner, request: ExecutionSteerRequest, executionId: string): Promise<FrozenSteerSubmission>;
+export async function freezeMessageSubmission(owner: MessageSubmissionOwner, request: MessageRunRequest | ExecutionSteerRequest, executionId?: string): Promise<FrozenMessageSubmission> {
   const frozen: FrozenMessageSubmission = {
-    owner: { ...owner }, request: structuredClone(request), createdAt: new Date().toISOString(), state: "unconfirmed",
-  };
+    owner: { ...owner }, request: structuredClone(request), executionId, createdAt: new Date().toISOString(), state: "unconfirmed",
+  } as FrozenMessageSubmission;
   for (const attachment of frozen.request.message.attachments ?? []) {
     if (attachment.file_id.startsWith("blob:") || attachment.data_url?.startsWith("blob:")) {
       throw new Error("消息附件尚未保存为可恢复输入，不能发送临时页面 URL");
@@ -60,10 +64,10 @@ export async function releaseMessageSubmission(record: FrozenMessageSubmission):
 /** 失败输入直接交给用户明确的新操作；新冻结和旧记录释放在同一事务完成。 */
 export async function resubmitRejectedMessage(record: FrozenMessageSubmission, content: string): Promise<FrozenMessageSubmission> {
   if (record.state !== "rejected") throw new Error("结果未知的消息不能改写原输入");
-  const next: FrozenMessageSubmission = { ...record, state: "unconfirmed", error: undefined,
+  const next = { ...record, state: "unconfirmed", error: undefined,
     createdAt: new Date().toISOString(), request: { ...record.request,
       operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
-      message: { ...record.request.message, content } } };
+      message: { ...record.request.message, content } } } as FrozenMessageSubmission;
   await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => {
     if (!current?.some(item => item.request.operation_id === record.request.operation_id && item.state === "rejected")) {
       throw new Error("原失败输入已由另一窗口处理，请刷新");

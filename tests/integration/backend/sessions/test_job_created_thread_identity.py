@@ -122,7 +122,7 @@ async def producer_case(request: pytest.FixtureRequest) -> AsyncIterator[TracePr
         session_lifecycle_guard=assert_active, input_owner=input_owner,
         terminal_status_writer=saver,
         execution_queue_service=ExecutionQueueService(sessions_dir=workspace.sessions_root, owner=saver,
-            input_reader=lambda ref: input_owner.accepted_job_message(ref, display=False)),
+            input_reader=lambda ref: input_owner.accepted_job_message(ref)),
     )
     sessions = SessionService(
         config_service=ConfigService(), trace_event_store=store,
@@ -179,7 +179,7 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
         )
         case.input_owner.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
             execution_binding=identity, message_id=message.message_id, agent_id="default",
-            model=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
+            model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=message.created_at.isoformat(),
         ))
         dispatch = await case.jobs.start_job(

@@ -1347,7 +1347,7 @@ class ThreadExecutionControlRequest(_message.Message):
     def __init__(self, action: _Optional[str] = ..., expected_execution_id: _Optional[str] = ...) -> None: ...
 
 class ThreadExecutionControlDTO(_message.Message):
-    __slots__ = ("session_id", "thread_id", "job_id", "execution_id", "state", "advancement_paused", "can_resume")
+    __slots__ = ("session_id", "thread_id", "job_id", "execution_id", "state", "advancement_paused", "can_resume", "can_steer", "steer_unavailable_reason", "steer_revision", "pending_steers", "turn_id")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1355,6 +1355,11 @@ class ThreadExecutionControlDTO(_message.Message):
     STATE_FIELD_NUMBER: _ClassVar[int]
     ADVANCEMENT_PAUSED_FIELD_NUMBER: _ClassVar[int]
     CAN_RESUME_FIELD_NUMBER: _ClassVar[int]
+    CAN_STEER_FIELD_NUMBER: _ClassVar[int]
+    STEER_UNAVAILABLE_REASON_FIELD_NUMBER: _ClassVar[int]
+    STEER_REVISION_FIELD_NUMBER: _ClassVar[int]
+    PENDING_STEERS_FIELD_NUMBER: _ClassVar[int]
+    TURN_ID_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     job_id: str
@@ -1362,7 +1367,12 @@ class ThreadExecutionControlDTO(_message.Message):
     state: str
     advancement_paused: bool
     can_resume: bool
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., job_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., state: _Optional[str] = ..., advancement_paused: _Optional[bool] = ..., can_resume: _Optional[bool] = ...) -> None: ...
+    can_steer: bool
+    steer_unavailable_reason: str
+    steer_revision: int
+    pending_steers: _containers.RepeatedCompositeFieldContainer[ExecutionSteerReceiptDTO]
+    turn_id: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., job_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., state: _Optional[str] = ..., advancement_paused: _Optional[bool] = ..., can_resume: _Optional[bool] = ..., can_steer: _Optional[bool] = ..., steer_unavailable_reason: _Optional[str] = ..., steer_revision: _Optional[int] = ..., pending_steers: _Optional[_Iterable[_Union[ExecutionSteerReceiptDTO, _Mapping]]] = ..., turn_id: _Optional[str] = ...) -> None: ...
 
 class JobDTO(_message.Message):
     __slots__ = ("created_at", "updated_at", "job_id", "message_id", "session_id", "mode", "status", "entry_agent", "progress", "current_step", "error_message", "metadata", "ended_at", "thread_id")
@@ -1397,7 +1407,7 @@ class JobDTO(_message.Message):
     def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., mode: _Optional[str] = ..., status: _Optional[str] = ..., entry_agent: _Optional[str] = ..., progress: _Optional[int] = ..., current_step: _Optional[str] = ..., error_message: _Optional[str] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., ended_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class JobDispatchSnapshotDTO(_message.Message):
-    __slots__ = ("session_id", "job_id", "job_status", "active_job_id", "blocked_by_job_id", "queued_jobs_ahead", "queued_job_count", "pending_job_count", "delivery_policy", "enqueue_sequence", "queue_snapshot_version", "thread_id")
+    __slots__ = ("session_id", "job_id", "job_status", "active_job_id", "blocked_by_job_id", "queued_jobs_ahead", "queued_job_count", "pending_job_count", "queue_dispatch_policy", "enqueue_sequence", "queue_snapshot_version", "thread_id")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_STATUS_FIELD_NUMBER: _ClassVar[int]
@@ -1406,7 +1416,7 @@ class JobDispatchSnapshotDTO(_message.Message):
     QUEUED_JOBS_AHEAD_FIELD_NUMBER: _ClassVar[int]
     QUEUED_JOB_COUNT_FIELD_NUMBER: _ClassVar[int]
     PENDING_JOB_COUNT_FIELD_NUMBER: _ClassVar[int]
-    DELIVERY_POLICY_FIELD_NUMBER: _ClassVar[int]
+    QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
     ENQUEUE_SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     QUEUE_SNAPSHOT_VERSION_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1418,11 +1428,11 @@ class JobDispatchSnapshotDTO(_message.Message):
     queued_jobs_ahead: int
     queued_job_count: int
     pending_job_count: int
-    delivery_policy: str
+    queue_dispatch_policy: str
     enqueue_sequence: int
     queue_snapshot_version: int
     thread_id: str
-    def __init__(self, session_id: _Optional[str] = ..., job_id: _Optional[str] = ..., job_status: _Optional[str] = ..., active_job_id: _Optional[str] = ..., blocked_by_job_id: _Optional[str] = ..., queued_jobs_ahead: _Optional[int] = ..., queued_job_count: _Optional[int] = ..., pending_job_count: _Optional[int] = ..., delivery_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., queue_snapshot_version: _Optional[int] = ..., thread_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, session_id: _Optional[str] = ..., job_id: _Optional[str] = ..., job_status: _Optional[str] = ..., active_job_id: _Optional[str] = ..., blocked_by_job_id: _Optional[str] = ..., queued_jobs_ahead: _Optional[int] = ..., queued_job_count: _Optional[int] = ..., pending_job_count: _Optional[int] = ..., queue_dispatch_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., queue_snapshot_version: _Optional[int] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class LLMRequestLogRecordDTO(_message.Message):
     __slots__ = ("session_id", "job_id", "timestamp", "file_name", "request", "response", "upstream")
@@ -1917,6 +1927,46 @@ class MessageSubmissionResultDTO(_message.Message):
     status: str
     accepted: MessageRunAccepted
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., status: _Optional[str] = ..., accepted: _Optional[_Union[MessageRunAccepted, _Mapping]] = ...) -> None: ...
+
+class ExecutionSteerRequest(_message.Message):
+    __slots__ = ("operation_id", "message")
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    operation_id: str
+    message: MessageCreateRequest
+    def __init__(self, operation_id: _Optional[str] = ..., message: _Optional[_Union[MessageCreateRequest, _Mapping]] = ...) -> None: ...
+
+class ExecutionSteerReceiptDTO(_message.Message):
+    __slots__ = ("operation_id", "session_id", "thread_id", "execution_id", "job_id", "turn_id", "message_id", "item_id", "status", "revision", "created_at", "reason", "assembly_id", "model_call_id")
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    JOB_ID_FIELD_NUMBER: _ClassVar[int]
+    TURN_ID_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
+    ITEM_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    ASSEMBLY_ID_FIELD_NUMBER: _ClassVar[int]
+    MODEL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
+    operation_id: str
+    session_id: str
+    thread_id: str
+    execution_id: str
+    job_id: str
+    turn_id: str
+    message_id: str
+    item_id: str
+    status: str
+    revision: int
+    created_at: str
+    reason: str
+    assembly_id: str
+    model_call_id: str
+    def __init__(self, operation_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., job_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., message_id: _Optional[str] = ..., item_id: _Optional[str] = ..., status: _Optional[str] = ..., revision: _Optional[int] = ..., created_at: _Optional[str] = ..., reason: _Optional[str] = ..., assembly_id: _Optional[str] = ..., model_call_id: _Optional[str] = ...) -> None: ...
 
 class ExtensionCatalogBindingAuditDTO(_message.Message):
     __slots__ = ("binding_id", "binding_hash", "catalog_revision", "generation", "provider_binding_identity", "target_id", "target_schema_hash")
@@ -2504,18 +2554,18 @@ class NodeDebugVariableDTO(_message.Message):
     def __init__(self, name: _Optional[str] = ..., value: _Optional[str] = ..., type: _Optional[str] = ..., object_id: _Optional[str] = ..., scope: _Optional[str] = ...) -> None: ...
 
 class PendingRequestDTO(_message.Message):
-    __slots__ = ("job_id", "message_id", "session_id", "content", "attachments", "delivery_policy", "enqueue_sequence", "position", "status", "waiting_reason", "last_boundary", "agent_id", "message_created_at", "message_metadata", "created_at", "updated_at", "snapshot_version", "gateway_id", "thread_id", "turn_id", "execution_binding", "reorderable", "request_id")
+    __slots__ = ("job_id", "message_id", "session_id", "content", "attachments", "queue_dispatch_policy", "enqueue_sequence", "position", "status", "waiting_reason", "last_dispatch_boundary", "agent_id", "message_created_at", "message_metadata", "created_at", "updated_at", "snapshot_version", "gateway_id", "thread_id", "turn_id", "execution_binding", "reorderable", "request_id")
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     ATTACHMENTS_FIELD_NUMBER: _ClassVar[int]
-    DELIVERY_POLICY_FIELD_NUMBER: _ClassVar[int]
+    QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
     ENQUEUE_SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     POSITION_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     WAITING_REASON_FIELD_NUMBER: _ClassVar[int]
-    LAST_BOUNDARY_FIELD_NUMBER: _ClassVar[int]
+    LAST_DISPATCH_BOUNDARY_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_METADATA_FIELD_NUMBER: _ClassVar[int]
@@ -2533,12 +2583,12 @@ class PendingRequestDTO(_message.Message):
     session_id: str
     content: str
     attachments: _containers.RepeatedCompositeFieldContainer[_message_pb2.AttachmentRef]
-    delivery_policy: str
+    queue_dispatch_policy: str
     enqueue_sequence: int
     position: int
     status: str
     waiting_reason: str
-    last_boundary: str
+    last_dispatch_boundary: str
     agent_id: str
     message_created_at: str
     message_metadata: _struct_pb2.Struct
@@ -2551,7 +2601,7 @@ class PendingRequestDTO(_message.Message):
     execution_binding: _struct_pb2.Struct
     reorderable: bool
     request_id: str
-    def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., delivery_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., position: _Optional[int] = ..., status: _Optional[str] = ..., waiting_reason: _Optional[str] = ..., last_boundary: _Optional[str] = ..., agent_id: _Optional[str] = ..., message_created_at: _Optional[str] = ..., message_metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., snapshot_version: _Optional[int] = ..., gateway_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., execution_binding: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., reorderable: _Optional[bool] = ..., request_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., queue_dispatch_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., position: _Optional[int] = ..., status: _Optional[str] = ..., waiting_reason: _Optional[str] = ..., last_dispatch_boundary: _Optional[str] = ..., agent_id: _Optional[str] = ..., message_created_at: _Optional[str] = ..., message_metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., snapshot_version: _Optional[int] = ..., gateway_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., execution_binding: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., reorderable: _Optional[bool] = ..., request_id: _Optional[str] = ...) -> None: ...
 
 class PendingRequestListDTO(_message.Message):
     __slots__ = ("session_id", "active_job_id", "requests", "snapshot_version", "thread_id", "thread_revision")
@@ -2620,30 +2670,32 @@ class UserQuestionPageDTO(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., count: _Optional[int] = ..., revision: _Optional[int] = ..., items: _Optional[_Iterable[_Union[UserQuestionDTO, _Mapping]]] = ..., next_before: _Optional[int] = ...) -> None: ...
 
 class PendingRequestPolicyUpdateRequest(_message.Message):
-    __slots__ = ("delivery_policy", "expected_snapshot_version")
-    DELIVERY_POLICY_FIELD_NUMBER: _ClassVar[int]
-    EXPECTED_SNAPSHOT_VERSION_FIELD_NUMBER: _ClassVar[int]
-    delivery_policy: str
-    expected_snapshot_version: int
-    def __init__(self, delivery_policy: _Optional[str] = ..., expected_snapshot_version: _Optional[int] = ...) -> None: ...
+    __slots__ = ("queue_dispatch_policy", "thread_id", "expected_thread_revision")
+    QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_THREAD_REVISION_FIELD_NUMBER: _ClassVar[int]
+    queue_dispatch_policy: str
+    thread_id: str
+    expected_thread_revision: int
+    def __init__(self, queue_dispatch_policy: _Optional[str] = ..., thread_id: _Optional[str] = ..., expected_thread_revision: _Optional[int] = ...) -> None: ...
 
 class PendingRequestSummaryDTO(_message.Message):
-    __slots__ = ("job_id", "message_id", "enqueue_sequence", "delivery_policy", "status", "updated_at", "thread_id")
+    __slots__ = ("job_id", "message_id", "enqueue_sequence", "queue_dispatch_policy", "status", "updated_at", "thread_id")
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     ENQUEUE_SEQUENCE_FIELD_NUMBER: _ClassVar[int]
-    DELIVERY_POLICY_FIELD_NUMBER: _ClassVar[int]
+    QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     job_id: str
     message_id: str
     enqueue_sequence: int
-    delivery_policy: str
+    queue_dispatch_policy: str
     status: str
     updated_at: _timestamp_pb2.Timestamp
     thread_id: str
-    def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., delivery_policy: _Optional[str] = ..., status: _Optional[str] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., thread_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., queue_dispatch_policy: _Optional[str] = ..., status: _Optional[str] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class PendingRequestSummaryListDTO(_message.Message):
     __slots__ = ("session_id", "active_job_id", "requests", "request_count", "snapshot_version", "truncated", "thread_id")
@@ -2728,7 +2780,7 @@ class QuestionRequestDTO(_message.Message):
     def __init__(self, id: _Optional[str] = ..., session_id: _Optional[str] = ..., questions: _Optional[_Iterable[_Union[QuestionInfoDTO, _Mapping]]] = ..., blocking: _Optional[bool] = ..., tool: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
 
 class RunOptions(_message.Message):
-    __slots__ = ("mode", "agent_id", "response_mode", "max_steps", "timeout_seconds", "context", "delivery_policy")
+    __slots__ = ("mode", "agent_id", "response_mode", "max_steps", "timeout_seconds", "context", "queue_dispatch_policy")
     MODE_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     RESPONSE_MODE_FIELD_NUMBER: _ClassVar[int]
@@ -2736,15 +2788,15 @@ class RunOptions(_message.Message):
     MAX_STEPS_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_SECONDS_FIELD_NUMBER: _ClassVar[int]
     CONTEXT_FIELD_NUMBER: _ClassVar[int]
-    DELIVERY_POLICY_FIELD_NUMBER: _ClassVar[int]
+    QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
     mode: str
     agent_id: str
     response_mode: str
     max_steps: int
     timeout_seconds: int
     context: _struct_pb2.Struct
-    delivery_policy: str
-    def __init__(self, mode: _Optional[str] = ..., agent_id: _Optional[str] = ..., response_mode: _Optional[str] = ..., max_steps: _Optional[int] = ..., timeout_seconds: _Optional[int] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., delivery_policy: _Optional[str] = ..., **kwargs) -> None: ...
+    queue_dispatch_policy: str
+    def __init__(self, mode: _Optional[str] = ..., agent_id: _Optional[str] = ..., response_mode: _Optional[str] = ..., max_steps: _Optional[int] = ..., timeout_seconds: _Optional[int] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., queue_dispatch_policy: _Optional[str] = ..., **kwargs) -> None: ...
 
 class RuntimeDrainBlockerDTO(_message.Message):
     __slots__ = ("kind", "resource_id", "session_id", "status", "detail")
@@ -3727,7 +3779,7 @@ class SessionInformationWorkspaceDTO(_message.Message):
     def __init__(self, workspace_id: _Optional[str] = ..., name: _Optional[str] = ...) -> None: ...
 
 class SessionInterruptResultDTO(_message.Message):
-    __slots__ = ("session_id", "job_id", "status", "phase", "tool_name", "interrupted_at", "interrupt_request_id", "thread_id")
+    __slots__ = ("session_id", "job_id", "status", "phase", "tool_name", "interrupted_at", "interrupt_request_id", "thread_id", "execution_id")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
@@ -3736,6 +3788,7 @@ class SessionInterruptResultDTO(_message.Message):
     INTERRUPTED_AT_FIELD_NUMBER: _ClassVar[int]
     INTERRUPT_REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     job_id: str
     status: str
@@ -3744,7 +3797,8 @@ class SessionInterruptResultDTO(_message.Message):
     interrupted_at: _timestamp_pb2.Timestamp
     interrupt_request_id: str
     thread_id: str
-    def __init__(self, session_id: _Optional[str] = ..., job_id: _Optional[str] = ..., status: _Optional[str] = ..., phase: _Optional[str] = ..., tool_name: _Optional[str] = ..., interrupted_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., interrupt_request_id: _Optional[str] = ..., thread_id: _Optional[str] = ...) -> None: ...
+    execution_id: str
+    def __init__(self, session_id: _Optional[str] = ..., job_id: _Optional[str] = ..., status: _Optional[str] = ..., phase: _Optional[str] = ..., tool_name: _Optional[str] = ..., interrupted_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., interrupt_request_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., execution_id: _Optional[str] = ...) -> None: ...
 
 class SessionListResultDTO(_message.Message):
     __slots__ = ("items", "total", "cursor")
@@ -3769,16 +3823,16 @@ class GlobalThreadAddress(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class CommunicationPayload(_message.Message):
-    __slots__ = ("content", "kind", "reply_to_communication_id", "delivery_policy")
+    __slots__ = ("content", "kind", "reply_to_communication_id", "queue_dispatch_policy")
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     REPLY_TO_COMMUNICATION_ID_FIELD_NUMBER: _ClassVar[int]
-    DELIVERY_POLICY_FIELD_NUMBER: _ClassVar[int]
+    QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
     content: str
     kind: str
     reply_to_communication_id: str
-    delivery_policy: str
-    def __init__(self, content: _Optional[str] = ..., kind: _Optional[str] = ..., reply_to_communication_id: _Optional[str] = ..., delivery_policy: _Optional[str] = ...) -> None: ...
+    queue_dispatch_policy: str
+    def __init__(self, content: _Optional[str] = ..., kind: _Optional[str] = ..., reply_to_communication_id: _Optional[str] = ..., queue_dispatch_policy: _Optional[str] = ...) -> None: ...
 
 class CommunicationDiscoveryRequest(_message.Message):
     __slots__ = ("source", "session_id", "workspace_id", "gateway_id")
@@ -5543,34 +5597,38 @@ class TurnToolSummaryDTO(_message.Message):
     def __init__(self, tool_name: _Optional[str] = ..., status: _Optional[str] = ..., tool_call_id: _Optional[str] = ...) -> None: ...
 
 class TurnUserMessageDTO(_message.Message):
-    __slots__ = ("message_id", "content", "content_truncated", "attachments", "metadata", "created_at")
+    __slots__ = ("message_id", "content", "content_truncated", "attachments", "metadata", "created_at", "steer")
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     CONTENT_TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     ATTACHMENTS_FIELD_NUMBER: _ClassVar[int]
     METADATA_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    STEER_FIELD_NUMBER: _ClassVar[int]
     message_id: str
     content: str
     content_truncated: bool
     attachments: _containers.RepeatedCompositeFieldContainer[TurnAttachmentDTO]
     metadata: _struct_pb2.Struct
     created_at: _timestamp_pb2.Timestamp
-    def __init__(self, message_id: _Optional[str] = ..., content: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachments: _Optional[_Iterable[_Union[TurnAttachmentDTO, _Mapping]]] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    steer: ExecutionSteerReceiptDTO
+    def __init__(self, message_id: _Optional[str] = ..., content: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachments: _Optional[_Iterable[_Union[TurnAttachmentDTO, _Mapping]]] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., steer: _Optional[_Union[ExecutionSteerReceiptDTO, _Mapping]] = ...) -> None: ...
 
 class TurnUserMessageSummaryDTO(_message.Message):
-    __slots__ = ("message_id", "preview", "content_truncated", "attachment_count", "created_at")
+    __slots__ = ("message_id", "preview", "content_truncated", "attachment_count", "created_at", "steer")
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     PREVIEW_FIELD_NUMBER: _ClassVar[int]
     CONTENT_TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     ATTACHMENT_COUNT_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    STEER_FIELD_NUMBER: _ClassVar[int]
     message_id: str
     preview: str
     content_truncated: bool
     attachment_count: int
     created_at: _timestamp_pb2.Timestamp
-    def __init__(self, message_id: _Optional[str] = ..., preview: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachment_count: _Optional[int] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    steer: ExecutionSteerReceiptDTO
+    def __init__(self, message_id: _Optional[str] = ..., preview: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachment_count: _Optional[int] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., steer: _Optional[_Union[ExecutionSteerReceiptDTO, _Mapping]] = ...) -> None: ...
 
 class UiSnapshotResultDTO(_message.Message):
     __slots__ = ("status", "snapshot_id", "html_url", "metadata_url")
@@ -6107,20 +6165,20 @@ class TaskContextDTO(_message.Message):
     def __init__(self, version: _Optional[str] = ..., type_id: _Optional[str] = ..., content: _Optional[str] = ..., mode: _Optional[str] = ...) -> None: ...
 
 class TaskActionDTO(_message.Message):
-    __slots__ = ("version", "type_id", "target_uri", "delivery_mode", "delivery_policy", "generation")
+    __slots__ = ("version", "type_id", "target_uri", "delivery_mode", "queue_dispatch_policy", "generation")
     VERSION_FIELD_NUMBER: _ClassVar[int]
     TYPE_ID_FIELD_NUMBER: _ClassVar[int]
     TARGET_URI_FIELD_NUMBER: _ClassVar[int]
     DELIVERY_MODE_FIELD_NUMBER: _ClassVar[int]
-    DELIVERY_POLICY_FIELD_NUMBER: _ClassVar[int]
+    QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
     GENERATION_FIELD_NUMBER: _ClassVar[int]
     version: str
     type_id: str
     target_uri: str
     delivery_mode: str
-    delivery_policy: str
+    queue_dispatch_policy: str
     generation: SessionGenerationActionConfigDTO
-    def __init__(self, version: _Optional[str] = ..., type_id: _Optional[str] = ..., target_uri: _Optional[str] = ..., delivery_mode: _Optional[str] = ..., delivery_policy: _Optional[str] = ..., generation: _Optional[_Union[SessionGenerationActionConfigDTO, _Mapping]] = ...) -> None: ...
+    def __init__(self, version: _Optional[str] = ..., type_id: _Optional[str] = ..., target_uri: _Optional[str] = ..., delivery_mode: _Optional[str] = ..., queue_dispatch_policy: _Optional[str] = ..., generation: _Optional[_Union[SessionGenerationActionConfigDTO, _Mapping]] = ...) -> None: ...
 
 class TaskPoliciesDTO(_message.Message):
     __slots__ = ("completion", "misfire", "match_mode")

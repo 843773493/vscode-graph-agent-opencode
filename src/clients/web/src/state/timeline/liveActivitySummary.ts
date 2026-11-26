@@ -34,9 +34,13 @@ export function activityItemForGroup(group: Extract<RenderGroup, {kind: "work"}>
       item.responseSources?.some(part => part.source.model_call_id === candidate.modelCall)));
     return byModel.length === 1 && byModel[0] === group;
   };
-  const members = candidates.filter(belongs);
-  const tools = members.filter(item => item.kind === "tool");
-  const active = tools.length ? tools : members.filter(item => item.kind === "thinking");
+  return earliestActivityItem(candidates.filter(belongs));
+}
+
+/** 过程与活动组共用同一选择规则，折叠层级不改变当前 Item。 */
+export function earliestActivityItem(candidates: LiveActivityItem[]): LiveActivityItem | undefined {
+  const tools = candidates.filter(item => item.kind === "tool");
+  const active = tools.length ? tools : candidates.filter(item => item.kind === "thinking");
   // 缺真实可比较开始时间时不以发布序号或数组顺序猜选。
   if (!active.length || active.some(item => !item.startedAt || !Number.isFinite(Date.parse(item.startedAt)))) return undefined;
   return active.reduce((first, item) => Date.parse(item.startedAt!) < Date.parse(first.startedAt!) ? item : first);

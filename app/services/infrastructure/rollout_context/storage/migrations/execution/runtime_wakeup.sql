@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS runtime_execution_wakeups (
     lease_id TEXT NOT NULL,
     lifecycle_generation INTEGER NOT NULL,
     lease_fencing_token INTEGER NOT NULL,
-    delivery_policy TEXT NOT NULL,
+    queue_dispatch_policy TEXT NOT NULL CHECK(queue_dispatch_policy IN ('after_execution','after_execution_interrupt')),
     dispatch_generation INTEGER NOT NULL DEFAULT 0,
     dispatch_receipt_json TEXT,
     state TEXT NOT NULL CHECK(state IN ('pending','dispatched')),

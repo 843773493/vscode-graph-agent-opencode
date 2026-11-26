@@ -144,6 +144,11 @@ export declare type ModelFailed = Message<"boxteam.workspace.message.v1.ModelFai
    * @generated from field: optional bool retryable = 6;
    */
   retryable?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string completion_reason = 7;
+   */
+  completionReason?: string | undefined;
 };
 
 /**
@@ -1779,6 +1784,11 @@ export enum ModelCallOutcome {
    * @generated from enum value: MODEL_CALL_OUTCOME_USER_INTERRUPT = 5;
    */
   USER_INTERRUPT = 5,
+
+  /**
+   * @generated from enum value: MODEL_CALL_OUTCOME_INTERRUPTED = 6;
+   */
+  INTERRUPTED = 6,
 }
 
 /**

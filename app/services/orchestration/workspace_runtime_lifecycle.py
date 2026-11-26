@@ -201,14 +201,14 @@ class WorkspaceRuntimeLifecycleService:
                 )
             restored = False
             try:
-                request = await self._execution_queue_service.project(claim.record, position=0, snapshot_version=0)
+                request = await self._execution_queue_service.read_input(claim.record, position=0, snapshot_version=0)
                 job = JobState(
                     job_id=admission.job_id, session_id=admission.session_id, thread_id=admission.thread_id,
                     message=request.content, message_id=request.message_id, message_created_at=request.message_created_at,
                     execution_binding=request.execution_binding, agent_id=request.agent_id,
                     status=JobStatus.running, message_metadata=dict(request.message_metadata), attachments=list(request.attachments),
                     gateway_id=request.gateway_id, request_id=request.request_id,
-                    created_at=request.created_at, updated_at=request.updated_at, delivery_policy=request.delivery_policy,
+                    created_at=request.created_at, updated_at=request.updated_at, queue_dispatch_policy=request.queue_dispatch_policy,
                     queue_record=claim.record, queue_claim=claim,
                 )
                 paused = self._job_service.advancement_paused(admission.session_id, admission.thread_id)

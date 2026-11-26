@@ -26,6 +26,7 @@ export type ThreadExecutionControlDTO = Omit<ProtocolThreadExecutionControlDTO, 
 };
 
 export type {
+  ExecutionSteerRequest,
   ToolApproval,
   ToolApprovalAction,
   ToolApprovalDecision,
@@ -145,10 +146,10 @@ export type {
   NodeDebugVariableDTO as NodeDebugVariable,
 } from "./protocol_generated/boxteam/workspace/v2/public";
 export type { AttachmentRef } from "./protocol";
-export type DeliveryPolicy =
-  | "after_turn"
-  | "after_tool_result"
-  | "after_interrupt";
+export type QueueDispatchPolicy =
+  | "after_execution"
+
+  | "after_execution_interrupt";
 
 export type SessionGoalStatus =
   | "active"

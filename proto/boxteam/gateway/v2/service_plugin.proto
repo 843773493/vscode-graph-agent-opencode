@@ -71,6 +71,15 @@ message PluginDebuggerContribution {
   repeated string capabilities = 6;
 }
 
+message PluginChannelContribution {
+  string id = 1;
+  string name = 2;
+  string service_id = 3;
+  int32 contract_version = 4;
+  repeated string registration_methods = 5;
+  repeated string capabilities = 6;
+}
+
 message PluginContributions {
   repeated PluginCommandContribution commands = 1;
   repeated PluginMenuContribution menus = 2;
@@ -79,6 +88,7 @@ message PluginContributions {
   repeated PluginServiceContribution services = 5;
   repeated PluginDebuggerContribution debuggers = 6;
   repeated PluginSkillContribution skills = 7;
+  repeated PluginChannelContribution channels = 8;
 }
 
 message ServicePluginManifest {

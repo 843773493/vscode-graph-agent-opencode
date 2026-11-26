@@ -9,12 +9,15 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from boxteam_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
 
 from app.core.failures import failure_detail
 from app.core.shielded_cleanup import run_sync_shielded
+
+if TYPE_CHECKING:
+    from app.domain.itemized.execution_admission import ExecutionAdmission
 
 
 class ScopeCancelledError(RuntimeError):
@@ -138,6 +141,16 @@ class CancellationSignal:
         await self.cancel(reason)
 
 
+@dataclass(slots=True)
+class ModelResponseBoundary:
+    """本次模型响应结算与整批准入的短期交接，不保存输入或恢复状态。"""
+
+    model_call_id: str
+    started: bool = False
+    decision: asyncio.Future[bool] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+    settled: asyncio.Future[None] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+
 @dataclass(slots=True, eq=False)
 class TurnExecutionScope:
     """单个 Turn 的进程内执行边界，不是持久化恢复权威。"""
@@ -145,6 +158,10 @@ class TurnExecutionScope:
     turn_stream_id: str
     deadline: float | None = None
     parent: TurnExecutionScope | None = None
+    admission: ExecutionAdmission | None = None
+    control_inbox: AgentControlInbox | None = field(default=None, init=False)
+    model_steer_changed: asyncio.Event = field(default_factory=asyncio.Event, init=False)
+    model_response_boundary: ModelResponseBoundary | None = field(default=None, init=False)
     cancellation_signal: CancellationSignal = field(init=False)
     _lifetime_scope: LifetimeScope = field(init=False)
     _abort_hooks: dict[int, CancellationHook] = field(default_factory=dict, init=False)
@@ -303,10 +320,10 @@ class TurnExecutionScopeRegistry:
         self._scopes: dict[str, TurnExecutionScope] = {}
         self._inboxes: dict[str, AgentControlInbox] = {}
 
-    def create(self, turn_stream_id: str) -> TurnExecutionScope:
+    def create(self, turn_stream_id: str, *, admission: ExecutionAdmission | None = None) -> TurnExecutionScope:
         if turn_stream_id in self._scopes:
             raise RuntimeError(f"Turn 已存在执行 scope: turn_stream_id={turn_stream_id}")
-        scope = TurnExecutionScope(turn_stream_id=turn_stream_id)
+        scope = TurnExecutionScope(turn_stream_id=turn_stream_id, admission=admission)
         self._scopes[turn_stream_id] = scope
         return scope
 
@@ -317,6 +334,13 @@ class TurnExecutionScopeRegistry:
         if turn_stream_id in self._inboxes:
             raise RuntimeError(f"Turn 已存在 AgentControlInbox: turn_stream_id={turn_stream_id}")
         self._inboxes[turn_stream_id] = inbox
+        self._scopes[turn_stream_id].control_inbox = inbox
+
+    def execution_scope(self, session_id: str, thread_id: str, execution_id: str) -> TurnExecutionScope | None:
+        """沿原活动 scope 定位精确执行，不维护第二套 execution 注册索引。"""
+        return next((scope for scope in self._scopes.values() if scope.admission is not None
+                     and (scope.admission.session_id, scope.admission.thread_id, scope.admission.execution_id)
+                     == (session_id, thread_id, execution_id)), None)
 
     def get_inbox(self, turn_stream_id: str) -> AgentControlInbox | None:
         return self._inboxes.get(turn_stream_id)
@@ -355,13 +379,20 @@ class AgentControlCommand:
     status: str = "accepted"
 
 
+@dataclass(frozen=True, slots=True)
+class ExecutionSteerWakeup:
+    """已持久接受操作的轻引用；正文和状态只归原 rollout owner。"""
+
+    operation_id: str
+    execution_id: str
+
+
 class AgentControlInbox:
     """Turn 内带序号、幂等和结果状态的控制命令队列。"""
 
     _KINDS = frozenset(
         {
             "interrupt",
-            "steer",
             "approval.result",
             "resume",
             "resource.operation.result",
@@ -380,7 +411,7 @@ class AgentControlInbox:
         self._state_path = state_path
         self._next_seq = 0
         self._commands: dict[str, AgentControlCommand] = {}
-        self._pending: asyncio.Queue[AgentControlCommand] = asyncio.Queue()
+        self._pending: asyncio.Queue[AgentControlCommand | ExecutionSteerWakeup] = asyncio.Queue()
         self.control_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._closed = False
@@ -434,7 +465,11 @@ class AgentControlInbox:
             await self._commit(command, enqueue=True)
             return command
 
-    async def next(self) -> AgentControlCommand:
+    def wake_steer(self, reference: ExecutionSteerWakeup) -> None:
+        self._require_open()
+        self._pending.put_nowait(reference)
+
+    async def next(self) -> AgentControlCommand | ExecutionSteerWakeup:
         return await self._pending.get()
 
     async def mark(self, command_id: str, status: str) -> AgentControlCommand:
@@ -549,6 +584,8 @@ class AgentControlInbox:
             if command.turn_stream_id != self.turn_stream_id:
                 error = RuntimeError("AgentControlInbox 状态文件的 turn_stream_id 不匹配")
                 raise self._state_failure(error, reason=str(error)) from error
+            if command.kind not in self._KINDS:
+                raise RuntimeError("AgentControlInbox 包含当前不支持的持久控制命令；原件保持不变")
             self._commands[command.command_id] = command
             self._next_seq = max(self._next_seq, command.control_seq)
 
@@ -667,7 +704,14 @@ class AgentLoopControlCoordinator:
     writer: MessageStreamCommitter | None
     command_handlers: Mapping[str, Callable[[AgentControlCommand], Awaitable[dict[str, object]]]] = field(default_factory=dict)
 
-    async def process(self, command: AgentControlCommand) -> dict[str, object]:
+    async def process(self, command: AgentControlCommand | ExecutionSteerWakeup) -> dict[str, object]:
+        if isinstance(command, ExecutionSteerWakeup):
+            admission = self.scope.admission
+            if admission is None or admission.execution_id != command.execution_id:
+                raise RuntimeError("steer 唤醒与活动 scope 执行身份不一致")
+            if not self.scope.is_closed and not self.scope.cancellation_signal.is_cancelled:
+                self.scope.model_steer_changed.set()
+            return {"operation_id": command.operation_id}
         if command.kind == "interrupt" and self.writer is not None:
             return await TurnControlCoordinator(
                 scope=self.scope,

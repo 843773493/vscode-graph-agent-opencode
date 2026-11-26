@@ -45,9 +45,9 @@ def invoke(entry: str) -> Callable[[TerminalOperations, str], Awaitable[Resource
         if entry == "background":
             return await operation.mark_terminal_backgrounded(rid)
         if entry == "claim":
-            return await operation.claim_terminal_steering(rid, completion_event_id="event", command_start_sequence=1)
+            return await operation.claim_terminal_completion_notification(rid, completion_event_id="event", command_start_sequence=1)
         if entry == "finish":
-            return await operation.finish_terminal_steering(rid, completion_event_id="event", command_start_sequence=1, dispatched=True)
+            return await operation.finish_terminal_completion_notification(rid, completion_event_id="event", command_start_sequence=1, dispatched=True)
         return await operation.complete_terminal(rid)
     return call
 
@@ -64,8 +64,8 @@ async def resource(terminal_owner: TerminalOwnerFixture) -> tuple[str, ResourceS
 def reply_method(entry: str) -> str:
     return {
         "get": "get_resource", "read": "read_terminal", "write": "write_terminal",
-        "background": "mark_terminal_backgrounded", "claim": "claim_terminal_steering",
-        "finish": "finish_terminal_steering", "complete": "get_resource",
+        "background": "mark_terminal_backgrounded", "claim": "claim_terminal_completion_notification",
+        "finish": "finish_terminal_completion_notification", "complete": "get_resource",
     }[entry]
 
 

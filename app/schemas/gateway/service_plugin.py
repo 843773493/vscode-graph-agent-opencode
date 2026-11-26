@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from app.schemas.canonical_params import CanonicalWorkspaceId
 
 ExtensionPoint = Literal[
-    "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills",
+    "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels",
 ]
 PluginRuntime = Literal["python", "node"]
 PluginScope = Literal["gateway", "workspace"]
@@ -127,6 +127,24 @@ class PluginDebuggerContribution(_PluginValue):
     capabilities: list[str] = Field(default_factory=list)
 
 
+class PluginChannelContribution(_PluginValue):
+    """Gateway 通道的静态声明；连接与账号由通道 owner 管理。"""
+
+    id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    name: str = Field(min_length=1)
+    service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    contract_version: Literal[1]
+    registration_methods: list[Literal["qr", "credentials"]] = Field(min_length=1)
+    capabilities: list[Literal["direct_text", "group_mention_text"]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def declared_values_are_unique(self) -> PluginChannelContribution:
+        if (len(set(self.registration_methods)) != len(self.registration_methods)
+                or len(set(self.capabilities)) != len(self.capabilities)):
+            raise ValueError("通道注册方式和消息能力不得重复")
+        return self
+
+
 class PluginContributions(_PluginValue):
     """首批开放贡献；具体扩展点数据由对应业务 owner 继续校验。"""
 
@@ -137,18 +155,19 @@ class PluginContributions(_PluginValue):
     services: list[_plugin_commands.PluginServiceContribution] = Field(default_factory=list)
     debuggers: list[PluginDebuggerContribution] = Field(default_factory=list)
     skills: list[PluginSkillContribution] = Field(default_factory=list)
+    channels: list[PluginChannelContribution] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def at_least_one_contribution(self) -> PluginContributions:
         if not any((self.commands, self.menus, self.keybindings, self.configuration is not None,
-                    self.services, self.debuggers, self.skills)):
+                    self.services, self.debuggers, self.skills, self.channels)):
             raise ValueError("插件必须声明至少一种已开放贡献")
         return self
 
     @model_validator(mode="after")
     def contribution_ids_are_unique(self) -> PluginContributions:
         for point, field in (("commands", "id"), ("menus", "id"), ("keybindings", "id"),
-                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id")):
+                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id"), ("channels", "id")):
             ids = [getattr(item, field) for item in getattr(self, point)]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{point} 中贡献标识不得重复")
@@ -182,7 +201,7 @@ class ServicePluginManifest(_PluginValue):
                 else bool(getattr(self.contributes, name)))
         }
         if set(requirements) != contribution_points:
-            raise ValueError("requires 必须与实际声明的七类贡献逐项一致")
+            raise ValueError("requires 必须与实际声明的贡献逐项一致")
         command_ids = {item.id for item in self.contributes.commands}
         references = [item.command_id for item in self.contributes.menus]
         references.extend(item.command_id for item in self.contributes.keybindings)
@@ -192,6 +211,17 @@ class ServicePluginManifest(_PluginValue):
         debugger_services = {item.service_id for item in self.contributes.debuggers}
         if unknown_services := sorted(debugger_services - service_ids):
             raise ValueError("调试器必须引用本插件导出的服务: " + ", ".join(unknown_services))
+        if self.contributes.channels:
+            if self.instance_scope != "gateway" or self.runtime is None:
+                raise ValueError("通道贡献只能由 Gateway 范围代码插件提供")
+            if unknown_channels := sorted({item.service_id for item in self.contributes.channels} - service_ids):
+                raise ValueError("通道必须引用本插件导出的服务: " + ", ".join(unknown_channels))
+            channel_services = {item.service_id for item in self.contributes.channels}
+            if any(item.service_type != "channel" for item in self.contributes.services
+                   if item.service_id in channel_services):
+                raise ValueError("通道关联的服务必须声明 channel 类型和 HTTP 协议")
+            if any(not item.id.startswith(self.id + ".") for item in self.contributes.channels):
+                raise ValueError("通道 provider ID 必须位于本插件命名空间内")
         for skill in self.contributes.skills:
             for binding in skill.tool_bindings:
                 if binding.service_id is None:
@@ -339,6 +369,7 @@ __all__ = [
     "ExtensionPoint",
     "InstalledPluginPackageDTO",
     "PluginBinding",
+    "PluginChannelContribution",
     "PluginConfigurationSchemaDTO",
     "PluginConfigurationSchemasDTO",
     "PluginConfigurationSchemasRequest",

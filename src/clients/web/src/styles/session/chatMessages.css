@@ -1249,6 +1249,12 @@
   flex: 0 1 auto;
   white-space: nowrap;
 }
+.chat-turn-activity > .chat-thinking-toggle.has-live-activity {
+  display: flex;
+}
+.chat-turn-activity > .chat-thinking-toggle.has-live-activity > .chat-activity-summary {
+  flex: 0 1 auto;
+}
 .chat-live-activity {
   display: flex;
   justify-content: flex-end;
@@ -1270,8 +1276,10 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.chat-activity-group > .chat-thinking-toggle > .codicon { flex: 0 0 auto; }
-.chat-activity-group { container-type: inline-size; }
+.chat-activity-group > .chat-thinking-toggle > .codicon,
+.chat-turn-activity > .chat-thinking-toggle > .codicon { flex: 0 0 auto; }
+.chat-activity-group,
+.chat-turn-activity { container-type: inline-size; }
 @container (max-width: 280px) {
   .chat-live-activity-description { display: none; }
 }

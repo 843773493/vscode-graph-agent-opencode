@@ -11,6 +11,7 @@ from app.gateway.control.router import router as gateway_control_router
 from app.gateway.device_connections import router as device_connections_router
 from app.gateway.federation.router import router as federation_router
 from app.gateway.routes import (
+    channels,
     diagnostic_logs,
     federation,
     health_config,
@@ -52,6 +53,7 @@ ROUTE_MODULES = (
     search,
     diagnostic_logs,
     secrets,
+    channels,
 )
 
 

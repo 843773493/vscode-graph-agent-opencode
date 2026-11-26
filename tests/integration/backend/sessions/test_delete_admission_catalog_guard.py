@@ -257,7 +257,7 @@ async def admission_harness() -> AsyncIterator[_AdmissionHarness]:
         input_owner=input_owner,
         terminal_status_writer=saver,
         execution_queue_service=ExecutionQueueService(sessions_dir=workspace.sessions_root, owner=saver,
-            input_reader=lambda ref: input_owner.accepted_job_message(ref, display=False)),
+            input_reader=lambda ref: input_owner.accepted_job_message(ref)),
     )
     try:
         yield _AdmissionHarness(
@@ -375,7 +375,7 @@ async def test_catalog_delete_settles_active_and_queued_jobs_before_isolation(
             queued_message,
             execution_identity=identity, queue_input=ExecutionQueueInput(
             execution_binding=identity, message_id=queued_message.message_id, agent_id="default",
-            model=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
+            model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=queued_message.created_at.isoformat(),
         ),
         )
@@ -576,7 +576,7 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
         queued_message,
         execution_identity=active_identity, queue_input=ExecutionQueueInput(
         execution_binding=active_identity, message_id=queued_message.message_id, agent_id="default",
-        model=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
+        model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
         created_at=queued_message.created_at.isoformat(),
     ),
     )

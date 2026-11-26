@@ -23,7 +23,8 @@ export type ToolApprovalSubmitRequest = Omit<JobProtocol.ToolApprovalSubmitReque
 export type ToolApprovalCommand = Omit<JobProtocol.ToolApprovalCommand, "status"> & {
   status: "accepted" | "consumed" | "rejected";
 };
-export type DeliveryPolicy = "after_turn" | "after_tool_result" | "after_interrupt";
+export type QueueDispatchPolicy = "after_execution" | "after_execution_interrupt";
+export type QueueDispatchBoundary = "idle" | "execution_finished" | "execution_interrupted";
 export type ConfigSourceLayer =
   | "inline"
   | "source"
@@ -404,12 +405,12 @@ export type NodeDebugState = Omit<WorkspaceProtocol.NodeDebugStateDTO, "status" 
 export type JobDispatchStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "timed_out";
 export type JobDispatchSnapshot = Omit<
   WorkspaceProtocol.JobDispatchSnapshotDTO,
-  "job_status" | "active_job_id" | "blocked_by_job_id" | "delivery_policy" | "enqueue_sequence"
+  "job_status" | "active_job_id" | "blocked_by_job_id" | "queue_dispatch_policy" | "enqueue_sequence"
 > & {
   job_status: JobDispatchStatus;
   active_job_id?: string | null;
   blocked_by_job_id?: string | null;
-  delivery_policy?: DeliveryPolicy | null;
+  queue_dispatch_policy?: QueueDispatchPolicy | null;
   enqueue_sequence?: number | null;
 };
 export type Job = Omit<
@@ -462,14 +463,17 @@ export type MessageCreateRequest = Omit<WorkspaceProtocol.MessageCreateRequest, 
   attachments?: AttachmentRef[];
   metadata?: JsonObject;
 };
-export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "delivery_policy"> & {
+export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "queue_dispatch_policy"> & {
   mode?: RunMode;
   context?: JsonObject;
-  delivery_policy?: DeliveryPolicy;
+  queue_dispatch_policy?: QueueDispatchPolicy;
 };
 export type MessageRunRequest = Omit<WorkspaceProtocol.MessageRunRequest, "message" | "run"> & {
   message: MessageCreateRequest;
   run: RunOptions;
+};
+export type ExecutionSteerRequest = Omit<WorkspaceProtocol.ExecutionSteerRequest, "message"> & {
+  message: MessageCreateRequest;
 };
 export type MessageRunAccepted = Omit<WorkspaceProtocol.MessageRunAccepted, "status" | "dispatch" | "turn_id"> & {
   status: JobDispatchStatus;
@@ -489,15 +493,15 @@ export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted
 export type AgentStateMessages = WorkspaceProtocol.AgentStateMessagesDTO;
 export type PendingRequest = Omit<
   WorkspaceProtocol.PendingRequestDTO,
-  "attachments" | "delivery_policy" | "status" | "waiting_reason" | "last_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding"
+  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding"
 > & {
   turn_id: string | null;
   execution_binding: JsonObject;
   attachments?: AttachmentRef[];
-  delivery_policy: DeliveryPolicy;
+  queue_dispatch_policy: QueueDispatchPolicy;
   status?: "queued";
   waiting_reason?: string | null;
-  last_boundary?: "idle" | DeliveryPolicy | null;
+  last_dispatch_boundary?: QueueDispatchBoundary | null;
   message_metadata?: JsonObject;
   created_at: string;
   updated_at: string;

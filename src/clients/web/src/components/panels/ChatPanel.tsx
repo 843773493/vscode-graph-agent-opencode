@@ -16,7 +16,7 @@ import type {
 } from "react-virtuoso";
 import type {
   AttachmentRef,
-  DeliveryPolicy,
+  QueueDispatchPolicy,
   SessionChangesSummary,
   InternalDisplayProvenance,
 } from "../../types/backend";
@@ -375,14 +375,14 @@ export default function ChatPanel({
       conversation.pending
       && !conversation.activeJobOverlay
       && conversation.userMessage
-      && conversation.deliveryPolicy,
+      && conversation.queueDispatchPolicy,
     )
     .map((conversation) => ({
       message_id: conversation.userMessage!.message_id,
-      deliveryPolicy: conversation.deliveryPolicy!,
+      queueDispatchPolicy: conversation.queueDispatchPolicy!,
       enqueueSequence: conversation.enqueueSequence ?? Number.MAX_SAFE_INTEGER,
       waitingReason: conversation.waitingReason,
-      snapshotVersion: conversation.queueSnapshotVersion,
+      threadRevision: conversation.queueThreadRevision,
     }))
     .sort((left, right) => left.enqueueSequence - right.enqueueSequence);
 
@@ -406,10 +406,10 @@ export default function ChatPanel({
 
   const changePendingPolicy = React.useCallback(async (
     messageId: string,
-    policy: DeliveryPolicy,
+    policy: QueueDispatchPolicy,
   ) => {
     const request = pendingRequests.find((item) => item.message_id === messageId);
-    await onChangePendingPolicy(messageId, policy, request?.snapshotVersion);
+    await onChangePendingPolicy(messageId, policy, request?.threadRevision);
   }, [onChangePendingPolicy, pendingRequests]);
 
   const removePending = React.useCallback((messageId: string) => runPendingAction(
@@ -417,7 +417,7 @@ export default function ChatPanel({
   ), [onRemovePending, runPendingAction]);
   const updatePendingPolicy = React.useCallback((
     messageId: string,
-    policy: DeliveryPolicy,
+    policy: QueueDispatchPolicy,
   ) => runPendingAction(
     () => changePendingPolicy(messageId, policy),
   ), [changePendingPolicy, runPendingAction]);

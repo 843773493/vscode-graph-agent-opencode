@@ -10,7 +10,11 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     UserExecutionIdentity,
 )
-from app.domain.itemized.execution_queue import DeliveryBoundary, DeliveryPolicy
+from app.domain.itemized.execution_queue import (
+    QueueDispatchBoundary,
+    QueueDispatchPolicy,
+)
+from app.schemas.canonical_params import CanonicalThreadId
 
 from .attachment import AttachmentRef
 
@@ -29,12 +33,12 @@ class PendingRequestControl(BaseModel):
     thread_id: str
     # 用户执行关联真实 turn_id；内部执行显式为 None。必填以区分缺失和空值。
     turn_id: str | None
-    delivery_policy: DeliveryPolicy
+    queue_dispatch_policy: QueueDispatchPolicy
     enqueue_sequence: int = Field(ge=1)
     position: int = Field(ge=0)
     status: PendingRequestStatus = "queued"
     waiting_reason: str | None = None
-    last_boundary: DeliveryBoundary | None = None
+    last_dispatch_boundary: QueueDispatchBoundary | None = None
     agent_id: str
     created_at: datetime
     updated_at: datetime
@@ -79,8 +83,9 @@ class PendingRequestDTO(PendingRequestControl):
 class PendingRequestPolicyUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    delivery_policy: DeliveryPolicy
-    expected_snapshot_version: int | None = Field(default=None, ge=0)
+    queue_dispatch_policy: QueueDispatchPolicy
+    thread_id: CanonicalThreadId
+    expected_thread_revision: int = Field(ge=0)
 
 
 class PendingRequestReorderRequest(BaseModel):
@@ -104,7 +109,7 @@ class PendingRequestSummaryDTO(BaseModel):
     message_id: str
     thread_id: str
     enqueue_sequence: int = Field(ge=1)
-    delivery_policy: DeliveryPolicy
+    queue_dispatch_policy: QueueDispatchPolicy
     status: PendingRequestStatus
     updated_at: datetime
 

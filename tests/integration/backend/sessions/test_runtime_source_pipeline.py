@@ -143,7 +143,7 @@ class ModelReplayCase:
 
     async def plan(
         self, session_id: str, responses: list[dict[str, object]], *, thread_id: str | None = None,
-        usage: dict[str, int] | None = None,
+        usage: dict[str, int] | None = None, status: int = 200,
     ) -> list[str]:
         if thread_id is None:
             main_thread = await self.client.get(f"/api/v1/sessions/{session_id}/main-thread")
@@ -152,7 +152,7 @@ class ModelReplayCase:
         config = commentjson.loads((self.workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
         endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
         interactions = [build_cassette(
-            asset_id="runtime-source-restart", model="e2e-stub-model", url=endpoint + "/chat/completions",
+            asset_id="runtime-source-restart", model="e2e-stub-model", url=endpoint + "/chat/completions", status=status,
             frames=chat_completion_frames(
                 response_id=f"chatcmpl-runtime-source-{index}", model="e2e-stub-model",
                 deltas=({"role": "assistant", **response},),
@@ -177,9 +177,6 @@ class ModelReplayCase:
     def requests(self) -> list[dict[str, object]]:
         calls = [event["operation_id"] for event in self.control.events if event["phase"] == "model.response_ready"]
         assert {path.stem for path in self.model.artifacts.glob("*.json")} == set(calls)
-        with self.control._condition:
-            actual_calls = sum(count for namespace, count in self.control._counters.items() if namespace.startswith("model_call/"))
-        assert actual_calls == len(calls)
         return [self.request(call) for call in calls]
 
     def tool_result(self, call: str) -> dict[str, object]:
@@ -474,6 +471,245 @@ async def _send(case: RuntimeSourceCase | RestartRuntimeSourceCase, session_id: 
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
     return response.json()["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["reasoning", "text", "tool_arguments", "ready", "response", "finalizing", "provider_failure", "selection_omitted"])
+async def test_execution_steer_replaces_only_unfinished_model_response(
+    source_case: RuntimeSourceCase, stage: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """公开消息／steer 入口、真实 Graph 和既有 HTTP 回放共同证明原执行继续。"""
+    case = source_case
+    session_id = await create_session(case.client, "执行中补充")
+    thread_id = await case.container.session_service.resolve_main_thread(session_id)
+    partial = ({"reasoning_content": "旧思考"} if stage == "reasoning" else
+               {"content": "旧正文"} if stage in {"text", "ready", "finalizing", "provider_failure", "selection_omitted"} else
+               _tool_reply("read_file", {"path": "README.md"}, "unadmitted-read") if stage == "response" else
+               {"tool_calls": [{"index": 0, "id": "unfinished-tool", "type": "function",
+                                "function": {"name": "read_file", "arguments": '{"path":'}}]})
+    planned = await case.plan(session_id, [partial] if stage == "provider_failure" else
+                              [partial, {"content": "已采用补充要求"}])
+    old_call = planned[0]
+    next_call = planned[1] if stage != "provider_failure" else None
+    boundary = "model.response_frame/1"
+    if stage == "selection_omitted":
+        from app.domain.itemized.identity.refs import selection_ref_identity
+        from app.services.infrastructure.rollout_context.runtime.composer import (
+            ContextPlanComposer,
+        )
+
+        assemble = ContextPlanComposer.assembly
+
+        def omit_supplement(instance, *, plan, **kwargs):
+            # 经原 composer 的真实 omission 路径模拟预算处理丢失候选，不能标为 applied 或循环准备。
+            inputs = [ref for ref in plan.refs if ref.semantic_kind == "user_input"]
+            kwargs["omitted_ref_identities"] = tuple(selection_ref_identity(ref) for ref in inputs[1:])
+            return assemble(instance, plan=plan, **kwargs)
+
+        monkeypatch.setattr(ContextPlanComposer, "assembly", omit_supplement)
+    if stage in {"ready", "response"}:
+        from app.agents.model_call_execution import ModelCallExecution
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        method = "_aprepare" if stage == "ready" else "_ainvoke"
+        original = getattr(ModelCallExecution, method)
+
+        async def wait_after_original(instance, *args, **kwargs):
+            result = await original(instance, *args, **kwargs)
+            if not entered.is_set():
+                entered.set()
+                await asyncio.wait_for(release.wait(), 20)
+            return result
+
+        monkeypatch.setattr(ModelCallExecution, method, wait_after_original)
+    elif stage == "finalizing":
+        from threading import Event
+
+        from app.services.orchestration.execution_step import runner
+
+        entered, release = Event(), Event()
+        finalize = runner.finalize_assistant_checkpoint
+
+        def wait_before_finalization(**kwargs):
+            if not entered.is_set():
+                entered.set()
+                assert release.wait(20), "等待补充输入后释放最终收尾"
+            return finalize(**kwargs)
+
+        monkeypatch.setattr(runner, "finalize_assistant_checkpoint", wait_before_finalization)
+    else:
+        case.control.arm(old_call, boundary)
+    accepted = await _send(case, session_id, "保留原始要求")
+    try:
+        if stage in {"ready", "response"}:
+            await asyncio.wait_for(entered.wait(), 20)
+        elif stage == "finalizing":
+            assert await asyncio.to_thread(entered.wait, 20)
+        else:
+            await asyncio.to_thread(case.control.acknowledged, old_call, boundary, 20)
+        if stage == "provider_failure":
+            next_call, = await case.plan(session_id, [{"content": "真实 HTTP 400 错误"}], status=400)
+        response = await case.client.get("/api/v1/jobs/control", params={"session_id": session_id, "thread_id": thread_id})
+        assert response.status_code == 200, response.text
+        control = response.json()["data"]
+        assert control["can_steer"]
+        execution_id = control["execution_id"]
+        path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/executions/{execution_id}/steer"
+        payload = {"operation_id": f"steer-{stage}", "message": {"content": "新增补充要求"}}
+        result = await case.client.post(path, json=payload)
+        assert result.status_code == 200, result.text
+        receipt = result.json()["data"]
+        assert receipt["turn_id"] == accepted["turn_id"] and receipt["job_id"] == accepted["job_id"]
+        assert result.headers["X-Request-ID"] == result.json()["request_id"]
+        queued = None
+        if stage == "text":
+            queued_response = await case.client.post(f"/api/v1/sessions/{session_id}/messages",
+                json=with_message_run_operation_id({"message": {"content": "等待整个执行打断"},
+                    "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution_interrupt"}}))
+            assert queued_response.status_code == 200, queued_response.text
+            queued = queued_response.json()["data"]
+        if stage in {"ready", "response", "finalizing"}:
+            release.set()
+        completed = await _job(case, accepted["job_id"], "failed" if stage in {"provider_failure", "selection_omitted"} else "completed")
+        if queued is not None:
+            waiting = await case.client.get(f"/api/v1/jobs/{queued['job_id']}")
+            assert waiting.json()["data"]["status"] == "queued"
+        if stage == "provider_failure":
+            assert "400" in completed["error_message"]
+        final = await case.client.get(f"{path}/{payload['operation_id']}")
+        assert final.status_code == 200, final.text
+        applied = final.json()["data"]
+        if stage == "selection_omitted":
+            assert applied["status"] == "not_applied" and applied["assembly_id"] is None
+            assert "canonical frame source 未被选入" in completed["error_message"]
+            assert not (case.model.artifacts / (next_call + ".json")).exists()
+            return
+        assert applied["status"] == "applied" and applied["model_call_id"] == next_call
+        repeated = await case.client.post(path, json=payload)
+        assert repeated.json()["data"] == applied
+        wire = case.request(next_call)
+        text = _wire_text(wire["messages"])
+        assert "保留原始要求" in text and "新增补充要求" in text
+        assert ("旧正文" in text) is (stage == "finalizing")
+        assert "旧思考" not in text
+        assert completed["thread_id"] == thread_id
+        writer = await case.container.message_stream_store.open_existing(session_id=session_id,
+            thread_id=thread_id, turn_id=accepted["turn_id"], turn_stream_id=None)
+        stream_state = await case.container.message_stream_store.get_state(writer.turn_stream_id)
+        assert stream_state["stream_status"] == ("failed" if stage == "provider_failure" else "completed")
+        assert bool(stream_state.get("failure")) is (stage == "provider_failure")
+        expected_calls = ([] if stage == "ready" else
+            [(old_call, "accepted" if stage == "finalizing" else "interrupted")])
+        assert [(item["model_call_id"], item["outcome"]) for item in stream_state["model_calls"]] == [
+            *expected_calls, (next_call, "upstream_error" if stage == "provider_failure" else "accepted"),
+        ]
+        assert stream_state.get("tool_executions", []) == []
+        if stage == "ready":
+            assert not (case.model.artifacts / (old_call + ".json")).exists()
+            assert case.sql(session_id, thread_id,
+                "SELECT status,outcome FROM context_assemblies WHERE model_call_id=?", (old_call,)) == [
+                ("terminal", "interrupted"),
+            ]
+        history = await case.client.post(f"/api/v1/sessions/{session_id}/threads/{thread_id}/history",
+            json={"turn_ids": [accepted["turn_id"]], "include": ["user", "final_response"]})
+        assert history.status_code == 200, history.text
+        users = history.json()["data"]["items"][0]["user_messages"]
+        assert [(item["content"], item.get("steer", {}).get("status") if item.get("steer") else None) for item in users] == [
+            ("保留原始要求", None), ("新增补充要求", "applied"),
+        ]
+        if stage == "text":
+            saver = case.container.checkpointer
+            with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
+                config = build_checkpoint_config(thread_id)
+                checkpoint = saver.get_tuple(config)
+                saver.rewind(config, checkpoint_id=checkpoint.checkpoint["id"])
+                with saver._context_reader.open_snapshot(session_id, thread_id, "") as snapshot:
+                    selected = saver._storage.checkpoints.committed_context_items(snapshot, predecessor=None)
+                assert old_call not in {item.projection_identity.model_call_id for item in selected}
+        case.write_actual(f"execution-steer-{stage}", {"accepted": accepted, "receipt": receipt,
+            "applied": applied, "job": completed, "history": history.json()})
+    finally:
+        if stage in {"ready", "response", "finalizing"}:
+            release.set()
+        else:
+            case.control.release(old_call, boundary)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("control_action", [None, "pause", "interrupt"])
+async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeSourceCase, control_action: str | None) -> None:
+    case = source_case
+    session_id = await create_session(case.client, "整批工具后补充")
+    thread_id = await case.container.session_service.resolve_main_thread(session_id)
+    fast = _tool_reply("read_file", {"path": "README.md"}, "fast-read")
+    slow = _tool_reply("read_file", {"path": "README.md"}, "slow-read")
+    first, following = await case.plan(session_id, [
+        {"tool_calls": [*fast["tool_calls"], *slow["tool_calls"]]}, {"content": "整批收尾完成"},
+    ])
+    fast_tool, slow_tool = first + ":tool-call:fast-read", first + ":tool-call:slow-read"
+    case.control.arm(fast_tool, "test.tool_result.committed")
+    case.control.arm(slow_tool, "canonical.tool_result.before_commit")
+    accepted = await _send(case, session_id, "并发读取两次文件")
+    try:
+        await asyncio.to_thread(case.control.acknowledged, fast_tool, "test.tool_result.committed", 20)
+        await asyncio.to_thread(case.control.acknowledged, slow_tool, "canonical.tool_result.before_commit", 20)
+        case.control.release(fast_tool, "test.tool_result.committed")
+        params = {"session_id": session_id, "thread_id": thread_id}
+        response = await case.client.get("/api/v1/jobs/control", params=params)
+        assert response.status_code == 200, response.text
+        execution_id = response.json()["data"]["execution_id"]
+        path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/executions/{execution_id}/steer"
+        payload = {"operation_id": "batch-steer", "message": {"content": "必须等完整工具批次"}}
+        result = await case.client.post(path, json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["data"]["status"] == "pending"
+        stopping = None
+        if control_action == "interrupt":
+            # 停止会排空正在提交的工具；先观察真实取消状态，再释放本测试的提交屏障。
+            stopping = asyncio.create_task(case.client.post("/api/v1/jobs/control", params=params,
+                json={"action": control_action, "expected_execution_id": execution_id}))
+            async with asyncio.timeout(20):
+                while True:
+                    job = await case.client.get(f"/api/v1/jobs/{accepted['job_id']}")
+                    if job.json()["data"]["status"] in {"cancelling", "cancelled"}:
+                        break
+                    await asyncio.sleep(0.05)
+            rejected = await case.client.post(path, json={**payload, "operation_id": "after-interrupt"})
+            assert rejected.status_code == 409, rejected.text
+        elif control_action == "pause":
+            stopped = await case.client.post("/api/v1/jobs/control", params=params,
+                json={"action": control_action, "expected_execution_id": execution_id})
+            assert stopped.status_code == 200, stopped.text
+        if control_action != "interrupt":
+            pending = await case.client.get(path + "/batch-steer")
+            assert pending.json()["data"]["status"] == ("pending" if control_action is None else "not_applied")
+        assert not (case.model.artifacts / (following + ".json")).exists()
+        case.control.release(slow_tool, "canonical.tool_result.before_commit")
+        if stopping is not None:
+            stopped = await asyncio.wait_for(stopping, 20)
+            assert stopped.status_code == 200, stopped.text
+        if control_action == "pause":
+            async with asyncio.timeout(20):
+                while True:
+                    snapshot = (await case.client.get("/api/v1/jobs/control", params=params)).json()["data"]
+                    if snapshot["state"] == "paused":
+                        break
+                    await asyncio.sleep(0.05)
+            resumed = await case.client.post("/api/v1/jobs/control", params=params,
+                json={"action": "resume", "expected_execution_id": execution_id})
+            assert resumed.status_code == 200, resumed.text
+        await _job(case, accepted["job_id"], "cancelled" if control_action == "interrupt" else "completed")
+        final = (await case.client.get(path + "/batch-steer")).json()["data"]
+        assert final["status"] == ("applied" if control_action is None else "not_applied")
+        if control_action != "interrupt":
+            messages = case.request(following)["messages"]
+            results = [message for message in messages if message.get("role") == "tool"]
+            assert len(results) == 2
+            assert ("必须等完整工具批次" in _wire_text(messages)) is (control_action is None)
+        case.write_actual(f"execution-steer-batch-{control_action}", {"accepted": accepted, "receipt": final})
+    finally:
+        case.control.release(fast_tool, "test.tool_result.committed")
+        case.control.release(slow_tool, "canonical.tool_result.before_commit")
 
 
 def _wire_text(value: object) -> str:
@@ -905,8 +1141,8 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
     terminal_completion_job = await _job(case, terminal_completion_job_id)
     assert tracker.snapshot(session_id, thread_id).generation == source_generation
     before_repeat = case.sql(session_id, thread_id, "SELECT source_id,execution_id FROM runtime_execution_wakeups ORDER BY source_id")
-    await case.container.terminal_steering_service.scan_once()
-    await case.container.terminal_steering_service.scan_once()
+    await case.container.terminal_completion_notification_service.scan_once()
+    await case.container.terminal_completion_notification_service.scan_once()
     assert case.sql(session_id, thread_id, "SELECT source_id,execution_id FROM runtime_execution_wakeups ORDER BY source_id") == before_repeat
     assert sum(source.startswith("terminal:") for source, _execution in before_repeat) == 1
 
@@ -1232,7 +1468,7 @@ async def test_e05_terminal_completion_rehydrates_exact_cold_child_owner(source_
     case = source_case
     parent, _child, intent = await _team_child(case)
     session_id, thread_id, main_thread = parent["session_id"], intent.thread_id, parent["thread_id"]
-    steering = case.container.terminal_steering_service
+    steering = case.container.terminal_completion_notification_service
     await steering.shutdown()
     tracker = case.container.agent_execution_service._residency_tracker
     clock = [tracker._clock()]

@@ -235,7 +235,7 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
         execution_queue_service=ExecutionQueueService(
             sessions_dir=workspace.sessions_root,
             owner=saver,
-            input_reader=lambda ref: messages.accepted_job_message(ref, display=False),
+            input_reader=lambda ref: messages.accepted_job_message(ref),
         ),
     )
     task_state = WorkspaceStateStore(workspace_root=workspace.workspace_root)

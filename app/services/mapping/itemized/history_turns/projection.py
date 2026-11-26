@@ -309,6 +309,7 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
         user_messages=[
             TurnUserMessageSummaryDTO(
                 message_id=item.message_id,
+                steer=item.steer,
                 preview=item.content[:500],
                 content_truncated=len(item.content) > 500,
                 attachment_count=len(item.attachments),

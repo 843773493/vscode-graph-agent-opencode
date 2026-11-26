@@ -81,7 +81,7 @@ def test_initialize_creates_tables_and_sets_user_version(tmp_path: Path) -> None
     try:
         version = int(created.connection.execute("PRAGMA user_version").fetchone()[0])
         # fresh schema 11 不再维护 SessionControl 的第二套 ToolSet 镜像。
-        assert version == SessionControlStore.SCHEMA_VERSION == 20
+        assert version == SessionControlStore.SCHEMA_VERSION == 21
         tables = {
             str(row[0])
             for row in created.connection.execute(
@@ -2779,7 +2779,7 @@ def outbox_kwargs(communication_id: str, **over: object) -> dict[str, object]:
         "kind": "progress",
         "reply_to_communication_id": None,
         "payload_hash": make_payload_hash(),
-        "content": "fixture content", "delivery_policy": "after_turn", "request_id": "req-communication-test",
+        "content": "fixture content", "queue_dispatch_policy": "after_execution", "request_id": "req-communication-test",
         "target_ref": "fixture-target",
     }
     kwargs.update(over)
@@ -3127,7 +3127,7 @@ def inbox_kwargs(
         "kind": "progress",
         "reply_to_communication_id": None,
         "payload_hash": make_payload_hash(),
-        "content": "fixture content", "delivery_policy": "after_turn", "request_id": "req-communication-test",
+        "content": "fixture content", "queue_dispatch_policy": "after_execution", "request_id": "req-communication-test",
         "target_gateway_id": "gw_b", "target_workspace_id": "ws_b",
     }
     kwargs.update(over)
@@ -3433,7 +3433,7 @@ def test_outbox_reply_causal_direction_is_enforced_by_endpoints(
             kind="progress",
             reply_to_communication_id=None,
             payload_hash=make_payload_hash("forward"),
-         content="fixture content", delivery_policy="after_turn", request_id="req-communication-test", target_gateway_id="gw_b", target_workspace_id="ws_b")
+         content="fixture content", queue_dispatch_policy="after_execution", request_id="req-communication-test", target_gateway_id="gw_b", target_workspace_id="ws_b")
         reply_base = outbox_kwargs(make_comm_id())
         reply_base.update(
             session_id=session_id,
@@ -3507,7 +3507,7 @@ def test_inbox_reply_causal_direction_is_enforced_by_endpoints(
             kind="progress",
             reply_to_communication_id=None,
             payload_hash=make_payload_hash("forward"),
-         content="fixture content", delivery_policy="after_turn", request_id="req-communication-test", target_ref="fixture-target")
+         content="fixture content", queue_dispatch_policy="after_execution", request_id="req-communication-test", target_ref="fixture-target")
         reply_base = inbox_kwargs(make_comm_id(), main_thread_id)
         reply_base.update(
             session_id=session_id,

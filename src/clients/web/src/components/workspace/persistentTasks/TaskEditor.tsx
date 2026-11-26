@@ -40,7 +40,7 @@ function initialConfiguration(template: TaskTemplate): PersistentTaskConfigurati
     },
     condition: conditionConfiguration(template === "script" ? "builtin.script" : template === "model" ? "builtin.model" : "builtin.always"),
     context: { type_id: "builtin.literal", version: "1", content: "", mode: "event" },
-    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "", delivery_mode: "context_and_run", delivery_policy: "after_turn" },
+    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "", delivery_mode: "context_and_run", queue_dispatch_policy: "after_execution" },
     policies: { completion: template === "script" ? "after_delivery" : "continuous", misfire: "skip", match_mode: "each_match" },
   };
 }
@@ -133,7 +133,7 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
       <label>{t("tasks.editor.content")}<textarea aria-label={t("tasks.editor.content")} required={!action.generation} value={context.content} onChange={(event) => setDraft({ ...draft, context: { ...context, content: event.target.value } })} /></label>
       <label>{t("tasks.editor.workAction")}<select aria-label={t("tasks.editor.workAction")} value={action.type_id} onChange={(event) => {
         if (event.target.value === "builtin.runtime_source") {
-          setDraft({ ...draft, action: { type_id: "builtin.runtime_source", version: "1", target_uri: initialTargetUri ?? "", delivery_mode: "context_and_run", delivery_policy: "after_turn" } });
+          setDraft({ ...draft, action: { type_id: "builtin.runtime_source", version: "1", target_uri: initialTargetUri ?? "", delivery_mode: "context_and_run", queue_dispatch_policy: "after_execution" } });
         } else {
           setResolving(true); setError(null);
           void getWorkspace(apiPort, gatewayWorkspaceKey(target)).then((workspace) => {
@@ -151,7 +151,7 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
       <label>{t("tasks.editor.matchMode")}<select aria-label={t("tasks.editor.matchMode")} value={policies.match_mode} onChange={(event) => setDraft({ ...draft, policies: { ...policies, match_mode: event.target.value } })}><option value="each_match">{t("tasks.editor.eachMatch")}</option><option value="first_match">{t("tasks.editor.firstMatch")}</option><option value="rising_edge">{t("tasks.editor.risingEdge")}</option></select></label>
       <label>{t("tasks.editor.misfire")}<select aria-label={t("tasks.editor.misfire")} value={policies.misfire} onChange={(event) => setDraft({ ...draft, policies: { ...policies, misfire: event.target.value } })}><option value="skip">{t("tasks.editor.skip")}</option><option value="run_latest">{t("tasks.editor.runLatest")}</option><option value="catch_up">{t("tasks.editor.catchUp")}</option></select></label>
       {!action.generation ? <>
-      <label>{t("tasks.editor.deliveryPolicy")}<select aria-label={t("tasks.editor.deliveryPolicy")} value={action.delivery_policy} onChange={(event) => setDraft({ ...draft, action: { ...action, delivery_policy: event.target.value } })}><option value="after_turn">{t("tasks.editor.afterTurn")}</option><option value="after_tool_result">{t("tasks.editor.afterToolResult")}</option><option value="after_interrupt">{t("tasks.editor.afterInterrupt")}</option></select></label>
+      <label>{t("tasks.editor.queueDispatchPolicy")}<select aria-label={t("tasks.editor.queueDispatchPolicy")} value={action.queue_dispatch_policy} onChange={(event) => setDraft({ ...draft, action: { ...action, queue_dispatch_policy: event.target.value } })}><option value="after_execution">{t("tasks.editor.afterExecution")}</option><option value="after_execution_interrupt">{t("tasks.editor.afterExecutionInterrupt")}</option></select></label>
       <label>{t("tasks.editor.contentMode")}<select aria-label={t("tasks.editor.contentMode")} value={context.mode ?? "event"} onChange={(event) => setDraft({ ...draft, context: { ...context, mode: event.target.value } })}><option value="event">{t("tasks.editor.event")}</option><option value="state">{t("tasks.editor.sourceState")}</option></select></label>
       </> : null}
       {condition.script ? <>

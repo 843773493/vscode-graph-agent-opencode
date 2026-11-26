@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from "react";
-import { MessageSubmissionUnknownError, reconcileMessageSubmissions } from "../../api/session/sessionMessages";
+import { MessageSubmissionUnknownError, reconcileMessageSubmissions, sendExecutionSteer } from "../../api/session/sessionMessages";
 import { loadMessageSubmissions, messageSubmissionKey } from "../../state/messageSubmissions/storage";
 import { mergeSubmissionConversation, submissionConversation } from "../../state/messageSubmissions/projection";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
@@ -14,10 +14,11 @@ import type {
   AttachmentRef,
   MessageReplayRequest,
   MessageRunAccepted,
-  DeliveryPolicy,
+  QueueDispatchPolicy,
   Session,
   SessionCompactResult,
 } from "../../types/backend";
+import type { ExecutionSteerReceiptDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { AppState, ConversationContentView, ConversationView } from "../../types/frontend";
 import { updateSessionAttachmentSummary } from "../../state/attachments";
 import {
@@ -59,7 +60,9 @@ export function useSessionRunActions({
   setState,
   refreshAgentStateSnapshot,
   createSession,
+  receiveExecutionSteer,
 }: {
+  receiveExecutionSteer: (receipt: ExecutionSteerReceiptDTO) => void;
   apiPort: number;
   currentSession: Session | null;
   currentThreadId?: string;
@@ -93,6 +96,7 @@ export function useSessionRunActions({
     const canPublish = () => observing && document.visibilityState !== "hidden";
     const apply = (results: Awaited<ReturnType<typeof reconcileMessageSubmissions>>) => {
       if (!canPublish()) return;
+      for (const { steer } of results) if (steer) receiveExecutionSteer(steer);
       setState(previous => {
         if (!canPublish()) return previous;
         const next = { ...previous, pendingConversations: new Map(previous.pendingConversations),
@@ -126,7 +130,7 @@ export function useSessionRunActions({
         });
         apply(results);
         globalThis.clearTimeout(timer);
-        timer = results.some(({ record, accepted }) => !accepted && record.state !== "rejected")
+        timer = results.some(({ record, accepted, steer }) => !accepted && !steer && record.state !== "rejected")
           ? globalThis.setTimeout(() => { timer = undefined; void confirm(); }, 30_000) : undefined;
       } catch (error) {
         if (error instanceof SnapshotReadSupersededError) return;
@@ -153,13 +157,21 @@ export function useSessionRunActions({
       window.removeEventListener("focus", refresh); window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState]);
+  }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState, receiveExecutionSteer]);
   const sendMessage = useCallback(
     async (
       content: string,
       attachments: AttachmentRef[] = [],
-      deliveryPolicy: DeliveryPolicy = "after_turn",
+      queueDispatchPolicy: QueueDispatchPolicy = "after_execution",
+      executionId?: string,
     ) => {
+      if (executionId !== undefined) {
+        if (!currentSession || !currentSessionGatewayWorkspaceId || !submissionThread) throw new Error("补充输入缺少精确执行归属");
+        const receipt = await sendExecutionSteer(apiPort, { workspaceKey: currentSessionGatewayWorkspaceId,
+          sessionId: currentSession.session_id, threadId: submissionThread }, executionId, content, attachments);
+        receiveExecutionSteer(receipt);
+        return;
+      }
       const activeSession = currentSession ?? await createSession(
         DEFAULT_SESSION_TITLE, activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId,
       );
@@ -211,7 +223,7 @@ export function useSessionRunActions({
           activeJobOverlay: false,
           pendingSubmissionId,
           source: "pending",
-          deliveryPolicy,
+          queueDispatchPolicy,
         };
         updateSessionAttachmentSummary(
           next.sessionAttachmentSummaries,
@@ -241,7 +253,7 @@ export function useSessionRunActions({
           activeSession.current_agent_id,
           attachments,
           activeSessionGatewayWorkspaceId,
-          deliveryPolicy,
+          queueDispatchPolicy,
           targetThreadId,
           pendingSubmissionId,
         );
@@ -358,6 +370,7 @@ export function useSessionRunActions({
       currentSessionGatewayWorkspaceId,
       createSession,
       defaultGatewayWorkspaceId,
+      receiveExecutionSteer,
       setState,
     ],
   );

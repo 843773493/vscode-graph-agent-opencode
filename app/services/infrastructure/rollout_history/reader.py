@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from time import monotonic
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 
 from app.core.exceptions import NotFoundError
 from app.core.history_loading import (
@@ -64,6 +64,7 @@ from app.services.infrastructure.rollout_history.tool_result import (
     read_tool_result_output,
 )
 from app.services.infrastructure.tool_output_store import ToolOutputStore
+from app.services.mapping.itemized.history_turns.content import is_internal
 from app.services.mapping.itemized.history_turns.detail import build_detail
 from app.services.mapping.itemized.history_turns.internal_execution import (
     build_internal_execution_history,
@@ -120,14 +121,15 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             location = ThreadItemLocationDTO(**dict(zip(("item_id", "turn_id", "execution_id", "job_id",
                 "model_call_id", "message_id", "semantic_kind", "content_hash", "byte_length"), row, strict=True)))
             result = ThreadItemInspectionDTO(location=location)
-            if request.operation in {"content_metadata", "content"}:
+            if request.operation in {"content_metadata", "content", "raw_content"}:
                 if location.byte_length > 8 * 1024 * 1024:
                     raise ValueError("单个 Item 超过 8 MiB 内容读取上限，请打开其原始资源")
                 item, = self._context_reader.read_canonical_items(indexed.snapshot, item_ids=[location.item_id])
                 output = read_tool_result_output(item, self._tool_outputs, 8 * 1024 * 1024 - location.byte_length) if item.semantic_kind == "tool_result" else None
                 if output is not None and output[0] is None:
                     raise ValueError("此工具结果超过 8 MiB 内容读取上限，请打开其原始输出资源")
-                result.contents = item_contents(item, tool_output=output[0] if output is not None else None)
+                result.contents = item_contents(item, tool_output=output[0] if output is not None else None,
+                    preserve_text=request.operation == "raw_content")
                 if request.operation == "content_metadata":
                     # 格式沿同一 canonical 投影推导；选择打开方式不向客户端预传正文。
                     result.contents = [content.model_copy(update={"content": None}) for content in result.contents]
@@ -394,6 +396,10 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             }
             else "summary"
         )
+        for message in messages:
+            if (isinstance(message, HumanMessage) and not is_internal(message)
+                    and message.id != projection["root_message_id"] and message.id not in projection["steer_receipts"]):
+                raise RuntimeError(f"Turn 非根用户输入缺少补充操作身份: {span.turn_id}/{message.id}")
         response_items = response_items_from_records(
             selected_records,
             projection=projection,

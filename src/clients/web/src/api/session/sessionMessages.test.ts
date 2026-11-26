@@ -232,7 +232,7 @@ describe("发送与重放统一消费真实准入身份", () => {
     const response = new Promise<Response>(resolve => { finish = resolve; });
     installSessionApiFetchMock(() => { started(); return response; });
     const sending = sendUserMessage(48_311, owner.sessionId, "在途输入", undefined, [],
-      WORKSPACE_KEY, "after_turn", owner.threadId, MESSAGE_OPERATION_ID)
+      WORKSPACE_KEY, "after_execution", owner.threadId, MESSAGE_OPERATION_ID)
       .then(value => ({ value, error: null }), error => ({ value: null, error }));
     try {
       await postStarted;
@@ -283,13 +283,13 @@ describe("发送与重放统一消费真实准入身份", () => {
       return Response.json({ data: accepted, request_id: "req-send" });
     });
     const uploaded = await uploadSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY, file, file.name, file.type);
-    await sendUserMessage(48_311, "session-accepted", "读取附件", undefined, [uploaded], WORKSPACE_KEY, "after_turn", "thread-accepted", MESSAGE_OPERATION_ID);
+    await sendUserMessage(48_311, "session-accepted", "读取附件", undefined, [uploaded], WORKSPACE_KEY, "after_execution", "thread-accepted", MESSAGE_OPERATION_ID);
     await discardSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY, uploaded.file_id);
     expect(requests.map(request => request.split(" ")[0])).toEqual(["POST", "POST", "DELETE"]);
   });
   const actions = [
     { name: "发送消息", run: () => sendUserMessage(48_311, "session-accepted", "实际用户输入", undefined, [],
-      WORKSPACE_KEY, "after_turn", "thread-accepted", MESSAGE_OPERATION_ID) },
+      WORKSPACE_KEY, "after_execution", "thread-accepted", MESSAGE_OPERATION_ID) },
     { name: "重放消息", run: () => replayMessageTurn(48_311, "session-accepted", "message-original", { action: "regenerate" }, WORKSPACE_KEY) },
   ];
   for (const action of actions) {
@@ -342,7 +342,7 @@ describe("发送与重放统一消费真实准入身份", () => {
     }, { credentialToken: "messages-token" });
 
     const result = await sendUserMessage(48_311, "session-accepted", "实际用户输入", undefined, [],
-      WORKSPACE_KEY, "after_turn", "thread-accepted", MESSAGE_OPERATION_ID);
+      WORKSPACE_KEY, "after_execution", "thread-accepted", MESSAGE_OPERATION_ID);
     expect(submittedOperationId).toBe(MESSAGE_OPERATION_ID);
     expect(result.operation_id).toBe(submittedOperationId);
   });

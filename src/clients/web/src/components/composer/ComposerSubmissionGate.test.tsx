@@ -151,7 +151,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
       appState(),
       baseActions({
         sendMessage: async (content: string, _attachments, policy) => {
-          sent.push({ content, policy: policy ?? "after_turn" });
+          sent.push({ content, policy: policy ?? "after_execution" });
         },
       }),
     );
@@ -168,7 +168,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     });
 
     expect(sent.length).toBe(1);
-    expect(sent[0]).toEqual({ content: "连按测试", policy: "after_turn" });
+    expect(sent[0]).toEqual({ content: "连按测试", policy: "after_execution" });
     act(() => renderer.unmount());
   });
 

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from .attachment import AttachmentDirectoryURI, AttachmentFileURI
 from .common import JobStatus, PublicErrorDTO
+from .message import ExecutionSteerReceiptDTO
 from .message_stream import ToolExecutionOutcome, ToolExecutionStatus
 from .session import SessionDTO
 from .trace import TraceEventDTO
@@ -66,6 +67,7 @@ class TurnUserMessageDTO(BaseModel):
     """一次执行 Turn 所消费的用户可见消息。"""
 
     message_id: str
+    steer: ExecutionSteerReceiptDTO | None = None
     content: str
     content_truncated: bool = False
     attachments: list[TurnAttachmentDTO] = Field(default_factory=list)
@@ -75,6 +77,7 @@ class TurnUserMessageDTO(BaseModel):
 
 class TurnUserMessageSummaryDTO(BaseModel):
     message_id: str
+    steer: ExecutionSteerReceiptDTO | None = None
     preview: str = Field(default="", max_length=500)
     content_truncated: bool = False
     attachment_count: int = Field(default=0, ge=0)

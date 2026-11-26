@@ -208,9 +208,14 @@ async def test_item_inspection_uses_exact_owner_and_reads_only_selected_body(
         data = response.json()["data"]
         assert data["contents"][0]["content"] == contents[child][0]
         assert reads == [(location["item_id"],)]
-        wrong = await history_client.post(f"{base}/{main}/items/inspect", json={"operation": "content", "item_id": location["item_id"]})
+        raw = await history_client.post(endpoint, json={"operation": "raw_content", "item_id": location["item_id"]})
+        assert raw.status_code == 200, raw.text
+        assert raw.json()["data"]["contents"][0]["content"] == contents[child][0]
+        assert raw.json()["data"]["contents"][0]["language"] == "plaintext"
+        assert reads == [(location["item_id"],)] * 2
+        wrong = await history_client.post(f"{base}/{main}/items/inspect", json={"operation": "raw_content", "item_id": location["item_id"]})
         assert wrong.status_code == 404, wrong.text
-        assert reads == [(location["item_id"],)]
+        assert reads == [(location["item_id"],)] * 2
         both = await history_client.post(endpoint, json={"operation": "location", "item_id": location["item_id"], "message_id": "wrong"})
         assert both.status_code == 422
         request = await history_client.post(endpoint, json={"operation": "request", "item_id": location["item_id"]})
@@ -224,4 +229,4 @@ async def test_item_inspection_uses_exact_owner_and_reads_only_selected_body(
         reference = TraceReferenceDTO.model_validate(trace.json()["data"]["trace"]["reference"])
         located = container.trace_event_store.locate(reference)
         assert located.record.thread_id == child and located.record.type == "job_started"
-        assert reads == [(location["item_id"],)], "请求和 Trace 定位不补读 Item 正文"
+        assert reads == [(location["item_id"],)] * 2, "请求和 Trace 定位不补读 Item 正文"

@@ -141,6 +141,7 @@ async def handle_step_cancelled(
         await asyncio.to_thread(
             checkpointer.converge_execution, session_id, thread_id=thread_id, turn_id=turn_id,
             execution_id=execution_id, outcome="cancelled", turn_status="cancelled", checkpoint_ns=checkpoint_ns,
+            interrupt_request_id=state.interrupt_request_id,
         )
         if message_stream_writer is not None:
             await message_stream_writer.close_from_execution(checkpointer, admission)
@@ -212,6 +213,7 @@ async def handle_step_failure(
         await asyncio.to_thread(
             checkpointer.converge_execution, session_id, thread_id=thread_id, turn_id=turn_id,
             execution_id=execution_id, outcome="cancelled", turn_status="cancelled", checkpoint_ns=checkpoint_ns,
+            interrupt_request_id=interrupt_state.interrupt_request_id,
         )
         if message_stream_writer is not None:
             await message_stream_writer.close_from_execution(checkpointer, admission)

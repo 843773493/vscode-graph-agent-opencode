@@ -108,7 +108,7 @@ def seed_pending_inbox(
         reply_to_communication_id=None,
         payload_hash=payload_hash,
         content="fixture content",
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
         request_id="req-communication-test",
         target_gateway_id="gw_b",
         target_workspace_id="ws_b",

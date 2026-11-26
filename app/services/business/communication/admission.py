@@ -17,7 +17,7 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-from app.domain.itemized.execution_queue import DeliveryPolicy
+from app.domain.itemized.execution_queue import QueueDispatchPolicy
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
     ResolvedMainTargetBinding,
@@ -34,7 +34,7 @@ class CommunicationPayload:
     content: str
     kind: CommunicationKind = "result"
     reply_to_communication_id: str | None = None
-    delivery_policy: DeliveryPolicy = "after_turn"
+    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
     def __post_init__(self) -> None:
         if not isinstance(self.content, str) or not self.content.strip():
@@ -140,7 +140,7 @@ def communication_preimage_hash(
             "content": payload.content,
             "kind": payload.kind,
             "reply_to_communication_id": payload.reply_to_communication_id,
-            "delivery_policy": payload.delivery_policy,
+            "queue_dispatch_policy": payload.queue_dispatch_policy,
         },
         sort_keys=True,
         ensure_ascii=False,

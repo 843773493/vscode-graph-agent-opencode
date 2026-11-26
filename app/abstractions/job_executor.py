@@ -53,5 +53,5 @@ class JobInputOwnerProtocol(Protocol):
     def accept_job_input(self, job: JobRuntimeStateProtocol, *, queue_input: ExecutionQueueInput) -> ExecutionQueueRecord: ...
 
     def accepted_job_message(
-        self, reference: PendingRequestControl, *, display: bool,
+        self, reference: PendingRequestControl,
     ) -> MessageDTO: ...

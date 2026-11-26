@@ -137,6 +137,34 @@ def clone_members(connection: sqlite3.Connection, source_view: str, target_view:
     )
 
 
+def set_context_selection(connection: sqlite3.Connection, view_id: str, item_id: str, *, selected: bool) -> None:
+    """只替换命中成员所在的不可变块，历史 view 的旧引用保持冻结。"""
+    if not connection.in_transaction:
+        raise RuntimeError("context selection 修改必须位于原事务内")
+    found = connection.execute(
+        "SELECT refs.block_ordinal,refs.block_id FROM context_view_item_blocks refs "
+        "JOIN context_membership_items member ON member.block_id=refs.block_id "
+        "WHERE refs.view_id=? AND member.item_id=?", (view_id, item_id),
+    ).fetchall()
+    if len(found) != 1:
+        raise ValueError(f"context selection 缺少唯一历史成员: view_id={view_id}, item_id={item_id}")
+    ordinal, block_id = found[0]
+    members = [tuple(row) for row in connection.execute(
+        f"SELECT {COLUMNS} FROM context_membership_items WHERE block_id=? ORDER BY member_index", (block_id,),
+    )]
+    current = next(row for row in members if row[0] == item_id)
+    if bool(current[4]) == selected:
+        return
+    context_ordinal = connection.execute(
+        "SELECT COALESCE(MAX(context_ordinal),-1)+1 FROM context_view_items WHERE view_id=?", (view_id,),
+    ).fetchone()[0] if selected else None
+    replacement = [(*row[:4], int(selected), context_ordinal) if row[0] == item_id else row for row in members]
+    connection.execute(
+        "UPDATE context_view_item_blocks SET block_id=? WHERE view_id=? AND block_ordinal=?",
+        (store_block(connection, replacement), view_id, ordinal),
+    )
+
+
 def prune_members(connection: sqlite3.Connection) -> None:
     """fork 私有事务按已冻结 canonical 闭包裁剪各 view，不改共享块内容。"""
     views = connection.execute(

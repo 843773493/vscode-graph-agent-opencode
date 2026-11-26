@@ -21,7 +21,7 @@ from app.services.infrastructure.rollout_context.storage.schema_wakeup import (
     RUNTIME_WAKEUP_SCHEMA_SQL,
 )
 
-ROLLOUT_SCHEMA_VERSION = 34
+ROLLOUT_SCHEMA_VERSION = 35
 COMPACTION_CANDIDATES_SCHEMA_SQL = load_sql(__package__, "migrations/context_sources/compaction_candidates.sql")
 ITEM_CATALOG_LOCATOR_INDEX_SQL = load_sql(__package__, "migrations/catalog/item_catalog_locator_index.sql")
 COMMIT_IDEMPOTENCY_INDEX_SQL = load_sql(__package__, "migrations/catalog/commit_idempotency_index.sql")
@@ -113,8 +113,7 @@ def initialize_rollout_schema(
         + VIEW_CREATION_SCHEMA_SQL
         + ASSEMBLY_CONTENT_SCHEMA_SQL
         + VIEW_MEMBERSHIP_SCHEMA_SQL
-        + EXECUTION_QUEUE_SCHEMA_SQL
-        + EXECUTION_SCHEDULING_MIGRATION_SQL
+        + load_sql(__package__, "migrations/execution/execution_queue_current.sql")
         + EXECUTION_PAUSE_SCHEMA_SQL
         + COMPACTION_CANDIDATES_SCHEMA_SQL
     )

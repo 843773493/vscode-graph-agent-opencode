@@ -1,6 +1,7 @@
 import type { ProcessDetailSelection } from "../../../api/session/sessionTurnHistory";
 import { ChatItemOwnerContext } from "../itemContextMenu";
 import React from "react";
+import { activityItemsForConversation } from "../../../state/timeline/liveActivitySummary";
 import ContextNotice from "../ContextNotice";
 import { contextNoticeGroups } from "../../../state/timeline/responseItems";
 import { MessageSearchLocation } from "../messageSearchLocation";
@@ -9,6 +10,9 @@ import type { AttachmentRef } from "../../../types/backend";
 import { isLiveConversationView } from "../../../state/trace/traceAggregation";
 import type { ConversationView } from "../../../types/frontend";
 import ChatTurnResponseBody from "./ChatTurnResponseBody";
+import ProgressiveUserMessage from "./ProgressiveUserMessage";
+import MessageAttachments from "./MessageAttachments";
+import { t } from "../../../../../shared/core/i18n/index.js";
 import {
   ChatTurnUserSection,
 } from "./ChatTurnUserActions";
@@ -75,6 +79,19 @@ function ChatTurn({
         onOpenAttachment={onOpenAttachment}
         onForkConversation={onForkConversation}
       />
+      {(conversation.supplementalInputs ?? []).map(input => (
+        <div key={input.message_id} className="chat-user-row" data-chat-item-id={input.message_id}>
+          <div className="chat-user-bubble">
+            <div className="composer-hint" role="status">{t(`composer.steer.${input.steer!.status === "pending"
+              && activityItemsForConversation(conversation).some(item => item.kind === "tool")
+              ? "waiting_tools" : input.steer!.status}`)}</div>
+            <ProgressiveUserMessage content={"content" in input ? input.content : input.preview ?? ""} internalLabel={null} />
+            {"attachments" in input && <MessageAttachments apiPort={apiPort} workspaceId={workspaceId}
+              sessionId={conversation.sessionId} attachments={input.attachments ?? []}
+              onOpenAttachment={onOpenAttachment ? attachment => onOpenAttachment(conversation.sessionId, attachment) : undefined} />}
+          </div>
+        </div>
+      ))}
       <div className="chat-assistant-row chat-assistant-content">
         <ChatTurnResponseBody
           conversation={conversation}
@@ -195,6 +212,7 @@ export function areChatTurnPropsEqual(
     && left.historyTruncated === right.historyTruncated
     && left.bodyEvicted === right.bodyEvicted
     && left.turnItemsView === right.turnItemsView
+    && left.supplementalInputs === right.supplementalInputs
     && left.status === right.status
     && left.pending === right.pending
     && left.jobId === right.jobId

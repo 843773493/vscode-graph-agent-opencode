@@ -15,6 +15,7 @@ const PORT = 48677;
 let owner: MessageSubmissionOwner;
 let restoreWindow: () => void;
 const originalFileReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
+const nativeFetch = globalThis.fetch;
 
 beforeEach(() => {
   owner = { workspaceKey, sessionId: "ses_submission", threadId: `thr_${crypto.randomUUID()}` };
@@ -29,7 +30,7 @@ function input(): MessageRunRequest {
   return { operation_id: `op_${crypto.randomUUID()}`, message: { role: "user", content: "输入A", attachments: [
     { file_id: "inline-a", name: "a.txt", content_type: "text/plain", data_url: "data:text/plain;base64,QQ==" },
     { file_id: "inline-b", name: "b.txt", content_type: "text/plain", data_url: "data:text/plain;base64,Qg==" },
-  ], metadata: {} }, run: { mode: "single_agent", agent_id: "default", response_mode: "stream", async: true, delivery_policy: "after_tool_result" } };
+  ], metadata: {} }, run: { mode: "single_agent", agent_id: "default", response_mode: "stream", async: true, queue_dispatch_policy: "after_execution_interrupt" } };
 }
 function receipt(operationId: string): MessageRunAccepted {
   return { operation_id: operationId, message_id: "msg_canonical", turn_id: "turn_canonical", job_id: "job_canonical",
@@ -46,7 +47,13 @@ test("首次POST之前完整冻结输入，草稿B与清空不改变A及有序�
   const draftKey = `submission-draft-${owner.threadId}`;
   await writeComposerDraft(draftKey, request.message.content);
   let sent: MessageRunRequest | undefined;
-  installSessionApiFetchMock(async ({ method, init }) => {
+  installSessionApiFetchMock(async ({ method, init, path, url }) => {
+    if (url.startsWith("data:")) return nativeFetch(url);
+    if (path.endsWith("/attachments")) {
+      const name = new URL(url, "http://localhost").searchParams.get("name")!;
+      expect(await (init!.body as Blob).text()).toBe(name === "a.txt" ? "A" : "B");
+      return response({ file_id: `boxteam://attachments/${name}`, directory_uri: `boxteam://attachments/${name}/`, name });
+    }
     expect(method).toBe("POST");
     sent = JSON.parse(String(init?.body)) as MessageRunRequest;
     const records = await loadMessageSubmissions(owner);
@@ -57,10 +64,10 @@ test("首次POST之前完整冻结输入，草稿B与清空不改变A及有序�
     return response(receipt(sent.operation_id));
   });
   await sendUserMessage(PORT, owner.sessionId, request.message.content, "default", request.message.attachments,
-    workspaceKey, "after_tool_result", owner.threadId, request.operation_id);
+    workspaceKey, "after_execution_interrupt", owner.threadId, request.operation_id);
   expect(sent?.message.content).toBe("输入A");
   expect(sent?.message.attachments?.map(attachment => attachment.name)).toEqual(["a.txt", "b.txt"]);
-  expect(sent?.run.delivery_policy).toBe("after_tool_result");
+  expect(sent?.run.queue_dispatch_policy).toBe("after_execution_interrupt");
   expect(await readComposerDraft(draftKey)).toBe("");
   expect(await loadMessageSubmissions(owner)).toEqual([]);
 });
@@ -71,7 +78,7 @@ test("冻结失败不发网络请求，原草稿保持", async () => {
   const database = await openBrowserViewDatabase();
   const transaction = spyOn(database, "transaction").mockImplementation(() => { throw new DOMException("存储已满", "QuotaExceededError"); });
   try {
-    await expect(sendUserMessage(PORT, owner.sessionId, "必须保留", "default", [], workspaceKey, "after_turn", owner.threadId))
+    await expect(sendUserMessage(PORT, owner.sessionId, "必须保留", "default", [], workspaceKey, "after_execution", owner.threadId))
       .rejects.toThrow("存储已满");
     expect(requests).toBe(0);
   } finally { transaction.mockRestore(); }
@@ -162,14 +169,14 @@ test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不�
   const next = await resubmitRejectedMessage(rejected, "明确编辑后的A");
   expect(next.request.operation_id).not.toBe(request.operation_id);
   expect(next.request.message.attachments).toEqual(request.message.attachments);
-  expect(next.request.run).toEqual(request.run);
+  expect("run" in next.request && next.request.run).toEqual(request.run);
   expect((await loadMessageSubmissions(owner)).map(item => item.request.operation_id)).toEqual([next.request.operation_id, shared.request.operation_id]);
   await releaseMessageSubmission(next);
   expect((await loadMessageSubmissions(owner))[0]!.request.message.attachments).toEqual(shared.request.message.attachments);
   expect(await readComposerDraft(draftKey)).toBe("草稿B");
 });
 
-test("原生文件输入只读取一次，结果未知后重试使用冻结字节", async () => {
+test("原生文件输入只上传一次，结果未知后重试使用冻结引用", async () => {
   class ReadingFile {
     result: string | null = null;
     onload: (() => void) | null = null;
@@ -180,12 +187,17 @@ test("原生文件输入只读取一次，结果未知后重试使用冻结字�
   }
   Object.defineProperty(globalThis, "FileReader", { configurable: true, value: ReadingFile });
   const operationId = `op_${crypto.randomUUID()}`;
-  let reads = 0, posts = 0;
+  let reads = 0, uploads = 0, posts = 0;
   const bodies: MessageRunRequest[] = [];
-  installSessionApiFetchMock(({ path, method, init, url }) => {
+  installSessionApiFetchMock(async ({ path, method, init, url }) => {
     if (path === "/api/v1/workspace/files/raw") {
       reads += 1; expect(new URL(url, "http://127.0.0.1").searchParams.get("path")).toBe("/target/native/a.txt");
       return new Response("文件原输入", { headers: { "Content-Type": "text/plain" } });
+    }
+    if (path.endsWith("/attachments")) {
+      uploads += 1;
+      expect(await (init!.body as Blob).text()).toBe("文件原输入");
+      return response({ file_id: "boxteam://attachments/native/a.txt", directory_uri: "boxteam://attachments/native/", name: "a.txt" });
     }
     if (method === "POST") {
       posts += 1; bodies.push(JSON.parse(String(init?.body)) as MessageRunRequest);
@@ -194,13 +206,12 @@ test("原生文件输入只读取一次，结果未知后重试使用冻结字�
     return unknown(operationId);
   });
   await expect(sendUserMessage(PORT, owner.sessionId, "输入", "default", [{ file_id: "/target/native/a.txt" }],
-    workspaceKey, "after_turn", owner.threadId, operationId)).rejects.toBeInstanceOf(MessageSubmissionUnknownError);
+    workspaceKey, "after_execution", owner.threadId, operationId)).rejects.toBeInstanceOf(MessageSubmissionUnknownError);
   const record = (await loadMessageSubmissions(owner))[0]!;
-  const dataUrl = record.request.message.attachments![0]!.data_url!;
-  expect(dataUrl).toStartWith("data:text/plain");
-  expect(Buffer.from(dataUrl.split(",")[1]!, "base64").toString()).toBe("文件原输入");
+  expect(record.request.message.attachments![0]).toEqual({ file_id: "boxteam://attachments/native/a.txt",
+    directory_uri: "boxteam://attachments/native/", name: "a.txt" });
   await submitFrozenMessage(PORT, record);
-  expect(reads).toBe(1); expect(posts).toBe(2); expect(bodies[1]).toEqual(bodies[0]);
+  expect(reads).toBe(1); expect(uploads).toBe(1); expect(posts).toBe(2); expect(bodies[1]).toEqual(bodies[0]);
 });
 
 test("易失URL、重复身份和非拒绝输入改写均不会覆盖原记录", async () => {

@@ -167,7 +167,7 @@ class McpConnectionWaitHandler:
                         ),
                         metadata={"source": self.kind},
                     ),
-                    source_id=handle.task_id, idempotency_key=handle.task_id, delivery_policy="after_turn",
+                    source_id=handle.task_id, idempotency_key=handle.task_id, queue_dispatch_policy="after_execution",
                 )
             finally:
                 reset_current_request_id(request_token)

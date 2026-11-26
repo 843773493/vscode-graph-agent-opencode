@@ -266,7 +266,7 @@ class StepModelCallAdapter:
                 f"job_id={self._job_id}, execution_id={admission.execution_id}"
             )
 
-    async def update_outcome(self, model_call_id: str, outcome: str) -> None:
+    async def update_outcome(self, model_call_id: str, outcome: str, *, completion_reason: str | None = None) -> None:
         """把 provider/model stream outcome 写入同一个 v2 model-call owner。"""
         update = self._ports["update_model_call_outcome"]
         dispatch_state = (
@@ -284,6 +284,7 @@ class StepModelCallAdapter:
             outcome=outcome,
             dispatch_state=dispatch_state,
             checkpoint_ns=self._checkpoint_ns,
+            **({"exclude_output": True} if completion_reason == "steer" else {}),
         )
         if model_call_id == self._previous_model_call_id:
             self._failed_call_retry_binding_available = outcome == "failed"

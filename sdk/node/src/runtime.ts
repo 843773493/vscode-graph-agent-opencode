@@ -4,6 +4,7 @@ import type {
   PluginServiceContribution,
 } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
 import type { PluginCommandHandlers } from "./commands.js";
+import type { PluginChannelHandlers } from "./channels.js";
 export type PluginServiceDeclaration = PluginServiceContribution;
 export type PluginRuntimeIdentity = Omit<Pick<GeneratedPluginInstanceStatus,
   "gateway_id" | "package_id" | "plugin_id" | "package_version" | "workspace_id" |
@@ -34,6 +35,7 @@ import {
 } from "./control.js";
 import { runtimeLoggingState } from "./logging.js";
 import { createPluginCommands } from "./commands.js";
+import { createPluginChannels } from "./channels.js";
 import { createRuntimeObservation } from "./observation.js";
 
 function invalidEnvironment(name: string, detail: string): never {
@@ -122,6 +124,7 @@ export function createPluginRuntimeManagement(options: {
   readJson: (request: AsyncIterable<Uint8Array>) => Promise<unknown>;
   shutdown: () => void | Promise<void>;
   commands?: PluginCommandHandlers;
+  channels?: PluginChannelHandlers;
 }): PluginRuntimeManagement {
   const environment = readPluginRuntimeEnvironment();
   if (typeof options.service !== "string" || !options.service.trim()) {
@@ -132,6 +135,9 @@ export function createPluginRuntimeManagement(options: {
     invalidEnvironment("BOXTEAM_PLUGIN_PARAMETERS", "必须是 JSON 对象");
   }
   const commands = createPluginCommands(environment.identity, options.commands, environment.parameters);
+  const channels = createPluginChannels(
+    environment.identity, options.channels, environment.parameters, options.logger,
+  );
   const observation = createRuntimeObservation(environment.identity.instance_id, options.service,
     JSON.parse(readRequiredEnvironment("BOXTEAM_RUNTIME_OBSERVATION")));
 
@@ -142,6 +148,12 @@ export function createPluginRuntimeManagement(options: {
       if (await handleRuntimeLoggingRequest(request, response, {
         pathname, service: options.service, readJson: options.readJson, token: environment.token,
       })) return true;
+      if (channels.handles(pathname)) {
+        verifyLocalRuntimeControlRequest(request);
+        verifyRuntimeControlToken(request.headers["x-local-token"], environment.token);
+        await channels.handle(request, response, pathname, options.readJson);
+        return true;
+      }
       if (pathname !== "/internal/plugin/status" && pathname !== "/internal/plugin/shutdown"
           && pathname !== "/internal/plugin/observation"
           && !["/internal/plugin/commands", "/internal/plugin/commands/call", "/internal/plugin/commands/cancel"].includes(pathname)) return false;
@@ -168,7 +180,9 @@ export function createPluginRuntimeManagement(options: {
           ...environment.identity,
           status: "ready",
           process_id: process.pid,
-          capabilities: ["status", "shutdown", "observation", ...(commands.registrations.commands.length ? ["commands"] : [])],
+          capabilities: ["status", "shutdown", "observation",
+            ...(commands.registrations.commands.length ? ["commands"] : []),
+            ...(channels.registrations.providers.length ? ["channels"] : [])],
           log_sink: runtimeLoggingState(options.service).log_sink,
         });
         return true;
@@ -183,8 +197,11 @@ export function createPluginRuntimeManagement(options: {
       }
       const receipt = { accepted: true, process_id: process.pid, instance_id: environment.identity.instance_id };
       response.once("finish", () => {
-        observation.close();
-        void Promise.resolve().then(options.shutdown).catch((error) => {
+        void Promise.resolve().then(async () => {
+          observation.close();
+          await channels.close();
+          await options.shutdown();
+        }).catch((error) => {
           try {
             options.logger.error("插件关闭任务失败", error);
           } finally {

@@ -247,22 +247,22 @@ async function main() {
           return;
         }
 
-        if (request.method === "POST" && action === "claim-steering") {
+        if (request.method === "POST" && action === "claim-completion-notification") {
           const payload = await readJson(request);
-          sendJson(response, 200, { data: await manager.claimSteering(terminalId, {
+          sendJson(response, 200, { data: await manager.claimCompletionNotification(terminalId, {
             completionEventId: payload.completion_event_id,
             commandStartSequence: payload.command_start_sequence,
           }) });
           return;
         }
 
-        if (request.method === "POST" && action === "finish-steering") {
+        if (request.method === "POST" && action === "finish-completion-notification") {
           const payload = await readJson(request);
           if (typeof payload.dispatched !== "boolean") {
             throw new Error("dispatched 必须是布尔值");
           }
           sendJson(response, 200, {
-            data: await manager.finishSteering(terminalId, {
+            data: await manager.finishCompletionNotification(terminalId, {
               completionEventId: payload.completion_event_id,
               commandStartSequence: payload.command_start_sequence,
               dispatched: payload.dispatched,

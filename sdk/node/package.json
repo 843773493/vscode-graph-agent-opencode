@@ -18,6 +18,10 @@
       "types": "./src/commands.ts",
       "default": "./dist/commands.js"
     },
+    "./channels": {
+      "types": "./src/channels.ts",
+      "default": "./dist/channels.js"
+    },
     "./logging": {
       "types": "./src/logging.ts",
       "default": "./dist/logging.js"

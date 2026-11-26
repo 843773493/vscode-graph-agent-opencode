@@ -1,7 +1,7 @@
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import LiveActivityLabel from "./LiveActivityLabel";
-import { activityItemsForConversation, activityItemForGroup, type LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
+import LiveActivityLabel, { type ItemElapsedBaseline } from "./LiveActivityLabel";
+import { activityItemsForConversation, activityItemForGroup, earliestActivityItem, type LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
 import type { ConversationView } from "../../../types/frontend";
 import { TERMINAL_TURN_STATUSES } from "../../../state/conversations/conversationMerge";
 import type { RenderGroup, WorkItem } from "../../../state/timeline/chatResponseGroups";
@@ -112,9 +112,10 @@ function activityGroupNode(group: Extract<RenderGroup, {kind: "work"}>): Transcr
     : itemNode(group.items[0], "group");
 }
 
-function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus }: {
+function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline }: {
   group: Extract<RenderGroup, {kind: "work"}>; parent: TranscriptNodeKey; showRawDetails: boolean;
   activeItem?: LiveActivityItem; itemRunning: boolean; itemStatus?: string;
+  baseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>;
   load?: (item: WorkItem) => Promise<void>; onForkItem?: (id: string) => void;
 }) {
   const key = activityGroupNode(group);
@@ -131,7 +132,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
     <button ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(item => item.responseSources?.flatMap(responseNodeMembers) ?? [itemNode(item)]))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
       <span className="codicon codicon-list-tree" aria-hidden="true" />
       <span className="chat-activity-summary">{t("chat.process.group", formatNumber(thinking), formatNumber(tools))}</span>
-      <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} />
+      <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={baseline} />
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
     {open ? <div className="chat-thinking-body"><ActivityDetails items={group.items} parent={key} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} /></div> : null}
@@ -150,6 +151,9 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
 }): React.ReactNode {
   const header = nodeKey(process, segment ? `header:${segment}` : "header");
   const [open, setOpen] = useTranscriptDisclosure(header, !settled, settled ? "settled" : "live");
+  // 只交接当前 Item 的基线；时钟仍由当前可见的标题局部维护。
+  const itemBaseline = React.useRef<ItemElapsedBaseline>();
+  const activeItem = settled ? undefined : earliestActivityItem(activityItems);
   const focus = useDisclosureFocus(open);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -187,20 +191,15 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
   }, [loadDetails, binding?.sourceViewId, binding?.sourceViewRevision, process.kind, process.id]);
   const hasContents = processGroups.length > 0 || (stats?.item_count ?? 0) > 0;
   const toggle = () => { if (open && containsTarget) close(); if (!open) setError(null); setOpen(!open); };
-  const active = !settled ? processGroups.flatMap(group => group.kind === "work" ? group.items : [group.item])
-    .filter((entry): entry is WorkItem => (entry.kind === "aggregated_tool" || entry.kind === "aggregated_text") && entry.active).at(-1) : undefined;
-  // 没有目录本地化名称时使用通用活动描述，不读工具参数推测状态。
-  const activity = active ? t(active.kind === "aggregated_tool" ? "chat.process.toolRunning" : "chat.process.thinkingRunning") : undefined;
   const elapsed = useProcessDuration(JSON.stringify(process), settled, stats?.duration_ms);
   const duration = elapsed == null ? (!settled ? t("chat.activity.running") : undefined) : formatActivityDuration(elapsed);
   const statusDetail = status?.detail ? failureSummary(status.detail) : undefined;
   const statusMenu = useChatItemMenu(() => status?.detail ? [copyItemAction(errorMessage(status.detail))] : [], status?.role === "alert" && Boolean(status.detail));
-  const details = [status?.title, statusDetail, activity, duration, stats ? t("chat.activity.items", formatNumber(stats.item_count)) : undefined, usage ? responseUsageDetails(usage) : undefined].filter(Boolean).join("\n");
+  const details = [status?.title, statusDetail, duration, stats ? t("chat.activity.items", formatNumber(stats.item_count)) : undefined, usage ? responseUsageDetails(usage) : undefined].filter(Boolean).join("\n");
   const hover = useChatHover([
     ...(status ? [{label:t("chat.process.status"),value:status.title}, ...(statusDetail ? [{label:t("chat.process.detail"),value:statusDetail}] : [])] : []),
     ...(duration ? [{label:t("chat.process.duration"),value:duration}] : []),
     ...(stats ? [{label:t("chat.process.items"),value:formatNumber(stats.item_count)}] : []),
-    ...(activity ? [{label:t("chat.process.activity"),value:activity}] : []),
     ...(usage ? [{label:t("chat.process.usage"),value:responseUsageDetails(usage)}] : []),
   ]);
   const bindHeader = React.useCallback((element: HTMLButtonElement | null) => { focus.header.current = element; hover(element); }, [hover]);
@@ -209,7 +208,7 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
       ? <button type="button" disabled={loading} aria-busy={loading} onClick={() => void fetchOutline(outline?.beforeCursor)}>{t("chat.process.loadEarlier")}</button> : null}
     {error ? <div role="alert" className="chat-inline-error">{failureSummary(error)}</div> : null}
     {hasContents || status || duration || usage ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={stats?.item_count} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
-      <button ref={bindHeader} className="chat-thinking-toggle" type="button" {...nodeAttributes(header)} data-transcript-members={JSON.stringify(processGroups.flatMap(group => [
+      <button ref={bindHeader} className={`chat-thinking-toggle${!open && activeItem ? " has-live-activity" : ""}`} type="button" {...nodeAttributes(header)} data-transcript-members={JSON.stringify(processGroups.flatMap(group => [
         ...(group.kind === "work" ? [activityGroupNode(group)] : []),
         ...(group.kind === "work" ? group.items : [group.item]).flatMap(item => item.kind === "context_event"
           ? item.notices.map(contextNode)
@@ -220,16 +219,22 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
         <span className="chat-activity-summary">
           {duration ? <span className="chat-activity-duration">{duration}</span> : null}
           {stats ? <span className="chat-activity-items">{t("chat.activity.items", formatNumber(stats.item_count))}</span> : null}
-          {activity ? <span className="chat-activity-current">{activity}</span> : null}
           {status ? <span className="chat-activity-status">{status.title}</span> : null}
           {usage ? <ResponseUsage {...usage} /> : null}
         </span>
+        {!open && activeItem ? <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={itemBaseline} /> : null}
         {hasContents ? <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" /> : null}
       </button>
       {statusDetail ? <div role={status?.role ?? "status"} className="chat-working-detail" {...statusMenu} {...nodeAttributes(nodeKey(process, "status"), header)}>{statusDetail}</div> : null}
       {open && hasContents ? <div className="chat-thinking-body">
-        {processGroups.map(group => group.kind === "work" ? <ActivityGroup key={group.id} group={group} activeItem={settled ? undefined : activityItemForGroup(group, groups, activityItems)} itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />
-          : <ResponsePart key={group.id} item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />)}
+        {processGroups.map(group => {
+          if (group.kind !== "work") return <ResponsePart key={group.id} item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />;
+          const member = settled ? undefined : activityItemForGroup(group, groups, activityItems);
+          return <ActivityGroup key={group.id} group={group} activeItem={member}
+            baseline={member && member.id === activeItem?.id ? itemBaseline : undefined}
+            itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header}
+            showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />;
+        })}
       </div> : null}
     </section> : null}
     {groups.filter(isFinal).map(group => group.kind === "response" ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null)}

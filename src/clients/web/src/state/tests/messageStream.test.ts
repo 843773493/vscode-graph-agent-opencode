@@ -70,6 +70,23 @@ function event(
 }
 
 describe("message stream reducer", () => {
+  test("steer 只闭合旧模型调用，原消息流继续活动", () => {
+    const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
+    const started = applyMessageStreamEvent(initial, event(1, "model.started", { model_call_id: "old", attempt: 1, model: "primary" }));
+    const closed = applyMessageStreamEvent(started, event(2, "model.failed", {
+      model_call_id: "old", attempt: 1, outcome: "interrupted", completion_reason: "steer",
+      error_code: "steer", message: "补充要求", retryable: false,
+    }));
+    expect(closed.streamStatus).toBe("open");
+    expect(closed.failure).toBeNull();
+    expect(closed.agentLoopStatus).toBe("validating");
+    expect(closed.activeState).toBeNull();
+    expect(closed.modelCalls.old?.completion_reason).toBe("steer");
+    const next = applyMessageStreamEvent(closed, event(3, "model.started", { model_call_id: "new", attempt: 2, model: "primary" }));
+    expect(next.currentModelCallId).toBe("new");
+    expect(next.agentLoopStatus).toBe("model_running");
+  });
+
   test("执行事件缺少真实身份时明确失败，不伪造调用或执行ID", () => {
     const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
     for (const payload of [{ tool_call_id: "call" }, { tool_execution_id: "exec" }]) {

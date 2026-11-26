@@ -13,7 +13,7 @@ import {
   writePendingSnapshot,
 } from "../../state/conversations";
 import type {
-  DeliveryPolicy,
+  QueueDispatchPolicy,
   PendingRequestList,
   Session,
 } from "../../types/backend";
@@ -41,9 +41,11 @@ export function usePendingRequestActions({
     if (!currentSession) {
       throw new Error("当前没有可操作的会话");
     }
+    const threadId = currentThreadId ?? currentSession.thread_id;
+    if (!threadId) throw new Error("当前没有可操作的 Thread");
     return {
       sessionId: currentSession.session_id,
-      threadId: currentThreadId,
+      threadId,
       workspaceId: currentSessionGatewayWorkspaceId,
       cacheKey: currentSessionCacheKey ?? currentSession.session_id,
     };
@@ -58,9 +60,10 @@ export function usePendingRequestActions({
     sessionId: string,
     sessionCacheKey: string,
     snapshot: PendingRequestList,
+    threadId: string,
   ) => {
-    if (snapshot.session_id !== sessionId) {
-      throw new Error("待处理快照与请求的 Session 归属不一致");
+    if (snapshot.session_id !== sessionId || snapshot.thread_id !== threadId) {
+      throw new Error("待处理快照与请求的 Session / Thread 归属不一致");
     }
     setState((previous) => {
       const next = cloneMaps(previous);
@@ -79,12 +82,13 @@ export function usePendingRequestActions({
     sessionId: string,
     workspaceId: string | null,
     cacheKey: string,
-    threadId?: string,
+    threadId: string,
   ) => {
     replaceSnapshot(
       sessionId,
       cacheKey,
       await apiListThreadPendingRequests(apiPort, sessionId, workspaceId, undefined, threadId),
+      threadId,
     );
   }, [apiPort, replaceSnapshot]);
 
@@ -93,14 +97,13 @@ export function usePendingRequestActions({
       sessionId: string;
       workspaceId: string | null;
       cacheKey: string;
-      threadId?: string;
+      threadId: string;
     },
     request: () => Promise<PendingRequestList>,
   ) => {
     try {
-      await request();
-      // 变更后重读发起实例的 Thread 快照，不把 Session 聚合写入子线程。
-      await refreshSnapshot(target.sessionId, target.workspaceId, target.cacheKey, target.threadId);
+      const snapshot = await request();
+      replaceSnapshot(target.sessionId, target.cacheKey, snapshot, target.threadId);
     } catch (error) {
       // 补偿重取失败不得覆盖原始错误：变更请求返回的 409/422 才是用户真正
       // 需要看到的失败原因，对账用的待处理队列重取失败只是次生信息。
@@ -121,7 +124,7 @@ export function usePendingRequestActions({
       }
       throw error;
     }
-  }, [refreshSnapshot]);
+  }, [refreshSnapshot, replaceSnapshot]);
 
   const removePendingRequest = useCallback(async (messageId: string) => {
     const target = requireTarget();
@@ -149,18 +152,20 @@ export function usePendingRequestActions({
 
   const updatePendingRequestPolicy = useCallback(async (
     messageId: string,
-    deliveryPolicy: DeliveryPolicy,
-    expectedSnapshotVersion?: number,
+    queueDispatchPolicy: QueueDispatchPolicy,
+    expectedThreadRevision?: number,
   ) => {
     const target = requireTarget();
+    if (expectedThreadRevision === undefined) throw new Error("待处理消息缺少 Thread revision");
     await applyServerMutation(target, () =>
       apiUpdatePendingRequestPolicy(
         apiPort,
         target.sessionId,
         messageId,
         {
-          delivery_policy: deliveryPolicy,
-          expected_snapshot_version: expectedSnapshotVersion,
+          queue_dispatch_policy: queueDispatchPolicy,
+          thread_id: target.threadId,
+          expected_thread_revision: expectedThreadRevision,
         },
         target.workspaceId,
       ),
@@ -182,7 +187,7 @@ export function usePendingRequestActions({
       // 409、超时或丢失回执均重读权威顺序；不猜测服务端是否提交成功。
       snapshot = await apiListThreadPendingRequests(apiPort, target.sessionId, target.workspaceId, controller.signal, target.threadId);
     }
-    if (!controller.signal.aborted) replaceSnapshot(target.sessionId, target.cacheKey, snapshot);
+    if (!controller.signal.aborted) replaceSnapshot(target.sessionId, target.cacheKey, snapshot, target.threadId);
   }, [apiPort, replaceSnapshot, requireTarget]);
 
   return {

@@ -215,7 +215,7 @@ async def test_idle_thread_pause_blocks_new_job_dispatch_until_resume(
     )
     job = service._jobs[dispatch.job_id]
     assert job.status == JobStatus.queued and job.task is None
-    assert not await service._start_next_pending(session_id, thread_id=thread_id)
+    assert not await service._dispatch_next_queued_execution(session_id, thread_id=thread_id)
     snapshot = await service.control_thread_advancement(
         session_id, thread_id, action="resume", expected_execution_id=None,
     )
@@ -473,7 +473,7 @@ async def test_job_control_cancel_queued_job_removes_it_from_queue(job_service_f
     service = job_service_factory(job_event_bus=JobEventBus(), job_executor=_DummyJobExecutor(),
                          session_lifecycle_guard=session_lifecycle_guard, input_owner=owner, terminal_status_writer=saver,
                          execution_queue_service=ExecutionQueueService(sessions_dir=sessions_dir, owner=saver,
-                             input_reader=lambda ref: owner.accepted_job_message(ref, display=False)))
+                             input_reader=lambda ref: owner.accepted_job_message(ref)))
 
     def fake_start_job_task(job):
         job.task = DummyTask()
@@ -485,7 +485,7 @@ async def test_job_control_cancel_queued_job_removes_it_from_queue(job_service_f
         owner.accept_user_message(MessageDTO(message_id=message_id, session_id=session_id, thread_id=thread_id,
                                             role=MessageRole.user, content=content, created_at=now, updated_at=now), execution_identity=binding,
             queue_input=ExecutionQueueInput(execution_binding=binding, message_id=message_id, agent_id="default", model=None,
-                delivery_policy="after_turn", gateway_id=None, request_id=None, created_at=now.isoformat()))
+                queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat()))
         return await service.start_job(session_id, content, thread_id=thread_id, message_id=message_id,
                                        message_created_at=now.isoformat(), execution_binding=binding)
     await accepted("active", "msg_active")
@@ -581,7 +581,7 @@ async def test_start_job_queues_same_session_until_previous_finishes(job_service
 
     first_job = service._jobs[first_job_id]
     first_job.status = JobStatus.completed
-    await service._schedule_next_job_if_needed(first_job)
+    await service._dispatch_after_execution(first_job)
 
     assert started_jobs == [first_job_id, second_job_id]
     assert service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] == second_job_id
@@ -590,7 +590,7 @@ async def test_start_job_queues_same_session_until_previous_finishes(job_service
 
 
 @pytest.mark.asyncio
-async def test_boundary_notification_keeps_fifo_head_and_records_waiting_reason(job_service_factory,
+async def test_execution_notification_does_not_manufacture_terminal_boundary(job_service_factory,
     monkeypatch,
     session_lifecycle_guard,
 ):
@@ -612,13 +612,13 @@ async def test_boundary_notification_keeps_fifo_head_and_records_waiting_reason(
         "等待中断", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_queued",
         message_created_at="2026-07-27T00:00:01+00:00",
-        delivery_policy="after_interrupt",
+        queue_dispatch_policy="after_execution_interrupt",
     )
 
-    snapshot = await service.notify_boundary(
+    snapshot = await service.notify_execution_boundary(
         session_id,
-        "after_tool_result", thread_id=job_fixture_thread_id(session_id),
-        tool_result_available=True,
+        "execution_finished", thread_id=job_fixture_thread_id(session_id),
+        execution_id=service._jobs[queued.active_job_id].queue_record.cursor.admission.execution_id,
     )
 
     request = next(
@@ -630,11 +630,11 @@ async def test_boundary_notification_keeps_fifo_head_and_records_waiting_reason(
 
 
 @pytest.mark.asyncio
-async def test_interrupt_releases_after_turn_head_instead_of_stalling_fifo(job_service_factory,
+async def test_interrupt_releases_after_execution_head_instead_of_stalling_fifo(job_service_factory,
     monkeypatch,
     session_lifecycle_guard,
 ):
-    """用户中断当前 turn 后，after_turn 队首必须被投递，不能永久停留在队列中。"""
+    """用户中断当前 turn 后，after_execution 队首必须被投递，不能永久停留在队列中。"""
     service = create_job_service(session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
     started: list[str] = []
 
@@ -643,7 +643,7 @@ async def test_interrupt_releases_after_turn_head_instead_of_stalling_fifo(job_s
         job.task = DummyTask(done=False)
 
     monkeypatch.setattr(service, "_start_job_task", fake_start_job_task)
-    session_id = "session_interrupt_releases_after_turn"
+    session_id = "session_interrupt_releases_after_execution"
     active = await service.start_job(
         session_id,
         "active", thread_id=job_fixture_thread_id(session_id),
@@ -655,17 +655,17 @@ async def test_interrupt_releases_after_turn_head_instead_of_stalling_fifo(job_s
         "queued", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_queued",
         message_created_at="2026-07-28T00:00:01+00:00",
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
     )
 
     await service.control(
         active.job_id,
         JobControlRequest(action=ControlAction.cancel),
     )
-    await service.notify_boundary(
+    await service.notify_execution_boundary(
         session_id,
-        "after_interrupt", thread_id=job_fixture_thread_id(session_id),
-        tool_result_available=False,
+        "execution_interrupted", thread_id=job_fixture_thread_id(session_id),
+        execution_id=service._jobs[active.job_id].queue_record.cursor.admission.execution_id,
     )
     active_job = service._jobs[active.job_id]
     active_job.task = DummyTask(done=True)
@@ -674,7 +674,7 @@ async def test_interrupt_releases_after_turn_head_instead_of_stalling_fifo(job_s
         JobStatus.cancelled,
         error_message="任务被用户取消",
     )
-    await service._schedule_next_job_if_needed(active_job)
+    await service._dispatch_after_execution(active_job)
 
     assert started == [active.job_id, queued.job_id]
     assert service._jobs[queued.job_id].status == JobStatus.running
@@ -683,14 +683,14 @@ async def test_interrupt_releases_after_turn_head_instead_of_stalling_fifo(job_s
 
 
 @pytest.mark.asyncio
-async def test_direct_cancel_releases_after_turn_head_when_boundary_stays_idle(job_service_factory,
+async def test_direct_cancel_releases_after_execution_head_without_interrupt_boundary(job_service_factory,
     monkeypatch,
     session_lifecycle_guard,
 ):
-    """直接取消（未经过 notify_boundary、边界仍是 idle）也必须交还 Session。
+    """直接取消（未经过 notify_execution_boundary）也必须交还 Session。
 
-    旧实现把 cancelled 的续跑条件锁定在 delivery_boundary == "after_interrupt"，
-    只有中断边界路径才能放行 after_turn 队首；直接取消会让该会话的活动槽被腾空
+    旧实现把 cancelled 的续跑条件锁定在 queue_dispatch_boundary == "after_execution_interrupt"，
+    只有中断边界路径才能放行 after_execution 队首；直接取消会让该会话的活动槽被腾空
     而队列队首永久滞留 pending。
     """
     service = create_job_service(session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
@@ -713,16 +713,16 @@ async def test_direct_cancel_releases_after_turn_head_when_boundary_stays_idle(j
         "queued", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_queued",
         message_created_at="2026-07-28T00:00:01+00:00",
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
     )
 
     await service.control(
         active.job_id,
         JobControlRequest(action=ControlAction.cancel),
     )
-    # 刻意不调用 notify_boundary：活动槽的边界保持投递时的 "idle"。
+    # 启动时的 idle 不能成为当前执行的结束边界。
     active_job = service._jobs[active.job_id]
-    assert active_job.delivery_boundary == "idle"
+    assert active_job.queue_dispatch_boundary is None
 
     active_job.task = DummyTask(done=True)
     transition_job_status(
@@ -730,7 +730,7 @@ async def test_direct_cancel_releases_after_turn_head_when_boundary_stays_idle(j
         JobStatus.cancelled,
         error_message="任务被用户取消",
     )
-    await service._schedule_next_job_if_needed(active_job)
+    await service._dispatch_after_execution(active_job)
 
     assert started == [active.job_id, queued.job_id]
     assert service._jobs[queued.job_id].status == JobStatus.running

@@ -461,7 +461,7 @@ for (const reconciliationStatus of ["unknown", "reconcile_required"]) {
   });
 }
 
-test("完成 steering 返回统一的终端信封", async () => {
+test("完成通知 返回统一的终端信封", async () => {
   const manager = createManager({
     workspaceRoot: createTerminalTestWorkspace(),
     workspaceId: "00000000-0000-4000-8000-000000000001",
@@ -472,7 +472,7 @@ test("完成 steering 返回统一的终端信封", async () => {
     status: "completed",
   };
   const session = {
-    finishSteering(options) {
+    finishCompletionNotification(options) {
       assert.deepEqual(options, { completionEventId: "terminal_completed:term_steering:4", commandStartSequence: 1, dispatched: true });
     },
     snapshot() {
@@ -484,7 +484,7 @@ test("完成 steering 返回统一的终端信封", async () => {
   };
   manager.terminalsById.set("term_steering", session);
 
-  const result = await manager.finishSteering("term_steering", {
+  const result = await manager.finishCompletionNotification("term_steering", {
     completionEventId: "terminal_completed:term_steering:4",
     commandStartSequence: 1,
     dispatched: true,

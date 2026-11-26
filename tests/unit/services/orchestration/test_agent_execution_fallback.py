@@ -366,7 +366,7 @@ def agent_execution_dependencies(
             "frozen_resource_activation_for_admission",
             "frozen_resource_activation_for_model_call",
             "save_resource_activation_snapshot",
-            "register_execution_retry_source",
+            "register_execution_source",
         ]
     )
     saver.accepted_user_message.side_effect = accepted_inputs.read_user_message
@@ -426,7 +426,7 @@ def agent_execution_dependencies(
     saver.consume_prepared_context_for_dispatch.side_effect = consume_prepared
 
     saver.execution_for_turn.return_value = "execution_test"
-    saver.register_execution_retry_source.return_value = None
+    saver.register_execution_source.return_value = None
 
     def commit_tool_result(
         *, session_id: str, thread_id: str, job_id: str,
@@ -985,7 +985,7 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
     assert result == "已通过会话工具回复"
     assert len(input_messages) == 2
     assert input_messages[1] == []
-    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "session_question_reply_retry"
 
 
@@ -1256,7 +1256,7 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
                 }
                 return
             assert input_payload["messages"] == []
-            reminder = deps["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+            reminder = deps["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
             assert "<system_reminder>" in reminder.content
             yield {
                 "event": "on_chat_model_stream",
@@ -1300,7 +1300,7 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
     assert result == "OK"
     assert len(input_messages) == 2
     assert input_messages[1] == []
-    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "empty_response_retry"
 
 
@@ -1415,7 +1415,7 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
     assert result == "4568"
     assert len(input_messages) == 2
     assert input_messages[1] == []
-    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "missing_custom_tool_retry"
     assert retry.metadata["missing_tools"] == ["read_context", "test_tool_2", "web_search"]
 

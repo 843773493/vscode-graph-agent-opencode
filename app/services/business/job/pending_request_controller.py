@@ -16,12 +16,12 @@ from app.domain.itemized.execution_admission import (
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.pending_request import (
-    DeliveryPolicy,
     PendingRequestControl,
     PendingRequestDTO,
     PendingRequestListDTO,
     PendingRequestSummaryDTO,
     PendingRequestSummaryListDTO,
+    QueueDispatchPolicy,
 )
 from app.services.business.job.lifecycle import transition_job_status
 from app.services.business.job.pending_queue import JobPendingQueue
@@ -41,7 +41,7 @@ class PendingJob(Protocol):
     message_created_at: str
     message_metadata: dict[str, object]
     attachments: list[AttachmentRef]
-    delivery_policy: DeliveryPolicy | None
+    queue_dispatch_policy: QueueDispatchPolicy | None
     status: JobStatus
     error_message: str | None
     created_at: datetime
@@ -79,14 +79,10 @@ class JobPendingRequestController:
                 return job
         raise ValueError(f"Session {session_id} 中不存在待处理消息 {message_id}")
 
-    async def _dto(self, job: PendingJob, position: int, *, display: bool) -> PendingRequestDTO:
+    async def _dto(self, job: PendingJob, position: int) -> PendingRequestDTO:
         entry = self._pending_queue.entry(job.job_id)
-        if job.delivery_policy is None:
-            raise RuntimeError(f"待处理 Job 缺少 delivery_policy: job_id={job.job_id}")
-        display_projection = project_message_for_display(
-            job.message,
-            job.message_metadata,
-        )
+        if job.queue_dispatch_policy is None:
+            raise RuntimeError(f"待处理 Job 缺少 queue_dispatch_policy: job_id={job.job_id}")
         execution_binding = job.execution_binding
         if isinstance(execution_binding, UserExecutionIdentity):
             turn_id = execution_binding.turn_id
@@ -94,42 +90,38 @@ class JobPendingRequestController:
             turn_id = None
         else:
             raise TypeError("待处理 Job execution_binding 类型非法")
-        result = PendingRequestDTO(
+        reference = PendingRequestControl(
             job_id=job.job_id,
             execution_binding=execution_binding,
             message_id=job.message_id,
             session_id=job.session_id,
             thread_id=job.thread_id,
             turn_id=turn_id,
-            content=display_projection.content if display else job.message,
-            attachments=list(job.attachments),
-            delivery_policy=entry.delivery_policy,
+            queue_dispatch_policy=entry.queue_dispatch_policy,
             enqueue_sequence=entry.enqueue_sequence,
             position=position,
             status="queued",
             waiting_reason=entry.waiting_reason,
-            last_boundary=entry.last_boundary,
+            last_dispatch_boundary=entry.last_dispatch_boundary,
             agent_id=job.agent_id,
             gateway_id=job.gateway_id,
             request_id=job.request_id,
-            message_created_at=job.message_created_at,
-            message_metadata=display_projection.metadata if display else dict(job.message_metadata),
             created_at=job.created_at,
             updated_at=job.updated_at,
             snapshot_version=self._pending_queue.snapshot_version(job.session_id),
         )
-        if self._input_owner is None:
-            return result
-        reference = PendingRequestControl.model_validate(result.model_dump(exclude={
-            "content", "attachments", "message_created_at", "message_metadata", "reorderable",
-        }))
-        message = await run_sync_shielded(self._input_owner.accepted_job_message, reference, display=display)
-        return result.model_copy(update={
-            "content": message.content, "attachments": message.attachments,
-            "message_created_at": message.created_at.isoformat(),
-            "message_metadata": {**message.metadata,
-                                 "boxteam_session_model": job.message_metadata.get("boxteam_session_model")},
-        })
+        content, attachments = job.message, job.attachments
+        created_at, metadata = job.message_created_at, job.message_metadata
+        if self._input_owner is not None:
+            message = await run_sync_shielded(self._input_owner.accepted_job_message, reference)
+            content, attachments = message.content, message.attachments
+            created_at = message.created_at.isoformat()
+            metadata = {**message.metadata, "boxteam_session_model": job.message_metadata.get("boxteam_session_model")}
+        display = project_message_for_display(content, metadata)
+        return PendingRequestDTO(
+            **reference.model_dump(), content=display.content, attachments=list(attachments),
+            message_created_at=created_at, message_metadata=display.metadata,
+        )
 
     def _active_job_id(self, session_id: str, thread_id: str | None) -> str | None:
         current_jobs = self._get_current_jobs()
@@ -138,10 +130,10 @@ class JobPendingRequestController:
         return next((value for key, value in current_jobs.items() if key[0] == session_id), None)
 
     async def list(
-        self, session_id: str, *, display: bool = True, thread_id: str | None = None,
+        self, session_id: str, *, thread_id: str | None = None,
     ) -> PendingRequestListDTO:
         async with self._lock:
-            return await self._snapshot_unlocked(session_id, display=display, thread_id=thread_id)
+            return await self._snapshot_unlocked(session_id, thread_id=thread_id)
 
     async def list_summaries(
         self,
@@ -167,7 +159,7 @@ class JobPendingRequestController:
                         message_id=job.message_id,
                         thread_id=job.thread_id,
                         enqueue_sequence=entry.enqueue_sequence,
-                        delivery_policy=entry.delivery_policy,
+                        queue_dispatch_policy=entry.queue_dispatch_policy,
                         status="queued",
                         updated_at=job.updated_at,
                     )
@@ -183,7 +175,7 @@ class JobPendingRequestController:
             )
 
     async def _snapshot_unlocked(
-        self, session_id: str, *, display: bool = True, thread_id: str | None = None,
+        self, session_id: str, *, thread_id: str | None = None,
     ) -> PendingRequestListDTO:
         if thread_id is not None and self._execution_queue is not None:
             # 顺序与 CAS 版本来自同一次权威快照，不能给旧内存顺序配上新版本。
@@ -192,7 +184,7 @@ class JobPendingRequestController:
                        for job_id in self._pending_queue.queued_job_ids(session_id, thread_id)}
             return snapshot.model_copy(update={"requests": [request.model_copy(update={
                 "waiting_reason": entries[request.message_id].waiting_reason,
-                "last_boundary": entries[request.message_id].last_boundary,
+                "last_dispatch_boundary": entries[request.message_id].last_dispatch_boundary,
             }) if request.message_id in entries else request for request in snapshot.requests]})
         jobs = self._get_jobs()
         requests = []
@@ -204,7 +196,7 @@ class JobPendingRequestController:
                 raise RuntimeError(
                     f"FIFO 队列引用不存在的 Job: session_id={session_id}, job_id={job_id}"
                 )
-            requests.append(await self._dto(job, position, display=display))
+            requests.append(await self._dto(job, position))
         return PendingRequestListDTO(
             session_id=session_id,
             thread_id=thread_id,
@@ -218,25 +210,27 @@ class JobPendingRequestController:
         session_id: str,
         message_id: str,
         *,
-        delivery_policy: DeliveryPolicy,
-        expected_snapshot_version: int | None,
-    ) -> PendingRequestListDTO:
+        queue_dispatch_policy: QueueDispatchPolicy,
+        thread_id: str,
+        expected_thread_revision: int,
+    ) -> str:
         async with self._lock:
             job = self._job_by_message_id(session_id, message_id)
+            if job.thread_id != thread_id:
+                raise ValueError("待处理消息不属于目标 Thread")
             if self._execution_queue is None:
                 raise RuntimeError("待处理消息控制缺少持久执行队列 owner")
-            dto = await self._dto(job, 0, display=False)
-            reference = PendingRequestControl.model_validate(dto.model_dump(exclude={
-                "content", "attachments", "message_created_at", "message_metadata", "reorderable",
-            }))
-            await self._execution_queue.update_policy(reference, delivery_policy, expected_snapshot_version=expected_snapshot_version)
+            await self._execution_queue.update_policy(
+                session_id, thread_id, job.job_id, queue_dispatch_policy,
+                expected_thread_revision=expected_thread_revision,
+            )
             self._pending_queue.set_snapshot_version(session_id, await self._execution_queue.snapshot_version(session_id))
-            self._pending_queue.update_policy(session_id, job.job_id, delivery_policy)
-            job.delivery_policy = delivery_policy
+            self._pending_queue.update_policy(session_id, job.job_id, queue_dispatch_policy)
+            job.queue_dispatch_policy = queue_dispatch_policy
             job.updated_at = datetime.now()  # noqa: DTZ005
-        return await self.list(session_id)
+        return job.thread_id
 
-    async def remove(self, session_id: str, message_id: str) -> PendingRequestListDTO:
+    async def remove(self, session_id: str, message_id: str) -> str:
         async with self._lock:
             job = self._job_by_message_id(session_id, message_id)
             await self._persist_terminal_status(job, "cancelled")
@@ -246,9 +240,9 @@ class JobPendingRequestController:
                 JobStatus.cancelled,
                 error_message="消息已从队列撤回",
             )
-        return await self.list(session_id)
+        return job.thread_id
 
-    async def clear(self, session_id: str, *, thread_id: str | None = None) -> PendingRequestListDTO:
+    async def clear(self, session_id: str, *, thread_id: str | None = None) -> None:
         async with self._lock:
             jobs = self._get_jobs()
             now = datetime.now()  # noqa: DTZ005
@@ -262,4 +256,3 @@ class JobPendingRequestController:
                     error_message="消息已从队列撤回",
                     now=now,
                 )
-        return await self.list(session_id, thread_id=thread_id)

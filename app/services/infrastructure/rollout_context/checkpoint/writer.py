@@ -104,8 +104,10 @@ class RolloutAppendWriter:
         job_id: str,
         status: str,
         checkpoint_ns: str = "",
+        interrupt_request_id: str | None = None,
     ) -> bool:
         return self._storage.executions.mark_job_terminal_status(
             session_id=session_id, thread_id=thread_id,
             job_id=job_id, status=status, checkpoint_ns=checkpoint_ns,
+            interrupt_request_id=interrupt_request_id,
         )

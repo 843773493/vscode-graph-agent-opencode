@@ -204,7 +204,7 @@ async def test_authorization_continues_without_new_user_turn(
         result = next(message for message in original["messages"] if message["role"] == "tool")
         assert result["tool_call_id"] == "debug-e2e-call-0"
         wait = json.loads(result["content"])["wait"]
-        assert wait["task_id"] == task_id and wait["delivery_policy"] == "after_turn"
+        assert wait["task_id"] == task_id and wait["queue_dispatch_policy"] == "after_execution"
         if fault is not None:
             replay.control.arm(task_id, fault)
         callback = await authorize(client, secure, operation_id)

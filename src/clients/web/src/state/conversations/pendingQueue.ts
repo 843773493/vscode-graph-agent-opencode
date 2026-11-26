@@ -26,7 +26,7 @@ export function dispatchToConversationProjection(
   dispatch: JobDispatchSnapshot,
 ): Pick<
   ConversationView,
-  | "deliveryPolicy"
+  | "queueDispatchPolicy"
   | "enqueueSequence"
   | "pendingPosition"
   | "queueSnapshotVersion"
@@ -35,7 +35,7 @@ export function dispatchToConversationProjection(
   | "blockedByJobId"
 > {
   return {
-    deliveryPolicy: dispatch.delivery_policy ?? undefined,
+    queueDispatchPolicy: dispatch.queue_dispatch_policy ?? undefined,
     enqueueSequence: dispatch.enqueue_sequence ?? undefined,
     pendingPosition: dispatch.queued_jobs_ahead,
     queueSnapshotVersion: dispatch.queue_snapshot_version,
@@ -110,7 +110,7 @@ export function pendingSnapshotToConversations(
           ...request.message_metadata,
           source: "pending",
           job_id: request.job_id,
-          delivery_policy: request.delivery_policy,
+          queue_dispatch_policy: request.queue_dispatch_policy,
         },
         created_at: request.message_created_at,
         updated_at: messageUpdatedAt,
@@ -121,7 +121,7 @@ export function pendingSnapshotToConversations(
       jobId: request.job_id,
       turnId: request.turn_id ?? undefined,
       pending: true,
-      deliveryPolicy: request.delivery_policy,
+      queueDispatchPolicy: request.queue_dispatch_policy,
       enqueueSequence: request.enqueue_sequence,
       waitingReason: request.waiting_reason,
       queueSnapshotVersion: snapshot.snapshot_version,
@@ -197,7 +197,7 @@ export function writePendingSnapshot(
       ...existingActiveConversation,
       pending: true,
       pendingPosition: undefined,
-      deliveryPolicy: undefined,
+      queueDispatchPolicy: undefined,
       activeJobOverlay: true,
     });
   }
@@ -279,7 +279,7 @@ export function syncActiveJobConversation(
         turnId: activeTurn?.turn_id ?? conversation.turnId,
         pending: true,
         pendingPosition: undefined,
-        deliveryPolicy: undefined,
+        queueDispatchPolicy: undefined,
         activeJobOverlay: true,
       }
     : conversation);

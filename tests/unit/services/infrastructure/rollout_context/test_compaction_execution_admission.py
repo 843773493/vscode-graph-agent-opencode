@@ -152,7 +152,7 @@ def test_compaction_cannot_enter_ordinary_execution_queue(intent: InternalExecut
     with pytest.raises(ValueError, match="不得进入普通 Agent Job 队列"):
         ExecutionQueueInput(
             execution_binding=intent, message_id=intent.message_id, agent_id="default",
-            model=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
+            model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at="2026-11-24T12:00:00+00:00",
         )
     with pytest.raises(ValueError, match="不得同时绑定"):
@@ -169,7 +169,7 @@ def test_low_level_admission_cannot_hide_compaction_behind_notice_queue_binding(
     ordinary = ExecutionQueueInput(
         execution_binding=replace(intent, derived_reference=None),
         message_id=intent.message_id, agent_id="default", model=None,
-        delivery_policy="after_turn", gateway_id=None, request_id=None,
+        queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
         created_at="2026-11-24T12:00:00+00:00",
     )
     with pytest.raises(ValueError, match="不得进入普通 Agent Job 队列"):

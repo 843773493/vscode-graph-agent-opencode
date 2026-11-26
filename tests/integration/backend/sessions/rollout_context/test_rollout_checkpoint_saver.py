@@ -2887,7 +2887,7 @@ def test_application_container_exposes_one_checkpoint_entrypoint(
         is container.session_service
     )
     assert (
-        container.terminal_steering_service._session_orchestrator
+        container.terminal_completion_notification_service._session_orchestrator
         is container.session_orchestrator
     )
 

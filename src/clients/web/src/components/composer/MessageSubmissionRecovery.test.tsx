@@ -35,7 +35,7 @@ function input(content: string, operationId: string): MessageRunRequest {
   return {
     operation_id: operationId,
     message: { role: "user", content, attachments: [], metadata: {} },
-    run: { mode: "single_agent", agent_id: "default", response_mode: "stream", async: true, delivery_policy: "after_turn" },
+    run: { mode: "single_agent", agent_id: "default", response_mode: "stream", async: true, queue_dispatch_policy: "after_execution" },
   };
 }
 

@@ -117,7 +117,7 @@ async def test_fork_keeps_generic_delta_parent_writes_and_excludes_seed_pending(
     identity = production_fork_container.job_service.reserve_user_execution_identity()
     messages.accept_user_message(pending, execution_identity=identity, queue_input=ExecutionQueueInput(
         execution_binding=identity, message_id=pending.message_id, agent_id="default", model=None,
-        delivery_policy="after_turn", gateway_id=None, request_id=None, created_at=pending.created_at.isoformat(),
+        queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=pending.created_at.isoformat(),
     ))
     assert [row.cursor.admission.job_id for row in saver.execution_queue_snapshot(source.session_id, thread).records] == [identity.job_id]
     request = await _fork_request(context, source.session_id, creation_kind="new_session_main", mode=mode)

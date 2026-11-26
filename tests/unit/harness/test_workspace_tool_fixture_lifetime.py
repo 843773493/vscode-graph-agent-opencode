@@ -91,7 +91,7 @@ def fixture_lifetime(monkeypatch: pytest.MonkeyPatch) -> FixtureLifetime:
         execution_queue_service=SimpleNamespace(claim=AsyncMock(return_value=claim)),
         browser_resource_owner=SimpleNamespace(cleanup_session=AsyncMock(side_effect=lambda _id: cleanup("browser"))),
         terminal_resource_owner=SimpleNamespace(cleanup_session=AsyncMock(side_effect=lambda _id: cleanup("terminal"))),
-        terminal_steering_service=SimpleNamespace(shutdown=AsyncMock(side_effect=lambda: cleanup("steering"))),
+        terminal_completion_notification_service=SimpleNamespace(shutdown=AsyncMock(side_effect=lambda: cleanup("steering"))),
         workspace_activity_service=SimpleNamespace(store=SimpleNamespace(close=Mock(side_effect=lambda: cleanup("activity")))),
     )
     registry = Mock()

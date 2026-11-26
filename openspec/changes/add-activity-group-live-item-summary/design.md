@@ -6,7 +6,7 @@
 
 | 原入口／事实 | 当前情况 | 本次接入方式 |
 | --- | --- | --- |
-| `components/chat/turn/TurnActivitySummary.tsx` | `ProcessActivity` 管过程开关，`ActivityGroup` 只显示思考／工具数量；过程顶层用最后一个 active 成员描述当前状态 | 新摘要只进入活动组标题；过程顶层原语义保持，不把其 `.at(-1)` 复制为组内选择规则 |
+| `components/chat/turn/TurnActivitySummary.tsx` | `ProcessActivity` 管过程开关，`ActivityGroup` 只显示思考／工具数量；过程顶层用最后一个 active 成员描述当前状态 | 展开时摘要进入活动组标题，收起时进入顶层摘要行；移除顶层 `.at(-1)` 独立选择，复用最早未结束 Item 的规则 |
 | `state/timeline/chatResponseGroups.ts` | 工具与思考按真实活动组来源和内容边界分组 | 在现有组内派生选中 Item，不移动行、不新增组或持久选择 ID |
 | `state/messageStream/responseProjection.ts` | 工具携带执行摘要，reasoning block 的生命周期尚未完整传入 response Item 展示投影 | 迁齐实时到 response Item 的轻量时序投影，不在 React 中解析原始事件 |
 | `responseProjection`／`eventReducer`／`snapshotHydration` | 无正文的普通 reasoning block 尚不进入 response；retry 将旧 block 标为 intermediate；完整快照重建状态 | 活动资格不依赖正文，退出旧 attempt 的思考不继续占位；业务快照替换和去重保持原实现，不为计时扩展 |
@@ -172,7 +172,7 @@ Item 切换、重新挂载或重连后，有可直接使用的当前样本或原
 - 开始事件的 elapsed 在正常公开交付时从原真实开始事实派生，重放原开始事件也不重放旧的零耗时样本；没有可识别回放标记时不为计时新增握手或确认步骤，业务存活判断仍服从原订阅和过程事实。
 - 只有已挂载且有可计时活动的摘要分配秒级刷新，刷新隔离在摘要的动态小区域，不每秒重建全部 groups、Markdown、工具树或整份 transcript。
 - 第二层活动组折叠后标题仍可见，继续刷新；第三层工具／思考详情开关不改变当前摘要和计时。
-- 第一层过程收起、虚拟列表卸载、切换来源或关闭编辑器时清理对应 Item 显示计时器；不取消后端任务，也不增加当前组的额外状态请求。
+- 第一层过程收起时将当前 Item 的文案和时长交接到顶层摘要行，展开后只显示在所属二层活动组；过程内部仅保留当前 Item 的一个临时基线，两个位置的视觉 interval 不共存，切换不归零、不选最新项。虚拟列表卸载、切换来源或关闭编辑器时清理对应 Item 显示计时器；不取消后端任务，也不增加当前组的额外状态请求。
 - 再展开／重挂载有可用证据才恢复计时，否则保留文案并省略数字；不为计时跨挂载保存状态、补请求或从挂载时刻重新计时。
 - 页面隐藏时停止可视 tick，组件仍挂载时可保留必要的可见性监听，运行本身继续；重新可见且当前基线仍可信时可一次重算，基线不可用则丢弃数字等待正常更新，不新增休眠检测或为此请求状态、补秒。
 - Item 结束、confirmed cancellation、状态失去确认或移出可见组时释放 tick；组件卸载／effect 清理时移除其监听，清理对 React 重挂载可重复执行，不遗留 listener 或多份 interval。

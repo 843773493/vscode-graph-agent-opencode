@@ -31,7 +31,7 @@ function queuedConversation(
     status: "queued",
     jobId: `job_${conversationId}`,
     pending: true,
-    deliveryPolicy: "after_turn",
+    queueDispatchPolicy: "after_execution",
     enqueueSequence: sequence,
     waitingReason,
     source: "pending",

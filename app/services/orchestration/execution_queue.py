@@ -26,16 +26,18 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueSnapshot,
     QueueOrderConflictError,
 )
+from app.domain.itemized.execution_steering import ExecutionSteerSnapshot
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.pending_request import (
-    DeliveryPolicy,
     PendingRequestControl,
     PendingRequestDTO,
     PendingRequestListDTO,
     PendingRequestSummaryDTO,
     PendingRequestSummaryListDTO,
+    QueueDispatchPolicy,
 )
+from app.services.business.message_display import project_message_for_display
 
 
 class ExecutionQueueClaim:
@@ -47,7 +49,7 @@ class ExecutionQueueClaim:
         self._owner = owner
         self._closed = False
 
-    async def start(self) -> None:
+    async def start(self, *, completed_execution_id: str | None = None) -> None:
         if self._closed:
             raise RuntimeError("执行 holder 已释放")
         record = self.record
@@ -55,6 +57,7 @@ class ExecutionQueueClaim:
         await asyncio.to_thread(
             self._owner.start_execution_queue, admission.session_id, admission.thread_id,
             job_id=admission.job_id, claim_owner=record.claim_owner, claim_generation=record.claim_generation,
+            completed_execution_id=completed_execution_id,
         )
         await observe_phase(admission.job_id, "execution.queue.started", details={
             "session_id": admission.session_id, "thread_id": admission.thread_id,
@@ -69,6 +72,9 @@ class ExecutionQueueClaim:
 
 class ExecutionQueueService:
     """执行事实始终归 rollout owner，本服务不另存队列或消息正文。"""
+
+    async def steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
+        return await run_sync_shielded(self._owner.execution_steer_snapshot, session_id, thread_id)
 
     def __init__(self, *, sessions_dir: Path, owner: ExecutionQueueOwner,
                  input_reader: Callable[[PendingRequestControl], MessageDTO]) -> None:
@@ -175,15 +181,15 @@ class ExecutionQueueService:
             session_id=admission.session_id, thread_id=admission.thread_id,
             turn_id=binding.turn_id if isinstance(binding, UserExecutionIdentity) else None,
             agent_id=frozen.agent_id, gateway_id=frozen.gateway_id, request_id=frozen.request_id,
-            delivery_policy=record.delivery_policy, enqueue_sequence=record.cursor.commit_id,
+            queue_dispatch_policy=record.queue_dispatch_policy, enqueue_sequence=record.cursor.commit_id,
             position=position, status="queued", snapshot_version=snapshot_version,
             created_at=datetime.fromisoformat(frozen.created_at), updated_at=datetime.fromisoformat(record.updated_at),
         )
 
-    async def project(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
+    async def read_input(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
         reference = self._control(record, position=position, snapshot_version=snapshot_version)
         with self._access(reference.session_id, reference.thread_id, "project_input"):
-            message = await asyncio.to_thread(self._input_reader, reference)
+            message = await run_sync_shielded(self._input_reader, reference)
         if (message.session_id, message.thread_id, message.message_id) != (
             reference.session_id, reference.thread_id, reference.message_id,
         ):
@@ -195,14 +201,16 @@ class ExecutionQueueService:
             message_metadata={**message.metadata, "boxteam_session_model": record.input.model},
         )
 
+    async def project(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
+        request = await self.read_input(record, position=position, snapshot_version=snapshot_version)
+        display = project_message_for_display(request.content, request.message_metadata)
+        return request.model_copy(update={"content": display.content, "message_metadata": display.metadata})
+
     async def load(self, session_id: str) -> ExecutionQueueLoad:
-        snapshots = await asyncio.to_thread(self._snapshots, session_id)
+        snapshots = await run_sync_shielded(self._snapshots, session_id)
         version = sum(snapshot.revision for _owner, snapshot in snapshots)
         queued = [record for _owner, snapshot in snapshots for record in snapshot.records if record.phase == "queued"]
-        return ExecutionQueueLoad(
-            tuple(queued),
-            version,
-        )
+        return ExecutionQueueLoad(tuple(queued), version)
 
     async def load_summaries(self, session_id: str, *, limit: int, thread_id: str | None = None) -> PendingRequestSummaryListDTO:
         if not 1 <= limit <= 8:
@@ -216,7 +224,7 @@ class ExecutionQueueService:
         summaries = [PendingRequestSummaryDTO(
             job_id=record.cursor.admission.job_id, message_id=record.input.message_id,
             thread_id=record.cursor.admission.thread_id, enqueue_sequence=record.cursor.commit_id,
-            delivery_policy=record.delivery_policy, status="queued", updated_at=datetime.fromisoformat(record.updated_at),
+            queue_dispatch_policy=record.queue_dispatch_policy, status="queued", updated_at=datetime.fromisoformat(record.updated_at),
         ) for record in records[:limit]]
         return PendingRequestSummaryListDTO(
             session_id=session_id, thread_id=thread_id, active_job_id=active, requests=summaries,
@@ -224,16 +232,11 @@ class ExecutionQueueService:
             truncated=len(summaries) < len(records),
         )
 
-    async def update_policy(self, reference: PendingRequestControl, policy: DeliveryPolicy,
-                            *, expected_snapshot_version: int | None) -> None:
-        snapshots = await asyncio.to_thread(self._snapshots, reference.session_id)
-        actual = sum(snapshot.revision for _owner, snapshot in snapshots)
-        if expected_snapshot_version is not None and expected_snapshot_version != actual:
-            raise RuntimeError(f"队列快照已过期: expected={expected_snapshot_version}, actual={actual}")
-        revision = next(snapshot.revision for owner, snapshot in snapshots if owner.thread_id == reference.thread_id)
-        await asyncio.to_thread(self._owner.update_execution_queue_policy,
-                                reference.session_id, reference.thread_id, job_id=reference.job_id,
-                                policy=policy, expected_revision=revision)
+    async def update_policy(self, session_id: str, thread_id: str, job_id: str, policy: QueueDispatchPolicy,
+                            *, expected_thread_revision: int) -> None:
+        await run_sync_shielded(self._owner.update_execution_queue_policy,
+                                session_id, thread_id, job_id=job_id,
+                                policy=policy, expected_revision=expected_thread_revision)
 
     async def snapshot(self, session_id: str, thread_id: str) -> PendingRequestListDTO:
         snapshots = await asyncio.to_thread(self._snapshots, session_id)
@@ -252,7 +255,7 @@ class ExecutionQueueService:
     async def before_dispatch(self, record: ExecutionQueueRecord) -> bool:
         return await asyncio.to_thread(self._owner.execution_queue_before_dispatch, record)
 
-    async def claim(self, record: ExecutionQueueRecord) -> ExecutionQueueClaim | None:
+    async def claim(self, record: ExecutionQueueRecord, *, completed_execution_id: str | None = None) -> ExecutionQueueClaim | None:
         admission = record.cursor.admission
         holder = self._holder.lock_for(admission.session_id, admission.thread_id)
         await holder.__aenter__()
@@ -262,6 +265,7 @@ class ExecutionQueueService:
             claimed = await asyncio.to_thread(
                 self._owner.claim_execution_queue, admission.session_id, admission.thread_id,
                 job_id=admission.job_id, claim_owner=self._claim_owner, previous_generation=record.claim_generation,
+                completed_execution_id=completed_execution_id,
             )
             await observe_phase(admission.job_id, "execution.queue.claimed", details={
                 "session_id": admission.session_id, "thread_id": admission.thread_id,
@@ -284,6 +288,11 @@ class ExecutionQueueService:
         path = self._legacy_path(session_id)
         if not path.exists():
             return
+        from app.services.infrastructure.rollout_context.storage.schema import (
+            ROLLOUT_SCHEMA_VERSION,
+        )
+
+        PendingQueueV5Migration.require_target(target_version=ROLLOUT_SCHEMA_VERSION)
         original = path.read_bytes()
         _header, references = PendingQueueV5Migration._read_control_snapshot(session_id, path)
         groups: dict[str, list[tuple[str, ExecutionQueueInput]]] = {}
@@ -298,7 +307,7 @@ class ExecutionQueueService:
             groups.setdefault(reference.thread_id, []).append((reference.job_id, ExecutionQueueInput(
                 execution_binding=reference.execution_binding, message_id=reference.message_id,
                 agent_id=reference.agent_id, model=None,
-                delivery_policy=reference.delivery_policy, gateway_id=reference.gateway_id,
+                queue_dispatch_policy=reference.delivery_policy, gateway_id=reference.gateway_id,
                 request_id=reference.request_id, created_at=reference.created_at.isoformat(),
             )))
         for thread_id, inputs in groups.items():
@@ -314,3 +323,12 @@ class ExecutionQueueService:
                 await self.migrate_schema(node.node_id)
                 migrated += 1
         return migrated
+
+    async def check_legacy_inputs(self) -> None:
+        """启动只检查旧输入，离线转换不能由工作区启动隐式执行。"""
+        for node in self._path_resolver.list_nodes(kind="session"):
+            if self._legacy_path(node.node_id).exists():
+                raise RuntimeError(
+                    f"pending-migration-required: session_id={node.node_id}; "
+                    "存在旧 pending 输入，须核实来源和受支持离线转换，原件保持不变"
+                )

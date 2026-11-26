@@ -719,7 +719,7 @@ async def test_isolated_gc_respects_communication_window_and_original_binding(
             source_session_id=case.source, source_thread_id=case.source_thread,
             target_gateway_id=GATEWAY, target_workspace_id=case.workspace.workspace_id,
             target_thread_id=case.target_thread, kind="question", reply_to_communication_id=None,
-            payload_hash="a" * 64, content="原通信", delivery_policy="next_turn", request_id="req_gc_binding",
+            payload_hash="a" * 64, content="原通信", queue_dispatch_policy="next_turn", request_id="req_gc_binding",
         )
         store.claim_communication_inbox_admission(communication_id, claim_owner="gc-worker", claim_generation=1)
         store.mark_communication_inbox_execution_bound(communication_id, job_id="job_original", execution_id="execution_original", turn_id="turn_original", claim_owner="gc-worker", claim_generation=1)

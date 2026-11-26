@@ -304,6 +304,47 @@ export declare type PluginDebuggerContribution = Message<"boxteam.gateway.v2.Plu
 export declare const PluginDebuggerContributionSchema: GenMessage<PluginDebuggerContribution>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PluginChannelContribution
+ */
+export declare type PluginChannelContribution = Message<"boxteam.gateway.v2.PluginChannelContribution"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string service_id = 3;
+   */
+  serviceId: string;
+
+  /**
+   * @generated from field: int32 contract_version = 4;
+   */
+  contractVersion: number;
+
+  /**
+   * @generated from field: repeated string registration_methods = 5;
+   */
+  registrationMethods: string[];
+
+  /**
+   * @generated from field: repeated string capabilities = 6;
+   */
+  capabilities: string[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginChannelContribution.
+ * Use `create(PluginChannelContributionSchema)` to create a new message.
+ */
+export declare const PluginChannelContributionSchema: GenMessage<PluginChannelContribution>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginContributions
  */
 export declare type PluginContributions = Message<"boxteam.gateway.v2.PluginContributions"> & {
@@ -341,6 +382,11 @@ export declare type PluginContributions = Message<"boxteam.gateway.v2.PluginCont
    * @generated from field: repeated boxteam.gateway.v2.PluginSkillContribution skills = 7;
    */
   skills: PluginSkillContribution[];
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginChannelContribution channels = 8;
+   */
+  channels: PluginChannelContribution[];
 };
 
 /**

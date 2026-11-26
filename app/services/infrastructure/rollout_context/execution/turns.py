@@ -125,6 +125,12 @@ class RolloutTurnsMixin:
         strict_text(identity_origin, field="identity_origin")
         with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if connection.execute(
+                "SELECT 1 FROM execution_steers s JOIN executions e ON e.execution_id=s.execution_id "
+                "WHERE s.operation_id=? AND e.session_id=? AND e.thread_id=?",
+                (admission_idempotency_key, session_id, owner_thread_id),
+            ).fetchone() is not None:
+                raise MessageSubmissionConflictError("operation_id 已用于补充当前执行")
             if queue_input is not None and queue_input.submission_hash is not None:
                 existing_submission = connection.execute(
                     "SELECT job_id FROM executions WHERE session_id=? AND thread_id=? "

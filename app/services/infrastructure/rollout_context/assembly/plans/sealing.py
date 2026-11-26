@@ -8,10 +8,6 @@ from datetime import UTC, datetime
 
 from app.core.identifier import create_uuid_hex
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.hashing import canonical_json_bytes
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
-)
 from app.services.infrastructure.rollout_context.assembly.plans.manifest import (
     runtime_seal_bytes_and_hash,
     seal_snapshot_prefix,
@@ -71,8 +67,10 @@ def preflight_seal(
 def bind_sealed_registration(
     connection: sqlite3.Connection,
     prepared: ContextPlanSeal,
+    *,
+    snapshot_json: str,
 ) -> ContextPlanRegistration:
-    """消费同一事务的 preflight 结果，在 snapshot/selection 写入后绑定 plan。"""
+    """核对同事务实际写入的清单后绑定 plan；不重新展开刚封存的内容 DAG。"""
     require_transaction(connection)
     snapshot, registered = prepared.snapshot, prepared.registered
     require_owner(connection, snapshot.session_id, snapshot.thread_id)
@@ -84,7 +82,7 @@ def bind_sealed_registration(
     if (
         row is None
         or row[1] != prepared.detail_key
-        or canonical_json_bytes(load_snapshot(connection, row[0])).decode("utf-8") != prepared.snapshot_json
+        or row[0] != snapshot_json
     ):
         raise ValueError(
             "source-mismatch: plan seal 必须与同事务 assembly snapshot 相符"

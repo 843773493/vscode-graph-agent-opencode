@@ -100,7 +100,7 @@ async def test_verified_startup_failure_releases_the_real_attachment_workdir(
     assert leases.leases_for_resource(terminal_id) == []
     assert (directory / "original/content").read_bytes() == b"original-for-startup-failure"
     # 暂停独立轮询，让账本故障只由本次显式处理入口触发。
-    await container.terminal_steering_service.shutdown()
+    await container.terminal_completion_notification_service.shutdown()
     store.release_thread_references(session_id, message.thread_id)
     if ledger_failure:
         ledger_path = leases._state_path

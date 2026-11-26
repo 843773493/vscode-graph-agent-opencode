@@ -12,6 +12,7 @@
     "dev:gateway": "bun run scripts/launch/dev.mjs --service=gateway",
     "test:matrix": "bun tests/runner/run-tests.mjs",
     "plugin:pack:mcp-stdio": "bun scripts/plugins/pack-mcp-stdio.mjs",
+    "plugin:pack:gateway-channels": "bun scripts/plugins/pack-gateway-channels.mjs",
     "test:integration:web:anchored-overlay": "bun tests/integration/clients/web/components/anchored_overlay_positioning.mjs",
     "dev": "bun run scripts/launch/workspace.mjs dev start",
     "dev:root": "bun run scripts/launch/workspace.mjs root start",

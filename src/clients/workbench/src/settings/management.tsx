@@ -1,6 +1,7 @@
 import { Action, Separator, type IAction } from '../../upstream/src/vs/base/common/actions.js';
 import { Disposable, DisposableStore } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { ToolBar } from '../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
+import { ActionViewItem } from '../../upstream/src/vs/base/browser/ui/actionbar/actionViewItems.js';
 import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
 import { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
@@ -8,6 +9,10 @@ import { IConfigurationService, ConfigurationTarget } from '../../upstream/src/v
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
+import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { gateway } from '../agentApi.js';
+import { ThreadInput } from '../threadInput.js';
+import { getSession } from '../../../web/src/api/session/sessions.js';
 import { ReactSurface } from '../react/surface.js';
 import { productStyles } from '../react/productStyles.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
@@ -19,16 +24,17 @@ import { workspaceContext } from '../workspaceContext.js';
 import { workspaceActionCommands } from '../search/workspaceActions.js';
 import { workspaceOwnerFromKey, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { notifyPluginCommandGatewayReconnected } from '../extensions/pluginCommands.js';
+import { watchChannelSnapshot } from '../../../web/src/api/gateway/channels.js';
 import type { SessionNavigation } from '../sessionNavigation.js';
 import type { SourceSettings } from './editor.js';
-import type { SettingsCategory, SettingsCategoryOptions } from './categories.js';
+import { settingsCategories, type SettingsCategory, type SettingsCategoryOptions } from './categories.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', theme: 'client' } as const;
+const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', theme: 'client', channels: 'plugins' } as const;
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
-  runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', theme: 'gateway.theme.backgroundImage' } as const;
+  runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', theme: 'gateway.theme.backgroundImage', channels: 'channels.title' } as const;
 
 /** 管理内容与配置树共用同一 Settings Pane；原生工具栏只切换内容，不再创建控制中心。 */
 export class SettingsManagementView extends Disposable {
@@ -44,48 +50,63 @@ export class SettingsManagementView extends Disposable {
   private dialog?: 'ssh' | 'external-device';
   private revision = 0;
   private paneVisible = true;
+  private channelObservation?: { key: string; controller: AbortController };
+  private channelsAvailable = false;
+  private readonly header = document.createElement('div');
   private readonly heading = document.createElement('h2');
-  constructor(private readonly element: HTMLElement, toolbarContainer: HTMLElement, private readonly visible: (active: boolean) => void,
+  private readonly body = document.createElement('div');
+  constructor(private readonly element: HTMLElement, private readonly visible: (active: boolean) => void,
     private readonly openGatewayConfiguration: (target: GatewayRequestTarget) => Promise<void>,
     @ICommandService private readonly commands: ICommandService,
     @IConfigurationService private readonly configuration: IConfigurationService,
     @INotificationService private readonly notifications: INotificationService,
     @IViewsService private readonly views: IViewsService,
     @IContextMenuService private readonly menus: IContextMenuService,
+    @IEditorService private readonly editors: IEditorService,
     @ILogService log: ILogService) {
     super();
     element.className = 'settings-management-view';
+    this.header.className = 'settings-management-header';
     this.heading.className = 'settings-group-title-label settings-group-level-1';
-    const body = document.createElement('div'); body.className = 'settings-management-body';
-    element.append(this.heading, body);
+    const toolbarContainer = document.createElement('div');
     toolbarContainer.className = 'settings-management-actions';
-    this.toolbar = this._register(new ToolBar(toolbarContainer, menus));
-    this.surface = this._register(new ReactSurface(body, [...productStyles, styles], message => log.error(message)));
+    this.header.append(this.heading, toolbarContainer);
+    this.body.className = 'settings-management-body';
+    element.append(this.header, this.body);
+    this.toolbar = this._register(new ToolBar(toolbarContainer, menus, {
+      actionViewItemProvider: (action, options) => action.id === 'settings.management.configuration'
+        ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
+    }));
+    this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message)));
     this._register({ dispose: workspaceContext.subscribe(() => { if (this.page) this.render(); }) });
     this._register(configuration.onDidChangeConfiguration(event => { if (this.page === 'theme' && event.affectsConfiguration(BACKGROUND_SETTING)) this.render(); }));
     this.ready = workspaceContext.ensureReady().then(() => {
       if (this._store.isDisposed) return;
       this.lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
-      this._register(this.lifetime.token.onCancellationRequested(() => { this.hide(); this.toolbar.setActions([]); }));
+      this._register(this.lifetime.token.onCancellationRequested(() => { this.channelObservation?.controller.abort(); this.hide(); this.toolbar.setActions([]); }));
       this.updateActions(); this.render();
     });
     this.ready.catch(error => { if (!this._store.isDisposed) this.notifications.error(error); });
-    this._register({ dispose: () => { element.remove(); toolbarContainer.remove(); } });
+    this._register({ dispose: () => { element.remove(); } });
+    this._register({ dispose: () => this.channelObservation?.controller.abort() });
   }
   get active(): boolean { return this.page !== undefined; }
+  get headerHeight(): number { return this.element.style.display === 'none' ? 0 : this.header.offsetHeight; }
   show(category: SettingsCategory, source: SourceSettings | undefined, request: SettingsCategoryOptions = {}, searching = false): void {
-    const previousPage = this.category === category ? this.page : undefined;
+    const preservePage = this.category === category && (this.source !== undefined || this.page !== undefined);
+    const previousPage = this.page;
     if (this.category === category && this.source === source && request.managementPage === undefined && !searching) {
       request = { ...this.request, ...request, managementPage: undefined };
     } else this.dialog = undefined;
     this.category = category; this.source = source; this.request = request;
     const localConnections = category === 'connections' && source?.location.gateway_id === workspaceContext.getSnapshot().gatewayId;
-    this.page = searching ? undefined : request.managementPage ?? previousPage ?? (localConnections ? 'connections' : undefined);
+    this.page = searching ? undefined : request.managementPage ?? (preservePage ? previousPage : localConnections ? 'connections' : undefined);
     if (this.page && pageCategory[this.page] !== category) this.page = undefined;
+    if (this.page === 'channels' && source?.location.workspace_id) this.page = undefined;
     this.updateActions(); this.render();
   }
   hide(): void { this.page = undefined; this.dialog = undefined; this.surface.render(null); this.element.style.display = 'none'; this.visible(false); this.updateActions(); }
-  setVisible(visible: boolean): void { this.paneVisible = visible; this.render(); }
+  setVisible(visible: boolean): void { this.paneVisible = visible; this.updateActions(); this.render(); }
   focus(): void { if (!this.surface.focus('button, input, select, summary')) this.toolbar.focus(); }
   private run(action: () => Promise<unknown> | void): void {
     this.ready.then(() => { this.lifetime.check(); return action(); }).catch(error => {
@@ -93,7 +114,8 @@ export class SettingsManagementView extends Disposable {
     });
   }
   private updateActions(): void {
-    if (!this.lifetime) return;
+    if (!this.lifetime || this.lifetime.signal.aborted) return;
+    this.observeChannels();
     this.actions.clear();
     const action = (id: string, label: string, icon: string, run: () => Promise<unknown> | void) =>
       this.actions.add(new Action(id, label, ThemeIcon.asClassName(ThemeIcon.fromId(icon)), true, () => this.run(run)));
@@ -105,9 +127,10 @@ export class SettingsManagementView extends Disposable {
       this.page = page; this.dialog = undefined; this.updateActions(); this.render();
     };
     const pages: GatewaySettingsPage[] = this.category === 'connections' ? ['connections', 'credentials']
+      : this.category === 'plugins' && (this.channelsAvailable || this.page === 'channels') ? ['channels']
       : this.category === 'runtime' ? ['runtime'] : this.category === 'observability' ? ['diagnostics'] : this.category === 'client' ? ['theme'] : [];
     const pageActions = pages.map(page => action('settings.management.' + page, t(pageTitle[page]),
-      page === 'connections' ? 'plug' : page === 'credentials' ? 'shield' : page === 'runtime' ? 'pulse' : page === 'diagnostics' ? 'output' : 'file-media', () => openPage(page)));
+      page === 'connections' || page === 'channels' ? 'plug' : page === 'credentials' ? 'shield' : page === 'runtime' ? 'pulse' : page === 'diagnostics' ? 'output' : 'file-media', () => openPage(page)));
     const actions = this.page ? [] : pageActions;
     const secondary: IAction[] = this.page ? pageActions : [];
     if (this.category === 'client') actions.unshift(action('settings.management.colorTheme', t('gateway.theme.selectColorTheme'), 'color-mode',
@@ -120,10 +143,11 @@ export class SettingsManagementView extends Disposable {
       }));
     if (this.page) {
       secondary.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
-        await this.navigation('refresh'); this.revision++; this.render();
+        if (this.page !== 'channels') await this.navigation('refresh');
+        this.revision++; this.render();
       }));
-      secondary.push(action('settings.management.configuration', t('gateway.connections.openConfiguration'), 'settings-gear', () => {
-        this.hide();
+      actions.push(action('settings.management.configuration', t('settings.management.configuration'), 'settings-gear', () => {
+        this.page = undefined; this.dialog = undefined; this.updateActions(); this.render();
       }));
     }
     if (this.category === 'observability') secondary.push(action('settings.management.output', t('gateway.settings.openOutput'), 'output',
@@ -134,6 +158,21 @@ export class SettingsManagementView extends Disposable {
     }
     this.toolbar.setActions(actions, secondary);
   }
+  private observeChannels(): void {
+    const location = this.source?.location;
+    const target = this.paneVisible && this.category === 'plugins' && location && !location.workspace_id && this.page !== 'channels'
+      ? { gateway_id: location.gateway_id, gateway_connection_id: location.gateway_connection_id } : undefined;
+    const key = target ? JSON.stringify(target) : undefined;
+    if (this.channelObservation?.key === key) return;
+    this.channelObservation?.controller.abort(); this.channelObservation = undefined; this.channelsAvailable = false;
+    if (!target || !key) return;
+    const controller = new AbortController(); this.channelObservation = { key, controller };
+    void watchChannelSnapshot(target, controller.signal, snapshot => {
+      if (controller.signal.aborted) return;
+      const available = snapshot.providers.length > 0 || snapshot.accounts.length > 0;
+      if (available !== this.channelsAvailable) { this.channelsAvailable = available; this.updateActions(); this.render(); }
+    }).catch(cause => { if (!controller.signal.aborted && !this._store.isDisposed) this.notifications.error(cause); });
+  }
   private async navigation(action: 'refresh' | Parameters<SessionNavigation['runGatewayAction']>[0]): Promise<void> {
     const view = await this.views.openView<SessionNavigation>('boxteam.sessions', false);
     this.lifetime.check();
@@ -142,9 +181,13 @@ export class SettingsManagementView extends Disposable {
   }
   private render(): void {
     if (!this.lifetime || this.lifetime.signal.aborted) return;
-    this.element.style.display = this.page ? '' : 'none'; this.visible(!!this.page);
+    this.heading.textContent = this.page ? t(pageTitle[this.page]) : t(settingsCategories.find(category => category.id === this.category)!.label);
+    this.heading.title = this.heading.textContent;
+    this.element.style.display = this.paneVisible && (this.page || this.toolbar.getItemsLength()) ? '' : 'none';
+    this.element.classList.toggle('is-active', !!this.page);
+    this.body.style.display = this.page ? '' : 'none';
+    this.visible(!!this.page);
     if (!this.page || !this.paneVisible) { this.surface.render(null); return; }
-    this.heading.textContent = t(pageTitle[this.page]);
     const location = this.source?.location;
     const snapshot = workspaceContext.getSnapshot();
     const workspaces = this.page === 'runtime' ? snapshot.workspaces.filter(workspace => workspace.gateway_id === location?.gateway_id) : snapshot.workspaces;
@@ -170,6 +213,14 @@ export class SettingsManagementView extends Disposable {
         if (!target) throw new Error(t('gateway.connections.ownerUnavailable'));
         await this.commands.executeCommand('boxteam.gateway.diagnostics', target);
       })}
+      onOpenChannelThread={async target => {
+        this.lifetime.check();
+        const workspaceKey = await gateway.resolveWorkspace({ gatewayId: target.gateway_id, workspaceId: target.workspace_id }, this.lifetime.signal);
+        const session = await getSession(0, target.session_id, workspaceKey, { signal: this.lifetime.signal });
+        this.lifetime.check();
+        await this.editors.openEditor(new ThreadInput({ workspaceKey, gatewayId: target.gateway_id, workspaceId: target.workspace_id,
+          sessionId: target.session_id, threadId: target.thread_id, title: session.title }), { pinned: true });
+      }}
       onOpenLog={target => this.commands.executeCommand('boxteam.output.openLog', target)}
       onStart={id => this.commands.executeCommand(workspaceActionCommands.start, workspaceOwnerFromKey(id))}
       onStop={id => this.commands.executeCommand(workspaceActionCommands.stop, workspaceOwnerFromKey(id))}

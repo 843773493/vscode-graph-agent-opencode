@@ -37,7 +37,7 @@ from app.schemas.internal_v2.communication import (
     CommunicationAcceptanceRequest,
     CommunicationReceipt,
 )
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextReadResultDTO,
@@ -238,7 +238,7 @@ class SessionCommunicationService:
             accepted = await self._dispatcher.submit(
                 inbox.session_id, inbox.target_thread_id, message,
                 source_id=inbox.communication_id, idempotency_key=inbox.admission_id,
-                delivery_policy=cast(DeliveryPolicy, inbox.delivery_policy),
+                queue_dispatch_policy=cast(QueueDispatchPolicy, inbox.queue_dispatch_policy),
             )
             admission = self._saver.execution_admission_for_job(inbox.session_id, thread_id=inbox.target_thread_id, job_id=accepted.job_id)
             return InboxExecutionBinding(accepted.job_id, admission.execution_id, admission.turn_id)
@@ -326,7 +326,7 @@ class SessionCommunicationService:
                 send_operation_id=outbox.send_operation_id, target_session_id=target_session_id,
                 target_workspace_id=target_workspace_id, payload=CommunicationPayload(
                     content=outbox.content, kind=outbox.kind, reply_to_communication_id=outbox.reply_to_communication_id,
-                    delivery_policy=outbox.delivery_policy,
+                    queue_dispatch_policy=outbox.queue_dispatch_policy,
                 ),
             )
         finally:

@@ -560,7 +560,7 @@ async def test_pending_communication_observes_binding_notification(
             reply_to_communication_id=None,
             payload_hash="1" * 64,
             content="只观察",
-            delivery_policy="after_turn",
+            queue_dispatch_policy="after_execution",
             request_id="req_unit",
         )
     pending = asyncio.create_task(

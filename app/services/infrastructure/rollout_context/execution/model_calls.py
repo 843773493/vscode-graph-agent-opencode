@@ -17,6 +17,9 @@ from app.domain.itemized.enums import (
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ModelCallRecord
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    set_context_selection,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_text,
@@ -400,6 +403,7 @@ class RolloutModelCallsMixin:
         outcome: str,
         dispatch_state: str | None = None,
         checkpoint_ns: str = "",
+        exclude_output: bool = False,
     ) -> None:
         """原子更新已登记 model call 的控制 outcome。"""
         session_id = strict_text(session_id, field="session_id")
@@ -411,7 +415,10 @@ class RolloutModelCallsMixin:
         )
         if outcome not in {value.value for value in ControlOutcome}:
             raise ValueError(f"未知 model call outcome: {outcome}")
+        if exclude_output and outcome != "interrupted":
+            raise ValueError("只有 steer 截断的模型调用可以沿此入口排除输出")
         with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT outcome, dispatch_state FROM model_calls WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
                 (session_id, owner_thread_id, model_call_id),
@@ -457,4 +464,14 @@ class RolloutModelCallsMixin:
             )
             if updated.rowcount != 1:
                 raise RuntimeError("model_call outcome 更新失败")
+            if exclude_output:
+                view_id = self._storage._writable_active_context_view_id(connection, checkpoint_ns)
+                items = connection.execute(
+                    "SELECT i.item_id FROM item_catalog i JOIN context_view_items v ON v.item_id=i.item_id "
+                    "WHERE v.view_id=? AND v.context_selected=1 "
+                    "AND json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id')=?",
+                    (view_id, model_call_id),
+                ).fetchall()
+                for (item_id,) in items:
+                    set_context_selection(connection, view_id, item_id, selected=False)
             connection.commit()

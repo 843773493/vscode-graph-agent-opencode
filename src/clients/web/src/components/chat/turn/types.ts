@@ -1,5 +1,5 @@
 import type { ProcessDetailSelection } from "../../../api/session/sessionTurnHistory";
-import type { AttachmentRef, DeliveryPolicy, MessageReplayRequest } from "../../../types/backend";
+import type { AttachmentRef, QueueDispatchPolicy, MessageReplayRequest } from "../../../types/backend";
 import type { TurnHistoryInclude } from "../../../api/session/sessionTurnHistory";
 
 export type LoadTurnDetails = (
@@ -27,7 +27,7 @@ export interface ChatTurnHandlers {
   onRemovePending: (messageId: string) => Promise<void>;
   onChangePendingPolicy: (
     messageId: string,
-    policy: DeliveryPolicy,
-    expectedSnapshotVersion?: number,
+    policy: QueueDispatchPolicy,
+    expectedThreadRevision?: number,
   ) => Promise<void>;
 }

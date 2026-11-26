@@ -414,7 +414,7 @@ describe("Composer 切换类动作失败必须可见", () => {
     state.activeJobIdsBySession.set(SCOPE_KEY, "job_running");
     state.currentSession!.thread_id = "main";
     const read = spyOn(executionApi, "getThreadExecutionControl").mockResolvedValue({ session_id: SESSION_ID,
-      thread_id: "main", job_id: "job_running", execution_id: "execution_running", state: "running", advancement_paused: false, can_resume: false });
+      thread_id: "main", job_id: "job_running", execution_id: "execution_running", state: "running", advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 });
     const control = spyOn(executionApi, "controlThreadExecution").mockRejectedValue(new Error("暂停执行器崩溃"));
     executionMocks.push(() => read.mockRestore(), () => control.mockRestore());
     let rejectionSeen: unknown = null;
@@ -448,9 +448,9 @@ describe("Composer 切换类动作失败必须可见", () => {
     const state = appState([agent("default")]);
     state.currentSession!.thread_id = "main";
     const paused = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
-      state: "paused" as const, advancement_paused: true, can_resume: true };
+      state: "paused" as const, advancement_paused: true, can_resume: true, pending_steers: [], steer_revision: 0 };
     const read = spyOn(executionApi, "getThreadExecutionControl").mockResolvedValue(paused);
-    const control = spyOn(executionApi, "controlThreadExecution").mockResolvedValue({ ...paused, state: "running", advancement_paused: false, can_resume: false });
+    const control = spyOn(executionApi, "controlThreadExecution").mockResolvedValue({ ...paused, state: "running", advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 });
     executionMocks.push(() => read.mockRestore(), () => control.mockRestore());
     const sent: string[] = [];
     const renderer = mountComposer(state, baseActions({ sendMessage: async content => { sent.push(content); } }));

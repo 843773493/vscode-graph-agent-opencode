@@ -30,6 +30,7 @@ enum ModelCallOutcome {
   MODEL_CALL_OUTCOME_UPSTREAM_ERROR = 3;
   MODEL_CALL_OUTCOME_EXECUTION_LOST = 4;
   MODEL_CALL_OUTCOME_USER_INTERRUPT = 5;
+  MODEL_CALL_OUTCOME_INTERRUPTED = 6;
 }
 
 enum ToolExecutionStatus {
@@ -97,6 +98,7 @@ message ModelFailed {
   string error_code = 4;
   string message = 5;
   optional bool retryable = 6;
+  optional string completion_reason = 7;
 }
 
 message BlockStarted {

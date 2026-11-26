@@ -173,14 +173,15 @@ class MessageStreamFinalizationMixin:
         message: str,
         outcome: str = "upstream_error",
         retryable: bool = True,
+        completion_reason: str | None = None,
     ) -> None:
         if self.current_model_call_id is None or self._model_completed:
             return
         await self._finish_model(
-            completion_reason=(
+            completion_reason=completion_reason or (
                 "user_interrupt" if outcome == "user_interrupt" else "provider_failed"
             ),
-            partial=outcome == "user_interrupt",
+            partial=outcome in {"user_interrupt", "interrupted"},
         )
         if self.writer is not None:
             await self.writer.commit(
@@ -192,15 +193,31 @@ class MessageStreamFinalizationMixin:
                     "error_code": code,
                     "message": message,
                     "retryable": retryable,
+                    **({"completion_reason": completion_reason} if completion_reason is not None else {}),
                 },
                 model_call_id=self.current_model_call_id,
             )
         if self._model_call_outcome_sink is not None:
             await self._model_call_outcome_sink(
                 self.current_model_call_id,
-                "cancelled" if outcome == "user_interrupt" else "failed",
+                "cancelled" if outcome == "user_interrupt" else "interrupted" if outcome == "interrupted" else "failed",
+                **({"completion_reason": completion_reason} if completion_reason is not None else {}),
             )
         self._model_completed = True
+
+    async def steer_model(self, model_call_id: str) -> None:
+        """只闭合被抢占的调用，不结束 Turn，也不影响已准入的工具批次。"""
+        async with self._stream_state_lock:
+            if model_call_id != self.current_model_call_id:
+                raise RuntimeError("steer 闭合与当前模型调用身份不一致")
+            if self._model_completed:
+                return
+            if any(self._tool_call_model_call_ids[execution.tool_call_id] == model_call_id
+                   for execution in self._active_tool_executions.values()):
+                raise RuntimeError("不能抢占已准入工具批次的模型调用")
+            await self._close_unexecuted_tool_calls(completion_reason="steer", model_call_id=model_call_id)
+            await self._fail_model(code="steer", message="用户补充要求，重新请求模型",
+                                   outcome="interrupted", retryable=False, completion_reason="steer")
 
     async def finalize_interruption_facts(self) -> None:
         async with self._stream_state_lock:
@@ -214,36 +231,7 @@ class MessageStreamFinalizationMixin:
             completion_reason="user_interrupt",
             partial=True,
         )
-        for tool_call_id in tuple(self._tool_call_ids_by_index.values()):
-            if tool_call_id in self._completed_tool_call_ids:
-                continue
-            if tool_call_id not in self._tool_call_model_call_ids:
-                raise RuntimeError(
-                    "待中断 tool call 缺少 emitting model-call 归属: "
-                    f"tool_call_id={tool_call_id}"
-                )
-            model_call_id = self._tool_call_model_call_ids[tool_call_id]
-            tool_invocation_id = self._tool_invocation_id_for(tool_call_id)
-            arguments_complete = self._tool_call_arguments_complete.get(
-                tool_call_id,
-                False,
-            )
-            if self.writer is not None:
-                await self.writer.commit(
-                    "tool_call.completed",
-                    {
-                        "tool_call_id": tool_call_id,
-                        "tool_invocation_id": tool_invocation_id,
-                        "tool_name": self._tool_call_names_by_id.get(tool_call_id, ""),
-                        "status": "cancelled" if arguments_complete else "incomplete",
-                        "completion_reason": "user_interrupt",
-                        "arguments_complete": arguments_complete,
-                    },
-                    model_call_id=model_call_id,
-                    tool_call_id=tool_call_id,
-                    tool_invocation_id=tool_invocation_id,
-                )
-            self._completed_tool_call_ids.add(tool_call_id)
+        await self._close_unexecuted_tool_calls(completion_reason="user_interrupt")
         for tool_execution_id, execution in tuple(
             self._active_tool_executions.items()
         ):
@@ -263,3 +251,37 @@ class MessageStreamFinalizationMixin:
             retryable=False,
         )
         self._interruption_facts_finalized = True
+
+    async def _close_unexecuted_tool_calls(self, *, completion_reason: str, model_call_id: str | None = None) -> None:
+        for tool_call_id in tuple(self._tool_call_ids_by_index.values()):
+            if tool_call_id in self._completed_tool_call_ids:
+                continue
+            if model_call_id is not None and self._tool_call_model_call_ids.get(tool_call_id) != model_call_id:
+                continue
+            if tool_call_id not in self._tool_call_model_call_ids:
+                raise RuntimeError(
+                    "待中断 tool call 缺少 emitting model-call 归属: "
+                    f"tool_call_id={tool_call_id}"
+                )
+            emitting_model_call_id = self._tool_call_model_call_ids[tool_call_id]
+            tool_invocation_id = self._tool_invocation_id_for(tool_call_id)
+            arguments_complete = self._tool_call_arguments_complete.get(
+                tool_call_id,
+                False,
+            )
+            if self.writer is not None:
+                await self.writer.commit(
+                    "tool_call.completed",
+                    {
+                        "tool_call_id": tool_call_id,
+                        "tool_invocation_id": tool_invocation_id,
+                        "tool_name": self._tool_call_names_by_id.get(tool_call_id, ""),
+                        "status": "cancelled" if arguments_complete else "incomplete",
+                        "completion_reason": completion_reason,
+                        "arguments_complete": arguments_complete,
+                    },
+                    model_call_id=emitting_model_call_id,
+                    tool_call_id=tool_call_id,
+                    tool_invocation_id=tool_invocation_id,
+                )
+            self._completed_tool_call_ids.add(tool_call_id)

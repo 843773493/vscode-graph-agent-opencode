@@ -124,6 +124,7 @@ export enum ModelCallOutcome {
   MODEL_CALL_OUTCOME_UPSTREAM_ERROR = 3,
   MODEL_CALL_OUTCOME_EXECUTION_LOST = 4,
   MODEL_CALL_OUTCOME_USER_INTERRUPT = 5,
+  MODEL_CALL_OUTCOME_INTERRUPTED = 6,
   UNRECOGNIZED = -1,
 }
 
@@ -147,6 +148,9 @@ export function modelCallOutcomeFromJSON(object: any): ModelCallOutcome {
     case 5:
     case "MODEL_CALL_OUTCOME_USER_INTERRUPT":
       return ModelCallOutcome.MODEL_CALL_OUTCOME_USER_INTERRUPT;
+    case 6:
+    case "MODEL_CALL_OUTCOME_INTERRUPTED":
+      return ModelCallOutcome.MODEL_CALL_OUTCOME_INTERRUPTED;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -168,6 +172,8 @@ export function modelCallOutcomeToJSON(object: ModelCallOutcome): string {
       return "MODEL_CALL_OUTCOME_EXECUTION_LOST";
     case ModelCallOutcome.MODEL_CALL_OUTCOME_USER_INTERRUPT:
       return "MODEL_CALL_OUTCOME_USER_INTERRUPT";
+    case ModelCallOutcome.MODEL_CALL_OUTCOME_INTERRUPTED:
+      return "MODEL_CALL_OUTCOME_INTERRUPTED";
     case ModelCallOutcome.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -426,6 +432,7 @@ export interface ModelFailed {
   error_code: string;
   message: string;
   retryable?: boolean | undefined;
+  completion_reason?: string | undefined;
 }
 
 export interface BlockStarted {
@@ -905,7 +912,15 @@ export const ModelRetrying: MessageFns<ModelRetrying> = {
 };
 
 function createBaseModelFailed(): ModelFailed {
-  return { model_call_id: "", attempt: 0, outcome: 0, error_code: "", message: "", retryable: undefined };
+  return {
+    model_call_id: "",
+    attempt: 0,
+    outcome: 0,
+    error_code: "",
+    message: "",
+    retryable: undefined,
+    completion_reason: undefined,
+  };
 }
 
 export const ModelFailed: MessageFns<ModelFailed> = {
@@ -917,6 +932,7 @@ export const ModelFailed: MessageFns<ModelFailed> = {
       error_code: isSet(object.error_code) ? globalThis.String(object.error_code) : "",
       message: isSet(object.message) ? globalThis.String(object.message) : "",
       retryable: isSet(object.retryable) ? globalThis.Boolean(object.retryable) : undefined,
+      completion_reason: isSet(object.completion_reason) ? globalThis.String(object.completion_reason) : undefined,
     };
   },
 
@@ -940,6 +956,9 @@ export const ModelFailed: MessageFns<ModelFailed> = {
     if (message.retryable !== undefined) {
       obj.retryable = message.retryable;
     }
+    if (message.completion_reason !== undefined) {
+      obj.completion_reason = message.completion_reason;
+    }
     return obj;
   },
 
@@ -954,6 +973,7 @@ export const ModelFailed: MessageFns<ModelFailed> = {
     message.error_code = object.error_code ?? "";
     message.message = object.message ?? "";
     message.retryable = object.retryable ?? undefined;
+    message.completion_reason = object.completion_reason ?? undefined;
     return message;
   },
 };

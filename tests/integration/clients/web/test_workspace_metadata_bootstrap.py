@@ -77,6 +77,7 @@ async def metadata_case(
             start_gateway_process, workspace_root=workspace, default_backend_url=None, port=gateway_port,
             boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
             extra_env=provider.environment,
+            asgi_app=getattr(request, "param", "app.gateway.main:app"),
         )
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=90) as client:

@@ -20,7 +20,7 @@ import {
   nextEnabledSlashCommandIndex,
 } from "../../state/slashCommands";
 import type { ConversationContentView } from "../../types/frontend";
-import type { DeliveryPolicy } from "../../types/backend";
+import type { QueueDispatchPolicy } from "../../types/backend";
 import {
   fileToSelectedAttachment,
   MEDIA_ONLY_PROMPT,
@@ -68,14 +68,8 @@ function insertLineBreak(value: string, start: number, end: number): string {
   return value.slice(0, start) + "\n" + value.slice(end);
 }
 
-function nextDeliveryPolicy(policy: DeliveryPolicy): DeliveryPolicy {
-  if (policy === "after_turn") {
-    return "after_tool_result";
-  }
-  if (policy === "after_tool_result") {
-    return "after_interrupt";
-  }
-  return "after_turn";
+function nextQueueDispatchPolicy(policy: QueueDispatchPolicy): QueueDispatchPolicy {
+  return policy === "after_execution" ? "after_execution_interrupt" : "after_execution";
 }
 
 function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, status }: { threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
@@ -127,7 +121,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   // 重复触发仍可能读到尚未刷新的旧 input，导致同一 payload 被提交两次。
   // 该身份在每次提交同步建立、按 payload 去重，成功的同内容再提交不会被误挡，
   // 失败回填后也会被清空以允许重试。
-  const inFlightSubmissionRef = useRef<{ content: string; policy: DeliveryPolicy } | null>(null);
+  const inFlightSubmissionRef = useRef<{ content: string; policy: QueueDispatchPolicy; executionId?: string } | null>(null);
   const agentMenuRef = useRef<HTMLDivElement | null>(null);
   const currentSessionId = state.currentSession?.session_id ?? null;
   const currentWorkspaceId =
@@ -178,8 +172,8 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const currentModel = state.currentSession
     ? state.currentSession.current_model ?? null
     : currentModels.find((model) => model.workspace_default)?.model_ref ?? null;
-  const defaultDeliveryPolicy =
-    state.uiSettings.layout.delivery_policy_default ?? "after_turn";
+  const defaultQueueDispatchPolicy =
+    state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
   const currentView =
     VIEW_OPTIONS.find((option) => option.id === state.contentView) ??
     VIEW_OPTIONS[0];
@@ -466,8 +460,8 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     setSlashCommandIndex(firstEnabledSlashCommandIndex(matchingSlashCommands));
   }, [matchingSlashCommands]);
 
-  const handleSend = (deliveryPolicy: DeliveryPolicy = defaultDeliveryPolicy) => {
-    if (submitSlashInput(slashCommandIndex)) {
+  const handleSend = (queueDispatchPolicy: QueueDispatchPolicy = defaultQueueDispatchPolicy, executionId?: string) => {
+    if (executionId === undefined && submitSlashInput(slashCommandIndex)) {
       return;
     }
     if (attachments.some(attachment => attachment.uploadState)) {
@@ -487,12 +481,13 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     // 同步重入守卫：同一 payload 的提交尚在进行时，重复触发直接返回，不重复
     // 清空/发送/反馈。仅按 payload 身份去重，排队下一条不同内容不受影响。
     const inFlight = inFlightSubmissionRef.current;
-    if (inFlight && inFlight.content === content && inFlight.policy === deliveryPolicy) {
+    if (inFlight && inFlight.content === content && inFlight.policy === queueDispatchPolicy && inFlight.executionId === executionId) {
       return;
     }
     const submission = {
       content,
-      policy: deliveryPolicy,
+      policy: queueDispatchPolicy,
+      executionId,
       scopeKey: currentSessionCacheKey,
       draftScopeKey: composerDraftScopeKey(
         currentWorkspaceId,
@@ -518,7 +513,8 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
         content_type: attachment.content_type,
         data_url: attachment.data_url,
       })),
-      deliveryPolicy,
+      queueDispatchPolicy,
+      executionId,
     ).catch((error: unknown) => {
       if (inFlightSubmissionRef.current === submission) {
         inFlightSubmissionRef.current = null;
@@ -788,10 +784,10 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
       return;
     }
     if (e.altKey && showInterrupt) {
-      handleSend(nextDeliveryPolicy(defaultDeliveryPolicy));
+      handleSend(nextQueueDispatchPolicy(defaultQueueDispatchPolicy));
       return;
     }
-    handleSend(defaultDeliveryPolicy);
+    handleSend(defaultQueueDispatchPolicy);
   };
 
   return (
@@ -934,14 +930,20 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
                     onClear={handleClear}
                     onControl={action => { void executionControls.control(action); }}
                     onRefreshControl={() => { void executionControls.refresh().catch(() => {}); }}
-                    onSend={() => handleSend(defaultDeliveryPolicy)}
-                    onAlternate={() => handleSend(nextDeliveryPolicy(defaultDeliveryPolicy))}
-                    defaultDeliveryPolicy={defaultDeliveryPolicy}
+                    onSend={() => handleSend(defaultQueueDispatchPolicy)}
+                    canSteer={!slashCommandMode && Boolean(executionControls.snapshot?.can_steer)}
+                    steerUnavailableReason={executionControls.snapshot?.steer_unavailable_reason ?? "idle"}
+                    onSteer={() => {
+                      const snapshot = executionControls.snapshot;
+                      if (snapshot?.can_steer && snapshot.execution_id) handleSend(defaultQueueDispatchPolicy, snapshot.execution_id);
+                    }}
+                    onAlternate={() => handleSend(nextQueueDispatchPolicy(defaultQueueDispatchPolicy))}
+                    defaultQueueDispatchPolicy={defaultQueueDispatchPolicy}
                     onToggleDefault={() => {
-                      const nextPolicy = nextDeliveryPolicy(defaultDeliveryPolicy);
+                      const nextPolicy = nextQueueDispatchPolicy(defaultQueueDispatchPolicy);
                       void updateUiSettings({
                         layout: {
-                          delivery_policy_default: nextPolicy,
+                          queue_dispatch_policy_default: nextPolicy,
                         },
                       }).catch((error: unknown) => {
                         setAttachmentError(

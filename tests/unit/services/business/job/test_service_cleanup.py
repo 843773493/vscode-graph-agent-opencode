@@ -65,7 +65,7 @@ async def test_stop_session_jobs_removes_running_and_queued_jobs(job_service_fac
         message_created_at="2026-07-14T00:00:00+00:00",
         agent_id="default",
         status=JobStatus.queued,
-        delivery_policy="after_turn", execution_binding=job_fixture_execution_binding("job_queued"), thread_id=job_fixture_thread_id(session_id),
+        queue_dispatch_policy="after_execution", execution_binding=job_fixture_execution_binding("job_queued"), thread_id=job_fixture_thread_id(session_id),
     )
     other_job = JobState(
         job_id="job_other",
@@ -80,7 +80,7 @@ async def test_stop_session_jobs_removes_running_and_queued_jobs(job_service_fac
     service._jobs[queued_job.job_id] = queued_job
     service._jobs[other_job.job_id] = other_job
     service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] = running_job.job_id
-    enqueue_job(service, queued_job, "after_turn")
+    enqueue_job(service, queued_job, "after_execution")
 
     stopping = asyncio.create_task(service.run_session_control_operation(
         session_id, lambda: service.stop_session_jobs(session_id),

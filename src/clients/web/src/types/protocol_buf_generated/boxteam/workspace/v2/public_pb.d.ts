@@ -3367,6 +3367,31 @@ export declare type ThreadExecutionControlDTO = Message<"boxteam.workspace.v2.Th
    * @generated from field: bool can_resume = 7;
    */
   canResume: boolean;
+
+  /**
+   * @generated from field: optional bool can_steer = 8;
+   */
+  canSteer?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string steer_unavailable_reason = 9;
+   */
+  steerUnavailableReason?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 steer_revision = 10;
+   */
+  steerRevision?: bigint | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.ExecutionSteerReceiptDTO pending_steers = 11;
+   */
+  pendingSteers: ExecutionSteerReceiptDTO[];
+
+  /**
+   * @generated from field: optional string turn_id = 12;
+   */
+  turnId?: string | undefined;
 };
 
 /**
@@ -3501,9 +3526,9 @@ export declare type JobDispatchSnapshotDTO = Message<"boxteam.workspace.v2.JobDi
   pendingJobCount: bigint;
 
   /**
-   * @generated from field: optional string delivery_policy = 9;
+   * @generated from field: optional string queue_dispatch_policy = 9;
    */
-  deliveryPolicy?: string | undefined;
+  queueDispatchPolicy?: string | undefined;
 
   /**
    * @generated from field: optional int64 enqueue_sequence = 10;
@@ -4824,6 +4849,110 @@ export declare type MessageSubmissionResultDTO = Message<"boxteam.workspace.v2.M
  * Use `create(MessageSubmissionResultDTOSchema)` to create a new message.
  */
 export declare const MessageSubmissionResultDTOSchema: GenMessage<MessageSubmissionResultDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ExecutionSteerRequest
+ */
+export declare type ExecutionSteerRequest = Message<"boxteam.workspace.v2.ExecutionSteerRequest"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.MessageCreateRequest message = 2;
+   */
+  message?: MessageCreateRequest | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ExecutionSteerRequest.
+ * Use `create(ExecutionSteerRequestSchema)` to create a new message.
+ */
+export declare const ExecutionSteerRequestSchema: GenMessage<ExecutionSteerRequest>;
+
+/**
+ * applied 表示首次成功封存，不表示 Provider 已经接收或回答。
+ *
+ * @generated from message boxteam.workspace.v2.ExecutionSteerReceiptDTO
+ */
+export declare type ExecutionSteerReceiptDTO = Message<"boxteam.workspace.v2.ExecutionSteerReceiptDTO"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string session_id = 2;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 3;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string execution_id = 4;
+   */
+  executionId: string;
+
+  /**
+   * @generated from field: string job_id = 5;
+   */
+  jobId: string;
+
+  /**
+   * @generated from field: string turn_id = 6;
+   */
+  turnId: string;
+
+  /**
+   * @generated from field: string message_id = 7;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: string item_id = 8;
+   */
+  itemId: string;
+
+  /**
+   * @generated from field: string status = 9;
+   */
+  status: string;
+
+  /**
+   * @generated from field: int64 revision = 10;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: string created_at = 11;
+   */
+  createdAt: string;
+
+  /**
+   * @generated from field: optional string reason = 12;
+   */
+  reason?: string | undefined;
+
+  /**
+   * @generated from field: optional string assembly_id = 13;
+   */
+  assemblyId?: string | undefined;
+
+  /**
+   * @generated from field: optional string model_call_id = 14;
+   */
+  modelCallId?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ExecutionSteerReceiptDTO.
+ * Use `create(ExecutionSteerReceiptDTOSchema)` to create a new message.
+ */
+export declare const ExecutionSteerReceiptDTOSchema: GenMessage<ExecutionSteerReceiptDTO>;
 
 /**
  * @generated from message boxteam.workspace.v2.ExtensionCatalogBindingAuditDTO
@@ -6365,9 +6494,9 @@ export declare type PendingRequestDTO = Message<"boxteam.workspace.v2.PendingReq
   attachments: AttachmentRef[];
 
   /**
-   * @generated from field: string delivery_policy = 6;
+   * @generated from field: string queue_dispatch_policy = 6;
    */
-  deliveryPolicy: string;
+  queueDispatchPolicy: string;
 
   /**
    * @generated from field: int64 enqueue_sequence = 7;
@@ -6390,9 +6519,9 @@ export declare type PendingRequestDTO = Message<"boxteam.workspace.v2.PendingReq
   waitingReason?: string | undefined;
 
   /**
-   * @generated from field: optional string last_boundary = 11;
+   * @generated from field: optional string last_dispatch_boundary = 11;
    */
-  lastBoundary?: string | undefined;
+  lastDispatchBoundary?: string | undefined;
 
   /**
    * @generated from field: string agent_id = 12;
@@ -6638,14 +6767,19 @@ export declare const UserQuestionPageDTOSchema: GenMessage<UserQuestionPageDTO>;
  */
 export declare type PendingRequestPolicyUpdateRequest = Message<"boxteam.workspace.v2.PendingRequestPolicyUpdateRequest"> & {
   /**
-   * @generated from field: string delivery_policy = 1;
+   * @generated from field: string queue_dispatch_policy = 1;
    */
-  deliveryPolicy: string;
+  queueDispatchPolicy: string;
 
   /**
-   * @generated from field: optional int64 expected_snapshot_version = 2;
+   * @generated from field: string thread_id = 3;
    */
-  expectedSnapshotVersion?: bigint | undefined;
+  threadId: string;
+
+  /**
+   * @generated from field: int64 expected_thread_revision = 4;
+   */
+  expectedThreadRevision: bigint;
 };
 
 /**
@@ -6674,9 +6808,9 @@ export declare type PendingRequestSummaryDTO = Message<"boxteam.workspace.v2.Pen
   enqueueSequence: bigint;
 
   /**
-   * @generated from field: string delivery_policy = 4;
+   * @generated from field: string queue_dispatch_policy = 4;
    */
-  deliveryPolicy: string;
+  queueDispatchPolicy: string;
 
   /**
    * @generated from field: string status = 5;
@@ -6950,9 +7084,9 @@ export declare type RunOptions = Message<"boxteam.workspace.v2.RunOptions"> & {
   context?: JsonObject | undefined;
 
   /**
-   * @generated from field: optional string delivery_policy = 8;
+   * @generated from field: optional string queue_dispatch_policy = 8;
    */
-  deliveryPolicy?: string | undefined;
+  queueDispatchPolicy?: string | undefined;
 };
 
 /**
@@ -9584,6 +9718,11 @@ export declare type SessionInterruptResultDTO = Message<"boxteam.workspace.v2.Se
    * @generated from field: string thread_id = 8;
    */
   threadId: string;
+
+  /**
+   * @generated from field: string execution_id = 9;
+   */
+  executionId: string;
 };
 
 /**
@@ -9671,9 +9810,9 @@ export declare type CommunicationPayload = Message<"boxteam.workspace.v2.Communi
   replyToCommunicationId?: string | undefined;
 
   /**
-   * @generated from field: string delivery_policy = 4;
+   * @generated from field: string queue_dispatch_policy = 4;
    */
-  deliveryPolicy: string;
+  queueDispatchPolicy: string;
 };
 
 /**
@@ -14386,6 +14525,13 @@ export declare type TurnUserMessageDTO = Message<"boxteam.workspace.v2.TurnUserM
    * @generated from field: google.protobuf.Timestamp created_at = 6;
    */
   createdAt?: Timestamp | undefined;
+
+  /**
+   * 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。
+   *
+   * @generated from field: optional boxteam.workspace.v2.ExecutionSteerReceiptDTO steer = 7;
+   */
+  steer?: ExecutionSteerReceiptDTO | undefined;
 };
 
 /**
@@ -14424,6 +14570,11 @@ export declare type TurnUserMessageSummaryDTO = Message<"boxteam.workspace.v2.Tu
    * @generated from field: google.protobuf.Timestamp created_at = 5;
    */
   createdAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.workspace.v2.ExecutionSteerReceiptDTO steer = 6;
+   */
+  steer?: ExecutionSteerReceiptDTO | undefined;
 };
 
 /**
@@ -15851,9 +16002,9 @@ export declare type TaskActionDTO = Message<"boxteam.workspace.v2.TaskActionDTO"
   deliveryMode?: string | undefined;
 
   /**
-   * @generated from field: optional string delivery_policy = 5;
+   * @generated from field: optional string queue_dispatch_policy = 5;
    */
-  deliveryPolicy?: string | undefined;
+  queueDispatchPolicy?: string | undefined;
 
   /**
    * @generated from field: optional boxteam.workspace.v2.SessionGenerationActionConfigDTO generation = 6;
@@ -17442,7 +17593,7 @@ export declare type ThreadItemInspectionRequest = Message<"boxteam.workspace.v2.
   messageId?: string | undefined;
 
   /**
-   * content_metadata 仅返回沿原正文投影取得的格式／资源引用，content 才交付正文。
+   * content_metadata 返回格式／资源引用；content 供编辑器打开；raw_content 保留 canonical Item 文本原文。
    *
    * @generated from field: string operation = 3;
    */

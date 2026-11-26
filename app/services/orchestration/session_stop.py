@@ -119,9 +119,8 @@ class SessionStopService:
 
         result = await self._run_control(session_id, run)
         if policy.pending_messages == "continue" and result.status in {"cancelling", "cancelled"}:
-            await self._jobs.notify_boundary(
-                session_id, "after_interrupt", thread_id=result.thread_id,
-                tool_result_available=False,
+            await self._jobs.notify_execution_boundary(
+                session_id, "execution_interrupted", thread_id=result.thread_id, execution_id=result.execution_id,
             )
         return result
 

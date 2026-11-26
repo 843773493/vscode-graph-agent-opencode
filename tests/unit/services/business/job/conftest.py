@@ -14,23 +14,6 @@ from tests.unit.services.business.job.ports import (
 )
 
 
-class _TestSessionLifecycleGuard:
-    def __init__(self) -> None:
-        self.checked_session_ids: list[str] = []
-
-    def __call__(self, session_id: str) -> None:
-        prefix, separator, identity = session_id.partition("_")
-        if prefix not in {"ses", "session"} or not separator or not identity:
-            raise AssertionError(f"测试传入了无效的伪 Session identity: {session_id!r}")
-        self.checked_session_ids.append(session_id)
-
-
-@pytest.fixture
-def session_lifecycle_guard() -> _TestSessionLifecycleGuard:
-    """仅为 Job 显式端口单测校验伪 identity；真实 catalog 由集成装具保护。"""
-    return _TestSessionLifecycleGuard()
-
-
 @pytest.fixture
 def empty_workspace_scope(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     """排空入口显式绑定本用例的工作区身份，不借用宿主默认工作区。"""

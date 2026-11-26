@@ -30,6 +30,10 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
 )
+from app.domain.itemized.execution_steering import (
+    ExecutionSteerReceipt,
+    ExecutionSteerSnapshot,
+)
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProvenanceRelation
 from app.domain.itemized.mutation_intents import (
@@ -45,6 +49,9 @@ from app.domain.itemized.runtime_wakeup import (
 )
 from app.prompting import internal_message_factory
 from app.prompting.validation import validate_internal_message
+from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
+    LangChainMessageCodec,
+)
 from app.services.infrastructure.rollout_context.checkpoint.mutation.saver_mutation_intents import (
     source_lifecycle_item,
 )
@@ -72,6 +79,37 @@ if TYPE_CHECKING:
 
 
 class RuntimeExecutionOwnerMixin:
+    def execution_steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
+        return self._storage.executions.execution_steer_snapshot(session_id, thread_id)
+
+    def steer_request_messages(self, admission: ExecutionAdmission, *, known_message_ids: frozenset[str]
+                               ) -> tuple[tuple[ExecutionSteerReceipt, ...], tuple[HumanMessage, ...], str | None]:
+        pending, items, operation = self._storage.executions.steer_request_inputs(
+            admission.session_id, admission.thread_id, admission.execution_id, known_message_ids=known_message_ids,
+        )
+        codec = LangChainMessageCodec()
+        messages = tuple(codec.from_dict(codec.project_message((item,))) for item in items)
+        if any(not isinstance(message, HumanMessage) for message in messages):
+            raise TypeError("steer 请求输入必须投影为原 canonical user 消息")
+        return pending, messages, operation
+
+    def accept_execution_steer(self, session_id: str, thread_id: str, *, execution_id: str,
+                               operation_id: str, message_id: str, submission_hash: str,
+                               payload: object, payload_kind: str,
+                               extensions: Mapping[str, object] | None = None) -> ExecutionSteerReceipt:
+        return self._storage.executions.accept_execution_steer(
+            session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
+            message_id=message_id, submission_hash=submission_hash, payload=payload,
+            payload_kind=payload_kind, extensions=extensions,
+        )
+
+    def execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
+        return self._storage.executions.execution_steer(session_id, thread_id, operation_id)
+
+    def pending_execution_steers(self, session_id: str, thread_id: str,
+                                 execution_id: str) -> tuple[ExecutionSteerReceipt, ...]:
+        return self._storage.executions.pending_execution_steers(session_id, thread_id, execution_id)
+
     _storage: RolloutContextStore
 
     def execution_queue_pause(self, session_id: str, thread_id: str) -> ExecutionQueuePause | None:
@@ -134,25 +172,26 @@ class RuntimeExecutionOwnerMixin:
         return self._storage.executions.execution_queue_record(session_id, thread_id, job_id, snapshot=snapshot)
 
     def claim_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
-                              claim_owner: str, previous_generation: int) -> ExecutionQueueRecord:
+                              claim_owner: str, previous_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueRecord:
         return self._storage.executions.claim_execution_queue(
             session_id, thread_id, job_id=job_id, claim_owner=claim_owner,
-            previous_generation=previous_generation,
+            previous_generation=previous_generation, completed_execution_id=completed_execution_id,
         )
 
     def reorder_execution_queue(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], expected_revision: int) -> ExecutionQueueSnapshot:
         return self._storage.executions.reorder_execution_queue(session_id, thread_id, message_ids=message_ids, expected_revision=expected_revision)
 
     def start_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
-                              claim_owner: str, claim_generation: int) -> None:
+                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> None:
         self._storage.executions.start_execution_queue(
             session_id, thread_id, job_id=job_id, claim_owner=claim_owner,
             claim_generation=claim_generation,
+            completed_execution_id=completed_execution_id,
         )
 
     def update_execution_queue_policy(self, session_id: str, thread_id: str, *, job_id: str,
-                                      policy: str, expected_revision: int) -> ExecutionQueueSnapshot:
-        return self._storage.executions.update_execution_queue_policy(
+                                      policy: str, expected_revision: int) -> None:
+        self._storage.executions.update_execution_queue_policy(
             session_id, thread_id, job_id=job_id, policy=policy, expected_revision=expected_revision,
         )
 
@@ -177,9 +216,15 @@ class RuntimeExecutionOwnerMixin:
                 )
                 cursor = self._storage.executions.execution_admission_cursor(admission, connection=connection)
                 if admission.execution_origin == "user_turn":
-                    accepted = connection.execute(
-                        "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
-                    ).fetchone()
+                    if item.turn_scope == TurnScope.TURN_MEMBER:
+                        accepted = connection.execute(
+                            "SELECT item_id FROM execution_steers WHERE item_id=? AND execution_id=?",
+                            (item_id, admission.execution_id),
+                        ).fetchone()
+                    else:
+                        accepted = connection.execute(
+                            "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
+                        ).fetchone()
                 else:
                     accepted = connection.execute(
                         "SELECT json_extract(metadata_json, '$.notice_item_id') FROM storage_commits WHERE commit_id=?",
@@ -411,7 +456,7 @@ class RuntimeExecutionOwnerMixin:
         queue_input = ExecutionQueueInput(
             execution_binding=intent, message_id=intent.message_id, agent_id=wakeup.agent_id,
             model=message.response_metadata.get("boxteam_session_model"),
-            delivery_policy=wakeup.delivery_policy, gateway_id=wakeup.gateway_id,
+            queue_dispatch_policy=wakeup.queue_dispatch_policy, gateway_id=wakeup.gateway_id,
             request_id=wakeup.request_id, created_at=wakeup.message_created_at,
             background=background,
         )
@@ -464,17 +509,17 @@ class RuntimeExecutionOwnerMixin:
             if lease.state == "settling":
                 control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
 
-    def register_execution_retry_source(
-        self, admission: ExecutionAdmission, *, message_id: str, message: PreparedInternalMessage,
+    def register_execution_source(
+        self, admission: ExecutionAdmission, *, source_id: str, message_id: str, message: PreparedInternalMessage,
     ) -> None:
-        """四类 retry 只绑定当前 execution，不创建新 admission 或 Job。"""
+        """执行附加来源只绑定当前 execution，不创建新 admission 或 Job。"""
         self._storage.executions.execution_admission(
             admission.session_id, thread_id=admission.thread_id, execution_id=admission.execution_id,
         )
         kind = message.metadata["structured_prompt_kind"]
         decision = ApplySourceLifecycleDecision(
             owner=MutationIntentOwner(session_id=admission.session_id, thread_id=admission.thread_id),
-            source_id=f"retry:{message_id}", source_kind=kind, name=kind,
+            source_id=source_id, source_kind=kind, name=kind,
             decision_kind="observe_pending", revision=sha256_jcs(message.content), pending_only=True,
             content=message.content, item_id=f"item-{message_id}",
             execution_id=admission.execution_id,
@@ -747,6 +792,7 @@ class RuntimeExecutionOwnerMixin:
         outcome: str,
         dispatch_state: str | None = None,
         checkpoint_ns: str = "",
+        exclude_output: bool = False,
     ) -> None:
         self._storage.executions.update_model_call_outcome(
             session_id,
@@ -755,6 +801,7 @@ class RuntimeExecutionOwnerMixin:
             outcome=outcome,
             dispatch_state=dispatch_state,
             checkpoint_ns=checkpoint_ns,
+            exclude_output=exclude_output,
         )
 
     def execution_terminal_result(
@@ -779,6 +826,7 @@ class RuntimeExecutionOwnerMixin:
         loss_reason: str | None = None,
         failure: Mapping[str, object] | None = None,
         completion_deadline: datetime | None = None,
+        interrupt_request_id: str | None = None,
     ) -> int:
         """通过 Saver 原子收敛 execution、output item、assembly 与 Turn。"""
         return self._storage.executions.converge_execution(
@@ -795,6 +843,7 @@ class RuntimeExecutionOwnerMixin:
             loss_reason=loss_reason,
             failure=failure,
             completion_deadline=completion_deadline,
+            interrupt_request_id=interrupt_request_id,
         )
 
     def resume_turn(

@@ -87,11 +87,10 @@ class WebUILayoutSettingsDTO(BaseModel):
         ]
         | None
     ) = None
-    delivery_policy_default: (
+    queue_dispatch_policy_default: (
         Literal[
-            "after_turn",
-            "after_tool_result",
-            "after_interrupt",
+            "after_execution",
+            "after_execution_interrupt",
         ]
         | None
     ) = None

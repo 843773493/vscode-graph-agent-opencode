@@ -390,6 +390,13 @@ class ContextDispatchOwnerMixin:
                 del self._prepared_dispatches[key]
             return cast(ContextDispatchPayload, dict(result))
 
+    def interrupt_unsent_context(self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "") -> None:
+        self._storage.assemblies.interrupt_unsent_context(snapshot, checkpoint_ns=checkpoint_ns)
+        self.discard_prepared_context_for_dispatch(
+            snapshot.session_id, snapshot.thread_id, execution_id=snapshot.execution_id,
+            assembly_id=snapshot.assembly_id, checkpoint_ns=checkpoint_ns,
+        )
+
     def discard_prepared_context_for_dispatch(
         self,
         session_id: str,

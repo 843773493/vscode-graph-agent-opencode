@@ -327,6 +327,15 @@ function upsertTurnRecord(
   incoming: TurnRecord,
 ): boolean {
   const current = turnsById[incoming.turn_id];
+  if (current) {
+    // 操作 revision 只约束同一补充回执；历史页的视图水位不能撤销更晚的应用事实。
+    const receipts = new Map((current.user_messages ?? []).filter(item => item.steer)
+      .map(item => [item.message_id, item.steer!]));
+    incoming = { ...incoming, user_messages: incoming.user_messages?.map(item => {
+      const known = receipts.get(item.message_id);
+      return known && (!item.steer || known.revision > item.steer.revision) ? { ...item, steer: known } : item;
+    }) } as TurnRecord;
+  }
   if (current && current.source_view_revision > incoming.source_view_revision) {
     return false;
   }
@@ -947,4 +956,25 @@ export function applyHistoryFragment(timeline: SessionTurnTimeline, page: import
   return { ...upsertTurns(timeline, items), internalExecutions: mergeInternalExecutions(timeline.internalExecutions, executions, page).map(execution =>
     outline && executions.some(incoming => incoming.execution_id === execution.execution_id)
       ? {...execution, activityOutline: {beforeCursor: page.before_cursor ?? null}} : execution) };
+}
+
+/** 输入通知只更新已驻留 Turn 的用户成员，不改变正文窗口、回合版本或分页游标。 */
+export function applyTurnInputHistory(timeline: SessionTurnTimeline, page: TurnHistoryPage): SessionTurnTimeline {
+  requireMatchingEpoch(timeline, page.projection_epoch);
+  if (timeline.threadId !== page.thread_id) throw new Error("输入历史的 Thread 与当前时间线不一致");
+  const turnsById = { ...timeline.turnsById };
+  for (const incoming of page.items) {
+    const current = turnsById[incoming.turn_id];
+    if (!current || current.bodyEvicted
+      || current.source_view_revision > incoming.source_view_revision || current.revision > incoming.revision) continue;
+    const known = new Map((current.user_messages ?? []).map(input => [input.message_id, input]));
+    const users = incoming.user_messages?.map(input => {
+      const previous = known.get(input.message_id);
+      return previous?.steer && input.steer && previous.steer.revision > input.steer.revision
+        ? { ...input, steer: previous.steer } : input;
+    });
+    turnsById[incoming.turn_id] = { ...current, user_messages: users } as TurnRecord;
+  }
+  return { ...timeline, turnsById, loadingDetailIds: timeline.loadingDetailIds
+    .filter(id => !page.items.some(turn => turn.turn_id === id)) };
 }

@@ -1637,6 +1637,15 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   view.show('connections', bound, { managementPage: 'connections' });
   expect(view.dialog).toBeUndefined();
   expect(pages.at(-1)).toBe('connections');
+  view.page = undefined; // 用户切回普通配置，同分类的来源重绘不能重新打开连接管理。
+  view.show('connections', bound);
+  expect(pages.at(-1)).toBeUndefined();
+  view.show('connections', { location: { gateway_id: 'local' } });
+  expect(pages.at(-1)).toBeUndefined();
+  view.show('client', undefined);
+  view.show('connections', undefined);
+  view.show('connections', bound); // 首次来源晚到时仍使用本地连接管理默认页。
+  expect(pages.at(-1)).toBe('connections');
   view.show('observability', bound, { managementPage: 'diagnostics' });
   view.show('observability', bound);
   expect(view.request.managementPage).toBeUndefined();

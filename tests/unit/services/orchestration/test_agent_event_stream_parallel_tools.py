@@ -1025,7 +1025,7 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
     arguments = [
         dict(base),
         {**base, "target_workspace_id": None, "kind": "result",
-         "reply_to_communication_id": None, "delivery_policy": "after_turn"},
+         "reply_to_communication_id": None, "queue_dispatch_policy": "after_execution"},
         *({**base, field: {"status": "completed"}}
           for field in ("team_state", "team_task", "goal_state")),
     ]

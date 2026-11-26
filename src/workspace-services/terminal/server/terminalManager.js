@@ -89,9 +89,9 @@ export class TerminalManager {
 
     for (const record of records) {
       validateTerminalRecord(record, this.workspaceId);
-      if (record.steering_dispatching) {
-        // TODO: 兼容上次后端在 steering claim 后异常退出的恢复场景。
-        record.steering_dispatching = false;
+      if (record.completion_notification_dispatching) {
+        // 原完成通知领取尚未结算，重启沿同一完成身份重新对账。
+        record.completion_notification_dispatching = false;
       }
       const restored = await this.restoreRecord(record);
       const session = new TerminalSession({ record: restored, manager: this });
@@ -156,7 +156,7 @@ export class TerminalManager {
           record.terminal_id, record.transport_owner_revision, record.status, record.reconciliation_status,
           record.title, record.cols, record.rows, record.last_command_status, record.last_command_started_at,
           record.last_command_completed_at, record.model_backgrounded,
-          record.completion_observed_by_model, record.steering_dispatching, record.steering_dispatched,
+          record.completion_observed_by_model, record.completion_notification_dispatching, record.completion_notification_dispatched,
           record.completion_event_id,
         ])]));
         const changed = [...new Set([...this.observedState.keys(), ...state.keys()])]
@@ -423,18 +423,18 @@ export class TerminalManager {
     return session.snapshot();
   }
 
-  async claimSteering(id, identity) {
+  async claimCompletionNotification(id, identity) {
     const session = this.get(id);
-    const claimed = session.claimSteering(identity);
+    const claimed = session.claimCompletionNotification(identity);
     if (claimed) {
       await this.persist();
     }
     return { claimed, terminal: session.snapshot() };
   }
 
-  async finishSteering(id, { completionEventId, commandStartSequence, dispatched }) {
+  async finishCompletionNotification(id, { completionEventId, commandStartSequence, dispatched }) {
     const session = this.get(id);
-    session.finishSteering({ completionEventId, commandStartSequence, dispatched });
+    session.finishCompletionNotification({ completionEventId, commandStartSequence, dispatched });
     await this.persist();
     return { terminal: session.snapshot() };
   }

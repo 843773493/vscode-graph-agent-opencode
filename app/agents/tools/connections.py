@@ -101,7 +101,7 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
                         ),
                     )
                 result["wait"] = {"task_id": handle.task_id, "status": handle.status, "thread_id": handle.thread_id,
-                                  "deadline": operation.deadline, "delivery_policy": "after_turn"}
+                                  "deadline": operation.deadline, "queue_dispatch_policy": "after_execution"}
             return result
         except (LookupError, PermissionError, ValueError) as error:
             raise ToolException(str(error)) from error

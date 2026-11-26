@@ -936,7 +936,7 @@ export interface WebUILayoutSettingsDTO {
   customizations_height?: number | undefined;
   panel_height?: number | undefined;
   content_view?: string | undefined;
-  delivery_policy_default?: string | undefined;
+  queue_dispatch_policy_default?: string | undefined;
 }
 
 export interface WebUIMainAreaRatiosDTO {
@@ -7117,7 +7117,7 @@ function createBaseWebUILayoutSettingsDTO(): WebUILayoutSettingsDTO {
     customizations_height: undefined,
     panel_height: undefined,
     content_view: undefined,
-    delivery_policy_default: undefined,
+    queue_dispatch_policy_default: undefined,
   };
 }
 
@@ -7161,8 +7161,8 @@ export const WebUILayoutSettingsDTO: MessageFns<WebUILayoutSettingsDTO> = {
         : undefined,
       panel_height: isSet(object.panel_height) ? globalThis.Number(object.panel_height) : undefined,
       content_view: isSet(object.content_view) ? globalThis.String(object.content_view) : undefined,
-      delivery_policy_default: isSet(object.delivery_policy_default)
-        ? globalThis.String(object.delivery_policy_default)
+      queue_dispatch_policy_default: isSet(object.queue_dispatch_policy_default)
+        ? globalThis.String(object.queue_dispatch_policy_default)
         : undefined,
     };
   },
@@ -7220,8 +7220,8 @@ export const WebUILayoutSettingsDTO: MessageFns<WebUILayoutSettingsDTO> = {
     if (message.content_view !== undefined) {
       obj.content_view = message.content_view;
     }
-    if (message.delivery_policy_default !== undefined) {
-      obj.delivery_policy_default = message.delivery_policy_default;
+    if (message.queue_dispatch_policy_default !== undefined) {
+      obj.queue_dispatch_policy_default = message.queue_dispatch_policy_default;
     }
     return obj;
   },
@@ -7250,7 +7250,7 @@ export const WebUILayoutSettingsDTO: MessageFns<WebUILayoutSettingsDTO> = {
     message.customizations_height = object.customizations_height ?? undefined;
     message.panel_height = object.panel_height ?? undefined;
     message.content_view = object.content_view ?? undefined;
-    message.delivery_policy_default = object.delivery_policy_default ?? undefined;
+    message.queue_dispatch_policy_default = object.queue_dispatch_policy_default ?? undefined;
     return message;
   },
 };

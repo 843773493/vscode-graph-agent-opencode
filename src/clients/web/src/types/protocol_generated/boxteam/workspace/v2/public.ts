@@ -799,6 +799,11 @@ export interface ThreadExecutionControlDTO {
   state: string;
   advancement_paused: boolean;
   can_resume: boolean;
+  can_steer?: boolean | undefined;
+  steer_unavailable_reason?: string | undefined;
+  steer_revision?: number | undefined;
+  pending_steers: ExecutionSteerReceiptDTO[];
+  turn_id?: string | undefined;
 }
 
 export interface JobDTO {
@@ -827,7 +832,7 @@ export interface JobDispatchSnapshotDTO {
   queued_jobs_ahead: number;
   queued_job_count: number;
   pending_job_count: number;
-  delivery_policy?: string | undefined;
+  queue_dispatch_policy?: string | undefined;
   enqueue_sequence?: number | undefined;
   queue_snapshot_version?: number | undefined;
   thread_id: string;
@@ -1132,6 +1137,29 @@ export interface MessageSubmissionResultDTO {
   operation_id: string;
   status: string;
   accepted?: MessageRunAccepted | undefined;
+}
+
+export interface ExecutionSteerRequest {
+  operation_id: string;
+  message: MessageCreateRequest | undefined;
+}
+
+/** applied 表示首次成功封存，不表示 Provider 已经接收或回答。 */
+export interface ExecutionSteerReceiptDTO {
+  operation_id: string;
+  session_id: string;
+  thread_id: string;
+  execution_id: string;
+  job_id: string;
+  turn_id: string;
+  message_id: string;
+  item_id: string;
+  status: string;
+  revision: number;
+  created_at: string;
+  reason?: string | undefined;
+  assembly_id?: string | undefined;
+  model_call_id?: string | undefined;
 }
 
 export interface ExtensionCatalogBindingAuditDTO {
@@ -1464,12 +1492,12 @@ export interface PendingRequestDTO {
   session_id: string;
   content: string;
   attachments: AttachmentRef[];
-  delivery_policy: string;
+  queue_dispatch_policy: string;
   enqueue_sequence: number;
   position: number;
   status?: string | undefined;
   waiting_reason?: string | undefined;
-  last_boundary?: string | undefined;
+  last_dispatch_boundary?: string | undefined;
   agent_id: string;
   message_created_at: string;
   message_metadata?: { [key: string]: any } | undefined;
@@ -1526,15 +1554,16 @@ export interface UserQuestionPageDTO {
 }
 
 export interface PendingRequestPolicyUpdateRequest {
-  delivery_policy: string;
-  expected_snapshot_version?: number | undefined;
+  queue_dispatch_policy: string;
+  thread_id: string;
+  expected_thread_revision: number;
 }
 
 export interface PendingRequestSummaryDTO {
   job_id: string;
   message_id: string;
   enqueue_sequence: number;
-  delivery_policy: string;
+  queue_dispatch_policy: string;
   status: string;
   updated_at: string | undefined;
   thread_id: string;
@@ -1594,7 +1623,7 @@ export interface RunOptions {
   max_steps?: number | undefined;
   timeout_seconds?: number | undefined;
   context?: { [key: string]: any } | undefined;
-  delivery_policy?: string | undefined;
+  queue_dispatch_policy?: string | undefined;
 }
 
 export interface RuntimeDrainBlockerDTO {
@@ -2233,6 +2262,7 @@ export interface SessionInterruptResultDTO {
   interrupted_at?: string | undefined;
   interrupt_request_id: string;
   thread_id: string;
+  execution_id: string;
 }
 
 export interface SessionListResultDTO {
@@ -2253,7 +2283,7 @@ export interface CommunicationPayload {
   content: string;
   kind: string;
   reply_to_communication_id?: string | undefined;
-  delivery_policy: string;
+  queue_dispatch_policy: string;
 }
 
 export interface CommunicationDiscoveryRequest {
@@ -3388,7 +3418,11 @@ export interface TurnUserMessageDTO {
     | { [key: string]: any }
     | undefined;
   /** canonical 用户消息的不可变创建时刻，接口为带时区 ISO8601；沿消息 response_metadata.created_at，保留显式时区偏移，无时区时按 UTC 解释，缺失时报错。复制保留源消息时间事实。 */
-  created_at: string | undefined;
+  created_at:
+    | string
+    | undefined;
+  /** 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。 */
+  steer?: ExecutionSteerReceiptDTO | undefined;
 }
 
 export interface TurnUserMessageSummaryDTO {
@@ -3400,6 +3434,7 @@ export interface TurnUserMessageSummaryDTO {
     | undefined;
   /** 对应用户消息详情的 created_at，接口为带时区 ISO8601；摘要直接复用详情时间，保留显式时区偏移，详情对无时区值按 UTC 解释，复制保留源消息时间事实。 */
   created_at: string | undefined;
+  steer?: ExecutionSteerReceiptDTO | undefined;
 }
 
 export interface UiSnapshotResultDTO {
@@ -3724,7 +3759,7 @@ export interface TaskActionDTO {
   type_id: string;
   target_uri?: string | undefined;
   delivery_mode?: string | undefined;
-  delivery_policy?: string | undefined;
+  queue_dispatch_policy?: string | undefined;
   generation?: SessionGenerationActionConfigDTO | undefined;
 }
 
@@ -4095,7 +4130,7 @@ export interface ThreadItemInspectionRequest {
   message_id?:
     | string
     | undefined;
-  /** content_metadata 仅返回沿原正文投影取得的格式／资源引用，content 才交付正文。 */
+  /** content_metadata 返回格式／资源引用；content 供编辑器打开；raw_content 保留 canonical Item 文本原文。 */
   operation: string;
   content_ref?: ContextContentReferenceDTO | undefined;
 }
@@ -9502,6 +9537,11 @@ function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
     state: "",
     advancement_paused: false,
     can_resume: false,
+    can_steer: undefined,
+    steer_unavailable_reason: undefined,
+    steer_revision: undefined,
+    pending_steers: [],
+    turn_id: undefined,
   };
 }
 
@@ -9515,6 +9555,15 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       advancement_paused: isSet(object.advancement_paused) ? globalThis.Boolean(object.advancement_paused) : false,
       can_resume: isSet(object.can_resume) ? globalThis.Boolean(object.can_resume) : false,
+      can_steer: isSet(object.can_steer) ? globalThis.Boolean(object.can_steer) : undefined,
+      steer_unavailable_reason: isSet(object.steer_unavailable_reason)
+        ? globalThis.String(object.steer_unavailable_reason)
+        : undefined,
+      steer_revision: isSet(object.steer_revision) ? globalThis.Number(object.steer_revision) : undefined,
+      pending_steers: globalThis.Array.isArray(object?.pending_steers)
+        ? object.pending_steers.map((e: any) => ExecutionSteerReceiptDTO.fromJSON(e))
+        : [],
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
     };
   },
 
@@ -9541,6 +9590,21 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     if (message.can_resume !== false) {
       obj.can_resume = message.can_resume;
     }
+    if (message.can_steer !== undefined) {
+      obj.can_steer = message.can_steer;
+    }
+    if (message.steer_unavailable_reason !== undefined) {
+      obj.steer_unavailable_reason = message.steer_unavailable_reason;
+    }
+    if (message.steer_revision !== undefined) {
+      obj.steer_revision = Math.round(message.steer_revision);
+    }
+    if (message.pending_steers?.length) {
+      obj.pending_steers = message.pending_steers.map((e) => ExecutionSteerReceiptDTO.toJSON(e));
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
     return obj;
   },
 
@@ -9556,6 +9620,11 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     message.state = object.state ?? "";
     message.advancement_paused = object.advancement_paused ?? false;
     message.can_resume = object.can_resume ?? false;
+    message.can_steer = object.can_steer ?? undefined;
+    message.steer_unavailable_reason = object.steer_unavailable_reason ?? undefined;
+    message.steer_revision = object.steer_revision ?? undefined;
+    message.pending_steers = object.pending_steers?.map((e) => ExecutionSteerReceiptDTO.fromPartial(e)) || [];
+    message.turn_id = object.turn_id ?? undefined;
     return message;
   },
 };
@@ -9679,7 +9748,7 @@ function createBaseJobDispatchSnapshotDTO(): JobDispatchSnapshotDTO {
     queued_jobs_ahead: 0,
     queued_job_count: 0,
     pending_job_count: 0,
-    delivery_policy: undefined,
+    queue_dispatch_policy: undefined,
     enqueue_sequence: undefined,
     queue_snapshot_version: undefined,
     thread_id: "",
@@ -9697,7 +9766,9 @@ export const JobDispatchSnapshotDTO: MessageFns<JobDispatchSnapshotDTO> = {
       queued_jobs_ahead: isSet(object.queued_jobs_ahead) ? globalThis.Number(object.queued_jobs_ahead) : 0,
       queued_job_count: isSet(object.queued_job_count) ? globalThis.Number(object.queued_job_count) : 0,
       pending_job_count: isSet(object.pending_job_count) ? globalThis.Number(object.pending_job_count) : 0,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
+        ? globalThis.String(object.queue_dispatch_policy)
+        : undefined,
       enqueue_sequence: isSet(object.enqueue_sequence) ? globalThis.Number(object.enqueue_sequence) : undefined,
       queue_snapshot_version: isSet(object.queue_snapshot_version)
         ? globalThis.Number(object.queue_snapshot_version)
@@ -9732,8 +9803,8 @@ export const JobDispatchSnapshotDTO: MessageFns<JobDispatchSnapshotDTO> = {
     if (message.pending_job_count !== 0) {
       obj.pending_job_count = Math.round(message.pending_job_count);
     }
-    if (message.delivery_policy !== undefined) {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== undefined) {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.enqueue_sequence !== undefined) {
       obj.enqueue_sequence = Math.round(message.enqueue_sequence);
@@ -9760,7 +9831,7 @@ export const JobDispatchSnapshotDTO: MessageFns<JobDispatchSnapshotDTO> = {
     message.queued_jobs_ahead = object.queued_jobs_ahead ?? 0;
     message.queued_job_count = object.queued_job_count ?? 0;
     message.pending_job_count = object.pending_job_count ?? 0;
-    message.delivery_policy = object.delivery_policy ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     message.enqueue_sequence = object.enqueue_sequence ?? undefined;
     message.queue_snapshot_version = object.queue_snapshot_version ?? undefined;
     message.thread_id = object.thread_id ?? "";
@@ -11648,6 +11719,151 @@ export const MessageSubmissionResultDTO: MessageFns<MessageSubmissionResultDTO> 
     message.accepted = (object.accepted !== undefined && object.accepted !== null)
       ? MessageRunAccepted.fromPartial(object.accepted)
       : undefined;
+    return message;
+  },
+};
+
+function createBaseExecutionSteerRequest(): ExecutionSteerRequest {
+  return { operation_id: "", message: undefined };
+}
+
+export const ExecutionSteerRequest: MessageFns<ExecutionSteerRequest> = {
+  fromJSON(object: any): ExecutionSteerRequest {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      message: isSet(object.message) ? MessageCreateRequest.fromJSON(object.message) : undefined,
+    };
+  },
+
+  toJSON(message: ExecutionSteerRequest): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.message !== undefined) {
+      obj.message = MessageCreateRequest.toJSON(message.message);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ExecutionSteerRequest>, I>>(base?: I): ExecutionSteerRequest {
+    return ExecutionSteerRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ExecutionSteerRequest>, I>>(object: I): ExecutionSteerRequest {
+    const message = createBaseExecutionSteerRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.message = (object.message !== undefined && object.message !== null)
+      ? MessageCreateRequest.fromPartial(object.message)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseExecutionSteerReceiptDTO(): ExecutionSteerReceiptDTO {
+  return {
+    operation_id: "",
+    session_id: "",
+    thread_id: "",
+    execution_id: "",
+    job_id: "",
+    turn_id: "",
+    message_id: "",
+    item_id: "",
+    status: "",
+    revision: 0,
+    created_at: "",
+    reason: undefined,
+    assembly_id: undefined,
+    model_call_id: undefined,
+  };
+}
+
+export const ExecutionSteerReceiptDTO: MessageFns<ExecutionSteerReceiptDTO> = {
+  fromJSON(object: any): ExecutionSteerReceiptDTO {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : "",
+      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+    };
+  },
+
+  toJSON(message: ExecutionSteerReceiptDTO): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.execution_id !== "") {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.job_id !== "") {
+      obj.job_id = message.job_id;
+    }
+    if (message.turn_id !== "") {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.message_id !== "") {
+      obj.message_id = message.message_id;
+    }
+    if (message.item_id !== "") {
+      obj.item_id = message.item_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.created_at !== "") {
+      obj.created_at = message.created_at;
+    }
+    if (message.reason !== undefined) {
+      obj.reason = message.reason;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ExecutionSteerReceiptDTO>, I>>(base?: I): ExecutionSteerReceiptDTO {
+    return ExecutionSteerReceiptDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ExecutionSteerReceiptDTO>, I>>(object: I): ExecutionSteerReceiptDTO {
+    const message = createBaseExecutionSteerReceiptDTO();
+    message.operation_id = object.operation_id ?? "";
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.execution_id = object.execution_id ?? "";
+    message.job_id = object.job_id ?? "";
+    message.turn_id = object.turn_id ?? "";
+    message.message_id = object.message_id ?? "";
+    message.item_id = object.item_id ?? "";
+    message.status = object.status ?? "";
+    message.revision = object.revision ?? 0;
+    message.created_at = object.created_at ?? "";
+    message.reason = object.reason ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
     return message;
   },
 };
@@ -13949,12 +14165,12 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     session_id: "",
     content: "",
     attachments: [],
-    delivery_policy: "",
+    queue_dispatch_policy: "",
     enqueue_sequence: 0,
     position: 0,
     status: undefined,
     waiting_reason: undefined,
-    last_boundary: undefined,
+    last_dispatch_boundary: undefined,
     agent_id: "",
     message_created_at: "",
     message_metadata: undefined,
@@ -13980,12 +14196,14 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       attachments: globalThis.Array.isArray(object?.attachments)
         ? object.attachments.map((e: any) => AttachmentRef.fromJSON(e))
         : [],
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
       enqueue_sequence: isSet(object.enqueue_sequence) ? globalThis.Number(object.enqueue_sequence) : 0,
       position: isSet(object.position) ? globalThis.Number(object.position) : 0,
       status: isSet(object.status) ? globalThis.String(object.status) : undefined,
       waiting_reason: isSet(object.waiting_reason) ? globalThis.String(object.waiting_reason) : undefined,
-      last_boundary: isSet(object.last_boundary) ? globalThis.String(object.last_boundary) : undefined,
+      last_dispatch_boundary: isSet(object.last_dispatch_boundary)
+        ? globalThis.String(object.last_dispatch_boundary)
+        : undefined,
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : "",
       message_created_at: isSet(object.message_created_at) ? globalThis.String(object.message_created_at) : "",
       message_metadata: isObject(object.message_metadata) ? object.message_metadata : undefined,
@@ -14018,8 +14236,8 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.attachments?.length) {
       obj.attachments = message.attachments.map((e) => AttachmentRef.toJSON(e));
     }
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.enqueue_sequence !== 0) {
       obj.enqueue_sequence = Math.round(message.enqueue_sequence);
@@ -14033,8 +14251,8 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.waiting_reason !== undefined) {
       obj.waiting_reason = message.waiting_reason;
     }
-    if (message.last_boundary !== undefined) {
-      obj.last_boundary = message.last_boundary;
+    if (message.last_dispatch_boundary !== undefined) {
+      obj.last_dispatch_boundary = message.last_dispatch_boundary;
     }
     if (message.agent_id !== "") {
       obj.agent_id = message.agent_id;
@@ -14085,12 +14303,12 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.session_id = object.session_id ?? "";
     message.content = object.content ?? "";
     message.attachments = object.attachments?.map((e) => AttachmentRef.fromPartial(e)) || [];
-    message.delivery_policy = object.delivery_policy ?? "";
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
     message.enqueue_sequence = object.enqueue_sequence ?? 0;
     message.position = object.position ?? 0;
     message.status = object.status ?? undefined;
     message.waiting_reason = object.waiting_reason ?? undefined;
-    message.last_boundary = object.last_boundary ?? undefined;
+    message.last_dispatch_boundary = object.last_dispatch_boundary ?? undefined;
     message.agent_id = object.agent_id ?? "";
     message.message_created_at = object.message_created_at ?? "";
     message.message_metadata = object.message_metadata ?? undefined;
@@ -14356,26 +14574,30 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
 };
 
 function createBasePendingRequestPolicyUpdateRequest(): PendingRequestPolicyUpdateRequest {
-  return { delivery_policy: "", expected_snapshot_version: undefined };
+  return { queue_dispatch_policy: "", thread_id: "", expected_thread_revision: 0 };
 }
 
 export const PendingRequestPolicyUpdateRequest: MessageFns<PendingRequestPolicyUpdateRequest> = {
   fromJSON(object: any): PendingRequestPolicyUpdateRequest {
     return {
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
-      expected_snapshot_version: isSet(object.expected_snapshot_version)
-        ? globalThis.Number(object.expected_snapshot_version)
-        : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      expected_thread_revision: isSet(object.expected_thread_revision)
+        ? globalThis.Number(object.expected_thread_revision)
+        : 0,
     };
   },
 
   toJSON(message: PendingRequestPolicyUpdateRequest): unknown {
     const obj: any = {};
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
-    if (message.expected_snapshot_version !== undefined) {
-      obj.expected_snapshot_version = Math.round(message.expected_snapshot_version);
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.expected_thread_revision !== 0) {
+      obj.expected_thread_revision = Math.round(message.expected_thread_revision);
     }
     return obj;
   },
@@ -14389,8 +14611,9 @@ export const PendingRequestPolicyUpdateRequest: MessageFns<PendingRequestPolicyU
     object: I,
   ): PendingRequestPolicyUpdateRequest {
     const message = createBasePendingRequestPolicyUpdateRequest();
-    message.delivery_policy = object.delivery_policy ?? "";
-    message.expected_snapshot_version = object.expected_snapshot_version ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.expected_thread_revision = object.expected_thread_revision ?? 0;
     return message;
   },
 };
@@ -14400,7 +14623,7 @@ function createBasePendingRequestSummaryDTO(): PendingRequestSummaryDTO {
     job_id: "",
     message_id: "",
     enqueue_sequence: 0,
-    delivery_policy: "",
+    queue_dispatch_policy: "",
     status: "",
     updated_at: undefined,
     thread_id: "",
@@ -14413,7 +14636,7 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
       enqueue_sequence: isSet(object.enqueue_sequence) ? globalThis.Number(object.enqueue_sequence) : 0,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
@@ -14431,8 +14654,8 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
     if (message.enqueue_sequence !== 0) {
       obj.enqueue_sequence = Math.round(message.enqueue_sequence);
     }
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.status !== "") {
       obj.status = message.status;
@@ -14454,7 +14677,7 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
     message.job_id = object.job_id ?? "";
     message.message_id = object.message_id ?? "";
     message.enqueue_sequence = object.enqueue_sequence ?? 0;
-    message.delivery_policy = object.delivery_policy ?? "";
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
     message.status = object.status ?? "";
     message.updated_at = object.updated_at ?? undefined;
     message.thread_id = object.thread_id ?? "";
@@ -14768,7 +14991,7 @@ function createBaseRunOptions(): RunOptions {
     max_steps: undefined,
     timeout_seconds: undefined,
     context: undefined,
-    delivery_policy: undefined,
+    queue_dispatch_policy: undefined,
   };
 }
 
@@ -14782,7 +15005,9 @@ export const RunOptions: MessageFns<RunOptions> = {
       max_steps: isSet(object.max_steps) ? globalThis.Number(object.max_steps) : undefined,
       timeout_seconds: isSet(object.timeout_seconds) ? globalThis.Number(object.timeout_seconds) : undefined,
       context: isObject(object.context) ? object.context : undefined,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
+        ? globalThis.String(object.queue_dispatch_policy)
+        : undefined,
     };
   },
 
@@ -14809,8 +15034,8 @@ export const RunOptions: MessageFns<RunOptions> = {
     if (message.context !== undefined) {
       obj.context = message.context;
     }
-    if (message.delivery_policy !== undefined) {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== undefined) {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     return obj;
   },
@@ -14827,7 +15052,7 @@ export const RunOptions: MessageFns<RunOptions> = {
     message.max_steps = object.max_steps ?? undefined;
     message.timeout_seconds = object.timeout_seconds ?? undefined;
     message.context = object.context ?? undefined;
-    message.delivery_policy = object.delivery_policy ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     return message;
   },
 };
@@ -18574,6 +18799,7 @@ function createBaseSessionInterruptResultDTO(): SessionInterruptResultDTO {
     interrupted_at: undefined,
     interrupt_request_id: "",
     thread_id: "",
+    execution_id: "",
   };
 }
 
@@ -18588,6 +18814,7 @@ export const SessionInterruptResultDTO: MessageFns<SessionInterruptResultDTO> = 
       interrupted_at: isSet(object.interrupted_at) ? globalThis.String(object.interrupted_at) : undefined,
       interrupt_request_id: isSet(object.interrupt_request_id) ? globalThis.String(object.interrupt_request_id) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
     };
   },
 
@@ -18617,6 +18844,9 @@ export const SessionInterruptResultDTO: MessageFns<SessionInterruptResultDTO> = 
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
     }
+    if (message.execution_id !== "") {
+      obj.execution_id = message.execution_id;
+    }
     return obj;
   },
 
@@ -18633,6 +18863,7 @@ export const SessionInterruptResultDTO: MessageFns<SessionInterruptResultDTO> = 
     message.interrupted_at = object.interrupted_at ?? undefined;
     message.interrupt_request_id = object.interrupt_request_id ?? "";
     message.thread_id = object.thread_id ?? "";
+    message.execution_id = object.execution_id ?? "";
     return message;
   },
 };
@@ -18721,7 +18952,7 @@ export const GlobalThreadAddress: MessageFns<GlobalThreadAddress> = {
 };
 
 function createBaseCommunicationPayload(): CommunicationPayload {
-  return { content: "", kind: "", reply_to_communication_id: undefined, delivery_policy: "" };
+  return { content: "", kind: "", reply_to_communication_id: undefined, queue_dispatch_policy: "" };
 }
 
 export const CommunicationPayload: MessageFns<CommunicationPayload> = {
@@ -18732,7 +18963,7 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
       reply_to_communication_id: isSet(object.reply_to_communication_id)
         ? globalThis.String(object.reply_to_communication_id)
         : undefined,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
     };
   },
 
@@ -18747,8 +18978,8 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
     if (message.reply_to_communication_id !== undefined) {
       obj.reply_to_communication_id = message.reply_to_communication_id;
     }
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     return obj;
   },
@@ -18761,7 +18992,7 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
     message.content = object.content ?? "";
     message.kind = object.kind ?? "";
     message.reply_to_communication_id = object.reply_to_communication_id ?? undefined;
-    message.delivery_policy = object.delivery_policy ?? "";
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
     return message;
   },
 };
@@ -25445,6 +25676,7 @@ function createBaseTurnUserMessageDTO(): TurnUserMessageDTO {
     attachments: [],
     metadata: undefined,
     created_at: undefined,
+    steer: undefined,
   };
 }
 
@@ -25459,6 +25691,7 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
         : [],
       metadata: isObject(object.metadata) ? object.metadata : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      steer: isSet(object.steer) ? ExecutionSteerReceiptDTO.fromJSON(object.steer) : undefined,
     };
   },
 
@@ -25482,6 +25715,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.steer !== undefined) {
+      obj.steer = ExecutionSteerReceiptDTO.toJSON(message.steer);
+    }
     return obj;
   },
 
@@ -25496,6 +25732,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     message.attachments = object.attachments?.map((e) => TurnAttachmentDTO.fromPartial(e)) || [];
     message.metadata = object.metadata ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.steer = (object.steer !== undefined && object.steer !== null)
+      ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
+      : undefined;
     return message;
   },
 };
@@ -25507,6 +25746,7 @@ function createBaseTurnUserMessageSummaryDTO(): TurnUserMessageSummaryDTO {
     content_truncated: undefined,
     attachment_count: undefined,
     created_at: undefined,
+    steer: undefined,
   };
 }
 
@@ -25518,6 +25758,7 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
       content_truncated: isSet(object.content_truncated) ? globalThis.Boolean(object.content_truncated) : undefined,
       attachment_count: isSet(object.attachment_count) ? globalThis.Number(object.attachment_count) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      steer: isSet(object.steer) ? ExecutionSteerReceiptDTO.fromJSON(object.steer) : undefined,
     };
   },
 
@@ -25538,6 +25779,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.steer !== undefined) {
+      obj.steer = ExecutionSteerReceiptDTO.toJSON(message.steer);
+    }
     return obj;
   },
 
@@ -25551,6 +25795,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     message.content_truncated = object.content_truncated ?? undefined;
     message.attachment_count = object.attachment_count ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.steer = (object.steer !== undefined && object.steer !== null)
+      ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
+      : undefined;
     return message;
   },
 };
@@ -27689,7 +27936,7 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     type_id: "",
     target_uri: undefined,
     delivery_mode: undefined,
-    delivery_policy: undefined,
+    queue_dispatch_policy: undefined,
     generation: undefined,
   };
 }
@@ -27701,7 +27948,9 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
       type_id: isSet(object.type_id) ? globalThis.String(object.type_id) : "",
       target_uri: isSet(object.target_uri) ? globalThis.String(object.target_uri) : undefined,
       delivery_mode: isSet(object.delivery_mode) ? globalThis.String(object.delivery_mode) : undefined,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
+        ? globalThis.String(object.queue_dispatch_policy)
+        : undefined,
       generation: isSet(object.generation) ? SessionGenerationActionConfigDTO.fromJSON(object.generation) : undefined,
     };
   },
@@ -27720,8 +27969,8 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.delivery_mode !== undefined) {
       obj.delivery_mode = message.delivery_mode;
     }
-    if (message.delivery_policy !== undefined) {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== undefined) {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.generation !== undefined) {
       obj.generation = SessionGenerationActionConfigDTO.toJSON(message.generation);
@@ -27738,7 +27987,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.type_id = object.type_id ?? "";
     message.target_uri = object.target_uri ?? undefined;
     message.delivery_mode = object.delivery_mode ?? undefined;
-    message.delivery_policy = object.delivery_policy ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     message.generation = (object.generation !== undefined && object.generation !== null)
       ? SessionGenerationActionConfigDTO.fromPartial(object.generation)
       : undefined;

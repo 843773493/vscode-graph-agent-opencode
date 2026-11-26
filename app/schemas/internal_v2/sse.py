@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from pydantic.json_schema import models_json_schema
 
 from app.protocol.openapi import protobuf_message_name_for_model
+from app.schemas.gateway.channels import ChannelSnapshotDTO
 from app.schemas.gateway.config import GatewayConfigEventDTO
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogDTO
 from app.schemas.gateway.management_targets import GatewayManagementDirectoryDTO
@@ -29,6 +30,7 @@ from app.schemas.internal_v2.mcp import (
     McpConnectionOperationListResponseDTO,
     McpServerListResponseDTO,
 )
+from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
 from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.schemas.internal_v2.persistent_task import (
@@ -50,11 +52,13 @@ class SseErrorDTO(BaseModel):
 SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
     model.__name__: model
     for model in (
+        ChannelSnapshotDTO,
         GatewayConfigEventDTO,
         NodeDebugStateDTO,
         GatewayDiagnosticLogDTO,
         GatewayManagementDirectoryDTO,
         ThreadExecutionControlDTO,
+        ExecutionSteerReceiptDTO,
         PendingRequestListDTO,
         McpServerListResponseDTO,
         McpConnectionOperationListResponseDTO,

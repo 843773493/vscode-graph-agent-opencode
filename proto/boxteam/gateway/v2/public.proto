@@ -957,7 +957,7 @@ message WebUILayoutSettingsDTO {
   optional int64 customizations_height = 15;
   optional int64 panel_height = 16;
   optional string content_view = 17;
-  optional string delivery_policy_default = 18;
+  optional string queue_dispatch_policy_default = 18;
 }
 
 message WebUIMainAreaRatiosDTO {

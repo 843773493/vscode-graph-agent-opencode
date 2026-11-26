@@ -192,15 +192,17 @@ export class SettingsEditor2 extends EditorPane {`);
     this.entityContainer.style.cssText = 'display:none;min-height:0';
     this.managementView = this._register(this.instantiationService.createInstance(SettingsManagementView,
       DOM.append(this.settingsTreeContainer, DOM.$('div')),
-      DOM.append(this.headerContainer.querySelector<HTMLElement>('.settings-header-controls')!, DOM.$('div')),
       (active: boolean) => {
+        const wasActive = this.rootElement.classList.contains('boxteam-settings-management');
         this.settingsTree.getHTMLElement().style.display = active || this.entityKind ? 'none' : '';
         this.entityContainer.style.display = !active && this.entityKind ? 'block' : 'none';
         this.rootElement.classList.toggle('boxteam-settings-management', active);
+        if (!active && wasActive) this.refreshTree();
+        if (this.dimension) this.layoutSplitView(this.dimension);
       }, target => this.settingsNavigation.openGatewayConfiguration(target)));`);
     contents = replaceOnce(contents, '\t\t\t\tthis.settingsTree.layout(height, width);', `
         if (height !== undefined) this.entityContainer.style.height = height + 'px';
-        if (this.isSettingsTreeVisible()) this.settingsTree.layout(height, width);`);
+        if (this.isSettingsTreeVisible()) this.settingsTree.layout(height === undefined ? height : Math.max(0, height - this.managementView.headerHeight), width);`);
     contents = replaceOnce(contents, '\t\t\t\tthis.settingsTree.updateElementHeight(element, height);',
       '\t\t\t\tif (this.isSettingsTreeVisible()) this.settingsTree.updateElementHeight(element, height);');
     contents = replaceOnce(contents, '\t\tif (this.isVisible()\n\t\t\t&& this.settingsTree.hasElement(element)',

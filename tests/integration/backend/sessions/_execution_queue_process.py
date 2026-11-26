@@ -37,7 +37,7 @@ async def run(root: Path, mode: str, barrier: str) -> None:
     messages = MessageService(main_thread_resolver=workspace.resolver.main_thread_id,
                               checkpointer=saver, workspace_root=workspace.workspace_root)
     store = ExecutionQueueService(sessions_dir=workspace.sessions_root, owner=saver,
-                               input_reader=lambda reference: messages.accepted_job_message(reference, display=False))
+                               input_reader=lambda reference: messages.accepted_job_message(reference))
 
     class Executor:
         async def run(self, job):
@@ -67,7 +67,7 @@ async def run(root: Path, mode: str, barrier: str) -> None:
                                  role=MessageRole.user, content=f"不可变输入 {index}", created_at=now, updated_at=now)
             messages.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
                 execution_binding=identity, message_id=message.message_id, agent_id="default", model=None,
-                delivery_policy="after_turn", gateway_id=None, request_id=None, created_at=now.isoformat()))
+                queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat()))
             admission = saver.execution_admission_for_job(session, thread_id=thread, job_id=identity.job_id)
             identities.append({"job_id": identity.job_id, "execution_id": admission.execution_id,
                                "turn_id": identity.turn_id, "key": identity.admission_idempotency_key,

@@ -352,7 +352,7 @@ async def test_cancel_creation_waits_for_original_context_and_terminal_receipt(
 
 async def _create_pending_browser(workspace: Path, control: Path) -> None:
     async with workspace_tool_runtime(workspace) as (container, sid, context):
-        await container.terminal_steering_service.shutdown()
+        await container.terminal_completion_notification_service.shutdown()
         binding = context.thread_binding
         assert binding is not None
         owner = container.browser_resource_owner

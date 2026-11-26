@@ -60,7 +60,7 @@ def _is_model_end_event(event: dict[str, Any]) -> bool:
         event.get("event") == "on_chat_model_end"
         and isinstance(event.get("name"), str)
         and is_chat_model_run_name(event["name"])
-    )
+    ) or (event.get("event") == "on_custom_event" and event.get("name") == MODEL_FAILED_CUSTOM_EVENT)
 
 
 def resolve_event_timeouts(

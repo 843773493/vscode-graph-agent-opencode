@@ -132,7 +132,7 @@ function dispatchFacts(overrides: {
   job_id: string;
   job_status?: string;
   active_job_id: string | null;
-  delivery_policy?: string;
+  queue_dispatch_policy?: string;
   blocked_by_job_id?: string;
   queued_jobs_ahead?: number;
   queued_job_count?: number;
@@ -438,7 +438,7 @@ describe("发送消息状态更新", () => {
             queued_jobs_ahead: 2,
             queued_job_count: 3,
             pending_job_count: 4,
-            delivery_policy: "after_interrupt",
+            queue_dispatch_policy: "after_execution_interrupt",
             enqueue_sequence: 7,
             queue_snapshot_version: 11,
           }),
@@ -451,7 +451,7 @@ describe("发送消息状态更新", () => {
     await mounted.actions.sendMessage("投递投影");
 
     const conversation = mounted.state().pendingConversations.get(CACHE_KEY)?.[0];
-    expect(conversation?.deliveryPolicy).toBe("after_interrupt");
+    expect(conversation?.queueDispatchPolicy).toBe("after_execution_interrupt");
     expect(conversation?.enqueueSequence).toBe(7);
     expect(conversation?.pendingPosition).toBe(2);
     expect(conversation?.queueSnapshotVersion).toBe(11);
@@ -461,7 +461,7 @@ describe("发送消息状态更新", () => {
     expect(conversation?.blockedByJobId).toBe("job_w10_active");
   });
 
-  test("W10-后端未提供 delivery_policy 时不伪造本地默认值", async () => {
+  test("W10-后端未提供 queue_dispatch_policy 时不伪造本地默认值", async () => {
     const currentSession = session();
     installGatewayFetch(({ path }) => {
       if (path === MESSAGES_PATH) {
@@ -482,11 +482,11 @@ describe("发送消息状态更新", () => {
     }, { token: "test-w10-token" });
 
     const mounted = runActions(currentSession);
-    // 请求参数带 after_turn，但后端拒绝提供 delivery_policy。
-    await mounted.actions.sendMessage("无投递策略", [], "after_turn");
+    // 请求参数带 after_execution，但后端拒绝提供 queue_dispatch_policy。
+    await mounted.actions.sendMessage("无投递策略", [], "after_execution");
 
     const conversation = mounted.state().pendingConversations.get(CACHE_KEY)?.[0];
-    expect(conversation?.deliveryPolicy).toBeUndefined();
+    expect(conversation?.queueDispatchPolicy).toBeUndefined();
     expect(conversation?.enqueueSequence).toBeUndefined();
     expect(conversation?.blockedByJobId).toBeUndefined();
     expect(conversation?.queuedJobCount).toBe(0);
@@ -673,6 +673,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     let actions: ReturnType<typeof useSessionRunActions> | null = null;
     function Harness(): React.ReactNode {
       actions = useSessionRunActions({
+        receiveExecutionSteer: () => undefined,
         apiPort: 8014,
         currentSession: options.startedSession,
         activeGatewayWorkspaceId: startedWorkspaceId,
@@ -973,6 +974,7 @@ test("子 Thread 手动压缩传递精确目标，回执保留 scheduled 与原�
   let actions!: ReturnType<typeof useSessionRunActions>;
   function Harness() {
     actions = useSessionRunActions({
+        receiveExecutionSteer: () => undefined,
       apiPort: 0, currentSession: session(), currentThreadId: child,
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
       currentSessionCacheKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
@@ -1012,6 +1014,7 @@ test("显式子 Thread 发送始终冻结目标，不改写主线程 metadata", 
   let actions!: ReturnType<typeof useSessionRunActions>;
   function Harness() {
     actions = useSessionRunActions({
+        receiveExecutionSteer: () => undefined,
       apiPort: 0, currentSession: session(), currentThreadId: child,
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
       currentSessionCacheKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
@@ -1065,6 +1068,7 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
   });
   function Harness() {
     useSessionRunActions({
+        receiveExecutionSteer: () => undefined,
       apiPort: 8014, currentSession: session(), activeGatewayWorkspaceId: WORKSPACE_A,
       currentSessionGatewayWorkspaceId: WORKSPACE_A, currentSessionCacheKey: CACHE_KEY,
       defaultGatewayWorkspaceId: WORKSPACE_A, contentView: "default", setState: mirror.setState,
@@ -1094,4 +1098,26 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
     expect(await loadMessageSubmissions(owner)).toEqual([]);
     expect(mirror.current().activeJobIdsBySession.get(CACHE_KEY)).toBe("job_visibility");
   } finally { unmount(); }
+});
+
+
+test("补充提交的权威回执直接交接，不创建普通排队回合", async () => {
+  const current = session();
+  const received: unknown[] = [];
+  const mounted = mountSessionRunActions({ currentSession: current, state: state(current), cacheKey: CACHE_KEY,
+    receiveExecutionSteer: receipt => { received.push(receipt); } });
+  let expected: unknown;
+  installGatewayFetch(({ path, method, init }) => {
+    expect(method).toBe("POST");
+    expect(path).toBe(`/api/v1/sessions/${SESSION_ID}/threads/${current.thread_id}/executions/original-execution/steer`);
+    const body = JSON.parse(String(init?.body));
+    expect(body.message.content).toBe("补充本次执行");
+    expected = { session_id: SESSION_ID, thread_id: current.thread_id, execution_id: "original-execution",
+      operation_id: body.operation_id, job_id: "original-job", turn_id: "original-turn", message_id: "supplement",
+      item_id: "supplement-item", status: "applied", revision: 12, created_at: "2026-11-26T00:00:00Z" };
+    return apiSuccessResponse(expected);
+  });
+  await mounted.actions.sendMessage("补充本次执行", [], "after_execution", "original-execution");
+  expect(received).toEqual([expected]);
+  expect(mounted.state().pendingConversations.get(CACHE_KEY) ?? []).toEqual([]);
 });

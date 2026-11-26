@@ -92,7 +92,7 @@ async def test_terminal_monitor_failure_blocks_dependencies_then_retries_same_wo
         workspace = next(item for item in backend.workspaces if item.container is selected)
         peer_lifetime = next(item for item in backend.workspaces if item.container is peer)
         workspace_owner = workspace._owner
-        steering = selected.terminal_steering_service
+        steering = selected.terminal_completion_notification_service
         monitor = steering._task
         assert monitor is not None
         await asyncio.wait_for(entered.wait(), 3)
@@ -111,7 +111,7 @@ async def test_terminal_monitor_failure_blocks_dependencies_then_retries_same_wo
         closing = asyncio.create_task(backend.close())
         if not failed_before_close:
             async with asyncio.timeout(3):
-                while workspace.pending_close_stage != "terminal_steering.shutdown":
+                while workspace.pending_close_stage != "terminal_completion_notification.shutdown":
                     await asyncio.sleep(0)
             observer = asyncio.create_task(steering.shutdown())
             await asyncio.sleep(0)
@@ -126,7 +126,7 @@ async def test_terminal_monitor_failure_blocks_dependencies_then_retries_same_wo
             await asyncio.wait_for(asyncio.shield(closing), 5)
         failure, = errors
         assert caught.value.exceptions == (failure,) and monitor.exception() is failure
-        assert workspace.pending_close_stage == "terminal_steering.shutdown" and not workspace.closed
+        assert workspace.pending_close_stage == "terminal_completion_notification.shutdown" and not workspace.closed
         assert steering._task is None and calls == [selected.workspace_id]
         assert peer_lifetime.closed and workspace._owner is workspace_owner
         assert main.app.state.workspace_container_registry is backend.registry and locator.is_dir()
@@ -167,7 +167,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
         backend = main.app.state.workspace_lifespan
         workspace = next(item for item in backend.workspaces if item.container is selected)
         workspace_owner = workspace._owner
-        steering = selected.terminal_steering_service
+        steering = selected.terminal_completion_notification_service
         monitor = steering._task
         assert monitor is not None
         await asyncio.wait_for(entered.wait(), 3)
@@ -182,7 +182,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
         started = asyncio.get_running_loop().time()
         closing = asyncio.create_task(workspace.close())
         async with asyncio.timeout(3):
-            while workspace.pending_close_stage != "terminal_steering.shutdown" or not monitor.cancelling():
+            while workspace.pending_close_stage != "terminal_completion_notification.shutdown" or not monitor.cancelling():
                 await asyncio.sleep(0)
         assert monitor.cancelling() == 1
         with pytest.raises(TimeoutError, match="终端完成监控关闭等待超过 30 秒"):
@@ -199,7 +199,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
         with pytest.raises(asyncio.CancelledError, match="取消到期后的监控观察"):
             await observer
         assert steering._task is monitor and monitor.cancelling() == cancellations
-        assert workspace.pending_close_stage == "terminal_steering.shutdown" and not workspace.closed
+        assert workspace.pending_close_stage == "terminal_completion_notification.shutdown" and not workspace.closed
         assert workspace._owner is workspace_owner and calls == [selected.workspace_id] and not errors
         assert main.app.state.workspace_container_registry is backend.registry and locator.is_dir()
         activity = selected.workspace_activity_service
@@ -216,7 +216,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
         with pytest.raises(BaseExceptionGroup) as caught:
             await backend.close()
         assert caught.value.exceptions == (failure,) and monitor.exception() is failure
-        assert workspace.pending_close_stage == "terminal_steering.shutdown" and not workspace.closed
+        assert workspace.pending_close_stage == "terminal_completion_notification.shutdown" and not workspace.closed
         assert workspace._owner is workspace_owner and steering._task is None
         await backend.close()
         assert backend.closed and workspace.closed and calls == [selected.workspace_id]
@@ -231,5 +231,5 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
     finally:
         release.set()
         await asyncio.gather(*(task for task in (closing, observer) if task is not None), return_exceptions=True)
-        await asyncio.gather(maintenance_case.containers[-1].terminal_steering_service.shutdown(), return_exceptions=True)
+        await asyncio.gather(maintenance_case.containers[-1].terminal_completion_notification_service.shutdown(), return_exceptions=True)
         await lifetime.__aexit__(None, None, None)

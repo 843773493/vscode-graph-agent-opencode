@@ -15,7 +15,7 @@ import type {
   TurnResponseItem,
   TurnSummary,
   WebUiSettings,
-  DeliveryPolicy,
+  QueueDispatchPolicy,
   JobStatus,
 } from "./backend";
 import type { SessionTurnTimeline } from "../state/session/turnTimeline";
@@ -108,6 +108,8 @@ export interface ConversationView {
   /** pending-request 提供的精确 thread 归属，不从消息 DTO 或展示坐标推导。 */
   threadId?: string;
   userMessage: Message | null;
+  /** 原 Turn 内的补充输入；沿历史正文窗口释放，不建立普通队列项。 */
+  supplementalInputs?: Array<import("./protocol").TurnUserMessage | import("./protocol").TurnUserMessageSummary>;
   /** 当历史 trace 不完整时，用持久化 Assistant 消息恢复最终正文。 */
   assistantMessages?: Message[];
   thinkingBlocks?: Array<{
@@ -138,7 +140,7 @@ export interface ConversationView {
   pending: boolean;
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
-  deliveryPolicy?: DeliveryPolicy;
+  queueDispatchPolicy?: QueueDispatchPolicy;
   enqueueSequence?: number;
   waitingReason?: string | null;
   queueSnapshotVersion?: number;

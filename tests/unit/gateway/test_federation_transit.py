@@ -677,7 +677,7 @@ def operation_body(relay_body: dict[str, object], operation: str) -> dict[str, o
             "request_id": "req_transit_contract", "payload": {
                 "content": "撤权边界合同", "kind": "reply" if operation == "reply" else "question",
                 "reply_to_communication_id": "comm_question" if operation == "reply" else None,
-                "delivery_policy": "after_turn",
+                "queue_dispatch_policy": "after_execution",
             },
         }
     if operation == "wait":

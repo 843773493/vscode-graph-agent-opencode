@@ -166,7 +166,7 @@ class WorkspaceLifespan:
             ("jobs.drain_finalizations", container.job_service.drain_finalizations),
             ("persistent_tasks.stop", container.persistent_task_runtime.stop),
             ("node_debug.close", container.node_debug_service.close),
-            ("terminal_steering.shutdown", container.terminal_steering_service.shutdown),
+            ("terminal_completion_notification.shutdown", container.terminal_completion_notification_service.shutdown),
             ("activity.unregister", partial(container.job_event_bus.unregister_durable_listener, self.record_session_activity)),
             ("thread_initial_execution.unregister", partial(container.job_event_bus.unregister_durable_listener, container.thread_initial_execution_service.on_event)),
             ("thread_initial_execution.stop", container.thread_initial_execution_service.stop),
@@ -449,8 +449,8 @@ class WorkspaceLifespan:
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):
                 await container.job_event_bus.register_durable_listener(container.thread_initial_execution_service.on_event)
                 await container.job_event_bus.register_durable_listener(self.record_session_activity)
-            with _workspace_startup_stage(container, "execution_queue_service.migrate_all"):
-                await container.execution_queue_service.migrate_all()
+            with _workspace_startup_stage(container, "execution_queue_service.check_legacy_inputs"):
+                await container.execution_queue_service.check_legacy_inputs()
             with _workspace_startup_stage(container, "persistent_tasks.import_legacy_goals"):
                 import_legacy_goals(container.persistent_task_runtime.store)
             with _workspace_startup_stage(container, "runtime_service.reconcile_stale_executions"):
@@ -500,8 +500,8 @@ class WorkspaceLifespan:
                 await container.runtime_source_dispatcher.start()
             with _workspace_startup_stage(container, "persistent_task_runtime.start"):
                 await container.persistent_task_runtime.start()
-            with _workspace_startup_stage(container, "terminal_steering_service.start"):
-                await container.terminal_steering_service.start()
+            with _workspace_startup_stage(container, "terminal_completion_notification_service.start"):
+                await container.terminal_completion_notification_service.start()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
             logger.info(

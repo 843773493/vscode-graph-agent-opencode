@@ -223,7 +223,9 @@ from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
 )
 from app.services.orchestration.team.fanout_service import TeamFanoutService
-from app.services.orchestration.terminal_steering_service import TerminalSteeringService
+from app.services.orchestration.terminal_completion_notification_service import (
+    TerminalCompletionNotificationService,
+)
 from app.services.orchestration.thread_initial_execution_service import (
     ThreadInitialExecutionService,
 )
@@ -423,7 +425,7 @@ class AppContainer:
     persistent_task_runtime: PersistentTaskRuntime
     persistent_task_service: PersistentTaskService
     thread_initial_execution_service: ThreadInitialExecutionService
-    terminal_steering_service: TerminalSteeringService
+    terminal_completion_notification_service: TerminalCompletionNotificationService
     session_catalog_service: SessionCatalogService
     workspace_search_service: WorkspaceSearchService
     session_generation_service: SessionGenerationService
@@ -991,7 +993,7 @@ def _build_app_container(
     )
     execution_queue_service = ExecutionQueueService(
         sessions_dir=resolved_sessions_root, owner=checkpointer,
-        input_reader=lambda reference: message_service.accepted_job_message(reference, display=False),
+        input_reader=message_service.accepted_job_message,
     )
     job_service = JobService(
         job_event_bus=job_event_bus,
@@ -1020,6 +1022,7 @@ def _build_app_container(
     mcp_connection_wait_handler.bind_dispatcher(runtime_source_dispatcher)
     session_orchestrator = SessionMessageOrchestrator(
         attachment_holder=attachment_blob_store.deletion_holder,
+        execution_scope_registry=agent_execution_service.execution_scope_registry,
         message_service=message_service,
         session_service=session_service,
         config_service=config_service,
@@ -1046,7 +1049,7 @@ def _build_app_container(
         wait_clock=clock_ports.wait, deadline_timer=clock_ports.deadline_timer,
     )
     dependency_provider.set_session_communication_service(session_communication_service)
-    terminal_steering_service = TerminalSteeringService(
+    terminal_completion_notification_service = TerminalCompletionNotificationService(
         terminal_client=terminal_resource_owner,
         session_orchestrator=session_orchestrator,
     )
@@ -1250,7 +1253,7 @@ def _build_app_container(
         thread_initial_execution_service=thread_initial_execution_service,
         persistent_task_runtime=persistent_task_runtime,
         persistent_task_service=persistent_task_service,
-        terminal_steering_service=terminal_steering_service,
+        terminal_completion_notification_service=terminal_completion_notification_service,
         session_catalog_service=session_catalog_service,
         session_generation_service=session_generation_service,
         workspace_search_service=workspace_search_service,

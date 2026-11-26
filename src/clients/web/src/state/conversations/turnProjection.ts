@@ -23,15 +23,12 @@ function turnConversationStatus(
 
 export function conversationFromTurn(turn: TurnRecord, threadId: string): ConversationView {
   const userMessages = turn.user_messages ?? [];
-  const firstUserMessage = userMessages[0];
-  const userContent = userMessages.map((message) =>
-    "content" in message ? message.content : message.preview ?? "",
-  ).join("\n\n");
-  const attachments = isTurnDetail(turn)
-    ? userMessages.flatMap((message) =>
-      "attachments" in message ? message.attachments ?? [] : [],
-    )
-    : [];
+  const firstUserMessage = userMessages.find(message => !message.steer);
+  const userContent = firstUserMessage
+    ? "content" in firstUserMessage ? firstUserMessage.content : firstUserMessage.preview ?? ""
+    : "";
+  const attachments = firstUserMessage && "attachments" in firstUserMessage
+    ? firstUserMessage.attachments ?? [] : [];
   const userMessage: Message | null = firstUserMessage
     ? {
         message_id: firstUserMessage.message_id,
@@ -45,7 +42,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
             ? firstUserMessage.metadata ?? {}
             : {}),
           source: "turn_projection",
-          last_item_message_id: userMessages.at(-1)?.message_id,
+          last_item_message_id: firstUserMessage.message_id,
           job_id: turn.job_id,
           turn_id: turn.turn_id,
           turn_revision: turn.revision,
@@ -119,6 +116,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
       : undefined,
     sessionId: turn.session_id,
     userMessage,
+    supplementalInputs: userMessages.filter(message => message.steer),
     assistantMessages,
     thinkingBlocks,
     toolSummary,

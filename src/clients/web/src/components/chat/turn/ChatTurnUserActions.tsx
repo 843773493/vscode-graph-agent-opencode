@@ -2,7 +2,7 @@ import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { nodeKey, nodeAttributes } from "../../../state/timeline/transcriptNodes";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import type { AttachmentRef, DeliveryPolicy } from "../../../types/backend";
+import type { AttachmentRef, QueueDispatchPolicy } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { fileToSelectedAttachment } from "../../../utils/media/mediaAttachments";
 import { copyItemAction, useChatItemMenu } from "../itemContextMenu";
@@ -275,16 +275,16 @@ export function ChatTurnUserSection({
         {conversation.pending
           && !conversation.activeJobOverlay
           && !actions.isInternalDisplayMessage
-          && conversation.deliveryPolicy ? (
+          && conversation.queueDispatchPolicy ? (
           <PendingRequestActions
-            deliveryPolicy={conversation.deliveryPolicy}
+            queueDispatchPolicy={conversation.queueDispatchPolicy}
             disabled={actions.actionRunning}
             onRemove={() => {
               void actions.executePendingAction(
                 () => onRemovePending(userMessage.message_id),
               );
             }}
-            onChangePolicy={(policy: DeliveryPolicy) => {
+            onChangePolicy={(policy: QueueDispatchPolicy) => {
               void actions.executePendingAction(
                 () => onChangePendingPolicy(userMessage.message_id, policy),
               );

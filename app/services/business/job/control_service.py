@@ -14,6 +14,7 @@ from app.domain.itemized.execution_queue import (
 from app.schemas.internal_v2.common import ControlAction, JobStatus
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import JobControlRequest, JobControlResponseDTO
+from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.services.business.job.lifecycle import (
     ACTIVE_JOB_STATUSES,
     PAUSABLE_JOB_STATUSES,
@@ -34,6 +35,7 @@ class JobControlTarget(PendingJob, Protocol):
     task: asyncio.Task | None
     execution_pause: ExecutionPause
     queue_record: ExecutionQueueRecord | None
+    interrupt_request_id: str | None
 
 
 class JobControlValueError(ValueError):
@@ -124,14 +126,22 @@ class JobControlService:
                  if gate is not None and job is None else None)
         if job is not None and job.queue_record is None:
             raise JobControlRuntimeError(f"当前 Job 缺少权威 execution admission: {job.job_id}")
+        inputs = await self._pending_requests.execution_queue.steer_snapshot(session_id, thread_id)
+        reason = ("paused" if gate is not None else "idle" if job is None else
+                  "internal_execution" if job.queue_record.cursor.admission.turn_id is None else
+                  "queued_input" if inputs.queued_user_input else None)
         return ThreadExecutionControlDTO(
             session_id=session_id, thread_id=thread_id,
             job_id=job.job_id if job else None,
+            turn_id=job.queue_record.cursor.admission.turn_id if job else None,
             execution_id=(job.queue_record.cursor.admission.execution_id if job else
                           pause.execution_id if pause is not None and pause.outcome == "execution_lost" else None),
             state=gate.state if gate else "running" if job else "idle",
             advancement_paused=gate is not None,
             can_resume=gate is not None,
+            can_steer=reason is None, steer_unavailable_reason=reason,
+            steer_revision=inputs.revision,
+            pending_steers=[ExecutionSteerReceiptDTO.model_validate(item) for item in inputs.pending],
         )
 
     async def snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
@@ -211,7 +221,8 @@ class JobControlService:
         await run_cleanup_shielded(commit)
         self.notify_changed(session_id)
 
-    async def control(self, job_id: str, control_request: JobControlRequest) -> JobControlResponseDTO:
+    async def control(self, job_id: str, control_request: JobControlRequest, *,
+                      interrupt_request_id: str | None = None) -> JobControlResponseDTO:
         action = control_request.action
         if action not in {ControlAction.pause, ControlAction.resume, ControlAction.cancel}:
             raise JobControlValueError(f"Job 控制动作尚未实现: {action.value}")
@@ -222,6 +233,10 @@ class JobControlService:
             job = self._get_jobs().get(job_id)
             if job is None:
                 raise JobControlValueError(f"Job {job_id} not found")
+            if interrupt_request_id is not None:
+                if action != ControlAction.cancel or self._current(job.session_id, job.thread_id) is not job:
+                    raise JobControlValueError("用户打断身份只适用于精确当前执行的取消")
+                job.interrupt_request_id = interrupt_request_id
             if action in {ControlAction.pause, ControlAction.resume}:
                 if job.status in TERMINAL_JOB_STATUSES:
                     raise JobControlValueError(f"终态 Job 不能暂停或继续: job_id={job_id} status={job.status.value}")

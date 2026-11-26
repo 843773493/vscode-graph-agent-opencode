@@ -5,6 +5,7 @@ import { getGatewayHealth, type GatewayLogTarget } from '../../../gatewayApi';
 import { errorSummary } from '../../../utils/errorMessage';
 import type { GatewayHealth, GatewayWorkspace, AddRemoteGatewayConnectionRequest } from '../../../types/backend';
 import type { AppearanceBackground } from '../../../theme/theme';
+import type { ChannelBindingTarget } from '../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
 import type { GatewayBackendRuntimeActions } from './GatewayBackendRuntimePanel';
 import type { ConnectionMenuAction } from './GatewayConnectionsPanel';
 const Connections = lazy(() => import('./GatewayConnectionsPanel'));
@@ -13,8 +14,9 @@ const Runtime = lazy(() => import('./GatewayBackendRuntimePanel'));
 const Diagnostics = lazy(() => import('./GatewayDiagnosticsPanel'));
 const Theme = lazy(() => import('./GatewayBackgroundAssets'));
 const ConnectionDialog = lazy(() => import('./GatewayConnectionDialog'));
+const Channels = lazy(() => import('./channels/GatewayChannelsPanel'));
 
-export type GatewaySettingsPage = 'connections' | 'credentials' | 'runtime' | 'diagnostics' | 'theme';
+export type GatewaySettingsPage = 'connections' | 'credentials' | 'runtime' | 'diagnostics' | 'theme' | 'channels';
 export interface GatewaySettingsContentProps extends GatewayBackendRuntimeActions {
   page: GatewaySettingsPage;
   entryGatewayId: string;
@@ -30,6 +32,7 @@ export interface GatewaySettingsContentProps extends GatewayBackendRuntimeAction
   onOpenConfiguration: (target?: GatewayRequestTarget) => Promise<void>;
   onOpenLogs: (gatewayConnectionId: string) => void;
   onShowConnectionActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
+  onOpenChannelThread: (target: ChannelBindingTarget) => Promise<void>;
   onOpenLog: (target: GatewayLogTarget & { log_id: string }) => Promise<void>;
   background: AppearanceBackground;
   onUpdateBackground: (value: AppearanceBackground) => Promise<void>;
@@ -63,6 +66,9 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
       </> : props.page === 'credentials' ? <Devices apiPort={0} revision={props.revision} />
         : props.page === 'runtime' ? <Runtime workspaces={props.workspaces} workspaceKey={props.target.workspace_id ? gatewayWorkspaceKey({ gatewayId: props.target.gateway_id, workspaceId: props.target.workspace_id }) : undefined} onStart={props.onStart} onStop={props.onStop}
           onSafeRestart={props.onSafeRestart} onForceRestart={props.onForceRestart} />
+        : props.page === 'channels' ? <Channels key={JSON.stringify([props.target.gateway_id, props.target.gateway_connection_id])}
+          target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
+          workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />
         : props.page === 'theme' ? <Theme key={props.revision} apiPort={0} background={props.background} onUpdateBackground={props.onUpdateBackground} />
         : <Diagnostics key={props.revision} apiPort={0} target={props.target} onOpenRetention={props.onOpenConfiguration} onOpenLog={props.onOpenLog} />}
       {props.dialog === 'external-device' ? <ConnectionDialog open apiPort={0} onClose={props.onCloseDialog}

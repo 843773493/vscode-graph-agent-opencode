@@ -40,6 +40,12 @@ def test_open_tool_result_uses_provided_full_output_and_arguments_stay_json(item
     assert content.language == "json" and '"read_file"' in content.content
 
 
+def test_raw_reply_preserves_fences_and_whitespace(item):
+    text = "\n```python\nprint(42)\n```\n"
+    content, = item_contents(item(text), preserve_text=True)
+    assert (content.language, content.content, content.encoding) == ("plaintext", text, "utf-8")
+
+
 def test_inline_media_preserves_bytes_instead_of_rendering_base64_as_text(item):
     image = item([{"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}}], payload_kind="structured_content")
     content, = item_contents(image)

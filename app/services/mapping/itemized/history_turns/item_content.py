@@ -11,6 +11,7 @@ from app.services.mapping.itemized.content_blocks import (
     iter_direct_content_blocks,
     reasoning_content_rows,
 )
+from app.services.mapping.itemized.provider_history import visible_text
 
 
 def _text_content(name: str, text: str) -> ThreadItemContentDTO:
@@ -36,7 +37,7 @@ def context_source_contents(body: object) -> list[ThreadItemContentDTO]:
     )]
 
 
-def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None) -> list[ThreadItemContentDTO]:
+def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, preserve_text: bool = False) -> list[ThreadItemContentDTO]:
     if (item.source_manifest is not None and item.source_manifest.protection != "public") or item.payload_kind == "opaque":
         raise ValueError("此 Item 的受保护正文不可打开")
     payload = item.payload
@@ -65,10 +66,15 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None) 
     else:
         blocks = list(iter_direct_content_blocks(payload))
     texts = [block["text"] for block in blocks if isinstance(block.get("text"), str)]
+    if preserve_text and item.semantic_kind == "assistant_output":
+        texts = [visible_text(blocks)]
     if item.semantic_kind == "reasoning":
         texts = [row.reasoning_text or row.summary_text for row in reasoning_content_rows(payload) if row.reasoning_text or row.summary_text] or texts
     if texts:
-        contents.append(_text_content("result" if item.semantic_kind == "tool_result" else "content", "".join(texts)))
+        name = "result" if item.semantic_kind == "tool_result" else "content"
+        text = "".join(texts)
+        contents.append(ThreadItemContentDTO(name=name, language="plaintext", content=text, encoding="utf-8")
+                        if preserve_text else _text_content(name, text))
     if isinstance(item.payload, Mapping) and isinstance(item.payload.get("attachments"), list):
         blocks.extend(item.payload["attachments"])
     for ordinal, block in enumerate(blocks):

@@ -23,7 +23,7 @@ from tests.support.e2e_control.harness import control_request
 async def _send(case: CommunicationCase, session: str, text: str) -> dict[str, object]:
     response = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": text},
-        "run": {"mode": "single_agent", "agent_id": "default", "delivery_policy": "after_turn"},
+        "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution"},
     }))
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
@@ -226,6 +226,86 @@ async def test_interrupt_paused_execution_continues_queued_input(communication_c
         assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [first_call, queued_call]
     finally:
         control.release(first_call, "model.response_ready")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["pause", "restart"])
+async def test_steer_http_receipt_preserves_identity_and_control_result(
+    communication_case: CommunicationCase, ending: str,
+) -> None:
+    case = communication_case
+    session = await create_session(case.client, "补充输入接收对账")
+    response = {"tool_calls": [{
+        "index": 0, "id": "held-read", "type": "function",
+        "function": {"name": "read_file", "arguments": json.dumps({"path": "README.md"})},
+    }]}
+    call, = await case.plan(session, [response])
+    control = case.replay.control
+    held = call + ":tool-call:held-read"
+    phase = "canonical.tool_result.before_commit"
+    control.arm(held, phase)
+    try:
+        first = await _send(case, session, "原始用户输入")
+        await asyncio.to_thread(control.acknowledged, held, phase, 60)
+        query = {"session_id": session, "thread_id": first["thread_id"]}
+        state = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
+        execution = state["execution_id"]
+        path = f"/api/v1/sessions/{session}/threads/{first['thread_id']}/executions/{execution}/steer"
+        payload = {"operation_id": "steer-receipt", "message": {"content": "保留独立补充输入"}}
+        response = await case.client.post(path, json=payload)
+        assert response.status_code == 200, response.text
+        assert response.headers["X-Request-ID"] == response.json()["request_id"]
+        accepted = response.json()["data"]
+        assert (accepted["session_id"], accepted["thread_id"], accepted["execution_id"],
+                accepted["job_id"], accepted["turn_id"], accepted["status"]) == (
+            session, first["thread_id"], execution, first["job_id"], first["turn_id"], "pending",
+        )
+        assert "submission_hash" not in accepted
+        receipt_path = path + "/" + payload["operation_id"]
+        for response in (await case.client.get(receipt_path), await case.client.post(path, json=payload)):
+            assert response.status_code == 200, response.text
+            assert response.json()["data"] == accepted
+        conflict = await case.client.post(path, json={**payload, "message": {"content": "不同正文"}})
+        assert conflict.status_code == 409, conflict.text
+        wrong_target = path.replace(execution, "exec-incorrect-target")
+        conflict = await case.client.post(wrong_target, json=payload)
+        assert conflict.status_code == 409, conflict.text
+        unknown = await case.client.get(path + "/unknown-operation")
+        assert unknown.status_code == 404, unknown.text
+
+        # 普通发送和补充输入共享操作身份域，但不能互相重解释或再创建一个 Job。
+        conflict = await case.client.post(f"/api/v1/sessions/{session}/messages", json={
+            "operation_id": payload["operation_id"], "message": payload["message"],
+            "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution"},
+        })
+        assert conflict.status_code == 409, conflict.text
+        if ending == "pause":
+            paused = await case.client.post("/api/v1/jobs/control", params=query,
+                json={"action": "pause", "expected_execution_id": execution})
+            assert paused.status_code == 200, paused.text
+        else:
+            await case.hard_restart()
+        settled = (await case.client.get(receipt_path)).json()["data"]
+        assert settled["status"] == "not_applied" and settled["reason"]
+        assert settled["revision"] > accepted["revision"]
+        retry = await case.client.post(path, json=payload)
+        assert retry.status_code == 200 and retry.json()["data"] == settled
+        refused = await case.client.post(path, json={**payload, "operation_id": "new-while-paused"})
+        assert refused.status_code == 409, refused.text
+        if ending == "pause":
+            await case.hard_restart()
+        recovered = await case.client.get(receipt_path)
+        assert recovered.status_code == 200 and recovered.json()["data"] == settled
+        with sqlite3.connect(case.main_thread_node(session) / "rollout/index.sqlite") as connection:
+            assert connection.execute("SELECT COUNT(*) FROM execution_queue").fetchone() == (1,)
+            assert connection.execute("SELECT COUNT(*) FROM turn_records").fetchone() == (1,)
+            assert connection.execute("SELECT COUNT(*) FROM execution_steers").fetchone() == (1,)
+            inputs = connection.execute("SELECT item_id,turn_scope FROM item_catalog WHERE semantic_kind='user_input' ORDER BY item_sequence").fetchall()
+            assert inputs[-1] == (accepted["item_id"], "turn_member") and len(inputs) == 2
+        assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [call]
+        case.record("steer-receipt-cold-recovery", {"accepted": accepted, "settled": settled})
+    finally:
+        control.release(held, phase)
 
 
 @pytest.mark.asyncio

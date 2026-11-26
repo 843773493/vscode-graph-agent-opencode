@@ -12,6 +12,7 @@ import {
   applyTurnDetails,
   applyTurnHistoryPage,
   applyHistoryFragment,
+  applyTurnInputHistory,
   applyContextNoticePage,
   applyTurnPage,
   beginTurnBootstrap,
@@ -1375,4 +1376,28 @@ test("上下文续页合并元数据且不改变正文、统计或 Turn 游标",
   const replaced = applyTurnHistoryPage(refreshed,{...page,source_view_revision:2,items:[changed]},"details");
   expect(replaced.turnsById[first.turn_id].response_items?.map(part => part.id)).not.toContain(extra.id);
   expect(() => applyContextNoticePage(next, { ...page, thread_id: "other-thread" }, "context-next")).toThrow();
+});
+
+
+test("补充输入刷新不替换正文、阅读窗口和版本，旧回执不撤销已应用事实", () => {
+  const steer = { operation_id: "op-s1", session_id: SESSION_ID, thread_id: THREAD_ID,
+    execution_id: "execution", job_id: "job", turn_id: "input", message_id: "supplement",
+    item_id: "item-supplement", status: "applied", revision: 8, created_at: "2026-11-26T00:00:00Z" };
+  const original = { ...detail("input", 1), user_messages: [{ message_id: "root", content: "原要求", attachments: [], created_at: steer.created_at }] };
+  const page = { thread_id: THREAD_ID, source_view_id: original.source_view_id,
+    source_view_revision: 1, projection_epoch: 1, items: [original], internal_executions: [],
+    before_cursor: "older", after_cursor: "newer", has_before: true, has_after: true };
+  const timeline = applyTurnHistoryPage(createSessionTurnTimeline(SCOPE_KEY), page, "around");
+  const incoming = { ...original, revision: 2, source_view_revision: 2, final_response: "",
+    user_messages: [...original.user_messages, { message_id: steer.message_id, content: "补充要求", attachments: [], created_at: steer.created_at, steer }] };
+  const merged = applyTurnInputHistory(timeline, { ...page, items: [incoming], source_view_revision: 2 });
+  expect(merged.turnsById.input.user_messages).toEqual(incoming.user_messages);
+  expect(merged.turnsById.input).toMatchObject({ final_response: original.final_response });
+  expect([merged.beforeCursor, merged.afterCursor, merged.historyViewRevision, merged.turnsById.input.revision])
+    .toEqual(["older", "newer", 1, 1]);
+  const stale = { ...incoming, user_messages: incoming.user_messages.map(input => "steer" in input
+    ? { ...input, steer: { ...steer, status: "pending", revision: 7 } } : input) };
+  expect(applyTurnInputHistory(merged, { ...page, items: [stale] }).turnsById.input.user_messages?.at(-1)?.steer).toEqual(steer);
+  const evicted = { ...timeline, turnsById: { input: { ...original, user_messages: [], bodyEvicted: true as const } } };
+  expect(applyTurnInputHistory(evicted, { ...page, items: [incoming] }).turnsById.input).toBe(evicted.turnsById.input);
 });

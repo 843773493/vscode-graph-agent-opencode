@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.internal_message import (
@@ -15,6 +17,10 @@ from app.core.job_event_bus import EventType
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import get_current_gateway_id
+from app.core.turn_execution_scope import (
+    ExecutionSteerWakeup,
+    TurnExecutionScopeRegistry,
+)
 from app.domain.itemized.execution_admission import (
     ExecutionBinding,
     UserExecutionIdentity,
@@ -23,16 +29,19 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
     ExecutionQueueRecord,
 )
+from app.domain.itemized.execution_steering import ExecutionSteerReceipt
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.common import MessageRole
 from app.schemas.internal_v2.message import (
+    ExecutionSteerReceiptDTO,
+    ExecutionSteerRequest,
     MessageCreateRequest,
     MessageDTO,
     MessageRunAccepted,
     MessageRunRequest,
     MessageSubmissionResultDTO,
 )
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.services.business.message_display import project_message_for_display
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
@@ -61,6 +70,7 @@ class SessionMessageOrchestrator:
         job_service: JobServiceProtocol,
         job_event_bus: JobEventBusProtocol,
         attachment_holder: OperationHolderGate,
+        execution_scope_registry: TurnExecutionScopeRegistry,
         runtime_source_dispatcher: RuntimeSourceDispatcher | None = None,
     ) -> None:
         self._message_service = message_service
@@ -69,6 +79,7 @@ class SessionMessageOrchestrator:
         self._job_service = job_service
         self._job_event_bus = job_event_bus
         self._attachment_holder = attachment_holder
+        self._execution_scope_registry = execution_scope_registry
         self._runtime_source_dispatcher = runtime_source_dispatcher
 
     async def resolve_main_thread(self, session_id: str) -> str:
@@ -89,7 +100,7 @@ class SessionMessageOrchestrator:
     async def submit_runtime_event(
         self, session_id: str, message: PreparedInternalMessage, *,
         thread_id: str, source_id: str, idempotency_key: str,
-        delivery_policy: DeliveryPolicy = "after_turn",
+        queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
     ) -> MessageRunAccepted:
@@ -97,7 +108,7 @@ class SessionMessageOrchestrator:
             raise RuntimeError("runtime source dispatcher unavailable")
         return await self._runtime_source_dispatcher.submit(
             session_id, thread_id, message, source_id=source_id,
-            idempotency_key=idempotency_key, delivery_policy=delivery_policy, context_mode=context_mode,
+            idempotency_key=idempotency_key, queue_dispatch_policy=queue_dispatch_policy, context_mode=context_mode,
             background=background,
         )
 
@@ -184,11 +195,69 @@ class SessionMessageOrchestrator:
                 identity = replace(self.reserve_user_execution_identity(), admission_idempotency_key=payload.operation_id)
                 return await self.dispatch_prepared_message(
                     session_id, message, requested_agent_id=payload.run.agent_id,
-                    delivery_policy=payload.run.delivery_policy, execution_binding=identity,
+                    queue_dispatch_policy=payload.run.queue_dispatch_policy, execution_binding=identity,
                     thread_id=target, submission_hash=submission_hash,
                 )
 
         return await self._job_service.run_session_preparation(session_id, submit)
+
+    async def submit_execution_steer(self, session_id: str, thread_id: str, execution_id: str,
+                                      payload: ExecutionSteerRequest) -> ExecutionSteerReceiptDTO:
+        self._reject_internal_metadata_on_user_path(payload.message.metadata)
+        submission_hash = sha256_jcs({
+            "schema": "execution-steer-submission:v1", "operation": "steer",
+            "session_id": session_id, "thread_id": thread_id, "execution_id": execution_id,
+            "request": payload.model_dump(mode="json", by_alias=True),
+        })
+
+        async def submit() -> ExecutionSteerReceipt:
+            self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
+            async with (self._job_service.thread_input_admission(session_id, thread_id),
+                        self._attachment_holder.lock_for(session_id, exclusive=False)):
+                original = await run_sync_shielded(
+                    self._message_service.execution_steer, session_id, thread_id, execution_id,
+                    payload.operation_id, submission_hash=submission_hash,
+                )
+                if original is not None:
+                    return original
+                message = await self._message_service.create(session_id, payload.message, thread_id=thread_id)
+                # 附件准备后由原 SQLite 接受事务重新核对精确目标，不能改投后继执行。
+                scope = self._execution_scope_registry.execution_scope(session_id, thread_id, execution_id)
+                inbox = None if scope is None else scope.control_inbox
+                async with inbox.control_lock if inbox is not None else nullcontext():
+                    receipt = None
+
+                    async def notify_committed() -> None:
+                        # 接收提交后 pin 结算失败或调用方取消，也必须唤醒原执行。
+                        committed = receipt or await run_sync_shielded(
+                            self._message_service.execution_steer, session_id, thread_id, execution_id,
+                            payload.operation_id, submission_hash=submission_hash,
+                        )
+                        if committed is not None:
+                            self._job_service.notify_execution_input_changed(session_id)
+                            if inbox is not None and not inbox.is_closed:
+                                inbox.wake_steer(ExecutionSteerWakeup(committed.operation_id, committed.execution_id))
+
+                    try:
+                        receipt = await run_sync_shielded(self._message_service.accept_execution_steer,
+                            message, execution_id=execution_id, operation_id=payload.operation_id,
+                            submission_hash=submission_hash)
+                        return receipt
+                    finally:
+                        await run_cleanup_shielded(notify_committed)
+
+        receipt = await self._job_service.run_session_preparation(session_id, submit)
+        return ExecutionSteerReceiptDTO.model_validate(receipt)
+
+    async def execution_steer(self, session_id: str, thread_id: str, execution_id: str,
+                               operation_id: str) -> ExecutionSteerReceiptDTO:
+        async with self._session_service.session_read_admission(session_id):
+            self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
+            receipt = await run_sync_shielded(self._message_service.execution_steer,
+                session_id, thread_id, execution_id, operation_id)
+            if receipt is None:
+                raise KeyError(f"steer 操作不存在: {operation_id}")
+            return ExecutionSteerReceiptDTO.model_validate(receipt)
 
     async def _accepted_submission(self, record: ExecutionQueueRecord) -> MessageRunAccepted:
         identity = record.input.execution_binding
@@ -217,7 +286,7 @@ class SessionMessageOrchestrator:
         message: MessageDTO,
         *,
         requested_agent_id: str | None,
-        delivery_policy: DeliveryPolicy = "after_turn",
+        queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         execution_binding: ExecutionBinding | None = None,
         reserved_job_id: str | None = None,
         thread_id: str | None = None,
@@ -266,7 +335,7 @@ class SessionMessageOrchestrator:
                     queue_input=ExecutionQueueInput(
                         execution_binding=execution_binding, message_id=message.message_id,
                         agent_id=effective_agent_id, model=session.current_model.model_dump(mode="json") if session.current_model is not None else None,
-                        delivery_policy=delivery_policy, gateway_id=get_current_gateway_id(),
+                        queue_dispatch_policy=queue_dispatch_policy, gateway_id=get_current_gateway_id(),
                         request_id=get_current_request_id(), created_at=message.created_at.isoformat(),
                         submission_hash=submission_hash, background=background,
                     ),
@@ -284,7 +353,7 @@ class SessionMessageOrchestrator:
                 attachments=message.attachments,
                 message_created_at=message.created_at.isoformat(),
                 message_metadata=job_message_metadata,
-                delivery_policy=delivery_policy,
+                queue_dispatch_policy=queue_dispatch_policy,
             )
             job_id = dispatch.job_id
             logger.info("[session_orchestrator] start_job returned: session_id=%s job_id=%s", session_id, job_id)

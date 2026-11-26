@@ -49,7 +49,7 @@ class InboxWritesMixin:
         reply_to_communication_id: str | None,
         payload_hash: str,
         content: str,
-        delivery_policy: str,
+        queue_dispatch_policy: str,
         request_id: str,
     ) -> tuple[CommunicationInboxRecord, bool]:
         """create-or-get target inbox（gate 内短事务调用）。
@@ -151,7 +151,7 @@ class InboxWritesMixin:
                     kind=kind,
                     reply_to_communication_id=reply_to_communication_id,
                     payload_hash=payload_hash,
-                    content=content, delivery_policy=delivery_policy,
+                    content=content, queue_dispatch_policy=queue_dispatch_policy,
                     admission_id=admission_id,
                     wakeup_key=wakeup_key,
                 )
@@ -179,7 +179,7 @@ class InboxWritesMixin:
                     kind,
                     reply_to_communication_id,
                     payload_hash,
-                    content, delivery_policy, request_id,
+                    content, queue_dispatch_policy, request_id,
                     admission_id,
                     wakeup_key,
                     now_text,

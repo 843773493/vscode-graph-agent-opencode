@@ -120,8 +120,24 @@ class PluginDebuggerContribution(_message.Message):
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, type: _Optional[str] = ..., label: _Optional[str] = ..., configuration_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., service_id: _Optional[str] = ..., dap_version: _Optional[int] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class PluginChannelContribution(_message.Message):
+    __slots__ = ("id", "name", "service_id", "contract_version", "registration_methods", "capabilities")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
+    CONTRACT_VERSION_FIELD_NUMBER: _ClassVar[int]
+    REGISTRATION_METHODS_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    name: str
+    service_id: str
+    contract_version: int
+    registration_methods: _containers.RepeatedScalarFieldContainer[str]
+    capabilities: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
+
 class PluginContributions(_message.Message):
-    __slots__ = ("commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills")
+    __slots__ = ("commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels")
     COMMANDS_FIELD_NUMBER: _ClassVar[int]
     MENUS_FIELD_NUMBER: _ClassVar[int]
     KEYBINDINGS_FIELD_NUMBER: _ClassVar[int]
@@ -129,6 +145,7 @@ class PluginContributions(_message.Message):
     SERVICES_FIELD_NUMBER: _ClassVar[int]
     DEBUGGERS_FIELD_NUMBER: _ClassVar[int]
     SKILLS_FIELD_NUMBER: _ClassVar[int]
+    CHANNELS_FIELD_NUMBER: _ClassVar[int]
     commands: _containers.RepeatedCompositeFieldContainer[PluginCommandContribution]
     menus: _containers.RepeatedCompositeFieldContainer[PluginMenuContribution]
     keybindings: _containers.RepeatedCompositeFieldContainer[PluginKeybindingContribution]
@@ -136,7 +153,8 @@ class PluginContributions(_message.Message):
     services: _containers.RepeatedCompositeFieldContainer[PluginServiceContribution]
     debuggers: _containers.RepeatedCompositeFieldContainer[PluginDebuggerContribution]
     skills: _containers.RepeatedCompositeFieldContainer[PluginSkillContribution]
-    def __init__(self, commands: _Optional[_Iterable[_Union[PluginCommandContribution, _Mapping]]] = ..., menus: _Optional[_Iterable[_Union[PluginMenuContribution, _Mapping]]] = ..., keybindings: _Optional[_Iterable[_Union[PluginKeybindingContribution, _Mapping]]] = ..., configuration: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ..., debuggers: _Optional[_Iterable[_Union[PluginDebuggerContribution, _Mapping]]] = ..., skills: _Optional[_Iterable[_Union[PluginSkillContribution, _Mapping]]] = ...) -> None: ...
+    channels: _containers.RepeatedCompositeFieldContainer[PluginChannelContribution]
+    def __init__(self, commands: _Optional[_Iterable[_Union[PluginCommandContribution, _Mapping]]] = ..., menus: _Optional[_Iterable[_Union[PluginMenuContribution, _Mapping]]] = ..., keybindings: _Optional[_Iterable[_Union[PluginKeybindingContribution, _Mapping]]] = ..., configuration: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ..., debuggers: _Optional[_Iterable[_Union[PluginDebuggerContribution, _Mapping]]] = ..., skills: _Optional[_Iterable[_Union[PluginSkillContribution, _Mapping]]] = ..., channels: _Optional[_Iterable[_Union[PluginChannelContribution, _Mapping]]] = ...) -> None: ...
 
 class ServicePluginManifest(_message.Message):
     __slots__ = ("id", "name", "instance_scope", "requires", "contributes", "runtime", "entrypoint", "management_protocol_version")

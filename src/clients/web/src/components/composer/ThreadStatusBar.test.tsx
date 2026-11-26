@@ -11,7 +11,8 @@ import type { ComposerTasks } from "./ComposerTaskList";
 function props(): ThreadStatusBarProps {
   return { conversations: [], timeline: { ...createSessionTurnTimeline("scope"), phase: "ready" }, activeJobId: null, active: true };
 }
-const queued = { ...conversation("queued"), pending: true, deliveryPolicy: "after_turn" as const, queueSnapshotVersion: 7 };
+const queued = { ...conversation("queued"), pending: true, queueDispatchPolicy: "after_execution" as const,
+  queueSnapshotVersion: 41, queueThreadRevision: 7 };
 const tasks: ComposerTasks = { items: [{
   task_id: "goal", workspace_id: "workspace", revision: 1, definition_revision: 1,
   tokens_used: 0, time_used_seconds: 0, sync_version: 1,
@@ -192,9 +193,9 @@ test("队列复用原投递边界、撤回及清空 writer，隐藏不丢子菜�
   act(() => { renderer = create(<ThreadStatusBar {...value} />); });
   act(() => renderer.root.findByProps({ className: "chat-pending-direction-button" }).props.onClick());
   click(renderer, "queue"); click(renderer, "queue");
-  expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(3);
+  expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(2);
   await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
-  expect(calls[0]).toEqual([queued.userMessage!.message_id, "after_tool_result", 7]);
+  expect(calls[0]).toEqual([queued.userMessage!.message_id, "after_execution_interrupt", 7]);
   await act(async () => renderer.root.findByProps({ "aria-label": "撤回排队消息" }).props.onClick());
   expect(calls[1]).toBe(queued.userMessage!.message_id);
   await act(async () => renderer.root.findByProps({ className: "chat-pending-composer-clear" }).props.onClick());
@@ -214,7 +215,7 @@ test("边界切换失败只标记原消息，保留原边界，详细原因交�
   </ComposerDiagnosticsContext.Provider>); });
   act(() => renderer.root.findByProps({ className: "chat-pending-direction-button" }).props.onClick());
   await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
-  expect(renderer.root.findByProps({ className: "chat-pending-direction-button" }).props["aria-label"]).toBe("本轮结束后投递");
+  expect(renderer.root.findByProps({ className: "chat-pending-direction-button" }).props["aria-label"]).toBe("执行结束后");
   expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(1);
   expect(renderer.root.findByProps({ role: "alert" }).type).toBe("span");
   expect(JSON.stringify(renderer.toJSON())).not.toContain("HTTP 409");
@@ -225,13 +226,13 @@ test("边界切换失败只标记原消息，保留原边界，详细原因交�
 test("停止请求只改变原停止按钮的忙碌状态，不增加菜单或提示块", () => {
   const callbacks = { onClear() {}, onControl() {}, onRefreshControl() {}, onSend() {}, onAlternate() {}, onToggleDefault() {} };
   let renderer!: ReactTestRenderer;
-  act(() => { renderer = create(<Actions {...callbacks} hasContent={false} showInterrupt controlReady stopPending defaultDeliveryPolicy="after_turn" />); });
+  act(() => { renderer = create(<Actions {...callbacks} hasContent={false} showInterrupt controlReady stopPending defaultQueueDispatchPolicy="after_execution" />); });
   const stop = renderer.root.findByProps({ id: "interruptButton" });
   expect(stop.props.disabled).toBe(true);
   expect(stop.props["aria-busy"]).toBe(true);
   expect(stop.props.title).toBe("正在请求停止");
   expect(renderer.root.findAllByProps({ "data-status-section": "execution" })).toHaveLength(0);
-  act(() => renderer.update(<Actions {...callbacks} hasContent={false} showInterrupt controlReady defaultDeliveryPolicy="after_turn" />));
+  act(() => renderer.update(<Actions {...callbacks} hasContent={false} showInterrupt controlReady defaultQueueDispatchPolicy="after_execution" />));
   expect(renderer.root.findByProps({ id: "interruptButton" }).props.disabled).toBe(false);
   act(() => renderer.unmount());
 });
@@ -239,7 +240,7 @@ test("停止请求只改变原停止按钮的忙碌状态，不增加菜单或�
 test("空输入仅在后端允许时继续；右键立即动作和默认选择彼此独立", () => {
   const calls: string[] = [];
   const callbacks = { onClear() {}, onControl(action: string) { calls.push(action); }, onRefreshControl() {}, onSend() { calls.push("send"); }, onAlternate() {}, onToggleDefault() {} };
-  const props = { ...callbacks, hasContent: false, showInterrupt: true, controlReady: true, defaultDeliveryPolicy: "after_turn" as const };
+  const props = { ...callbacks, hasContent: false, showInterrupt: true, controlReady: true, defaultQueueDispatchPolicy: "after_execution" as const };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<Actions {...props} />); });
   const send = () => renderer.root.findByProps({ id: "sendButton" });

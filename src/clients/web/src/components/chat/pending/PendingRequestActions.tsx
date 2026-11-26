@@ -1,22 +1,22 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 
-import type { DeliveryPolicy } from "../../../types/backend";
+import type { QueueDispatchPolicy } from "../../../types/backend";
 import {
-  DELIVERY_POLICIES,
-  DELIVERY_POLICY_LABELS,
-} from "../../deliveryPolicyPresentation";
+  QUEUE_DISPATCH_POLICIES,
+  QUEUE_DISPATCH_POLICY_LABELS,
+} from "../../queueDispatchPolicyPresentation";
 
 export default function PendingRequestActions({
-  deliveryPolicy,
+  queueDispatchPolicy,
   disabled,
   onRemove,
   onChangePolicy,
 }: {
-  deliveryPolicy: DeliveryPolicy;
+  queueDispatchPolicy: QueueDispatchPolicy;
   disabled: boolean;
   onRemove: () => void;
-  onChangePolicy: (policy: DeliveryPolicy) => void;
+  onChangePolicy: (policy: QueueDispatchPolicy) => void;
 }): React.ReactNode {
   return (
     <div
@@ -24,18 +24,18 @@ export default function PendingRequestActions({
       role="toolbar"
       aria-label={t("chat.pending.policy")}
     >
-      <span className="chat-pending-kind">{DELIVERY_POLICY_LABELS[deliveryPolicy]}</span>
-      {DELIVERY_POLICIES.map((policy) => (
+      <span className="chat-pending-kind">{QUEUE_DISPATCH_POLICY_LABELS[queueDispatchPolicy]}</span>
+      {QUEUE_DISPATCH_POLICIES.map((policy) => (
         <button
           key={policy}
           type="button"
-          disabled={disabled || policy === deliveryPolicy}
-          aria-pressed={policy === deliveryPolicy}
-          title={DELIVERY_POLICY_LABELS[policy]}
-          aria-label={DELIVERY_POLICY_LABELS[policy]}
+          disabled={disabled || policy === queueDispatchPolicy}
+          aria-pressed={policy === queueDispatchPolicy}
+          title={QUEUE_DISPATCH_POLICY_LABELS[policy]}
+          aria-label={QUEUE_DISPATCH_POLICY_LABELS[policy]}
           onClick={() => onChangePolicy(policy)}
         >
-          {policy === deliveryPolicy ? "✓" : "·"}
+          {policy === queueDispatchPolicy ? "✓" : "·"}
         </button>
       ))}
       <button

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .attachment import AttachmentRef, ResolvedAttachmentRef
 from .common import MessageRole, RunMode, TimestampedDTO
@@ -10,7 +10,7 @@ from .job import (
     JobDispatchSnapshotDTO,
     JobDispatchStatus,
 )
-from .pending_request import DeliveryPolicy
+from .pending_request import QueueDispatchPolicy
 
 
 class MessageCreateRequest(BaseModel):
@@ -18,6 +18,32 @@ class MessageCreateRequest(BaseModel):
     content: str
     attachments: list[AttachmentRef] = Field(default_factory=list)
     metadata: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("metadata")
+    @classmethod
+    def validate_channel_source(cls, value: dict[str, object]) -> dict[str, object]:
+        if value.get("channel_source") is not None:
+            ChannelMessageSource.model_validate(value["channel_source"])
+        return value
+
+
+class ChannelMessageSource(BaseModel):
+    """外部聊天的来源数据；不包含执行目标，也不授予路由或审批权限。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    gateway_id: str = Field(min_length=1)
+    package_id: str = Field(min_length=1)
+    plugin_id: str = Field(min_length=1)
+    provider_id: str = Field(min_length=1)
+    account_id: str = Field(min_length=1)
+    tenant_id: str | None = None
+    conversation_kind: Literal["direct", "group"]
+    conversation_id: str = Field(min_length=1)
+    topic_id: str | None = None
+    source_message_id: str = Field(min_length=1)
+    sender_id: str = Field(min_length=1)
+    sender_name: str = Field(min_length=1)
 
 
 class RunOptions(BaseModel):
@@ -30,7 +56,7 @@ class RunOptions(BaseModel):
     max_steps: int = 20
     timeout_seconds: int = 600
     context: dict[str, object] = Field(default_factory=dict)
-    delivery_policy: DeliveryPolicy = "after_turn"
+    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
 
 class MessageRunRequest(BaseModel):
@@ -59,6 +85,32 @@ class MessageSubmissionResultDTO(BaseModel):
     operation_id: str
     status: Literal["accepted", "unknown"]
     accepted: MessageRunAccepted | None = None
+
+
+class ExecutionSteerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(min_length=1, max_length=200)
+    message: MessageCreateRequest
+
+
+class ExecutionSteerReceiptDTO(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    operation_id: str
+    session_id: str
+    thread_id: str
+    execution_id: str
+    job_id: str
+    turn_id: str
+    message_id: str
+    item_id: str
+    status: Literal["pending", "applied", "not_applied"]
+    revision: int
+    created_at: str
+    reason: str | None = None
+    assembly_id: str | None = None
+    model_call_id: str | None = None
 
 
 TurnReplayAction = Literal["retry_failed", "regenerate", "edit_and_continue"]

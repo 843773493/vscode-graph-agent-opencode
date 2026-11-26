@@ -26,6 +26,9 @@ export function validateTerminalRecord(record, workspaceId) {
       `终端记录工作区身份不匹配: terminal_id=${record.terminal_id}, expected=${workspaceId}, actual=${record.workspace_id}`,
     );
   }
+  if (Object.hasOwn(record, "steering_dispatching") || Object.hasOwn(record, "steering_dispatched")) {
+    throw new Error(`终端记录仍使用旧完成通知字段，须显式处理来源格式: terminal_id=${record.terminal_id}`);
+  }
   if (Object.hasOwn(record, "cwd")) {
     throw new Error(`终端记录包含已废弃的真实工作目录 cwd: terminal_id=${record.terminal_id}`);
   }
@@ -103,8 +106,8 @@ export class TerminalSession {
     this.commandOutputBaselineSequence = record.command_start_sequence ?? null;
     this.modelBackgrounded = record.model_backgrounded || false;
     this.completionObservedByModel = record.completion_observed_by_model || false;
-    this.steeringDispatching = record.steering_dispatching || false;
-    this.steeringDispatched = record.steering_dispatched || false;
+    this.completionNotificationDispatching = record.completion_notification_dispatching || false;
+    this.completionNotificationDispatched = record.completion_notification_dispatched || false;
     this.completionEventId = record.completion_event_id || null;
     this.buffer = record.buffer || "";
     this.lastCommand = record.last_command || null;
@@ -237,8 +240,8 @@ export class TerminalSession {
       this.lastCommandDoneMarker = markers.doneMarker;
       this.modelBackgrounded = false;
       this.completionObservedByModel = false;
-      this.steeringDispatching = false;
-      this.steeringDispatched = false;
+      this.completionNotificationDispatching = false;
+      this.completionNotificationDispatched = false;
       this.completionEventId = null;
     } else {
       const label = lastNonEmptyInputLine(data);
@@ -392,7 +395,7 @@ export class TerminalSession {
   }
 
   /** @param {TerminalCompletionComparison} identity */
-  assertSteeringIdentity({ completionEventId, commandStartSequence }) {
+  assertCompletionNotificationIdentity({ completionEventId, commandStartSequence }) {
     if (typeof completionEventId !== "string" || !completionEventId
         || !Number.isInteger(commandStartSequence) || commandStartSequence < 0) {
       throw new TypeError("Terminal completion 必须提供真实 event 和命令 generation");
@@ -404,39 +407,39 @@ export class TerminalSession {
   }
 
   /** @param {TerminalCompletionComparison} identity */
-  claimSteering(identity) {
-    this.assertSteeringIdentity(identity);
+  claimCompletionNotification(identity) {
+    this.assertCompletionNotificationIdentity(identity);
     // 未结清的持久claim只恢复同一个完成事件与输出基线。
-    if (this.steeringDispatching) {
+    if (this.completionNotificationDispatching) {
       return true;
     }
     const claimable = new Set(["running", "completed"]).has(this.status)
       && this.modelBackgrounded
       && this.lastCommandStatus === "completed"
       && !this.completionObservedByModel
-      && !this.steeringDispatched;
+      && !this.completionNotificationDispatched;
     if (!claimable) {
       return false;
     }
-    this.steeringDispatching = true;
+    this.completionNotificationDispatching = true;
     this.touch();
     return true;
   }
 
   /** @param {TerminalCompletionComparison & { dispatched: boolean }} result */
-  finishSteering({ completionEventId, commandStartSequence, dispatched }) {
-    this.assertSteeringIdentity({ completionEventId, commandStartSequence });
+  finishCompletionNotification({ completionEventId, commandStartSequence, dispatched }) {
+    this.assertCompletionNotificationIdentity({ completionEventId, commandStartSequence });
     if (typeof dispatched !== "boolean") {
       throw new TypeError("dispatched 必须是布尔值");
     }
-    if (!this.steeringDispatching) {
-      if (this.steeringDispatched === dispatched) {
+    if (!this.completionNotificationDispatching) {
+      if (this.completionNotificationDispatched === dispatched) {
         return;
       }
-      throw new Error(`终端 execution 没有待完成的 steering claim: ${this.id}`);
+      throw new Error(`终端 execution 没有待完成的 completion notification claim: ${this.id}`);
     }
-    this.steeringDispatching = false;
-    this.steeringDispatched = dispatched;
+    this.completionNotificationDispatching = false;
+    this.completionNotificationDispatched = dispatched;
     this.touch();
   }
 
@@ -478,8 +481,8 @@ export class TerminalSession {
       command_start_sequence: this.commandOutputBaselineSequence,
       model_backgrounded: this.modelBackgrounded,
       completion_observed_by_model: this.completionObservedByModel,
-      steering_dispatching: this.steeringDispatching,
-      steering_dispatched: this.steeringDispatched,
+      completion_notification_dispatching: this.completionNotificationDispatching,
+      completion_notification_dispatched: this.completionNotificationDispatched,
       completion_event_id: this.completionEventId,
       buffer: this.buffer,
       last_command: this.lastCommand,

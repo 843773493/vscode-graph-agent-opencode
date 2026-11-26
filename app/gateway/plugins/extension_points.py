@@ -59,6 +59,10 @@ EXTENSION_POINTS: dict[str, ExtensionPointSupport] = {
         "skills", 1, "present", "connected", "open", "pending",
         "Backend SkillCatalog and Gateway Skill sources",
     ),
+    "channels": ExtensionPointSupport(
+        "channels", 1, "present", "partial", "open", "pending",
+        "Gateway channel owner and registered plugin service",
+    ),
 }
 
 # 原 Backend 业务工具只关联说明，执行仍由资源／调试 owner 通过插件服务受理。

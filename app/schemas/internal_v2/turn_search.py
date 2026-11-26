@@ -147,13 +147,15 @@ class ThreadItemInspectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     item_id: str | None = Field(default=None, min_length=1, max_length=256)
     message_id: str | None = Field(default=None, min_length=1, max_length=256)
-    operation: Literal["location", "content_metadata", "content", "request", "trace"]
+    operation: Literal["location", "content_metadata", "content", "raw_content", "request", "trace"]
     content_ref: ContextContentReference | None = None
 
     @model_validator(mode="after")
     def validate_selector(self) -> "ThreadItemInspectionRequest":
         if sum(value is not None for value in (self.item_id, self.message_id, self.content_ref)) != 1:
             raise ValueError("必须且只能提供一个真实 Item、消息 ID 或冻结内容引用")
+        if self.operation == "raw_content" and self.item_id is None:
+            raise ValueError("原始正文读取必须指定 canonical Item")
         if isinstance(self.content_ref, SealedContextContentReference) and self.operation != "content":
             raise ValueError("冻结 contribution 引用仅用于读取来源正文")
         if isinstance(self.content_ref, ExecutionOutputContentReference) and self.operation not in {"content", "content_metadata"}:

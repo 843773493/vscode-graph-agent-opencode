@@ -144,7 +144,7 @@ describe("ChatTurn response 展示", () => {
     }
   });
 
-  test("运行活动只在过程标题展示，默认不挂载第三层 reasoning 正文", () => {
+  test("过程默认展开时活动仅在二层展示，不挂载第三层 reasoning 正文", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
@@ -170,6 +170,7 @@ describe("ChatTurn response 展示", () => {
       kind: "reasoning",
       projection: "streaming",
       status: "running",
+      started_at: "2026-11-26T00:00:00Z",
       source: { message_sequence: 1, content_block_index: 0 },
       text: rawReasoning,
       carrier_type: "reasoning_items",
@@ -179,7 +180,8 @@ describe("ChatTurn response 展示", () => {
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
     expect(html).not.toContain('data-status-kind="work-summary"');
-    expect(html.match(/class="chat-activity-current"/g)).toHaveLength(1);
+    expect(html).toContain("正在思考");
+    expect(html.indexOf("chat-live-activity-description")).toBeGreaterThan(html.indexOf("chat-activity-group"));
     expect(html).not.toContain(rawReasoning);
     expect(html).toContain("chat-activity-group");
   });

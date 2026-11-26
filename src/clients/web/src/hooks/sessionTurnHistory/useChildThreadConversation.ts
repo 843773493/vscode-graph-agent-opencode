@@ -297,7 +297,7 @@ export function useChildThreadConversation({
     sendingRef.current.add(key);
     update(key, (prior) => ({ ...prior, sending: true, error: null }));
     try {
-      const accepted = await sendUserMessage(apiPort, sessionId, content, "default", [], workspaceId, "after_turn", threadId);
+      const accepted = await sendUserMessage(apiPort, sessionId, content, "default", [], workspaceId, "after_execution", threadId);
       if (accepted.thread_id !== threadId) throw new Error(t("child.messageOwnerMismatch"));
       update(key, (prior) => ({ ...prior, accepted, draft: prior.draft.trim() === content ? "" : prior.draft }));
     } catch (error) {

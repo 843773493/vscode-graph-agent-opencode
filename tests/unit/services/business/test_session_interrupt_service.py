@@ -103,6 +103,7 @@ class FakeJobService:
         self,
         job_id: str,
         control_request: JobControlRequest,
+        *, interrupt_request_id: str | None = None,
     ) -> JobControlResponseDTO:
         if job_id != self.job.job_id:
             raise AssertionError(f"意外的 job_id: {job_id}")

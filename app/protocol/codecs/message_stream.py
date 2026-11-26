@@ -16,6 +16,7 @@ from app.protocol.codecs.json import (
     event_payload_fields,
     map_enum_values,
     message_to_json,
+    restore_message_integers,
     timestamp_from_datetime,
 )
 
@@ -122,7 +123,7 @@ def message_stream_to_json(
         raise ValueError(f"消息流事件 type 与 payload 不一致: expected={expected.name if expected else None}, actual={payload_field}")
     payload_message = cast(Message, getattr(value, payload_field))
     payload = map_enum_values(message_to_json(payload_message), cast(Descriptor, payload_message.DESCRIPTOR), to_proto=False)
-    _restore_message_integers(payload, payload_message)
+    restore_message_integers(payload, payload_message)
     if value.type == "stream.snapshot":
         payload = _denormalize_snapshot(payload)
     result: dict[str, Any] = {field.name: getattr(value, field.name)
@@ -252,30 +253,6 @@ def _normalize_tool_status(payload: dict[str, Any]) -> None:
     # TODO: 仅为已有事件日志提供读取兼容；新写入统一使用 completed。
     elif payload.get("status") == "succeeded":
         payload["status"] = "completed"
-
-
-def _restore_message_integers(payload: dict[str, object], message: Message) -> None:
-    # Protobuf JSON 将64位整数转成字符串；只还原实际声明并出现的字段，不解释动态正文。
-    for field in message.DESCRIPTOR.fields:
-        if field.has_presence and not message.HasField(field.name):
-            continue
-        value = getattr(message, field.name)
-        if field.cpp_type in (FieldDescriptor.CPPTYPE_INT64, FieldDescriptor.CPPTYPE_UINT64):
-            payload[field.name] = list(value) if field.is_repeated else value
-        elif field.message_type is not None and not field.message_type.full_name.startswith("google.protobuf."):
-            if field.message_type.GetOptions().map_entry:
-                if field.message_type.fields_by_name["value"].message_type is not None:
-                    for key, source in value.items():
-                        _restore_message_integers(payload[field.name][key], source)
-                continue
-            if field.name not in payload:
-                continue
-            if field.is_repeated:
-                items = cast(list[dict[str, object]], payload[field.name])
-                for item, source in zip(items, value, strict=True):
-                    _restore_message_integers(item, source)
-            else:
-                _restore_message_integers(cast(dict[str, object], payload[field.name]), value)
 
 
 def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:

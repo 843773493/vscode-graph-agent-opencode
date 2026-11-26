@@ -425,12 +425,14 @@ class RolloutCheckpointSaver(
         thread_id: str,
         job_id: str,
         status: str,
+        interrupt_request_id: str | None = None,
     ) -> bool:
         return self._writer.mark_job_terminal_status(
             session_id=session_id,
             thread_id=thread_id,
             job_id=job_id,
             status=status,
+            interrupt_request_id=interrupt_request_id,
         )
 
     def load_history(

@@ -36,7 +36,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 async def _create_worker(workspace: Path, barrier: Path, kind: ResourceKind, happened: bool) -> None:
     async with workspace_tool_runtime(workspace, startup_mount=_startup_mount(workspace)) as (container, sid, context):
-        await container.terminal_steering_service.shutdown()
+        await container.terminal_completion_notification_service.shutdown()
         binding = context.thread_binding
         assert binding is not None
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner

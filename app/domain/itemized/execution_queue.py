@@ -15,8 +15,8 @@ from app.domain.itemized.execution_admission import (
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 
-DeliveryPolicy = Literal["after_turn", "after_tool_result", "after_interrupt"]
-DeliveryBoundary = Literal["idle", "after_turn", "after_tool_result", "after_interrupt"]
+QueueDispatchPolicy = Literal["after_execution", "after_execution_interrupt"]
+QueueDispatchBoundary = Literal["idle", "execution_finished", "execution_interrupted"]
 ExecutionQueuePhase = Literal["queued", "claimed", "started", "terminal"]
 
 
@@ -36,7 +36,7 @@ class ExecutionQueueInput:
     message_id: str
     agent_id: str
     model: dict[str, str] | None
-    delivery_policy: DeliveryPolicy
+    queue_dispatch_policy: QueueDispatchPolicy
     gateway_id: str | None
     request_id: str | None
     created_at: str
@@ -62,8 +62,8 @@ class ExecutionQueueInput:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value):
                 raise ValueError(f"队列输入 {name} 必须是非空字符串或 None")
-        if self.delivery_policy not in {"after_turn", "after_tool_result", "after_interrupt"}:
-            raise ValueError("队列输入 delivery_policy 非法")
+        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt"}:
+            raise ValueError("队列输入 queue_dispatch_policy 非法")
         if isinstance(self.execution_binding, InternalExecutionIntent) and self.execution_binding.message_id != self.message_id:
             raise ValueError("队列输入与 internal message identity 不一致")
         if not isinstance(self.background, bool):
@@ -85,17 +85,21 @@ class ExecutionQueueRecord:
 
     cursor: ExecutionAdmissionCursor
     input: ExecutionQueueInput
-    delivery_policy: DeliveryPolicy
+    queue_dispatch_policy: QueueDispatchPolicy
     phase: ExecutionQueuePhase
     claim_owner: str | None
     claim_generation: int
     updated_at: str
     outcome: str
+    # 仅由原准入事务确定，恢复和策略变更不重新授予。
+    idle_eligible: bool
     queue_position: int = 0
     priority: int = 0
 
     def __post_init__(self) -> None:
-        if self.delivery_policy not in {"after_turn", "after_tool_result", "after_interrupt"}:
+        if not isinstance(self.idle_eligible, bool):
+            raise TypeError("执行队列空闲准入资格必须是布尔值")
+        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt"}:
             raise ValueError("执行队列 policy 非法")
         if self.phase not in {"queued", "claimed", "started", "terminal"}:
             raise ValueError("执行队列 phase 非法")

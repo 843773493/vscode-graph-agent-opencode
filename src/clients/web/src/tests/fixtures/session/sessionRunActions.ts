@@ -23,6 +23,7 @@ export function mountSessionRunActions(options: {
   currentSession: Session | null;
   state: AppState;
   cacheKey: string;
+  receiveExecutionSteer?: Parameters<typeof useSessionRunActions>[0]["receiveExecutionSteer"];
 }): { state: () => AppState; actions: RunActions } {
   const { currentSession, cacheKey } = options;
   const gatewayWorkspaceId = options.state.currentSessionWorkspaceId
@@ -47,6 +48,7 @@ export function mountSessionRunActions(options: {
       workspaceRequestTargets: testWorkspaceRequestTargetsFor(gatewayWorkspaceId),
     });
     const run = useSessionRunActions({
+        receiveExecutionSteer: options.receiveExecutionSteer ?? (() => undefined),
       apiPort: 8014,
       currentSession,
       activeGatewayWorkspaceId: gatewayWorkspaceId,

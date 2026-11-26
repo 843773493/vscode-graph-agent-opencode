@@ -87,7 +87,7 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
         workspace_tool_runtime(root) as (container, session_id, context),
     ):
         # 由本例管理请求独占核实，不让周期 steering 提前消费原生终态。
-        await container.terminal_steering_service.shutdown()
+        await container.terminal_completion_notification_service.shutdown()
         owner, store, leases = container.terminal_resource_owner, container.attachment_blob_store, container.external_resource_leases
         message = await container.message_service.create(session_id, MessageCreateRequest(
             content="启动待核实目录", attachments=[upload(b"original-before-unverified-startup")],

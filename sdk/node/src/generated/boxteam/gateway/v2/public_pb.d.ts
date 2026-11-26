@@ -4061,9 +4061,9 @@ export declare type WebUILayoutSettingsDTO = Message<"boxteam.gateway.v2.WebUILa
   contentView?: string | undefined;
 
   /**
-   * @generated from field: optional string delivery_policy_default = 18;
+   * @generated from field: optional string queue_dispatch_policy_default = 18;
    */
-  deliveryPolicyDefault?: string | undefined;
+  queueDispatchPolicyDefault?: string | undefined;
 };
 
 /**

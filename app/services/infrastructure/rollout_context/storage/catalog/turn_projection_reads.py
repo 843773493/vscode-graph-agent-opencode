@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import load_sql
+from app.domain.itemized.execution_steering import ExecutionSteerReceipt
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     read_terminal_result,
 )
@@ -103,7 +104,7 @@ class TurnProjectionReadMixin:
         turns = connection.execute(
             "SELECT t.turn_id, t.first_message_sequence, t.last_message_sequence, "
             "t.final_message_sequence, t.final_message_id, t.status, t.created_at, t.updated_at, "
-            "root.created_at FROM turns t LEFT JOIN messages root "
+            "root.created_at, root.message_id FROM turns t LEFT JOIN messages root "
             "ON root.message_sequence=t.user_message_sequence AND root.turn_id=t.turn_id "
             f"AND root.role='user' WHERE t.turn_id IN ({placeholders})",
             ids,
@@ -211,7 +212,7 @@ class TurnProjectionReadMixin:
         activity_rows = list(activity_rows)
         result: dict[str, dict[str, object]] = {}
         for row in turns:
-            if len(row) != 9:
+            if len(row) != 10:
                 raise RuntimeError("Turn projection source row 字段数量不一致")
             turn_id = strict_text(row[0], field="turns.turn_id")
             first_sequence = strict_non_negative_int(
@@ -254,6 +255,8 @@ class TurnProjectionReadMixin:
                 "activity_items": [],
                 "created_at": created_at,
                 "user_created_at": user_created_at,
+                "root_message_id": strict_text(row[9], field=f"messages.root_message_id:{turn_id}"),
+                "steer_receipts": {},
                 "updated_at": updated_at,
                 "activity_stats": activity_stats.get(turn_id, {
                     "duration_ms": None,
@@ -382,6 +385,19 @@ class TurnProjectionReadMixin:
                 raise RuntimeError(f"所选 view final 指针与 canonical Turn 不一致: {view_id}/{turn_id}")
             if final_visible != 1 or final_source_kind != "canonical":
                 raise RuntimeError(f"canonical final item 缺少可见 view membership: {view_id}/{item_id}")
+        # 只读本页 Turn 的引用；正文仍沿原消息窗口，不查询源库或改写 fork 捕获状态。
+        for row in connection.execute(
+            "SELECT s.operation_id,e.session_id,e.thread_id,s.execution_id,e.job_id,e.turn_id,"
+            "s.message_id,s.item_id,s.submission_hash,s.status,s.revision,s.created_at,"
+            "s.reason,s.assembly_id,s.model_call_id FROM execution_steers s "
+            "JOIN executions e ON e.execution_id=s.execution_id "
+            f"WHERE e.turn_id IN ({placeholders}) ORDER BY s.accepted_commit_id",
+            ids,
+        ):
+            require_historical_scope(connection, row[1], row[2],
+                                     current_owner=(snapshot.session_id, snapshot.thread_id))
+            receipt = ExecutionSteerReceipt(*row)
+            result[receipt.turn_id]["steer_receipts"][receipt.message_id] = receipt
         _merge_activity_items(result, tool_rows, activity_rows)
         tool_results = read_tool_result_summaries(connection, view_id, selected_ids)
         # 坐标来自相同轻索引，正文补读和任意分页均不重新猜组首或从页首计时。

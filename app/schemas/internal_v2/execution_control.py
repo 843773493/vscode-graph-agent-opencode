@@ -2,7 +2,9 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from .message import ExecutionSteerReceiptDTO
 
 
 class ThreadExecutionControlRequest(BaseModel):
@@ -17,6 +19,11 @@ class ThreadExecutionControlDTO(BaseModel):
     thread_id: str
     job_id: str | None
     execution_id: str | None
+    turn_id: str | None = None
     state: Literal["idle", "running", "pausing", "paused"]
     advancement_paused: bool
     can_resume: bool
+    can_steer: bool = False
+    steer_unavailable_reason: Literal["idle", "paused", "queued_input", "internal_execution"] | None = None
+    steer_revision: int = Field(default=0, ge=0)
+    pending_steers: list[ExecutionSteerReceiptDTO] = Field(default_factory=list)

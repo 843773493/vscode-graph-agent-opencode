@@ -50,15 +50,21 @@ def _make_service(session_lifecycle_guard, *, job_service_factory) -> tuple[JobS
 def _hold_first_task_before_body(service: JobService, monkeypatch: pytest.MonkeyPatch) -> None:
     """准入本身可以让出事件循环；显式固定首次任务体尚未进入的取消窗口。"""
     original = service._run_job_background
-    first = True
+    original_start = service._start_job_task
+    first_job_id = None
+
+    def start(job):
+        nonlocal first_job_id
+        if first_job_id is None:
+            first_job_id = job.job_id
+        original_start(job)
 
     async def run(*args):
-        nonlocal first
-        if first:
-            first = False
+        if args[0] == first_job_id:
             await asyncio.Future()
         return await original(*args)
 
+    monkeypatch.setattr(service, "_start_job_task", start)
     monkeypatch.setattr(service, "_run_job_background", run)
 
 
@@ -300,7 +306,7 @@ async def test_cancel_paused_drains_terminal_owner_and_keeps_queued_job_paused(
         await boundary_executor.first_finished.wait()
         assert job.execution_pause.state == "paused"
         assert not original_task.done() and not original_execution.done()
-        assert not await service._start_next_pending(session_id, thread_id=thread_id)
+        assert not await service._dispatch_next_queued_execution(session_id, thread_id=thread_id)
         assert queued.status == JobStatus.queued and queued.task is None
         terminal_writer.mark_job_terminal_status.assert_not_called()
 
@@ -310,6 +316,7 @@ async def test_cancel_paused_drains_terminal_owner_and_keeps_queued_job_paused(
         assert original_task.done() and original_execution.done()
         terminal_writer.mark_job_terminal_status.assert_called_once_with(
             session_id=session_id, thread_id=thread_id, job_id=first.job_id, status="cancelled",
+            interrupt_request_id=None,
         )
         assert queued.status == JobStatus.queued and queued.task is None
         snapshot = await service.thread_control_snapshot(session_id, thread_id)

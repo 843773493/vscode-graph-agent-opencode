@@ -12,6 +12,7 @@ from app.abstractions.job_service import JobServiceProtocol
 from app.api.deps import (
     get_artifact_service,
     get_job_service,
+    get_session_orchestrator,
     get_session_stop_service,
     get_tool_approval_service,
     verify_local_token,
@@ -36,6 +37,7 @@ from app.schemas.internal_v2.job import (
     JobDTO,
     StepDTO,
 )
+from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.tool_approval import (
@@ -46,18 +48,20 @@ from app.schemas.internal_v2.tool_approval import (
 from app.services.business.job.control_service import JobControlRuntimeError
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.orchestration.execution_step.approval import ToolApprovalService
+from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from app.services.orchestration.session_stop import SessionStopService
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 @router.get("/control/events", response_class=StreamingResponse, responses=event_responses(
-    "Thread 执行控制与队列快照", {"control": ThreadExecutionControlDTO, "pending": PendingRequestListDTO},
-    models={model.__name__: model for model in (ThreadExecutionControlDTO, PendingRequestListDTO)},
+    "Thread 执行控制与队列快照", {"control": ThreadExecutionControlDTO, "pending": PendingRequestListDTO, "steer": ExecutionSteerReceiptDTO},
+    models={model.__name__: model for model in (ThreadExecutionControlDTO, PendingRequestListDTO, ExecutionSteerReceiptDTO)},
 ))
 async def execution_events(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[JobServiceProtocol, Depends(get_job_service)],
+    orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
     async def events():
         previous_control = previous_pending = None
@@ -70,6 +74,12 @@ async def execution_events(
                     yield control
                     continue
                 pending = await service.list_pending(session_id, thread_id=thread_id)
+                if previous_control is not None:
+                    pending_operations = {item.operation_id for item in control.pending_steers}
+                    for item in previous_control.pending_steers:
+                        if item.operation_id not in pending_operations:
+                            receipt = await orchestrator.execution_steer(session_id, thread_id, item.execution_id, item.operation_id)
+                            yield encode_event('steer', receipt)
                 if control != previous_control:
                     yield encode_event('control', control)
                     previous_control = control

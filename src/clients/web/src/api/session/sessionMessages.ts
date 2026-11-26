@@ -10,14 +10,14 @@ import type {
   MessageReplayRequest,
   MessageRunAccepted,
   MessageRunRequest,
-  DeliveryPolicy,
+  QueueDispatchPolicy,
 } from "../../types/backend";
-import type { LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
   freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
-  type FrozenMessageSubmission, type MessageSubmissionOwner,
+  type FrozenMessageSubmission, type FrozenQueuedMessageSubmission, type FrozenSteerSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { getWorkspaceRawFileBlob } from "../workspaceFilesystem";
@@ -357,26 +357,64 @@ export class MessageSubmissionRejectedError extends Error {
 
 const activeMessageSubmissions = new Map<string, number>();
 
+function steerPath(owner: MessageSubmissionOwner, executionId: string): string {
+  return `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/executions/${encodeURIComponent(executionId)}/steer`;
+}
+
+export async function queryExecutionSteer(port: number, owner: MessageSubmissionOwner, executionId: string,
+  operationId: string, signal?: AbortSignal): Promise<ExecutionSteerReceiptDTO | null> {
+  try {
+    return validateSteerReceipt(unwrapApiData(await requestJson<APIResponse<ExecutionSteerReceiptDTO>>(port,
+      `${steerPath(owner, executionId)}/${encodeURIComponent(operationId)}`,
+      { headers: workspaceHeader(owner.workspaceKey), signal })), owner, executionId, operationId);
+  } catch (error) {
+    if (error instanceof HttpRequestError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+function validateSteerReceipt(receipt: ExecutionSteerReceiptDTO, owner: MessageSubmissionOwner,
+  executionId: string, operationId: string): ExecutionSteerReceiptDTO {
+  if (receipt.session_id !== owner.sessionId || receipt.thread_id !== owner.threadId
+    || receipt.execution_id !== executionId || receipt.operation_id !== operationId
+    || !["pending", "applied", "not_applied"].includes(receipt.status)
+    || !Number.isSafeInteger(receipt.revision) || receipt.revision < 0) throw new Error("补充输入回执身份或状态不一致");
+  return receipt;
+}
+
+async function queryFrozenInput(port: number, record: FrozenMessageSubmission, signal?: AbortSignal) {
+  return record.executionId !== undefined
+    ? queryExecutionSteer(port, record.owner, record.executionId, record.request.operation_id, signal)
+    : (await queryMessageSubmission(port, record.owner, record.request.operation_id, signal)).accepted ?? null;
+}
+
 /** 只按冻结输入提交；网络失败先查原身份，不把队列缺项当作未接收。 */
-export async function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<MessageRunAccepted> {
+export function submitFrozenMessage(port: number, record: FrozenQueuedMessageSubmission): Promise<MessageRunAccepted>;
+export function submitFrozenMessage(port: number, record: FrozenSteerSubmission): Promise<ExecutionSteerReceiptDTO>;
+export function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<MessageRunAccepted | ExecutionSteerReceiptDTO>;
+export async function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<MessageRunAccepted | ExecutionSteerReceiptDTO> {
   if (record.state === "rejected") throw new MessageSubmissionRejectedError(record.request.operation_id, record.error ?? "消息已被拒绝，请编辑后重新提交");
   const { owner, request } = record;
   const key = JSON.stringify([messageSubmissionKey(owner), request.operation_id]);
   // 只记录本页面尚在发送的请求；接收事实和刷新恢复仍归后端及原持久输入。
   activeMessageSubmissions.set(key, (activeMessageSubmissions.get(key) ?? 0) + 1);
   try {
-    let accepted: MessageRunAccepted;
+    let accepted: MessageRunAccepted | ExecutionSteerReceiptDTO;
     try {
-      accepted = await sendMessage(port, owner.sessionId, request, owner.workspaceKey, owner.threadId);
+      accepted = record.executionId !== undefined
+        ? validateSteerReceipt(unwrapApiData(await requestJson<APIResponse<ExecutionSteerReceiptDTO>>(port,
+          steerPath(owner, record.executionId), { method: "POST", headers: workspaceHeader(owner.workspaceKey),
+            body: JSON.stringify(record.request) })), owner, record.executionId, request.operation_id)
+        : await sendMessage(port, owner.sessionId, record.request, owner.workspaceKey, owner.threadId);
     } catch (error) {
-      let result: Awaited<ReturnType<typeof queryMessageSubmission>>;
+      let result: Awaited<ReturnType<typeof queryFrozenInput>>;
       try {
-        result = await queryMessageSubmission(port, owner, request.operation_id);
+        result = await queryFrozenInput(port, record);
       } catch (queryError) {
         throw new MessageSubmissionUnknownError(request.operation_id, queryError);
       }
-      if (result.status === "accepted" && result.accepted) accepted = result.accepted;
-      else if (error instanceof HttpRequestError && [400, 422].includes(error.status)) {
+      if (result) accepted = result;
+      else if (error instanceof HttpRequestError && [400, 422, ...(record.executionId ? [409] : [])].includes(error.status)) {
         // 消息入口在准入前拒绝且原身份查询未接收，才允许用户编辑为新操作。
         try { await rejectMessageSubmission(record, error.message); }
         catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
@@ -398,17 +436,17 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
 export async function reconcileMessageSubmissions(port: number, owner: MessageSubmissionOwner, signal?: AbortSignal) {
   const records = await loadMessageSubmissions(owner);
   signal?.throwIfAborted();
-  const results: Array<{ record: FrozenMessageSubmission; accepted: MessageRunAccepted | null }> = [];
+  const results: Array<{ record: FrozenMessageSubmission; accepted: MessageRunAccepted | null; steer?: ExecutionSteerReceiptDTO | null }> = [];
   for (const record of records) {
     signal?.throwIfAborted();
     if (record.state === "rejected" || activeMessageSubmissions.has(JSON.stringify([messageSubmissionKey(owner), record.request.operation_id]))) {
       results.push({ record, accepted: null }); continue;
     }
-    const result = await queryMessageSubmission(port, owner, record.request.operation_id, signal);
+    const result = await queryFrozenInput(port, record, signal);
     signal?.throwIfAborted();
-    if (result.status === "accepted" && result.accepted) {
+    if (result) {
       await releaseMessageSubmission(record);
-      results.push({ record, accepted: result.accepted });
+      results.push({ record, accepted: "dispatch" in result ? result : null, steer: "dispatch" in result ? null : result });
     } else results.push({ record, accepted: null });
   }
   return results;
@@ -421,12 +459,25 @@ export async function sendUserMessage(
   agentId: string = DEFAULT_AGENT_ID,
   attachments: AttachmentRef[] = [],
   workspaceId?: string | null,
-  deliveryPolicy: DeliveryPolicy = "after_turn",
+  queueDispatchPolicy: QueueDispatchPolicy = "after_execution",
   threadId?: string,
   operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
 ): Promise<MessageRunAccepted> {
   if (!workspaceId || !threadId) throw new Error("可靠消息提交缺少固定工作区或 Thread 身份");
   // 消息提交只冻结稳定引用；本机粘贴内容和可变文件先走同一原始字节上传入口。
+  const frozenAttachments = await prepareSessionAttachments(port, sessionId, threadId, workspaceId, attachments);
+  const payload: MessageRunRequest = {
+    operation_id: operationId,
+    message: { role: "user", content, attachments: frozenAttachments, metadata: {} },
+    run: { mode: "single_agent", agent_id: agentId, response_mode: "stream", async: true,
+      queue_dispatch_policy: queueDispatchPolicy },
+  };
+  const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload);
+  return submitFrozenMessage(port, frozen);
+}
+
+async function prepareSessionAttachments(port: number, sessionId: string, threadId: string, workspaceId: string,
+  attachments: AttachmentRef[]): Promise<AttachmentRef[]> {
   const frozenAttachments: AttachmentRef[] = [];
   for (const attachment of structuredClone(attachments)) {
     if (attachment.directory_uri && !attachment.data_url) { frozenAttachments.push(attachment); continue; }
@@ -436,24 +487,16 @@ export async function sendUserMessage(
     frozenAttachments.push(await uploadSessionAttachment(port, sessionId, threadId, workspaceId,
       blob, attachment.name ?? "attachment", attachment.content_type ?? (blob.type || "application/octet-stream")));
   }
-  const payload: MessageRunRequest = {
-    operation_id: operationId,
-    message: {
-      role: "user",
-      content,
-      attachments: frozenAttachments,
-      metadata: {},
-    },
-    run: {
-      mode: "single_agent",
-      agent_id: agentId,
-      response_mode: "stream",
-      async: true,
-      delivery_policy: deliveryPolicy,
-    },
-  };
+  return frozenAttachments;
+}
 
-  const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload);
+export async function sendExecutionSteer(port: number, owner: MessageSubmissionOwner, executionId: string,
+  content: string, attachments: AttachmentRef[]): Promise<ExecutionSteerReceiptDTO> {
+  const stable = await prepareSessionAttachments(port, owner.sessionId, owner.threadId, owner.workspaceKey, attachments);
+  const frozen = await freezeMessageSubmission(owner, {
+    operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
+    message: { role: "user", content, attachments: stable, metadata: {} },
+  }, executionId);
   return submitFrozenMessage(port, frozen);
 }
 

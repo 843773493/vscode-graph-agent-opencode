@@ -27,6 +27,7 @@ class RolloutTurnLifecycleMixin:
         job_id: str,
         status: str,
         checkpoint_ns: str = "",
+        interrupt_request_id: str | None = None,
     ) -> bool:
         """只收口已提交的精确 Job admission，user/internal 共用终态事务。"""
         try:
@@ -39,6 +40,7 @@ class RolloutTurnLifecycleMixin:
         return self._mark_admission_terminal_status(
             admission, status=status, checkpoint_ns=checkpoint_ns,
             preserve_recovery=True,
+            interrupt_request_id=interrupt_request_id,
         )
 
     def mark_turn_terminal_status(
@@ -88,6 +90,7 @@ class RolloutTurnLifecycleMixin:
         status: str,
         checkpoint_ns: str,
         preserve_recovery: bool,
+        interrupt_request_id: str | None = None,
     ) -> bool:
         outcomes = {
             "failed": ControlOutcome.FAILED.value,
@@ -145,6 +148,7 @@ class RolloutTurnLifecycleMixin:
                 admission.session_id, thread_id=admission.thread_id,
                 turn_id=admission.turn_id, execution_id=admission.execution_id,
                 outcome=outcome, turn_status=turn_status, checkpoint_ns=checkpoint_ns,
+                interrupt_request_id=interrupt_request_id,
                 failure=(
                     {"code": "execution_lost", "message": "工作区后端重启，无法安全续接原 AgentLoop 执行"}
                     if status == "execution_lost" else None

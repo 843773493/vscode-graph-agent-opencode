@@ -36,6 +36,7 @@ from app.domain.itemized.epoch.prefix_epoch import (
 )
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import (
@@ -487,6 +488,11 @@ def freeze_registered_context(
                         previous.session_id, previous.thread_id
                     ) != (session_id, thread_id)
                     items = owner._storage.checkpoints.committed_context_items(read_snapshot, predecessor=previous)
+                    steer_input = owner._storage.executions.pending_steer_input(read_snapshot, execution_id)
+                    if steer_input is not None:
+                        if steer_input.projection_identity.projection_message_id not in {message.id for message in request_messages}:
+                            raise SteerPendingError("请求准备尚未绑定最新 steer 候选身份")
+                        items = (*items, steer_input)
                     retained_items = owner._storage.checkpoints.precompaction_context_items(read_snapshot)
                     canonical_manifest = read_snapshot.manifest
                     item_sequence = read_snapshot.connection.execute(
@@ -576,6 +582,12 @@ def freeze_registered_context(
                     sequences = owner._storage.checkpoints.selected_context_message_sequences(
                         read_snapshot, items=items,
                     )
+                    if steer_input is not None:
+                        sequences.append(read_snapshot.connection.execute(
+                            "SELECT m.message_sequence FROM messages m JOIN item_catalog i "
+                            "ON i.jsonl_offset=m.jsonl_offset AND i.jsonl_length=m.jsonl_length WHERE i.item_id=?",
+                            (steer_input.item_id,),
+                        ).fetchone()[0])
                     ToolProtocolBoundary(read_snapshot.connection, sequences).validate(len(sequences))
                 overlay_bodies = {}
                 contribution_resolver = ContributionResolver(full_plan.contributions)

@@ -465,7 +465,7 @@ class LangChainMessageCodec:
         elif isinstance(message, HumanMessage):
             semantic_kind = SemanticKind.USER_INPUT
             if turn_id is None:
-                raise ValueError("user_input root 必须带已接受的 turn_id")
+                raise ValueError("user_input 必须带已接受的 turn_id")
             payload_kind = (
                 PayloadKind.TEXT
                 if isinstance(content, str)
@@ -473,7 +473,8 @@ class LangChainMessageCodec:
             )
             payload = content
             item_turn_id = turn_id
-            turn_scope = TurnScope.TURN_ROOT
+            # 已接受补充输入复用原非 root 归属，不能按 user wire role 重建为 root。
+            turn_scope = canonical_items[-1].turn_scope if canonical_items else TurnScope.TURN_ROOT
         elif isinstance(message, ToolMessage):
             semantic_kind = SemanticKind.TOOL_RESULT
             payload_kind = PayloadKind.TOOL_RESULT

@@ -726,22 +726,22 @@ test("退出广播再次失败仍保留原退出及日志异常", async (t) => {
   });
 });
 
-test("只有返回给模型的后台 execution 可以 claim steering", (t) => {
+test("只有返回给模型的后台 execution 可以 claim completion notification", (t) => {
   const session = completedSession(t);
   const identity = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
 
-  assert.equal(session.claimSteering(identity), false);
+  assert.equal(session.claimCompletionNotification(identity), false);
   session.markModelBackgrounded();
-  assert.equal(session.claimSteering(identity), true);
-  assert.equal(session.claimSteering(identity), true);
-  session.finishSteering({ ...identity, dispatched: true });
-  session.finishSteering({ ...identity, dispatched: true });
-  assert.equal(session.claimSteering(identity), false);
-  assert.equal(session.snapshot().steering_dispatched, true);
+  assert.equal(session.claimCompletionNotification(identity), true);
+  assert.equal(session.claimCompletionNotification(identity), true);
+  session.finishCompletionNotification({ ...identity, dispatched: true });
+  session.finishCompletionNotification({ ...identity, dispatched: true });
+  assert.equal(session.claimCompletionNotification(identity), false);
+  assert.equal(session.snapshot().completion_notification_dispatched, true);
 });
 
 test("迟到 claim 和 finish 不得修改另一命令 generation", (t) => {
-  const session = completedSession(t, { steering_dispatching: true });
+  const session = completedSession(t, { completion_notification_dispatching: true });
   const current = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
   const before = session.toRecord();
 
@@ -749,28 +749,28 @@ test("迟到 claim 和 finish 不得修改另一命令 generation", (t) => {
     { ...current, completionEventId: "terminal_completed:term_completed:old" },
     { ...current, commandStartSequence: 2 },
   ]) {
-    assert.throws(() => session.claimSteering(stale), /event\/generation 不匹配/);
-    assert.throws(() => session.finishSteering({ ...stale, dispatched: true }), /event\/generation 不匹配/);
+    assert.throws(() => session.claimCompletionNotification(stale), /event\/generation 不匹配/);
+    assert.throws(() => session.finishCompletionNotification({ ...stale, dispatched: true }), /event\/generation 不匹配/);
   }
   assert.deepEqual(session.toRecord(), before);
 });
 
 test("恢复持久 claim 保留原 completion event 和 generation", (t) => {
-  const session = completedSession(t, { steering_dispatching: true });
+  const session = completedSession(t, { completion_notification_dispatching: true });
   const identity = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
-  assert.equal(session.claimSteering(identity), true);
-  session.finishSteering({ ...identity, dispatched: true });
-  assert.equal(session.snapshot().steering_dispatched, true);
+  assert.equal(session.claimCompletionNotification(identity), true);
+  session.finishCompletionNotification({ ...identity, dispatched: true });
+  assert.equal(session.snapshot().completion_notification_dispatched, true);
 });
 
-test("模型读取完成输出后抑制 terminal completion steering", async (t) => {
+test("模型读取完成输出后抑制 terminal completion notification", async (t) => {
   const session = completedSession(t);
   session.markModelBackgrounded();
 
   await session.readModelOutput();
 
   assert.equal(session.snapshot().completion_observed_by_model, true);
-  assert.equal(session.claimSteering({ completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence }), false);
+  assert.equal(session.claimCompletionNotification({ completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence }), false);
 });
 
 test("持久记录只承载工作区内相对路径，绝不落盘任何真实绝对路径", (t) => {

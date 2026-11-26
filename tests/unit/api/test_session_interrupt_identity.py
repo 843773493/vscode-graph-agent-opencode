@@ -21,6 +21,7 @@ THREAD = "thr_019bef80066f7038ae8e88ccb2e5e2eb"
 @pytest.fixture
 def interrupt_service():
     return SimpleNamespace(interrupt=AsyncMock(return_value=SessionInterruptResultDTO(
+        execution_id="execution_interrupt",
         session_id=SESSION, thread_id=THREAD, job_id="job_interrupt", status="cancelling",
         interrupt_request_id="intr_identity", phase="tool", tool_name="read_file",
     )))

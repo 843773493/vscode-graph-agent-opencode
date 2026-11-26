@@ -43,7 +43,7 @@ def _manifest() -> dict[str, object]:
     }
 
 
-def test_plugin_extension_catalog_freezes_seven_open_points_and_four_statuses() -> None:
+def test_plugin_extension_catalog_records_open_points_and_four_statuses() -> None:
     expected_business = {
         "commands": "connected",
         "menus": "connected",
@@ -52,6 +52,7 @@ def test_plugin_extension_catalog_freezes_seven_open_points_and_four_statuses() 
         "services": "partial",
         "debuggers": "partial",
         "skills": "connected",
+        "channels": "partial",
     }
     assert set(EXTENSION_POINTS) == set(expected_business)
     for point, business in expected_business.items():
@@ -461,3 +462,45 @@ def test_install_rejects_invalid_contribution_contracts(
 
     with pytest.raises(ValueError, match=message):
         _install_manifest(tmp_path, manifest)
+
+
+@pytest.fixture
+def channel_manifest() -> dict[str, object]:
+    manifest = _manifest()
+    plugin = manifest["plugins"][0]
+    plugin["instance_scope"] = "gateway"
+    plugin["contributes"]["services"][0]["service_type"] = "channel"
+    plugin["requires"].append({"extension_point": "channels", "version": 1})
+    plugin["contributes"]["channels"] = [{
+        "id": "browser.chat", "name": "Chat", "service_id": "browser", "contract_version": 1,
+        "registration_methods": ["qr", "credentials"], "capabilities": ["direct_text", "group_mention_text"],
+    }]
+    return manifest
+
+
+def test_install_publishes_gateway_channel_declaration(
+    tmp_path: Path, channel_manifest: dict[str, object], configured_node_bin: str,
+) -> None:
+    _install_manifest(tmp_path, channel_manifest)
+    installed = PluginPackageStore(tmp_path / "installed").get("example.tools", "1.0.0")
+    assert installed.manifest.plugins[0].contributes.channels[0].id == "browser.chat"
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("instance_scope", "workspace", "Gateway 范围"),
+    ("runtime", None, "Gateway 范围"),
+    ("service_id", "foreign", "本插件导出的服务"),
+    ("id", "foreign.chat", "命名空间"),
+    ("contract_version", 2, "contract_version"),
+    ("registration_methods", ["qr", "qr"], "不得重复"),
+    ("capabilities", ["image"], "capabilities"),
+])
+def test_install_rejects_invalid_channels_before_publication(
+    tmp_path: Path, channel_manifest: dict[str, object], field: str, value: object, message: str,
+) -> None:
+    plugin = channel_manifest["plugins"][0]
+    target = plugin if field in {"instance_scope", "runtime"} else plugin["contributes"]["channels"][0]
+    target[field] = value
+    with pytest.raises(ValueError, match=message):
+        _install_manifest(tmp_path, channel_manifest)
+    assert not (tmp_path / "installed" / "example.tools" / "1.0.0").exists()

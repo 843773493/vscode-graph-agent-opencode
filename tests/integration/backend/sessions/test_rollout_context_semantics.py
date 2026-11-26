@@ -19,6 +19,7 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.prompting.factory import internal_message_factory
+from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     checkpoint_messages,
 )
@@ -162,13 +163,13 @@ async def test_context_view_filters_control_records_and_keeps_business_messages(
     thread_id = saver.forks.source.resolve_main_thread_owner(SESSION_ID).thread_id
     user = HumanMessage(content="读取配置", id="user-1")
     prompt = internal_message_factory.build(kind="checkpoint_reminder", control="工具返回后重新检查")
-    internal_steering = HumanMessage(
+    terminal_notification = HumanMessage(
         content=prompt.content,
-        id="steering-1",
+        id="notification-1",
         response_metadata={
             "message_metadata": prompt.metadata,
-            "source": "terminal_steering",
-            "message_id": "steering-1",
+            "source": "terminal_completion_notification",
+            "message_id": "notification-1",
             "created_at": "2026-10-05T00:00:00+00:00",
         },
     )
@@ -190,13 +191,13 @@ async def test_context_view_filters_control_records_and_keeps_business_messages(
     internal_admission = saver.admit_internal_execution(
         SESSION_ID,
         thread_id=thread_id,
-        job_id="job-steering",
+        job_id="job-notification",
         intent=InternalExecutionIntent(
-            "steering-1", "execution-steering", "admission-steering"
+            "notification-1", "execution-notification", "admission-notification"
         ),
-        message=internal_steering,
+        message=terminal_notification,
     )
-    first_messages = [user, internal_steering, tool_call, tool_result]
+    first_messages = [user, terminal_notification, tool_call, tool_result]
     with execution_admission_scope(admission, langgraph_thread_id=thread_id):
         first_config = saver.put(
             build_checkpoint_config(thread_id),
@@ -233,8 +234,8 @@ async def test_context_view_filters_control_records_and_keeps_business_messages(
         internal_checkpoint = saver.get_tuple(build_checkpoint_config(thread_id))
     assert internal_checkpoint is not None
     internal_messages = internal_checkpoint.checkpoint["channel_values"]["messages"]
-    assert [message.content for message in internal_messages if message.id == "steering-1"] == [
-        internal_steering.content
+    assert [message.content for message in internal_messages if message.id == "notification-1"] == [
+        terminal_notification.content
     ]
 
     root = saver._storage.storage.root(SESSION_ID, thread_id=thread_id)
@@ -1052,6 +1053,8 @@ def test_pruning_preserves_all_canonical_bytes_and_item_offsets(
         ).fetchall()
     plan = saver.plan_pruning(thread_id, retain_checkpoint_ids=("cp-1",))
     assert {candidate.checkpoint_id for candidate in plan.candidates} == {"cp-2"}
+    history = saver.load_history(SESSION_ID, thread_id, TurnHistoryLoadRequest(include=["user"]))
+    assert [turn.turn_id for turn in history.items] == ["turn-retained", "turn-new-branch"]
     saver.execute_pruning(thread_id, plan)
     assert rollout_path.read_bytes() == before
     assert not hasattr(saver, "compact_jsonl_offline")
@@ -1082,3 +1085,9 @@ def test_pruning_preserves_all_canonical_bytes_and_item_offsets(
             ).fetchone()[0]
             == 0
         )
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        history = cold.load_history(SESSION_ID, thread_id, TurnHistoryLoadRequest(include=["user"]))
+        assert [turn.turn_id for turn in history.items] == ["turn-retained", "turn-new-branch"]
+        frozen = cold.get_tuple(first_config)
+        assert frozen is not None
+        assert [message.id for message in frozen.checkpoint["channel_values"]["messages"]] == ["u1", "a1"]

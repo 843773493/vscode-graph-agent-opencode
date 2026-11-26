@@ -12,6 +12,7 @@ import pytest
 
 from app.core.job_event_bus import JobEventBus
 from app.core.session_lifecycle_gate import OperationHolderGate
+from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.domain.itemized.execution_admission import (
     UserExecutionIdentity,
 )
@@ -42,12 +43,17 @@ class _PreparedChildDispatchContext:
 
 
 @pytest.fixture
+def execution_scope_registry() -> TurnExecutionScopeRegistry:
+    return TurnExecutionScopeRegistry()
+
+
+@pytest.fixture
 def attachment_holder(tmp_path):
     return OperationHolderGate(tmp_path / "sessions", namespace="attachment_ingest")
 
 
 @pytest.fixture
-def prepared_child_dispatch_context(attachment_holder):
+def prepared_child_dispatch_context(attachment_holder, execution_scope_registry):
     messages = _FakeMessageService()
     jobs = MagicMock()
     jobs.started = []
@@ -67,6 +73,7 @@ def prepared_child_dispatch_context(attachment_holder):
     bus = JobEventBus()
     sessions = _FakeSessionService("default", thread_id="thr_catalog_main")
     orchestrator = SessionMessageOrchestrator(
+        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=messages,
         session_service=sessions,
@@ -288,7 +295,7 @@ class _FakeSessionService:
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_uses_session_current_agent_when_request_omits_agent(attachment_holder):
+async def test_orchestrator_uses_session_current_agent_when_request_omits_agent(attachment_holder, execution_scope_registry):
 
     captured: dict[str, str] = {}
 
@@ -311,6 +318,7 @@ async def test_orchestrator_uses_session_current_agent_when_request_omits_agent(
             return _running_dispatch(session_id, "job_test_001")
 
     orchestrator = SessionMessageOrchestrator(
+        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
@@ -339,7 +347,7 @@ async def test_orchestrator_uses_session_current_agent_when_request_omits_agent(
     assert result.thread_id != "ses_test"
 
 @pytest.mark.asyncio
-async def test_orchestrator_allows_literal_internal_markup_on_plain_user_path(attachment_holder):
+async def test_orchestrator_allows_literal_internal_markup_on_plain_user_path(attachment_holder, execution_scope_registry):
     message_service = _FakeMessageService()
 
     class _FakeJobService:
@@ -355,6 +363,7 @@ async def test_orchestrator_allows_literal_internal_markup_on_plain_user_path(at
             return _running_dispatch(session_id, "job_literal_markup")
 
     orchestrator = SessionMessageOrchestrator(
+        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=message_service,
         session_service=_FakeSessionService("default"),
@@ -396,8 +405,10 @@ async def test_orchestrator_rejects_reserved_internal_metadata_on_user_path(
     user_path: str,
     reserved_key: str,
     reserved_value: object,
+    execution_scope_registry,
 ):
     orchestrator = SessionMessageOrchestrator(
+        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
@@ -425,7 +436,7 @@ async def test_orchestrator_rejects_reserved_internal_metadata_on_user_path(
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_forwards_cross_session_delivery_policy(attachment_holder):
+async def test_orchestrator_forwards_cross_session_queue_dispatch_policy(attachment_holder, execution_scope_registry):
     captured: dict[str, object] = {}
 
     class _FakeJobService:
@@ -442,6 +453,7 @@ async def test_orchestrator_forwards_cross_session_delivery_policy(attachment_ho
             return _running_dispatch(session_id, "job_interrupt")
 
     orchestrator = SessionMessageOrchestrator(
+        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
@@ -454,16 +466,16 @@ async def test_orchestrator_forwards_cross_session_delivery_policy(attachment_ho
         "ses_target",
         MessageRunRequest(
             message=MessageCreateRequest(content="调整执行方向"),
-            run=RunOptions(delivery_policy="after_tool_result"),
+            run=RunOptions(queue_dispatch_policy="after_execution_interrupt"),
             operation_id=new_message_operation_id(),
         ),
     )
 
-    assert captured["delivery_policy"] == "after_tool_result"
+    assert captured["queue_dispatch_policy"] == "after_execution_interrupt"
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_holder):
+async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_holder, execution_scope_registry):
 
     captured: dict[str, object] = {}
 
@@ -487,6 +499,7 @@ async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_
             return _running_dispatch(session_id, "job_test_002")
 
     orchestrator = SessionMessageOrchestrator(
+        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
@@ -508,7 +521,7 @@ async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachment_holder):
+async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachment_holder, execution_scope_registry):
     """SessionDTO 缺权威 main thread 身份时必须显式失败，不得用 session_id 冒充。"""
 
     class _FakeJobService:
@@ -524,6 +537,7 @@ async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachme
             return _running_dispatch(session_id, "job_should_not_start")
 
     orchestrator = SessionMessageOrchestrator(
+        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default", thread_id=None),

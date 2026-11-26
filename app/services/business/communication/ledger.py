@@ -102,7 +102,7 @@ class CommunicationLedgerService:
                     request.payload.reply_to_communication_id
                 ),
                 payload_hash=strip_sha256_prefix(request_preimage_hash),
-                content=request.payload.content, delivery_policy=request.payload.delivery_policy,
+                content=request.payload.content, queue_dispatch_policy=request.payload.queue_dispatch_policy,
                 request_id=request_id, target_ref=target_ref,
             )
         return CommunicationAdmissionDecision(
@@ -154,7 +154,7 @@ class CommunicationLedgerService:
                 kind=payload.kind,
                 reply_to_communication_id=payload.reply_to_communication_id,
                 payload_hash=strip_sha256_prefix(payload_hash),
-                content=payload.content, delivery_policy=payload.delivery_policy, request_id=request_id,
+                content=payload.content, queue_dispatch_policy=payload.queue_dispatch_policy, request_id=request_id,
             )
         return record
 

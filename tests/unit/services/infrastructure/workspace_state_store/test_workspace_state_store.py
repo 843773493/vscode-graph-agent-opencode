@@ -174,7 +174,7 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
             "context": {"type_id": "builtin.literal", "version": "1", "content": "冻结正文"},
             "action": {"type_id": "builtin.runtime_source", "version": "1",
                        "target_uri": thread_resource_uri("ws_old", "ses_old", "thr_old"),
-                       "delivery_mode": "context_only", "delivery_policy": "after_turn"},
+                       "delivery_mode": "context_only", "queue_dispatch_policy": "after_execution"},
             "policies": {"completion": "continuous"},
         },
     }

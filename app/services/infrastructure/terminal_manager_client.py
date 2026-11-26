@@ -173,16 +173,16 @@ class TerminalManagerClient:
         )
         return self._require_normalized_terminal_record(response)
 
-    async def claim_terminal_steering(
+    async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> dict[str, object]:
         response = await self._json_request(
-            "POST", f"/api/terminals/{terminal_id}/claim-steering",
+            "POST", f"/api/terminals/{terminal_id}/claim-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence},
         )
         return self._require_terminal_envelope(response)
 
-    async def finish_terminal_steering(
+    async def finish_terminal_completion_notification(
         self,
         terminal_id: str,
         *,
@@ -192,7 +192,7 @@ class TerminalManagerClient:
     ) -> dict[str, object]:
         response = await self._json_request(
             "POST",
-            f"/api/terminals/{terminal_id}/finish-steering",
+            f"/api/terminals/{terminal_id}/finish-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence,
              "dispatched": dispatched},
         )

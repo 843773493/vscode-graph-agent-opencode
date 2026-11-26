@@ -74,6 +74,7 @@ class RecordingTurnStatusWriter:
         thread_id: str,
         job_id: str,
         status: str,
+        interrupt_request_id: str | None = None,
     ) -> bool:
         self.calls.append(
             {"session_id": session_id, "thread_id": thread_id, "job_id": job_id, "status": status}
@@ -98,7 +99,7 @@ class EmptyExecutionQueueService:
             message_id=payload.message_id,
             agent_id=payload.agent_id,
             model=None,
-            delivery_policy="after_turn",
+            queue_dispatch_policy="after_execution",
             gateway_id=None,
             request_id=None,
             created_at=created_at,
@@ -115,12 +116,13 @@ class EmptyExecutionQueueService:
         record = ExecutionQueueRecord(
             cursor=ExecutionAdmissionCursor(admission, len(self._records) + 1, "acceptance"),
             input=queue_input,
-            delivery_policy="after_turn",
+            queue_dispatch_policy="after_execution",
             phase="started",
             claim_owner="previous-runtime",
             claim_generation=1,
             updated_at=created_at,
             outcome="unknown",
+            idle_eligible=True,
         )
         self._records.append(record)
         self._inputs[event.job_id] = SimpleNamespace(
@@ -135,7 +137,7 @@ class EmptyExecutionQueueService:
             request_id=None,
             created_at=created_at,
             updated_at=created_at,
-            delivery_policy="after_turn",
+            queue_dispatch_policy="after_execution",
         )
 
     async def pauses(self):
@@ -144,13 +146,13 @@ class EmptyExecutionQueueService:
     async def records(self):
         return tuple(self._records)
 
-    async def claim(self, record):
+    async def claim(self, record, *, completed_execution_id=None):
         async def close():
             return None
 
         return SimpleNamespace(record=record, close=close)
 
-    async def project(self, record, *, position: int, snapshot_version: int):
+    async def read_input(self, record, *, position: int, snapshot_version: int):
         return self._inputs[record.cursor.admission.job_id]
 
     async def before_dispatch(self, _record):
