@@ -35,6 +35,13 @@ FILESYSTEM_SYSTEM_PROMPT = (
     "Session attachment/tool-output URIs permit exact-file reads; tool outputs also permit content search. "
     "Never access their private directories or modify these artifacts. read_file uses a 1-indexed `line_offset`, "
     "reports truncation, and has explicit byte/response/deadline budgets."
+    "\n\nAttachment images: Images attached to messages and returned by read_file are lossy previews "
+    "and may be downscaled; do not infer the original image's clarity from the preview. "
+    "Re-reading the same image with read_file does not restore its original resolution. "
+    "When fine details matter and available tools support processing the original, crop the relevant "
+    "region from the preserved original into a new file, then read the crop. Use the attachment's "
+    "declared output directory when present, and never overwrite the original. "
+    "If available tools cannot access or process the original, state this limitation rather than guess missing details."
 )
 
 FILESYSTEM_TOOL_DESCRIPTIONS = {
@@ -45,16 +52,15 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
     ),
     "read_file": (
         "Read a workspace-relative/native file or reusable resource URI, including exact attachment/tool-output URIs. "
-        "Text uses 1-indexed line_offset and optional max_lines. Full-byte reads return sha256 content_hash for "
-        "conditional writes even when displayed lines are truncated; incomplete byte windows have no version. "
+        "Text uses 1-indexed line_offset and optional max_lines. "
         "Images, audio, video and PDFs return multimodal content without pagination; media must fit both byte budgets. "
-        "Images return a bounded first-frame preview with EXIF orientation applied; the original file and its content_hash are preserved. "
+        "Images return a bounded first-frame preview with EXIF orientation applied; the original file is preserved. "
         "Skill reads do not activate instructions; use skill_load. Never read `.boxteam` paths directly. "
         "max_bytes includes skipped lines; increase it explicitly for later lines."
     ),
-    "write_file": "Create a UTF-8 text file with expected_version=absent; returns a verified URI/hash receipt. Use a workspace-relative/native path or resource URI.",
+    "write_file": "Create a UTF-8 text file; an existing destination is rejected. Use a workspace-relative/native path or resource URI.",
     "edit_file": (
-        "Replace exact UTF-8 text at a workspace-relative/native path or resource URI. Read first and pass its raw-byte sha256 as expected_version; "
+        "Replace exact UTF-8 text in the current file at a workspace-relative/native path or resource URI. Read first to identify the text; "
         "preserve indentation, and use replace_all only when every occurrence should change."
     ),
     "glob": (

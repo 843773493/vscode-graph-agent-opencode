@@ -483,6 +483,6 @@ def test_scoped_task_goal_missing_session_is_explicit_and_stream_stops(boundary_
     with client.stream("GET", BASE + "/events?session_id=missing-session") as stream:
         assert stream.status_code == 200
         lines = list(stream.iter_lines())
-    assert lines[0] == "event: error"
-    assert json.loads(lines[1].removeprefix("data: ")) == {"message": "会话不存在"}
+    assert json.loads(lines[0])["event"] == "error"
+    assert json.loads(lines[0])["data"] == {"message": "会话不存在"}
     assert service.calls == ["snapshot", "snapshot"]

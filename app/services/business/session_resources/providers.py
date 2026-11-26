@@ -33,6 +33,9 @@ class BackgroundTaskResourceProvider:
     def __init__(self, *, task_registry: BackgroundTaskRegistryProtocol) -> None:
         self._task_registry = task_registry
 
+    def changes(self, session_id: str):
+        return self._task_registry.changes(session_id)
+
     async def list_resources(
         self,
         session_id: str,
@@ -121,6 +124,9 @@ class TerminalResourceProvider:
         if not any(ref["session_id"] == session_id for ref in resource["thread_associations"]):
             raise NotFoundError(f"Terminal 不属于当前 Session: {resource_id}")
         return self._to_resource(resource, session_id)
+
+    def changes(self, session_id: str):
+        return self._owner.changes()
 
     async def list_resources(
         self,
@@ -217,6 +223,9 @@ class BrowserResourceProvider:
         if not any(ref["session_id"] == session_id for ref in resource["thread_associations"]):
             raise NotFoundError(f"Browser 不属于当前 Session: {resource_id}")
         return self._to_resource(resource, session_id)
+
+    def changes(self, session_id: str):
+        return self._owner.changes()
 
     async def list_resources(
         self,

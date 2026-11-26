@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package boxteam.workspace.message.v1;
 
+import "boxteam/common/v1/tool_ui.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -103,6 +104,7 @@ message BlockStarted {
   int32 block_index = 2;
   string carrier_type = 3;
   string projection = 4;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 6;
 }
 
 message BlockDelta {
@@ -175,6 +177,8 @@ message ToolStarted {
   optional string tool_attempt_id = 5;
   // 原工具 callback 的开始观察；缺来源时不以镜像时间补造。
   google.protobuf.Timestamp started_at = 6;
+  optional boxteam.common.v1.ToolUi ui = 7;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 8;
 }
 
 message ToolCompleted {
@@ -190,6 +194,9 @@ message ToolCompleted {
   optional string tool_attempt_id = 10;
   // 原 owner 的真实完成观察，不是本事件的 emitted_at。
   google.protobuf.Timestamp execution_completed_at = 11;
+  optional boxteam.common.v1.ToolUi ui = 12;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 13;
+  google.protobuf.Timestamp started_at = 14;
 }
 
 message InterruptRequested {
@@ -243,6 +250,7 @@ message MessageBlockSnapshot {
   google.protobuf.Timestamp started_at = 15;
   google.protobuf.Timestamp updated_at = 16;
   google.protobuf.Timestamp completed_at = 17;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 18;
 }
 
 message ToolExecutionSnapshot {
@@ -263,6 +271,8 @@ message ToolExecutionSnapshot {
   optional string tool_invocation_id = 15;
   optional string tool_attempt_id = 16;
   google.protobuf.Timestamp execution_completed_at = 17;
+  optional boxteam.common.v1.ToolUi ui = 18;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 19;
 }
 
 message ModelCallSnapshot {

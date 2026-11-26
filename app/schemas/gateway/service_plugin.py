@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 import boxteam_plugin_sdk.commands as _plugin_commands
+from boxteam_plugin_sdk.tool_ui import PluginServiceUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
@@ -303,11 +304,23 @@ class PluginSlotStatusDTO(_PluginValue):
     log_id: str | None = None
 
 
+class PluginBindingUi(_PluginValue):
+    """精确绑定的静态展示值，独立于实例是否 ready。"""
+
+    binding: PluginBinding
+    services: dict[str, PluginServiceUi] = Field(default_factory=dict)
+
+
+class WorkspacePluginRefreshRequest(_PluginValue):
+    bindings: list[PluginBinding]
+
+
 class WorkspacePluginConfigurationDTO(_PluginValue):
     workspace_id: CanonicalWorkspaceId
     state: Literal["waiting", "ready", "stopped", "failed"]
     revision: str | None = None
     error: str | None = None
+    service_ui: list[PluginBindingUi] = Field(default_factory=list)
 
 
 class PluginRuntimeStatusDTO(_PluginValue):

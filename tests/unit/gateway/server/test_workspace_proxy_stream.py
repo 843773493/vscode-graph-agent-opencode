@@ -52,6 +52,7 @@ def _hermetic_proxy_env(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv(name, raising=False)
 class _StreamingResponse:
     def __init__(self) -> None:
+        self.headers = {"content-type": "text/event-stream"}
         self.chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.closed = False
 
@@ -115,6 +116,34 @@ def test_backend_route_change_invalidates_existing_lease(
 
     assert lease.invalidated.is_set()
     assert registry.route_lease(WORKSPACE_ID).revision > lease.revision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["jobs/control/events", "sessions/ses/threads/thr/history/events",
+                                  "sessions/ses/child-threads/events", "mcp/events", "debug/node/events",
+                                  "sessions/ses/bootstrap"])
+async def test_real_proxy_selects_observation_pool(registry: GatewayWorkspaceRegistry, path: str) -> None:
+    used = []
+
+    def respond(pool: str, request: httpx.Request) -> httpx.Response:
+        used.append(pool)
+        return httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+                              content=b'{"type":"heartbeat"}\n')
+
+    async with (httpx.AsyncClient(transport=httpx.MockTransport(lambda r: respond("ordinary", r))) as ordinary,
+                httpx.AsyncClient(transport=httpx.MockTransport(lambda r: respond("observation", r))) as observation):
+        application = FastAPI()
+        application.state.registry = registry
+        application.state.http_client = ordinary
+        application.state.streaming_http_client = observation
+        request = Request({"type": "http", "method": "GET", "path": f"/api/v1/{path}",
+            "query_string": b"", "headers": [(b"x-boxteam-workspace-id", WORKSPACE_ID.encode())], "app": application})
+        request.state.request_id = "req_observation_pool"
+        response = await _proxy_workspace_request(path, request, auth=GatewayAuthContext(kind="local"),
+                                                 include_credentials=False, request_body=b"")
+        assert [chunk async for chunk in response.body_iterator] == [b'{"type":"heartbeat"}\n']
+    assert used == ["ordinary" if path.endswith("bootstrap") else "observation"]
+    assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
 
 
 @pytest.mark.asyncio
@@ -230,10 +259,12 @@ async def test_rewritten_body_uses_actual_content_length(
 
 
 @pytest.mark.asyncio
-async def test_sse_proxy_ends_immediately_when_route_is_invalidated(
-    registry: GatewayWorkspaceRegistry,
+@pytest.mark.parametrize("media_type", ["text/event-stream", "application/x-ndjson"])
+async def test_event_proxy_ends_immediately_when_route_is_invalidated(
+    registry: GatewayWorkspaceRegistry, media_type: str,
 ) -> None:
     response = _StreamingResponse()
+    response.headers["content-type"] = media_type
     lease = registry.route_lease(WORKSPACE_ID)
     stream = _stream_proxy_response(
         cast(httpx.Response, response),
@@ -241,13 +272,13 @@ async def test_sse_proxy_ends_immediately_when_route_is_invalidated(
         None,
     )
 
-    await response.chunks.put(b": heartbeat\n\n")
-    assert await asyncio.wait_for(anext(stream), timeout=0.2) == b": heartbeat\n\n"
+    heartbeat = b'{"type":"heartbeat"}\n' if media_type == "application/x-ndjson" else b": heartbeat\n\n"
+    await response.chunks.put(heartbeat)
+    assert await asyncio.wait_for(anext(stream), timeout=0.2) == heartbeat
 
     registry.invalidate_route(WORKSPACE_ID)
-    assert await asyncio.wait_for(anext(stream), timeout=0.2) == (
-        b": gateway-route-invalidated\n\n"
-    )
+    if media_type == "text/event-stream":
+        assert await asyncio.wait_for(anext(stream), timeout=0.2) == b": gateway-route-invalidated\n\n"
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(anext(stream), timeout=0.2)
     assert response.closed is True
@@ -275,7 +306,14 @@ async def test_binary_proxy_forwards_chunks_and_closes_upstream() -> None:
         ("session-catalog/snapshot/events", True),
         ("persistent-tasks/events", True),
         ("sessions/ses/threads/thr/questions/events", True),
+        ("jobs/control/events", True),
+        ("sessions/ses/threads/thr/history/events", True),
+        ("sessions/ses/child-threads/events", True),
+        ("mcp/events", True),
+        ("debug/node/events", True),
+        ("workspaces/ws/jobs/control/events", True),
         ("sessions/ses_1/turns/job_1/message-stream", True),
+        ("config/events", False),
         ("sessions/ses_1/bootstrap", False),
         ("sessions/ses_1/history", False),
     ],
@@ -716,6 +754,9 @@ async def test_stream_proxy_releases_route_reference_under_anyio_cancellation(
     closed = asyncio.Event()
 
     class _Upstream:
+        def __init__(self) -> None:
+            self.headers = {"content-type": "text/event-stream"}
+
         def aiter_bytes(self) -> AsyncIterator[bytes]:
             async def iterate():
                 while True:
@@ -735,7 +776,7 @@ async def test_stream_proxy_releases_route_reference_under_anyio_cancellation(
         registry.release_route_reference(WORKSPACE_ID, streaming=streaming)
 
     upstream = cast(httpx.Response, _Upstream())
-    stream = (_stream_proxy_response(upstream, lease, None, on_close)
+    stream = (_stream_proxy_response(upstream, lease, on_close)
               if streaming else UpstreamResponseBody(upstream, on_close))
     disconnected = asyncio.Event()
 
@@ -827,6 +868,9 @@ async def test_shared_cleanup_preserves_original_error_and_route_count(
     close_calls: list[str] = []
 
     class FailingUpstream:
+        def __init__(self) -> None:
+            self.headers = {"content-type": "text/event-stream"}
+
         async def aiter_bytes(self) -> AsyncIterator[bytes]:
             raise primary
             yield b"unreachable"
@@ -848,3 +892,17 @@ async def test_shared_cleanup_preserves_original_error_and_route_count(
     assert caught.value is (cleanup if close_fails else primary)
     assert close_calls == ["close"]
     assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_configuration_proxy_rejects_truncated_record_without_disclosure(
+    registry: GatewayWorkspaceRegistry,
+) -> None:
+    response = httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+                              content=b'{"type":"event","data":{"secret":"unfinished')
+    delivered = []
+    with pytest.raises(ValueError, match="未完成 JSON"):
+        async for chunk in _stream_proxy_response(response, registry.route_lease(WORKSPACE_ID),
+                                                  can_disclose=lambda: True):
+            delivered.append(chunk)
+    assert delivered == [] and response.is_closed

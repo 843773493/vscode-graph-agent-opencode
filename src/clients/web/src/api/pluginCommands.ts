@@ -2,7 +2,7 @@ import { consumeRealtimeSubscription } from './stream/realtime.js';
 import { fromJsonString, toJson } from '@bufbuild/protobuf';
 import { ValueSchema } from '@bufbuild/protobuf/wkt';
 import { requestGatewayResponse, DEFAULT_API_REQUEST_TIMEOUT_MS } from './http.js';
-import { decodeJsonSseData, defineSseEvent } from '../sse/sseClient.js';
+import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validatePluginCommandSnapshotDTO } from '../../../../shared/sseRuntimeValidators.js';
 import { PluginCommandSnapshotDTO, type PluginContributionTarget, type PluginCommandCallRequest } from '../types/protocol_generated/boxteam/gateway/v2/plugin_commands.js';
 import { PluginCommandEventDTOSchema } from '../types/protocol_buf_generated/boxteam/gateway/v2/plugin_commands_pb.js';
@@ -15,8 +15,8 @@ export async function watchPluginCommands(target: PluginContributionTarget, sign
   await consumeRealtimeSubscription(0, () => ({ path: '/api/gateway/service-plugins/commands/events',
     method: 'POST', body: JSON.stringify(target),
   }), { signal, events: {
-    snapshot: defineSseEvent((data, frame) => {
-      const value = decodeJsonSseData(data, frame);
+    snapshot: defineRealtimeEvent((data, frame) => {
+      const value = data;
       if (!validatePluginCommandSnapshotDTO(value)) throw new Error('插件贡献快照不符合公开合同：' + JSON.stringify(validatePluginCommandSnapshotDTO.errors));
       // HTTP 可空值由既有生成的 JSON 适配器收敛为 TS optional。
       return PluginCommandSnapshotDTO.fromJSON(value);

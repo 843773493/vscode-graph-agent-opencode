@@ -772,7 +772,7 @@ async def test_admitted_session_update_finishes_before_delete_drain(
         assert update.json()["data"]["current_agent_id"] == "coder"
         late_update = await asyncio.wait_for(late_update_task, timeout=3)
         assert late_update.status_code == 409, late_update.text
-        assert "session_deletion_pending" in late_update.json()["detail"]
+        assert late_update.json()["detail"]["code"] == "session_deletion_pending"
         with pytest.raises(RuntimeError, match="injected drain failure"):
             await asyncio.wait_for(delete_task, timeout=3)
 
@@ -835,7 +835,7 @@ async def test_deleting_session_rejects_all_new_short_write_endpoints(
     responses = [update, compact, goal_set, goal_clear]
     assert [response.status_code for response in responses] == [409, 409, 409, 409]
     assert all(
-        "session_deletion_pending" in response.json()["detail"]
+        response.json()["detail"]["code"] == "session_deletion_pending"
         for response in responses
     )
     assert harness.workspace.node(session_id).name == "保持原状"

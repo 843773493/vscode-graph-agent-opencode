@@ -22,6 +22,7 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.resource_file_content import ResourceFileContent
 from app.core.atomic_fs import fsync_directory
+from app.core.exceptions import ForbiddenError
 from app.core.failures import mark_public_failure
 from app.core.file_permissions import restrict_private_path_access
 from app.core.path_utils import get_session_path_resolver
@@ -350,8 +351,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         attachment_id = parsed.tail_segments[0]
         children = parsed.tail_segments[1:]
         if for_write and (not children or children[0] != "derived"):
-            error = PermissionError("附件原件和预览只读，处理结果必须写入 derived 目录")
-            raise mark_public_failure(error, str(error))
+            raise ForbiddenError("附件原件和预览只读，处理结果必须写入 derived 目录")
         if materialize:
             root = self.ensure_directory(attachment_id)
         else:

@@ -1,4 +1,4 @@
-import { Action, Separator } from '../../upstream/src/vs/base/common/actions.js';
+import { Action, Separator, type IAction } from '../../upstream/src/vs/base/common/actions.js';
 import { Disposable, DisposableStore } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { ToolBar } from '../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
 import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
@@ -51,7 +51,7 @@ export class SettingsManagementView extends Disposable {
     @IConfigurationService private readonly configuration: IConfigurationService,
     @INotificationService private readonly notifications: INotificationService,
     @IViewsService private readonly views: IViewsService,
-    @IContextMenuService menus: IContextMenuService,
+    @IContextMenuService private readonly menus: IContextMenuService,
     @ILogService log: ILogService) {
     super();
     element.className = 'settings-management-view';
@@ -106,17 +106,20 @@ export class SettingsManagementView extends Disposable {
     };
     const pages: GatewaySettingsPage[] = this.category === 'connections' ? ['connections', 'credentials']
       : this.category === 'runtime' ? ['runtime'] : this.category === 'observability' ? ['diagnostics'] : this.category === 'client' ? ['theme'] : [];
-    const actions = pages.map(page => action('settings.management.' + page, t(pageTitle[page]),
+    const pageActions = pages.map(page => action('settings.management.' + page, t(pageTitle[page]),
       page === 'connections' ? 'plug' : page === 'credentials' ? 'shield' : page === 'runtime' ? 'pulse' : page === 'diagnostics' ? 'output' : 'file-media', () => openPage(page)));
+    const actions = this.page ? [] : pageActions;
+    const secondary: IAction[] = this.page ? pageActions : [];
     if (this.category === 'client') actions.unshift(action('settings.management.colorTheme', t('gateway.theme.selectColorTheme'), 'color-mode',
       () => this.commands.executeCommand('workbench.action.selectTheme')));
     if (this.page === 'connections' || this.page === 'credentials') actions.push(action('settings.management.add',
       t(this.page === 'credentials' ? 'gateway.inbound.addDevice' : 'gateway.connection.addSsh'), 'add', () => {
+        // 已有连接草稿时回到输入，不把编辑中的连接替换成新增表单。
+        if (this.page === 'connections' && this.surface.focus('.gateway-connection-editor')) return;
         this.dialog = this.page === 'credentials' ? 'external-device' : 'ssh'; this.render();
       }));
-    const secondary = [];
     if (this.page) {
-      actions.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
+      secondary.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
         await this.navigation('refresh'); this.revision++; this.render();
       }));
       secondary.push(action('settings.management.configuration', t('gateway.connections.openConfiguration'), 'settings-gear', () => {
@@ -152,6 +155,8 @@ export class SettingsManagementView extends Disposable {
       onChanged={() => { this.revision++; this.render(); }}
       onAddRemoteGatewayConnection={payload => this.navigation(payload)} onRefresh={() => this.navigation('refresh')}
       onRemoteGatewayReconnected={notifyPluginCommandGatewayReconnected}
+      onShowConnectionActions={(anchor, items) => this.menus.showContextMenu({ getAnchor: () => anchor,
+        getActions: () => items.map(item => new Action(item.id, item.label, undefined, item.enabled, () => item.run())) })}
       onOpenConfiguration={async target => {
         this.hide();
         if (target) {

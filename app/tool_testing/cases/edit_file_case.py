@@ -5,7 +5,6 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.core.hashing import sha256_hex
 from app.runtime.tool_test_tools import build_edit_file_test_tool
 from app.tool_testing.definitions import PreparedToolTest, ToolTestEvaluation
 from app.tool_testing.sandbox import ToolTestFilePaths
@@ -41,10 +40,8 @@ class EditFileScenarioCase:
         attempt_file_path = attempt_root / self.workspace_relative_path
         attempt_file_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(fixture_file_path, attempt_file_path)
-        version = "sha256:" + sha256_hex(attempt_file_path.read_bytes())
         expected_arguments = {
             "file_path": self.workspace_relative_path,
-            "expected_version": version,
             "old_string": self.old_string,
             "new_string": self.new_string,
             "replace_all": self.replace_all,

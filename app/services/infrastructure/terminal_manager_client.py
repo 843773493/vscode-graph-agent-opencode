@@ -9,7 +9,6 @@ from urllib.parse import quote
 
 from boxteam_plugin_sdk.request_context import get_current_request_id
 from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
-from httpx_sse import EventSource
 
 from app.abstractions.terminal.resources import (
     TerminalPluginDisabled,
@@ -126,7 +125,7 @@ class TerminalManagerClient:
             self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
                 trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
         headers = {
-            "accept": "text/event-stream", "X-Local-Token": get_gateway_local_token(),
+            "accept": "application/x-ndjson", "X-Local-Token": get_gateway_local_token(),
             "X-BoxTeam-Workspace-Id": self._workspace_id, "X-BoxTeam-Resource-Owner": "workspace-terminal",
         }
         try:
@@ -137,12 +136,17 @@ class TerminalManagerClient:
                 if response.is_error:
                     await response.aread()
                 response.raise_for_status()
-                if not response.headers.get("content-type", "").startswith("text/event-stream"):
+                if not response.headers.get("content-type", "").startswith("application/x-ndjson"):
                     raise self._protocol_error("changes.content_type", response.headers.get("content-type"))
-                async for event in EventSource(response).aiter_sse():
-                    if event.event != "terminals_changed":
-                        raise self._protocol_error("changes.event", event.event)
-                    data = event.json()
+                async for line in response.aiter_lines():
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        raise self._protocol_error("changes.event", event)
+                    if event.get("type") == "heartbeat":
+                        continue
+                    if event.get("type") != "event" or event.get("event") != "terminals_changed":
+                        raise self._protocol_error("changes.event", event)
+                    data = event.get("data")
                     resource_ids = data.get("resource_ids", False) if isinstance(data, dict) else False
                     if resource_ids is not None and (not isinstance(resource_ids, list)
                         or not all(isinstance(value, str) and value for value in resource_ids)):

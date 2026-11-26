@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
+import { observeThreadExecution } from "../../api/jobs";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { writePendingSnapshot } from "../../state/conversations";
 import { cloneMaps } from "../../state/appStateMaps";
@@ -50,20 +51,25 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     }
   }, [apiPort, currentSessionCacheKey, currentSessionId, currentThreadId, currentWorkspaceId, owner, setState]);
 
-  const confirmSessionState = useCallback(async (afterSubscription = false) => {
-    if (!activeRef.current || document.visibilityState === "hidden") return;
-    if (afterSubscription) reads.current.dispose();
-    await confirmExecutionSnapshot();
-  }, [confirmExecutionSnapshot]);
   useEffect(() => {
-    if (!active) return;
-    const confirm = () => {
-      if (document.visibilityState === "hidden") reads.current.dispose();
-      else void confirmSessionState();
-    };
-    confirm();
-    document.addEventListener("visibilitychange", confirm);
-    return () => { reads.current.dispose(); document.removeEventListener("visibilitychange", confirm); };
-  }, [active, confirmSessionState]);
-  return { confirmExecutionSnapshot, confirmSessionState };
+    if (!active || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentSessionCacheKey) return;
+    const controller = new AbortController();
+    void observeThreadExecution(apiPort, currentWorkspaceId, currentSessionId, currentThreadId, {
+      pending: snapshot => {
+        reads.current.dispose();
+        setState(previous => {
+          if (controller.signal.aborted || ownerRef.current !== owner || !activeRef.current) return previous;
+          const next = cloneMaps(previous);
+          writePendingSnapshot(next.pendingConversations, next.activeJobIdsBySession, snapshot, currentSessionCacheKey, next.pendingQueueVersions);
+          next.sessionExecutionSyncError = null;
+          return next;
+        });
+      },
+    }, controller.signal).catch(error => {
+      if (!controller.signal.aborted && ownerRef.current === owner)
+        setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
+    });
+    return () => { controller.abort(); reads.current.dispose(); };
+  }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey, owner, setState]);
+  return { confirmExecutionSnapshot };
 }

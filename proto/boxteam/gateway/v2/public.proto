@@ -801,11 +801,20 @@ message GatewayManagementTargetDTO {
   optional string connection_error = 5;
   optional string source_owner = 6;
   optional int64 remote_gateway_port = 7;
+  optional string host = 8;
+  optional int64 port = 9;
+  optional string username = 10;
+  optional string ssh_config_host = 11;
+  optional string private_key_path = 12;
+  optional string configuration_revision = 13;
+  optional string status = 14;
+  optional bool enabled = 15;
 }
 
 message GatewayManagementDirectoryDTO {
   string local_gateway_id = 1;
   repeated GatewayManagementTargetDTO items = 2;
+  int64 revision = 3;
 }
 
 message GatewayWorkspaceDTO {
@@ -883,15 +892,40 @@ message SshConnectionOptionDTO {
   string connection_id = 1;
   string source = 2;
   string label = 3;
-  string host = 4;
-  int64 port = 5;
-  string username = 6;
+  optional string host = 4;
+  optional int64 port = 5;
+  optional string username = 6;
   optional string ssh_config_host = 8;
   optional string initial_path = 9;
 }
 
 message SshConnectionOptionListDTO {
   repeated SshConnectionOptionDTO items = 1;
+  string config_path = 2;
+}
+
+message UpdateRemoteGatewayRequest {
+  string expected_revision = 1;
+  string name = 2;
+  AddRemoteGatewayRequest connection = 3;
+  optional bool enabled = 4;
+}
+
+message RemoteGatewayTestRequest {
+  AddRemoteGatewayRequest connection = 1;
+  optional string gateway_connection_id = 2;
+}
+
+message RemoteGatewayTestStageDTO {
+  string stage = 1;
+  string status = 2;
+  int64 elapsed_ms = 3;
+  string detail = 4;
+}
+
+message RemoteGatewayTestResultDTO {
+  repeated RemoteGatewayTestStageDTO stages = 1;
+  int64 elapsed_ms = 2;
 }
 
 message UpdateGatewayWorkspaceRequest {

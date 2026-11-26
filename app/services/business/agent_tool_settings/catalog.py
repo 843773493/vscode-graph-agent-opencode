@@ -5,6 +5,8 @@ from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Protocol
 
+from langchain_core.tools import StructuredTool
+
 from app.agents.policy import parse_custom_tool_specs
 from app.services.infrastructure.config import ConfigSnapshot
 from app.services.infrastructure.config_service import ConfigService
@@ -132,6 +134,11 @@ class AgentToolCatalog:
             include_test_tools=self._config_service.development_test_tools_enabled(),
             include_team_tools=self._config_service.get_agent_run_mode() == "team",
         )
+        for tool in default:
+            if isinstance(tool, StructuredTool) and tool.coroutine is not None and tool.coroutine.__module__ == "app.agents.tools.terminal":
+                ui = self._config_service.get_plugin_tool_ui(tool.name, plugin_id="terminal", service_id="http")
+                if ui is not None:
+                    tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
         middleware = build_deep_agent_tool_middleware(
             backend=build_workspace_backend(self._workspace_root),
             workspace_root=self._workspace_root,

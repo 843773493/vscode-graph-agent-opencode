@@ -125,6 +125,9 @@ def build_custom_tools(
                     "扩展工具的后端依赖必须由 CustomToolFactoryContext 容器注入并由闭包读取。"
                     f" tool_name={spec.name} hidden_fields={sorted(hidden_fields)}"
                 )
+        ui = spec.ui
+        if ui is not None:
+            tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
         tools.append(tool)
 
     return tools

@@ -22,7 +22,7 @@ from app.core.path_utils import (
     get_user_workspace_config_path,
 )
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
 from app.schemas.internal_v2.config import ConfigDTO, McpCleanupDTO
 from app.services.infrastructure.config import (
     ConfigFileWatcher,
@@ -160,6 +160,7 @@ class ConfigService(ConfigSourceLayersMixin,
             if runtime_override is not None and runtime_override.payload is not None
             else {}
         )
+        self._plugin_service_ui: tuple[PluginBindingUi, ...] = ()
         self._mcp_tool_names: frozenset[str] | None = None
         self._mcp_plugin_preparation: tuple[asyncio.Task[ConfigPublication], tuple[PluginBinding, ...]] | None = None
         self._mcp_cleanup_provider: Callable[[], tuple[McpCleanupDTO, ...]] | None = None

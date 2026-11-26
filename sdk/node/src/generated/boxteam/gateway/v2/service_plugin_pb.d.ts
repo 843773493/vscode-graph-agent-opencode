@@ -4,6 +4,7 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
+import type { PluginServiceUi } from "../../common/v1/tool_ui_pb.js";
 import type { Value } from "@bufbuild/protobuf/wkt";
 
 /**
@@ -53,6 +54,11 @@ export declare type PluginServiceContribution = Message<"boxteam.gateway.v2.Plug
    * @generated from field: string protocol = 3;
    */
   protocol: string;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.PluginServiceUi ui = 4;
+   */
+  ui?: PluginServiceUi | undefined;
 };
 
 /**
@@ -1166,6 +1172,11 @@ export declare type WorkspacePluginConfigurationDTO = Message<"boxteam.gateway.v
    * @generated from field: optional string error = 4;
    */
   error?: string | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginBindingUi service_ui = 5;
+   */
+  serviceUi: PluginBindingUi[];
 };
 
 /**
@@ -1173,6 +1184,43 @@ export declare type WorkspacePluginConfigurationDTO = Message<"boxteam.gateway.v
  * Use `create(WorkspacePluginConfigurationDTOSchema)` to create a new message.
  */
 export declare const WorkspacePluginConfigurationDTOSchema: GenMessage<WorkspacePluginConfigurationDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginBindingUi
+ */
+export declare type PluginBindingUi = Message<"boxteam.gateway.v2.PluginBindingUi"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.PluginBinding binding = 1;
+   */
+  binding?: PluginBinding | undefined;
+
+  /**
+   * @generated from field: map<string, boxteam.common.v1.PluginServiceUi> services = 2;
+   */
+  services: { [key: string]: PluginServiceUi };
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginBindingUi.
+ * Use `create(PluginBindingUiSchema)` to create a new message.
+ */
+export declare const PluginBindingUiSchema: GenMessage<PluginBindingUi>;
+
+/**
+ * @generated from message boxteam.gateway.v2.WorkspacePluginRefreshRequest
+ */
+export declare type WorkspacePluginRefreshRequest = Message<"boxteam.gateway.v2.WorkspacePluginRefreshRequest"> & {
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginBinding bindings = 1;
+   */
+  bindings: PluginBinding[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.WorkspacePluginRefreshRequest.
+ * Use `create(WorkspacePluginRefreshRequestSchema)` to create a new message.
+ */
+export declare const WorkspacePluginRefreshRequestSchema: GenMessage<WorkspacePluginRefreshRequest>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginUninstallResultDTO

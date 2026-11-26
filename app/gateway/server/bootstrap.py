@@ -327,6 +327,8 @@ async def _complete_registry_startup(
             break
 
     for connection in registry.remote_gateway_connections():
+        if not connection.enabled:
+            continue
         if connection.connection_id in configured_connections and not restore_configured_connections:
             continue
         try:
@@ -346,6 +348,7 @@ async def _complete_registry_startup(
                 error, stage="remote_gateway_restore",
                 label=f"恢复远程 Gateway 失败: connection_id={connection.connection_id}",
             )
+            registry.mark_remote_gateway_error(connection.connection_id, message)
             for target in registry.targets():
                 if connection.connection_id in target.remote_gateway_connection_ids:
                     registry.mark_connection_error(target.key, message)

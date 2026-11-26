@@ -28,8 +28,8 @@ test("折叠只订阅摘要，展开分页与逐条删除，切换 Thread 废弃
     if (url.pathname.endsWith("/questions/events")) {
       const threadId = url.pathname.split('/').at(-3)!;
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
-        streams.set(threadId, data => controller.enqueue(new TextEncoder().encode(`event: changed\ndata: ${JSON.stringify(data)}\n\n`)));
-      } }), { headers: { "Content-Type": "text/event-stream" } });
+        streams.set(threadId, data => controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "changed", id: null, data: data }) + "\n")));
+      } }), { headers: { "Content-Type": "application/x-ndjson" } });
     }
     if (init?.method === "DELETE") { count = 1; rev++; return json(summary()); }
     const older = url.searchParams.has("before");

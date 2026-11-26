@@ -1,4 +1,4 @@
-"""异步留言的有界读取、逐条删除与轻量 SSE 失效通知。"""
+"""异步留言的有界读取、逐条删除与轻量事件失效通知。"""
 
 from typing import Annotated
 
@@ -12,16 +12,17 @@ from app.api.errors import (
     not_found_http_error,
     state_conflict_http_error,
 )
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.exceptions import NotFoundError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.sse import SseErrorDTO, sse_responses
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.schemas.internal_v2.user_question import (
     UserQuestionPageDTO,
     UserQuestionSummaryDTO,
@@ -56,7 +57,7 @@ async def delete_question(session_id: CanonicalSessionId, thread_id: CanonicalTh
     return APIResponse(data=summary, request_id=request_id)
 
 
-@router.get("/events", response_class=StreamingResponse, responses=sse_responses("留言数量与版本；正文按页读取", {"changed": UserQuestionSummaryDTO, "error": SseErrorDTO}))
+@router.get("/events", response_class=StreamingResponse, responses=event_responses("留言数量与版本；正文按页读取", {"changed": UserQuestionSummaryDTO, "error": SseErrorDTO}))
 async def question_events(session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
                           service: Annotated[UserQuestionService, Depends(get_user_question_service)]):
     # 先确认目标存在；订阅先于初始读取，避免快照与订阅之间漏掉写入。
@@ -73,13 +74,13 @@ async def question_events(session_id: CanonicalSessionId, thread_id: CanonicalTh
         try:
             while True:
                 summary = await service.summary(session_id, thread_id)
-                yield "event: changed\ndata: " + summary.model_dump_json() + "\n\n"
+                yield encode_event("changed", summary)
                 await subscription.next()
         except (KeyError, NotFoundError, SessionDeletionPendingError) as error:
-            yield "event: error\ndata: " + SseErrorDTO(message=client_error_message(error)).model_dump_json() + "\n\n"
+            yield encode_event("error", SseErrorDTO(message=client_error_message(error)))
         finally:
             channel.unsubscribe(subscription)
             service.events.remove_channel_if_unused(channel.name)
 
-    return StreamingResponse(stream_sse_with_heartbeat(stream(), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
-        close_source_on_exit=True), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
+    return StreamingResponse(stream_events_with_heartbeat(stream(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
+        close_source_on_exit=True), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)

@@ -1627,3 +1627,87 @@ async def test_writerless_internal_failure_marks_model_call_failed() -> None:
     (items,) = canonical_sink.await_args.args
     assert items[0].status == "failed"
     assert items[0].turn_id is None
+
+
+async def test_callback_ui_and_real_start_flow_through_original_attempt(stream_writer):
+    from datetime import UTC, datetime
+
+    from boxteam_plugin_sdk.tool_ui import ToolUi
+
+    runtime = MessageStreamRuntime(stream_writer())
+    await runtime.start_model("activity-model", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
+        {"index": 0, "id": "activity-call", "name": "read_file", "args": "{}"},
+    ]))
+    ui = ToolUi.model_validate({"activity": {"running": {"en": "Reading files"}}})
+    runtime.register_tool_start("activity-model", "activity-call", "callback", ui)
+    binding = await runtime.tool_binding_for_callback("callback")
+    await runtime.start_tool(tool_execution_id="attempt", tool_call_id=binding.tool_call_id,
+                             tool_name="read_file", started_at=binding.started_at, ui=binding.ui)
+    event = runtime.writer.commit.call_args
+    assert event.args[0] == "tool.started"
+    assert event.args[1]["ui"] == ui.model_dump(mode="json", exclude_none=True)
+    assert datetime.fromisoformat(event.args[1]["started_at"]) <= datetime.now(UTC)
+    assert "activity_timing" not in event.args[1]  # 计时只在交付时派生，不写入日志。
+
+
+def test_activity_timing_is_derived_at_public_boundary_not_persisted(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.protocol.codecs import message_stream as codec
+    from app.schemas.internal_v2.turn import (
+        ToolExecutionSummaryDTO,
+        TurnResponseItemDTO,
+        TurnResponseSourceDTO,
+    )
+    class ObservationTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 26, 0, 0, 5, tzinfo=UTC)
+    monkeypatch.setattr(codec, "datetime", ObservationTime)
+    start = "2026-11-26T00:00:00+00:00"
+    end = "2026-11-26T00:00:05+00:00"
+    event = {"session_id":"ses_019bef80066f7038ae8e88ccb2e5e2ea", "thread_id":"thr_019bef80066f7038ae8e88ccb2e5e2ea",
+        "turn_id":"turn", "turn_stream_id":"stream", "event_id":"event", "event_seq":1,
+        "emitted_at":end, "type":"tool.started", "payload":{
+            "tool_execution_id":"attempt", "tool_call_id":"call", "tool_name":"read", "started_at":start,
+        }}
+    wire = message_stream_to_json(message_stream_to_proto(event))
+    assert wire["payload"]["activity_timing"] == {"elapsed_ms": 5000}
+    assert "activity_timing" not in event["payload"]
+    event["payload"]["started_at"] = end
+    assert message_stream_to_json(message_stream_to_proto(event))["payload"]["activity_timing"] == {"elapsed_ms": 0}
+    part = TurnResponseItemDTO(id="draft", kind="tool_call", projection="streaming",
+        source=TurnResponseSourceDTO(message_sequence=0), tool_execution=ToolExecutionSummaryDTO(
+            session_id=event["session_id"], thread_id=event["thread_id"], turn_stream_id="stream",
+            tool_invocation_id="invocation", tool_attempt_id="attempt", tool_execution_id="attempt", started_seq=1,
+            started_at=datetime(2026,11,26,tzinfo=UTC), execution_completed_at=datetime(2026,11,26,0,0,5,tzinfo=UTC), status="completed",
+        ))
+    assert part.activity_timing.elapsed_ms == 5000
+
+
+@pytest.mark.parametrize("bind_before_start", [True, False])
+async def test_target_ui_uses_claimed_callback_without_another_attempt(stream_writer, bind_before_start):
+    from boxteam_plugin_sdk.tool_ui import ToolUi
+
+    runtime = MessageStreamRuntime(stream_writer())
+    await runtime.start_model("target-model", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
+        {"index": 0, "id": "target-call", "name": "invoke_extension_tool", "args": "{}"},
+    ]))
+    runtime.writer.bind_tool_ui = AsyncMock()
+    runtime.register_tool_start("target-model", "target-call", "target-attempt")
+    callback = await runtime.tool_binding_for_callback("target-attempt")
+    original_start = callback.started_at
+    ui = ToolUi.model_validate({"activity": {"running": {"zh-cn": "正在读取文件"}}})
+    if bind_before_start:
+        await runtime.bind_tool_ui("target-model", "target-call", ui)
+    await runtime.start_tool(tool_execution_id="target-attempt", tool_call_id=callback.tool_call_id,
+                             tool_name="invoke_extension_tool", started_at=callback.started_at, ui=callback.ui)
+    if not bind_before_start:
+        await runtime.bind_tool_ui("target-model", "target-call", ui)
+    active = runtime._active_tool_executions["target-attempt"]
+    assert active.ui == ui
+    assert active.evidence.started_at == original_start
+    assert len(runtime._claimed_tool_call_ids) == 1
+    assert [call.args[0] for call in runtime.writer.commit.call_args_list].count("tool.started") == 1

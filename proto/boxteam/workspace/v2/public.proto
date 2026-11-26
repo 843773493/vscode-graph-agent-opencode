@@ -4,6 +4,7 @@ package boxteam.workspace.v2;
 
 import "boxteam/common/v1/config.proto";
 import "boxteam/common/v1/error.proto";
+import "boxteam/common/v1/tool_ui.proto";
 import "boxteam/gateway/v2/service_plugin.proto";
 import "boxteam/workspace/v2/message.proto";
 import "google/protobuf/struct.proto";
@@ -1447,6 +1448,7 @@ message PendingRequestDTO {
   optional string turn_id = 20;
   google.protobuf.Struct execution_binding = 21;
   bool reorderable = 22;
+  optional string request_id = 23;
 }
 
 message PendingRequestListDTO {
@@ -2485,8 +2487,8 @@ message ResourceNavigationResultDTO {
   optional string mime_type = 10;
   optional uint32 line_offset = 11;
   repeated ResourceNavigationMatchDTO matches = 12;
-  // 完整原始文件字节的 sha256；字节窗口未读全时缺省，不是展示片段的版本。
-  optional string content_hash = 13;
+  reserved 13;
+  reserved "content_hash";
   // 与命中来自同一次读取；每页按资源及行号去重，不计入匹配条数。
   repeated ResourceNavigationContextDTO contexts = 14;
 }
@@ -2744,6 +2746,7 @@ message ToolDTO {
   optional bool model_visibility_locked = 14;
   optional string availability = 15;
   optional string availability_detail = 16;
+  optional boxteam.common.v1.ToolUi ui = 17;
 }
 
 message ToolSelectionChange {
@@ -3214,6 +3217,9 @@ message TurnResponseItemDTO {
   optional string tool_outcome = 30;
   // 单个非文本输出块的按需正文；摘要只交付 carrier_type，不携带媒体数据。
   optional google.protobuf.Struct content = 32;
+  optional boxteam.common.v1.ToolUi ui = 33;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 34;
+  optional google.protobuf.Timestamp started_at = 35;
 }
 
 message TurnMessageGroupSourceDTO {
@@ -3527,21 +3533,24 @@ message TextMutationGrantTarget {
 message CreateText {
   string target = 1;
   string content = 2;
-  string expected_version = 3;
+  reserved 3;
+  reserved "expected_version";
 }
 
 message EditText {
   string target = 1;
   string old_string = 2;
   string new_string = 3;
-  string expected_version = 4;
+  reserved 4;
+  reserved "expected_version";
   bool replace_all = 5;
 }
 
 message PatchText {
   string target = 1;
   string input = 2;
-  map<string, string> expected_versions = 3;
+  reserved 3;
+  reserved "expected_versions";
   string explanation = 4;
 }
 
@@ -3566,7 +3575,8 @@ message TextMutationFileDTO {
   string path = 1;
   optional string operation = 2;
   string state = 3;
-  string expected_version = 4;
+  reserved 4;
+  reserved "expected_version";
   optional string intended_version = 5;
   optional bool exists = 6;
   optional string content_hash = 7;

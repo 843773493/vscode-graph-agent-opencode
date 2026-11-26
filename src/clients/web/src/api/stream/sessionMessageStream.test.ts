@@ -2,7 +2,7 @@ import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-s
 useRealtimeSocket();
 import { afterEach, describe, expect, jest, test } from "bun:test";
 
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
 import { getSessionMessageStreamSnapshot, streamSessionMessageEvents } from "./sessionMessageStream";
 
 const originalFetch = globalThis.fetch;
@@ -37,7 +37,7 @@ async function flushMicrotasks(rounds = 50): Promise<void> {
 }
 
 function sseInit(): ResponseInit {
-  return { status: 200, headers: { "content-type": "text/event-stream", "X-Message-Stream-ID": "stream_message_test" } };
+  return { status: 200, headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "stream_message_test" } };
 }
 
 function streamResponse(chunks: string[]): Response {
@@ -68,7 +68,7 @@ function messageEvent(eventSeq: number) {
 }
 
 function messageBlock(frameId: string, eventSeq: number): string {
-  return `id: ${frameId}\nevent: stream.opened\ndata: ${JSON.stringify(messageEvent(eventSeq))}\n\n`;
+  return JSON.stringify({ type: "event", event: "stream.opened", id: String(frameId), data: messageEvent(eventSeq) }) + "\n";
 }
 
 describe("Turn 消息流空闲超时", () => {
@@ -117,7 +117,7 @@ describe("Turn 消息流空闲超时", () => {
 
   test("阈值必须严格大于服务端 15s 心跳间隔", () => {
     // 小于心跳间隔会把健康空闲流误判断线；该断言把口径钉死在代码里。
-    expect(SSE_IDLE_TIMEOUT_MS).toBeGreaterThan(15_000);
+    expect(REALTIME_IDLE_TIMEOUT_MS).toBeGreaterThan(15_000);
   });
 
   test("连接建立后一个字节都不发：到默认阈值才响亮失败，并取消旧响应流", async () => {
@@ -153,7 +153,7 @@ describe("Turn 消息流空闲超时", () => {
     await flushMicrotasks();
 
     // 阈值前必须仍然在等：健康的慢流不会被提前判死。
-    jest.advanceTimersByTime(SSE_IDLE_TIMEOUT_MS - 1);
+    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS - 1);
     await flushMicrotasks();
     expect(settled.outcome).toBeNull();
 
@@ -190,7 +190,7 @@ describe("Turn 消息流空闲超时", () => {
     // 建连后 30s 内发一个心跳，再等 30s：若计时没有重置，建连满 45s 就会失败。
     jest.advanceTimersByTime(30_000);
     await flushMicrotasks();
-    streamController!.enqueue(encoder.encode(": heartbeat\n\n"));
+    streamController!.enqueue(encoder.encode('{"type":"heartbeat"}\n'));
     await flushMicrotasks();
     jest.advanceTimersByTime(30_000);
     await flushMicrotasks();
@@ -212,7 +212,7 @@ describe("Turn 消息流空闲超时", () => {
       new ReadableStream<Uint8Array>({
         start(controller) {
           heartbeatTimer = setInterval(
-            () => controller.enqueue(encoder.encode(": heartbeat\n\n")),
+            () => controller.enqueue(encoder.encode('{"type":"heartbeat"}\n')),
             15_000,
           );
         },
@@ -269,7 +269,7 @@ describe("Turn 消息流 SSE 序号校验", () => {
 
     await expect(
       streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("SSE 消息流 id 必须是非负整数");
+    ).rejects.toThrow("消息事件流 id 必须是非负整数");
   });
 
   test("拒绝负数 id", async () => {
@@ -278,7 +278,7 @@ describe("Turn 消息流 SSE 序号校验", () => {
 
     await expect(
       streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("SSE 消息流 id 必须是非负整数");
+    ).rejects.toThrow("消息事件流 id 必须是非负整数");
   });
 
   test("拒绝与 event_seq 不一致的 id", async () => {
@@ -287,7 +287,7 @@ describe("Turn 消息流 SSE 序号校验", () => {
 
     await expect(
       streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("SSE 消息流 id 与 event_seq 不一致");
+    ).rejects.toThrow("消息事件流 id 与 event_seq 不一致");
   });
 
   test("拒绝同一连接内重复的 event_seq", async () => {
@@ -299,6 +299,6 @@ describe("Turn 消息流 SSE 序号校验", () => {
 
     await expect(
       streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("SSE 消息流重复 event_seq: 1");
+    ).rejects.toThrow("消息事件流重复 event_seq: 1");
   });
 });

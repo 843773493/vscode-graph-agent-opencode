@@ -68,10 +68,8 @@ def tool_test_run_environment(request: pytest.FixtureRequest) -> Iterator[dict[s
     configuration.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     fixture_root = runtime / "model-stream-fixture"
     (fixture_root / "scenarios").mkdir(parents=True, exist_ok=True)
-    seed = root / "tests/fixtures/workspaces/model_tool_test_workspace/edit_file/exact_replacement/target.txt"
     # 固定响应只正确完成第一个正式 case；其余 case 应如实失败，验收真实成功率而非伪造全绿。
-    arguments = {"file_path": "target.txt", "expected_version": "sha256:" + hashlib.sha256(seed.read_bytes()).hexdigest(),
-        "old_string": 'status = "draft"\nowner = "local-agent"',
+    arguments = {"file_path": "target.txt", "old_string": 'status = "draft"\nowner = "local-agent"',
         "new_string": 'status = "ready"\nowner = "tool-test"', "replace_all": False}
     cassette = build_cassette(asset_id="workspace-tool-test-run", model=model, url=endpoint + "/chat/completions",
         frames=chat_completion_frames(response_id="tool-test-run", model=model,

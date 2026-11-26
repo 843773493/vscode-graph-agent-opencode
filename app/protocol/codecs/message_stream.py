@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any, cast
 
@@ -97,6 +98,7 @@ def message_stream_to_proto(
             )
         if envelope_value is None and isinstance(payload_value, str):
             setattr(event, field_name, payload_value)
+    payload = _with_activity_timing(event.type, payload, value.get("emitted_at"))
     target = getattr(event, payload_field.name)
     if event.type == "stream.snapshot" and isinstance(payload.get("snapshot"), Mapping):
         payload = cast(Mapping[str, Any], payload["snapshot"])
@@ -120,8 +122,8 @@ def message_stream_to_json(
         raise ValueError(f"消息流事件 type 与 payload 不一致: expected={expected.name if expected else None}, actual={payload_field}")
     payload_message = cast(Message, getattr(value, payload_field))
     payload = map_enum_values(message_to_json(payload_message), cast(Descriptor, payload_message.DESCRIPTOR), to_proto=False)
+    _restore_message_integers(payload, payload_message)
     if value.type == "stream.snapshot":
-        _restore_snapshot_integers(payload, payload_message)
         payload = _denormalize_snapshot(payload)
     result: dict[str, Any] = {field.name: getattr(value, field.name)
                               for field in _required_envelope_fields(cast(Descriptor, value.DESCRIPTOR))}
@@ -252,18 +254,28 @@ def _normalize_tool_status(payload: dict[str, Any]) -> None:
         payload["status"] = "completed"
 
 
-def _restore_snapshot_integers(payload: dict[str, object], message: Message) -> None:
+def _restore_message_integers(payload: dict[str, object], message: Message) -> None:
     # Protobuf JSON 将64位整数转成字符串；只还原实际声明并出现的字段，不解释动态正文。
-    for field, value in message.ListFields():
+    for field in message.DESCRIPTOR.fields:
+        if field.has_presence and not message.HasField(field.name):
+            continue
+        value = getattr(message, field.name)
         if field.cpp_type in (FieldDescriptor.CPPTYPE_INT64, FieldDescriptor.CPPTYPE_UINT64):
             payload[field.name] = list(value) if field.is_repeated else value
         elif field.message_type is not None and not field.message_type.full_name.startswith("google.protobuf."):
+            if field.message_type.GetOptions().map_entry:
+                if field.message_type.fields_by_name["value"].message_type is not None:
+                    for key, source in value.items():
+                        _restore_message_integers(payload[field.name][key], source)
+                continue
+            if field.name not in payload:
+                continue
             if field.is_repeated:
                 items = cast(list[dict[str, object]], payload[field.name])
                 for item, source in zip(items, value, strict=True):
-                    _restore_snapshot_integers(item, source)
+                    _restore_message_integers(item, source)
             else:
-                _restore_snapshot_integers(cast(dict[str, object], payload[field.name]), value)
+                _restore_message_integers(cast(dict[str, object], payload[field.name]), value)
 
 
 def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
@@ -275,3 +287,33 @@ def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             "status": interrupt_status,
         }
     return payload
+
+
+def _elapsed_sample(start: object, end: object) -> dict[str, int] | None:
+    if not isinstance(start, str) or not isinstance(end, str):
+        return None
+    started, ended = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    if started.tzinfo is None or ended.tzinfo is None or ended < started:
+        return None
+    return {"elapsed_ms": int((ended - started).total_seconds() * 1000)}
+
+
+def _with_activity_timing(event_type: str, payload: Mapping[str, Any], emitted_at: object) -> Mapping[str, Any]:
+    """只在原序列化边界派生样本；恢复中的 running 镜像不证明执行仍活着。"""
+    if event_type == "stream.snapshot":
+        snapshot = dict(payload)
+        for collection in ("blocks", "tool_executions"):
+            snapshot[collection] = [{**entity, **({"activity_timing": sample} if (sample := _elapsed_sample(
+                entity.get("started_at"), entity.get("execution_completed_at") if collection == "tool_executions"
+                else entity.get("completed_at") if entity.get("status") == "completed" else None,
+            )) is not None else {})} for entity in payload.get(collection, [])]
+        return snapshot
+    if event_type == "tool.started":
+        sample = _elapsed_sample(payload.get("started_at"), datetime.now(UTC).isoformat())
+    elif event_type == "tool.completed":
+        sample = _elapsed_sample(payload.get("started_at"), payload.get("execution_completed_at"))
+    elif event_type == "block.started":
+        sample = _elapsed_sample(emitted_at, datetime.now(UTC).isoformat())
+    else:
+        sample = None
+    return {**payload, "activity_timing": sample} if sample is not None else payload

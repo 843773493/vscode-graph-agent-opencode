@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
 import sqlite3
 from contextlib import closing
 from uuid import uuid4
@@ -222,7 +221,7 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
     assert [entry["uri"] for entry in json.loads(tool_results[1]["content"])["entries"]] == [file_uri]
     assert file_uri in tool_results[2]["content"] and "TARGET OWNER" in tool_results[2]["content"]
     assert "1\tneedle TARGET OWNER" in tool_results[3]["content"]
-    assert "sha256:" + hashlib.sha256(b"needle TARGET OWNER\n").hexdigest() in tool_results[3]["content"]
+    assert "sha256:" not in tool_results[3]["content"]
     assert json.loads(tool_results[4]["content"])["code"] == "target_not_resolvable"
     assert "SOURCE DECOY" not in json.dumps(tool_results) and "LOCAL FALLBACK" not in json.dumps(tool_results)
     assert (source.workspace / "src/remote-model.txt").read_text() == "SOURCE DECOY\n"
@@ -258,15 +257,10 @@ async def test_model_conditional_patch_preserves_file_operations_and_changesets(
     async with asyncio.timeout(60):
         try:
             await asyncio.to_thread(control.acknowledged, read_delete, "test.tool_result.committed", 30)
-            versions = {name: re.search(r"sha256:[0-9a-f]{64}", case.tool_result(session, call + ":tool-call:" + tool)["content"]).group()
-                        for name, call, tool in zip(("patch-source.txt", "patch-delete.txt"), read_calls,
-                                                   ("call_patch_read_source", "call_patch_read_delete"), strict=True)}
-            assert versions == {"patch-source.txt": "sha256:" + hashlib.sha256(b"old\n").hexdigest(),
-                                "patch-delete.txt": "sha256:" + hashlib.sha256(b"delete\n").hexdigest()}
-            versions.update({"patch-destination.txt": "absent", "patch-created.txt": "absent"})
+            for call, tool in zip(read_calls, ("call_patch_read_source", "call_patch_read_delete"), strict=True):
+                assert "sha256:" not in case.tool_result(session, call + ":tool-call:" + tool)["content"]
             patch_calls = await case.plan(source, session, [
-                _tool("apply_patch", {"input": patch, "explanation": "新增、删除和同根移动", "target": root,
-                                      "expected_versions": versions}, "call_conditional_patch"),
+                _tool("apply_patch", {"input": patch, "explanation": "新增、删除和同根移动", "target": root}, "call_conditional_patch"),
                 _tool("read_file", {"path": root + "/patch-created.txt"}, "call_edit_read"),
             ])
             edit_read = patch_calls[-1] + ":tool-call:call_edit_read"
@@ -280,12 +274,10 @@ async def test_model_conditional_patch_preserves_file_operations_and_changesets(
             assert all(item["state"] == "published" for item in receipt["files"])
             assert receipt["target"] == root
             assert (source.workspace / "src/patch-created.txt").read_bytes() == b"created"
-            version = re.search(r"sha256:[0-9a-f]{64}", case.tool_result(session, edit_read)["content"]).group()
-            assert version == "sha256:" + hashlib.sha256(b"created").hexdigest()
+            assert "created" in case.tool_result(session, edit_read)["content"]
             following = await case.plan(source, session, [
-                _tool("edit_file", {"file_path": root + "/patch-created.txt", "old_string": "created", "new_string": "edited",
-                                    "expected_version": version}, "call_conditional_edit"),
-                _tool("write_file", {"file_path": root + "/written.txt", "content": "written\r\n", "expected_version": "absent"}, "call_conditional_write"),
+                _tool("edit_file", {"file_path": root + "/patch-created.txt", "old_string": "created", "new_string": "edited"}, "call_conditional_edit"),
+                _tool("write_file", {"file_path": root + "/written.txt", "content": "written\r\n"}, "call_conditional_write"),
                 {"content": "已核实条件补丁、精确编辑和创建的统一发布回执"},
             ])
         finally:
@@ -376,11 +368,9 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
     async with asyncio.timeout(60):
         try:
             await asyncio.to_thread(control.acknowledged, read_call, "test.tool_result.committed", 30)
-            version = re.search(r"sha256:[0-9a-f]{64}", case.tool_result(session, read_call)["content"]).group()
-            assert version == "sha256:" + hashlib.sha256(raw).hexdigest()
+            assert "old" in case.tool_result(session, read_call)["content"]
             edit_calls = await case.plan(source, session, [
-                _tool("edit_file", {"file_path": root + "/remote-edit.txt", "old_string": "old", "new_string": "edited",
-                                    "expected_version": version}, "call_remote_text_edit"),
+                _tool("edit_file", {"file_path": root + "/remote-edit.txt", "old_string": "old", "new_string": "edited"}, "call_remote_text_edit"),
                 _tool("read_file", {"path": root + "/remote-delete.txt"}, "call_remote_text_delete_read"),
             ])
             delete_read = edit_calls[-1] + ":tool-call:call_remote_text_delete_read"
@@ -393,13 +383,9 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
             assert edited["status"] == "success" and edited["effect"] == "completed", edited
             assert edited["files"][0]["path"] == root + "/remote-edit.txt"
             assert edited["files"][0]["content_hash"] == "sha256:" + hashlib.sha256(raw.replace(b"old", b"edited")).hexdigest()
-            deleted_version = re.search(r"sha256:[0-9a-f]{64}", case.tool_result(session, delete_read)["content"]).group()
             following = await case.plan(source, session, [
-                _tool("apply_patch", {"input": patch, "target": root, "explanation": "在固定远端新增、删除和移动文本",
-                    "expected_versions": {"remote-edit.txt": edited["files"][0]["content_hash"], "remote-moved.txt": "absent",
-                                          "remote-delete.txt": deleted_version, "remote-added.txt": "absent"}}, "call_remote_text_patch"),
-                _tool("write_file", {"file_path": root + "/remote-written.txt", "content": "target written\r\n",
-                                     "expected_version": "absent"}, "call_remote_text_write"),
+                _tool("apply_patch", {"input": patch, "target": root, "explanation": "在固定远端新增、删除和移动文本"}, "call_remote_text_patch"),
+                _tool("write_file", {"file_path": root + "/remote-written.txt", "content": "target written\r\n"}, "call_remote_text_write"),
                 _tool("read_file", {"path": root + "/remote-moved.txt"}, "call_remote_text_verify"),
                 {"content": "远端条件写入完成"},
             ])
@@ -442,7 +428,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
     assert all(str(node.workspace) not in wire for node in nodes.values())
     credential = FederationCredentialStore(storage_path=nodes["a"].gateway_root / "credentials/federation.json").get("rgw_c3_c")
     for path in ("/api/v1/resources/text-mutations", f"/api/v1/workspaces/{target.workspace_id}/resources/text-mutations"):
-        denied = await target.client.post(path, json={"create": {"target": root + "/bypass.txt", "content": "forbidden", "expected_version": "absent"}},
+        denied = await target.client.post(path, json={"create": {"target": root + "/bypass.txt", "content": "forbidden"}},
             headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token})
         assert denied.status_code == 400, denied.text
         assert denied.json()["detail"] == "联邦文本修改必须通过独立 file_write grant relay"
@@ -470,7 +456,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
         "operation": "file_write", "mutation_target": frozen,
         "body": {"source_gateway_id": source.gateway_id, "source_workspace_id": source.workspace_id,
                  "mutation_target": frozen, "mutation": {"create": {
-                     "target": frozen["uri"], "content": "forbidden", "expected_version": "absent"}}},
+                     "target": frozen["uri"], "content": "forbidden"}}},
     })
     assert denied.status_code == 403, denied.text
     assert denied.json()["detail"]["code"] == FEDERATION_AUTHORIZATION_REVOKED, denied.text
@@ -571,7 +557,7 @@ async def test_model_attachment_uri_reads_media_through_original_owner(communica
     })
     assert navigation.status_code == 200, navigation.text
     assert base64.b64decode(navigation.json()["data"]["content"]) == original
-    assert navigation.json()["data"]["content_hash"] == "sha256:" + hashlib.sha256(original).hexdigest()
+    assert "content_hash" not in navigation.json()["data"]
     assert navigation.headers["X-Request-ID"] == navigation.json()["request_id"]
     assert all(str(node.workspace) not in json.dumps(case.requests()) for node in nodes.values())
     deleted = await submit_navigation_operation(source.client, "delete_session", target_node_id=session, wait_for_settlement=True)

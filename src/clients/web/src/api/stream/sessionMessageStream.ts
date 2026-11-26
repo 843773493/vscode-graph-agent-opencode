@@ -1,6 +1,6 @@
 import { consumeRealtimeSubscription } from './realtime';
-import { decodeJsonSseData, defineSseEvent } from "../../sse/sseClient";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+import {  defineRealtimeEvent } from "../../../../../shared/realtime.js";
+import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
 import {
   HttpRequestError,
   requestJson,
@@ -100,6 +100,7 @@ export async function streamSessionMessageEvents(
     return { path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/message-stream?${params}`,
       headers: workspaceHeader(options.workspaceId) };
   }, {
+    allowEnd: true,
     onConnected: headers => {
       const streamId = headers.get("X-Message-Stream-ID");
       if (!streamId || frozenStreamId && frozenStreamId !== streamId) throw new Error("消息流响应 stream owner 与请求不一致");
@@ -107,17 +108,15 @@ export async function streamSessionMessageEvents(
       options.onConnected?.(streamId);
     },
     signal: options.signal,
-    // 服务端每 15s 发一次 `: heartbeat` 注释；阈值必须大于该间隔，否则健康空闲
-    // 流会被误判断线。达到阈值即由 sse.js 统一抛错，绝不让页面在无字节连接上
-    // 无限静默挂起。
-    idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
+    // 当前订阅每15s收到结构化心跳，其他订阅的活动不能掩盖本流停滞。
+    idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
     onActivity: options.onActivity,
     yieldBetweenEvents: true,
     events: {
-      "*": defineSseEvent(
+      "*": defineRealtimeEvent(
         (data, frame) => {
-          if (!frame.id) throw new Error("SSE 消息流缺少 event_seq id 行");
-          const event = validateMessageStreamEvent(decodeJsonSseData(data, frame));
+          if (!frame.id) throw new Error("消息事件流缺少 event_seq id");
+          const event = validateMessageStreamEvent(data);
           if (event.session_id !== sessionId || event.turn_id !== turnId
             || event.thread_id !== targetThreadId
             || (frozenStreamId && event.turn_stream_id !== frozenStreamId)) {
@@ -126,15 +125,15 @@ export async function streamSessionMessageEvents(
           frozenStreamId = event.turn_stream_id;
           const frameEventSeq = Number(frame.id);
           if (!Number.isSafeInteger(frameEventSeq) || frameEventSeq < 0) {
-            throw new Error(`SSE 消息流 id 必须是非负整数: ${frame.id}`);
+            throw new Error(`消息事件流 id 必须是非负整数: ${frame.id}`);
           }
           if (frameEventSeq !== event.event_seq) {
             throw new Error(
-              `SSE 消息流 id 与 event_seq 不一致: id=${frame.id} event_seq=${event.event_seq}`,
+              `消息事件流 id 与 event_seq 不一致: id=${frame.id} event_seq=${event.event_seq}`,
             );
           }
           if (deliveredEventSeqs.has(frameEventSeq)) {
-            throw new Error(`SSE 消息流重复 event_seq: ${frameEventSeq}`);
+            throw new Error(`消息事件流重复 event_seq: ${frameEventSeq}`);
           }
           deliveredEventSeqs.add(frameEventSeq);
           return event;

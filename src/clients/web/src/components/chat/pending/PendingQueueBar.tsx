@@ -178,9 +178,9 @@ export default function PendingQueueBar({
     next.splice(old, 1); next.splice(to, 0, from);
     const intent = { ids: next, revision };
     setOptimistic(intent);
-    void onReorder(next, revision).then(() => setOptimistic(current => current === intent ? undefined : current))
-      .catch(cause => report(errorMessage(cause)));
-    // 对账也失败时保留未知结果，等待原 SSE 的权威更新；不盲回滚或显示排序错误行。
+    void onReorder(next, revision).catch(cause => report(errorMessage(cause)))
+      .finally(() => setOptimistic(current => current === intent ? undefined : current));
+    // 乐观顺序只属于展示；对账失败也恢复最近的权威快照，由原实时订阅继续同步。
   };
   const [clearing, setClearing] = React.useState(false);
   const [error, setError] = React.useState(false);

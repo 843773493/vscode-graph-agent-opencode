@@ -1,6 +1,6 @@
 """Gateway 上游请求的统一发送入口。
 
-Gateway 的两个 httpx 客户端都不设读取超时：SSE 必须能长期占用到工作区后端的连接。
+Gateway 的两个 httpx 客户端都不设读取超时：NDJSON 事件与有限 SSE 必须能占用到工作区后端的连接。
 响应头不属于流式传输，上游接受 TCP 后永不回写时浏览器请求会永久挂起，同时上游
 连接与代理任务一起泄漏。工作区 API 与辅助服务代理共用这里的同一份响应头上限。
 
@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import boxteam_plugin_sdk.lifecycle as _sdk_lifecycle
 import httpx
 from fastapi import HTTPException, WebSocket
-from starlette.responses import StreamingResponse
+from starlette.background import BackgroundTask
+from starlette.responses import ContentStream, StreamingResponse
 from starlette.types import Receive, Scope, Send
 from websockets.asyncio.client import ClientConnection
 
@@ -336,8 +337,37 @@ async def relay_websocket_upstream_to_client(
 class ProxyStreamingResponse(StreamingResponse):
     """发送被取消时也关闭上游迭代器，释放路由租约与反压中的连接。"""
 
+    def __init__(self, content: ContentStream, status_code: int = 200, headers: Mapping[str, str] | None = None,
+                 media_type: str | None = None, background: BackgroundTask | None = None,
+                 *, stopped: asyncio.Event | None = None) -> None:
+        super().__init__(content, status_code=status_code, headers=headers, media_type=media_type, background=background)
+        self._stopped = stopped
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            await super().__call__(scope, receive, send)
+            if self._stopped is None:
+                await super().__call__(scope, receive, send)
+            else:
+                serving = asyncio.current_task()
+                stop_token = object()
+
+                async def watch() -> None:
+                    await self._stopped.wait()
+                    if not serving.cancelling():
+                        serving.cancel(stop_token)
+
+                watcher = asyncio.create_task(watch())
+                try:
+                    await super().__call__(scope, receive, send)
+                except asyncio.CancelledError as error:
+                    # 只结束本租约发起的关闭；外部取消沿原调用栈及原异常继续传播。
+                    if error.args != (stop_token,):
+                        raise
+                    serving.uncancel()
+                finally:
+                    watcher.cancel()
+                    async def settle() -> None:
+                        await asyncio.gather(watcher, return_exceptions=True)
+                    await _sdk_lifecycle.run_cleanup_shielded(settle)
         finally:
             await _sdk_lifecycle.run_cleanup_shielded(self.body_iterator.aclose)

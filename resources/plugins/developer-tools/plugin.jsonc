@@ -21,7 +21,43 @@
           {
             "service_id": "http",
             "service_type": "terminal",
-            "protocol": "http"
+            "protocol": "http",
+            "ui": {
+              "tools": {
+                "exec_command": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在执行命令",
+                      "en": "Running a command"
+                    }
+                  }
+                },
+                "write_stdin": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在与终端交互",
+                      "en": "Interacting with terminal"
+                    }
+                  }
+                },
+                "list_terminal_sessions": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在查看终端",
+                      "en": "Listing terminals"
+                    }
+                  }
+                },
+                "kill_terminal": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在关闭终端",
+                      "en": "Closing a terminal"
+                    }
+                  }
+                }
+              }
+            }
           },
           {
             "service_id": "socket",
@@ -55,7 +91,99 @@
           {
             "service_id": "http",
             "service_type": "browser",
-            "protocol": "http"
+            "protocol": "http",
+            "ui": {
+              "tools": {
+                "listBrowserPage": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在查看浏览器页面",
+                      "en": "Listing browser pages"
+                    }
+                  }
+                },
+                "openBrowserPage": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在打开网页",
+                      "en": "Opening a page"
+                    }
+                  }
+                },
+                "readPage": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在读取网页",
+                      "en": "Reading a page"
+                    }
+                  }
+                },
+                "navigatePage": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在导航网页",
+                      "en": "Navigating a page"
+                    }
+                  }
+                },
+                "clickElement": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在点击页面",
+                      "en": "Clicking a page"
+                    }
+                  }
+                },
+                "typeInPage": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在输入页面内容",
+                      "en": "Typing in a page"
+                    }
+                  }
+                },
+                "hoverElement": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在查看页面元素",
+                      "en": "Inspecting an element"
+                    }
+                  }
+                },
+                "dragElement": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在拖动页面元素",
+                      "en": "Dragging an element"
+                    }
+                  }
+                },
+                "handleDialog": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在处理对话框",
+                      "en": "Handling a dialog"
+                    }
+                  }
+                },
+                "screenshotPage": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在截取页面",
+                      "en": "Taking a screenshot"
+                    }
+                  }
+                },
+                "runPlaywrightCode": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在运行浏览器操作",
+                      "en": "Running browser actions"
+                    }
+                  }
+                }
+              }
+            }
           },
           {
             "service_id": "socket",
@@ -145,7 +273,171 @@
           {
             "service_id": "dap",
             "service_type": "debug",
-            "protocol": "dap"
+            "protocol": "dap",
+            "ui": {
+              "tools": {
+                "activate_debug_configuration": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "add_breakpoint": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "add_logpoint": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "clear_all_breakpoints": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "continue_execution": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "create_debug_configuration": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "delete_debug_configuration": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "evaluate_expression": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "get_variables_values": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "list_breakpoints": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "list_debug_configurations": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "list_variable_names": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "pause_execution": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "remove_breakpoint": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "restart_debugging": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "start_debugging": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "step_into": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "step_out": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "step_over": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                },
+                "stop_debugging": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在调试代码",
+                      "en": "Debugging code"
+                    }
+                  }
+                }
+              }
+            }
           }
         ],
         "debuggers": [

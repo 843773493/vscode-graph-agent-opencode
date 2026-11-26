@@ -713,10 +713,10 @@ def test_file_write_policy_is_independent_of_communication_read():
     assert not policy.evaluate(capability="file_write", origin_gateway_id="gateway_b", principal_ref="prn_b")
 
 
-def test_file_write_signature_binds_fixed_target_versions_and_content(tmp_path, grant_request, file_write_target):
+def test_file_write_signature_binds_fixed_target_and_content(tmp_path, grant_request, file_write_target):
     issuer = _identity(tmp_path, "gateway_hub")
     preimage = {**grant_request, "operation": "file_write", "target": file_write_target.to_payload(),
-        "body": {"expected_versions": {"file.txt": "sha256:" + "a" * 64}, "content": "intended"}}
+        "body": {"content": "intended"}}
     grant = sign_grant(private_key=load_or_create_signing_key(tmp_path), grant_kind="operation",
         issuer_gateway_id="gateway_hub", origin_gateway_id="gateway_b", audience_gateway_id="gateway_c",
         transit_path=("gateway_b", "gateway_hub", "gateway_c"), request_id="req", request_preimage=preimage,
@@ -724,12 +724,10 @@ def test_file_write_signature_binds_fixed_target_versions_and_content(tmp_path, 
     decoded = FederationGrant.decode(grant.encode())
     assert decoded.target == file_write_target and decoded.operation == "file_write"
     verify_grant(decoded, issuer=issuer, local_gateway_id="gateway_c", expected_kind="operation", request_preimage=preimage)
-    for field in ("target", "version", "content"):
+    for field in ("target", "content"):
         changed = deepcopy(preimage)
         if field == "target":
             changed["target"]["uri"] += "/elsewhere"
-        elif field == "version":
-            changed["body"]["expected_versions"]["file.txt"] = "absent"
         else:
             changed["body"]["content"] = "different"
         with pytest.raises(FederationError) as error:

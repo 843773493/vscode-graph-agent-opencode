@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import struct
 import threading
 
 import pytest
@@ -11,6 +10,7 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.testclient import TestClient
 
+from app.api.event_stream import encode_event
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.proxy_upstream import ProxyStreamingResponse
 from app.gateway.server import realtime as api
@@ -36,10 +36,22 @@ def realtime_client(monkeypatch):
             try:
                 if after == 500:
                     raise RuntimeError("owner-failed credential test-token")
-                if after == 999:
-                    yield b'x' * (2 * 1024 * 1024)
+                if after == 23:
+                    raw = encode_event("changed", {"text": "中文\n下一行"}, id=23).encode()
+                    boundary = raw.index("中".encode()) + 1
+                    yield raw[:boundary]
+                    yield raw[boundary:] + b'{"type":"heartbeat"}\n'
+                elif after == 24:
+                    yield b'{"type":"event"'
+                    return
+                elif after == 25:
+                    yield b'{"type":"event","event":"changed","id":25,"data":{}}\n'
+                    return
+                elif after == 999:
+                    for seq in range(2):
+                        yield encode_event("changed", {"text": "大" * api._WINDOW_BYTES}, id=seq).encode()
                 else:
-                    yield f'id: {after + 1}\nevent: changed\ndata: {{}}\n\n'.encode()
+                    yield encode_event("changed", {}, id=after + 1).encode()
                 await asyncio.Event().wait()
             finally:
                 if after == 777:
@@ -50,7 +62,7 @@ def realtime_client(monkeypatch):
                     await run_cleanup_shielded(finish)
                 else:
                     closed.append(after)
-        return ProxyStreamingResponse(generate(), media_type='text/event-stream')
+        return ProxyStreamingResponse(generate(), media_type='application/x-ndjson')
 
     with TestClient(app) as client:
         yield client, calls, closed
@@ -81,14 +93,14 @@ def test_multiple_workspaces_and_cancel_keep_other_subscription(realtime_client)
         header = socket.receive_json()
         assert header['type'] == 'headers' and header['status'] == 200
         assert header['headers']['x-request-id'] == calls[0][2] != ready['request_id']
-        assert socket.receive_bytes() == struct.pack('!I', 1) + b'id: 8\nevent: changed\ndata: {}\n\n'
+        assert socket.receive_json() == {"type": "event", "subscription_id": 1, "event": "changed", "id": "8", "data": {}}
         subscribe(socket, 2, 12, 'two')
         assert socket.receive_json()['subscription_id'] == 2
-        assert struct.unpack('!I', socket.receive_bytes()[:4]) == (2,)
+        assert socket.receive_json()['subscription_id'] == 2
         socket.send_json({'type': 'unsubscribe', 'subscription_id': 1})
         subscribe(socket, 3, 20)
         assert socket.receive_json()['subscription_id'] == 3
-        socket.receive_bytes()
+        socket.receive_json()
         assert 12 not in closed
         assert [(call[0], call[1]) for call in calls] == [(7, 'one'), (12, 'two'), (20, 'one')]
     assert set(closed) == {7, 12, 20}
@@ -102,11 +114,11 @@ def test_http_failure_preserves_status_and_other_subscription(realtime_client):
         subscribe(socket, 1, 410)
         response = socket.receive_json()
         assert response['status'] == 410 and response['headers']['x-request-id']
-        assert b'cursor_gone' in socket.receive_bytes()
+        assert 'cursor_gone' in response['error_body']
         assert socket.receive_json() == {'type': 'end', 'subscription_id': 1}
         subscribe(socket, 2, 2)
         assert socket.receive_json()['status'] == 200
-        socket.receive_bytes()
+        socket.receive_json()
 
 
 def test_stream_failure_preserves_safe_reason_and_exact_request_without_closing_sibling(realtime_client, caplog):
@@ -116,7 +128,7 @@ def test_stream_failure_preserves_safe_reason_and_exact_request_without_closing_
         connection_id = socket.receive_json()['request_id']
         subscribe(socket, 1, 7, 'healthy')
         socket.receive_json()
-        socket.receive_bytes()
+        socket.receive_json()
         subscribe(socket, 2, 500, 'failed')
         headers = socket.receive_json()
         error = socket.receive_json()
@@ -132,7 +144,7 @@ def test_stream_failure_preserves_safe_reason_and_exact_request_without_closing_
         assert 7 not in closed
         subscribe(socket, 3, 8, 'later')
         assert socket.receive_json()['subscription_id'] == 3
-        assert struct.unpack('!I', socket.receive_bytes()[:4]) == (3,)
+        assert socket.receive_json()['subscription_id'] == 3
     assert set(closed) == {7, 500, 8}
 
 
@@ -143,33 +155,22 @@ def test_slow_large_subscription_does_not_block_control_or_other_stream(realtime
         socket.receive_json()
         subscribe(socket, 1, 999)
         assert socket.receive_json()['status'] == 200
-        sent = 0
-        while sent < api._WINDOW_BYTES:
-            sent += len(socket.receive_bytes()) - 4
-        assert sent == api._WINDOW_BYTES
+        large = socket.receive_text()
+        sent = len(large.encode("utf-8"))
+        assert sent > api._WINDOW_BYTES
+        assert json.loads(large)["id"] == "0"
         # 不确认大流；它必须独立反压，另一流仍能返回。
         subscribe(socket, 2, 3)
         assert socket.receive_json()['subscription_id'] == 2
-        assert struct.unpack('!I', socket.receive_bytes()[:4]) == (2,)
+        assert socket.receive_json()['subscription_id'] == 2
         socket.send_json({'type': 'ack', 'subscription_id': 1, 'consumed_bytes': sent})
-        assert struct.unpack('!I', socket.receive_bytes()[:4]) == (1,)
+        assert socket.receive_json()['subscription_id'] == 1
         socket.send_json({'type': 'unsubscribe', 'subscription_id': 1})
         # 后续订阅仍可建立；连接关闭时必须等全部取消任务结清。
         subscribe(socket, 3, 4)
         # 取消前已发送的数据仍可能在途；只能跳过受字节窗口约束的原订阅数据。
-        in_flight = 0
-        for _ in range(api._WINDOW_BYTES // api._CHUNK_BYTES + 1):
-            message = socket.receive()
-            if 'text' in message:
-                assert json.loads(message['text'])['subscription_id'] == 3
-                break
-            chunk = message['bytes']
-            assert struct.unpack('!I', chunk[:4]) == (1,)
-            in_flight += len(chunk) - 4
-            assert in_flight <= api._WINDOW_BYTES
-        else:
-            pytest.fail('取消大流后，后续订阅没有返回响应头')
-        assert struct.unpack('!I', socket.receive_bytes()[:4]) == (3,)
+        assert socket.receive_json()['subscription_id'] == 3
+        assert socket.receive_json()['subscription_id'] == 3
     assert set(closed) == {999, 3, 4}
 
 
@@ -184,12 +185,12 @@ def test_slow_unsubscribe_cleanup_keeps_other_control_frames_live(realtime_clien
             socket.receive_json()
             subscribe(socket, 1, 777)
             assert socket.receive_json()['subscription_id'] == 1
-            socket.receive_bytes()
+            socket.receive_json()
             safeguard.start()
             socket.send_json({'type': 'unsubscribe', 'subscription_id': 1})
             subscribe(socket, 2, 8)
             assert socket.receive_json()['subscription_id'] == 2
-            assert struct.unpack('!I', socket.receive_bytes()[:4]) == (2,)
+            assert socket.receive_json()['subscription_id'] == 2
             assert started.wait(1) and not release.is_set()
             assert 777 not in closed
             release.set()
@@ -211,3 +212,61 @@ def test_rejects_invalid_auth_and_unregistered_write(realtime_client):
         error = socket.receive_json()
         assert error['type'] == 'error' and error['subscription_id'] == 1
         assert calls == []
+
+
+@pytest.mark.parametrize("path", [
+    "/api/v1/mcp/events", "/api/v1/config/events/stream", "/api/v1/jobs/control/events",
+    "/api/v1/debug/node/events", "/api/v1/sessions/ses_example/child-threads/events",
+    "/api/v1/sessions/ses_example/resources/events",
+    "/api/v1/sessions/ses_example/threads/thr_example/history/events",
+    "/api/gateway/config/events/stream", "/api/gateway/diagnostics/logs/stream",
+])
+def test_registered_business_observation_paths(path):
+    assert api.is_realtime_subscription_path("GET", path)
+    assert not api.is_realtime_subscription_path("GET", path + "/anything")
+    assert not api.is_realtime_subscription_path("POST", path)
+
+
+def test_ndjson_fragments_and_unicode_become_readable_json_frames(realtime_client):
+    client, _, _ = realtime_client
+    with authenticate(client) as socket:
+        socket.send_json({"type": "auth", "token": "test-token"})
+        socket.receive_json()
+        subscribe(socket, 1, 23)
+        assert socket.receive_json()["status"] == 200
+        raw = socket.receive_text()
+        assert json.loads(raw) == {"type": "event", "subscription_id": 1, "event": "changed", "id": "23",
+                                   "data": {"text": "中文\n下一行"}}
+        assert "中文" in raw and "data: " not in raw
+        assert socket.receive_json() == {"type": "heartbeat", "subscription_id": 1}
+
+
+def test_incomplete_source_record_is_an_explicit_subscription_error(realtime_client):
+    client, _, _ = realtime_client
+    with authenticate(client) as socket:
+        socket.send_json({"type": "auth", "token": "test-token"})
+        socket.receive_json()
+        subscribe(socket, 1, 24)
+        socket.receive_json()
+        frame = socket.receive_json()
+        assert frame["type"] == "error" and frame["subscription_id"] == 1
+        assert "未完成 JSON" in frame["message"]
+
+
+def test_invalid_source_id_fails_only_its_subscription(realtime_client):
+    client, _, closed = realtime_client
+    with authenticate(client) as socket:
+        socket.send_json({"type": "auth", "token": "test-token"})
+        socket.receive_json()
+        subscribe(socket, 1, 7)
+        socket.receive_json()
+        socket.receive_json()
+        subscribe(socket, 2, 25)
+        assert socket.receive_json()["status"] == 200
+        frame = socket.receive_json()
+        assert frame["type"] == "error" and frame["subscription_id"] == 2
+        assert "event、id 或 data 无效" in frame["message"]
+        assert 7 not in closed
+        subscribe(socket, 3, 8)
+        assert socket.receive_json()["subscription_id"] == 3
+        assert socket.receive_json()["subscription_id"] == 3

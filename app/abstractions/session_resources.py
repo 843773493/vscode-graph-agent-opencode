@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Protocol, runtime_checkable
 
 from app.domain.session_stop import ResourceStopAction
@@ -16,6 +17,8 @@ class SessionResourceProviderProtocol(Protocol):
     """一种会话后台资源的显式生命周期提供者。"""
 
     kind: SessionResourceKind
+
+    def changes(self, session_id: str) -> AsyncIterator[object]: ...
 
     async def get_resource(self, session_id: str, resource_id: str) -> SessionResourceDTO: ...
 

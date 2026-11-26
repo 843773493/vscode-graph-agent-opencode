@@ -289,8 +289,8 @@ async def test_resource_list_api_rejects_deleting_session_before_provider_reads(
             await list_session_resources(session.session_id, _="local", request_id="resource-delete-read",
                                          include_history=True, session_resource_service=resources)
         assert caught.value.status_code == 409
-        assert "session_deletion_pending" in caught.value.detail
-        assert session.session_id in caught.value.detail
+        assert caught.value.detail["code"] == "session_deletion_pending"
+        assert session.session_id in caught.value.detail["message"]
         assert provider_calls == []
     finally:
         release.set()

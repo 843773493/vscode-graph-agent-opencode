@@ -332,7 +332,7 @@ async def test_file_tool_results_survive_repeated_unload_and_cold_owner_until_ex
     directory = attachment_directory(store, aid)
     output = file_uri_child(ref.directory_uri, "derived", "处理结果.txt")
     created = await container.text_mutations.execute_async(CreateText(
-        target=output, content="必须保留的处理结果 Ω\n", expected_version="absent",
+        target=output, content="必须保留的处理结果 Ω\n",
     ))
     assert created["status"] == "success"
     for _ in range(2):
@@ -350,11 +350,10 @@ async def test_file_tool_results_survive_repeated_unload_and_cold_owner_until_ex
         await asyncio.wait_for(asyncio.shield(job.task), timeout=15)
         assert job.status == JobStatus.completed, job.error_message
     if remove_result:
-        current = await container.workspace_service.get_file_content(path=output)
+        await container.workspace_service.get_file_content(path=output)
         removed = await container.text_mutations.execute_async(PatchText(
             target=ref.directory_uri,
             input="*** Begin Patch\n*** Delete File: derived/处理结果.txt\n*** End Patch",
-            expected_versions={"derived/处理结果.txt": "sha256:" + current.revision},
             explanation="显式删除处理结果，恢复附件初始基线",
         ))
         assert removed["status"] == "success"

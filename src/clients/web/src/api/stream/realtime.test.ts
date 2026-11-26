@@ -1,15 +1,16 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, test, jest } from 'bun:test';
 import { RealtimeTestSocket, useRealtimeSocket } from '../../../../../../tests/harness/js/realtime-socket';
-import { consumeRealtimeSubscription } from './realtime';
+import { consumeRealtimeSubscription, RealtimeConnectionExhaustedError } from './realtime';
 import { HttpRequestError } from '../http';
-import { defineSseEvent } from '../../sse/sseClient';
+import { defineRealtimeEvent } from '../../../../../shared/realtime.js';
 import { gatewayWorkspaceKey } from '../workspaceIdentity';
-import { observeTerminalResources } from '../workspaceResources';
-import { openRealtimeResponse } from '../../../../../shared/realtime.js';
+import { observeWorkspaceResources } from '../workspaceResources';
+import { observeThreadExecution } from '../jobs';
+import { openRealtimeSubscription } from '../../../../../shared/realtime.js';
 
 useRealtimeSocket();
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => { jest.useRealTimers(); globalThis.fetch = originalFetch; });
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 100; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 1)); }
   throw new Error('测试条件未收敛');
@@ -25,22 +26,22 @@ test('已取消的订阅不创建物理连接，也不占用后续订阅的认�
   const cancelled = new AbortController();
   cancelled.abort(new DOMException('视图已关闭', 'AbortError'));
   const url = 'ws://127.0.0.1:49958/api/gateway/realtime';
-  await expect(openRealtimeResponse(url, 'old-token', { path: '/cancelled' }, cancelled.signal)).rejects.toThrow('视图已关闭');
+  await expect(openRealtimeSubscription(url, 'old-token', { path: '/cancelled' }, cancelled.signal)).rejects.toThrow('视图已关闭');
   await Promise.resolve();
   expect(RealtimeTestSocket.sockets).toHaveLength(0);
   backend(() => new Response(new ReadableStream()));
-  const response = await openRealtimeResponse(url, 'new-token', { path: '/active' });
+  const response = await openRealtimeSubscription(url, 'new-token', { path: '/active' });
   expect(RealtimeTestSocket.sockets).toHaveLength(1);
   expect(RealtimeTestSocket.sockets[0]!.commands.find(command => command.type === 'auth')!.token).toBe('new-token');
-  await response.body!.cancel();
+  await response.events.cancel();
 });
 
 test('跨工作区动态订阅只建一个 WS，独立取消、最后关闭并回收 reader', async () => {
   const streams = new Map<string, ReadableStreamDefaultController<Uint8Array>>(), closed: string[] = [];
-  backend(url => new Response(new ReadableStream<Uint8Array>({ start(c) { streams.set(url.pathname, c); }, cancel() { closed.push(url.pathname); } }), { headers: { "Content-Type": "text/event-stream" } }));
+  backend(url => new Response(new ReadableStream<Uint8Array>({ start(c) { streams.set(url.pathname, c); }, cancel() { closed.push(url.pathname); } }), { headers: { "Content-Type": "application/x-ndjson" } }));
   const a = new AbortController(), b = new AbortController();
   const values: string[] = [];
-  const options = (signal: AbortSignal) => ({ signal, events: { changed: defineSseEvent(data => data, value => values.push(value)) } });
+  const options = (signal: AbortSignal) => ({ signal, events: { changed: defineRealtimeEvent(data => data, value => values.push(String(value))) } });
   const first = consumeRealtimeSubscription(49951, () => ({ path: '/first', headers: { 'X-BoxTeam-Workspace-ID': 'one' } }), options(a.signal));
   const second = consumeRealtimeSubscription(49951, () => ({ path: '/second', headers: { 'X-BoxTeam-Workspace-ID': 'two' } }), options(b.signal));
   await until(() => streams.size === 2);
@@ -52,8 +53,8 @@ test('跨工作区动态订阅只建一个 WS，独立取消、最后关闭并�
   a.abort(); await first;
   await until(() => closed.includes('/first'));
   expect(socket.readyState).toBe(1);
-  socket.bytes(Number(socket.commands.find(c => c.type === 'subscribe')!.subscription_id), new TextEncoder().encode('event: changed\ndata: late\n\n'));
-  streams.get('/second')!.enqueue(new TextEncoder().encode('event: changed\ndata: alive\n\n'));
+  socket.event(Number(socket.commands.find(c => c.type === 'subscribe')!.subscription_id), JSON.parse(JSON.stringify({ type: "event", event: "changed", id: null, data: "late" }) + "\n"));
+  streams.get('/second')!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "changed", id: null, data: "alive" }) + "\n"));
   await until(() => values.length === 1);
   expect(values).toEqual(['alive']);
   b.abort(); await second;
@@ -72,11 +73,11 @@ test('HTTP 410 保留 request_id 与 owner detail，协议错误只结束本订�
 test('重连重新读取已消费游标，不重放历史且仍只共享一个连接', async () => {
   let after = 0, requests = 0;
   backend(() => { requests++; return new Response(new ReadableStream<Uint8Array>({ start(c) {
-    c.enqueue(new TextEncoder().encode(`id: ${requests}\nevent: changed\ndata: ${requests}\n\n`));
-  } }), { headers: { "Content-Type": "text/event-stream" } }); });
+    c.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "changed", id: String(requests), data: requests }) + "\n"));
+  } }), { headers: { "Content-Type": "application/x-ndjson" } }); });
   const controller = new AbortController();
   const pending = consumeRealtimeSubscription(49953, () => ({ path: `/events?after=${after}` }), {
-    signal: controller.signal, events: { changed: defineSseEvent(Number, value => { after = value; }) },
+    signal: controller.signal, events: { changed: defineRealtimeEvent(Number, value => { after = value; }) },
   });
   await until(() => after === 1);
   RealtimeTestSocket.sockets[0]!.close();
@@ -89,16 +90,50 @@ test('重连重新读取已消费游标，不重放历史且仍只共享一个�
 test('终端迟到视图共享一个逻辑订阅，增减视图不重建源', async () => {
   let requests = 0, cancelled = 0;
   backend(() => { requests++; return new Response(new ReadableStream<Uint8Array>({ start(c) {
-    c.enqueue(new TextEncoder().encode('event: resources_changed\ndata: {"resource_ids":null}\n\n'));
-  }, cancel() { cancelled++; } }), { headers: { "Content-Type": "text/event-stream" } }); });
+    c.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "resources_changed", id: null, data: {"resource_ids":null} }) + "\n"));
+  }, cancel() { cancelled++; } }), { headers: { "Content-Type": "application/x-ndjson" } }); });
   const a = new AbortController(), b = new AbortController();
   const seen: unknown[] = [];
-  const first = observeTerminalResources(49954, gatewayWorkspaceKey({ gatewayId: 'gateway-test', workspaceId: '00000000-0000-4000-8000-000000000001' }), value => seen.push(value), a.signal);
+  const first = observeWorkspaceResources(49954, gatewayWorkspaceKey({ gatewayId: 'gateway-test', workspaceId: '00000000-0000-4000-8000-000000000001' }), value => seen.push(value), a.signal);
   await until(() => seen.length === 1);
-  const second = observeTerminalResources(49954, gatewayWorkspaceKey({ gatewayId: 'gateway-test', workspaceId: '00000000-0000-4000-8000-000000000001' }), value => seen.push(value), b.signal);
+  const second = observeWorkspaceResources(49954, gatewayWorkspaceKey({ gatewayId: 'gateway-test', workspaceId: '00000000-0000-4000-8000-000000000001' }), value => seen.push(value), b.signal);
   expect(seen).toEqual([null, null]); expect(requests).toBe(1);
   a.abort(); await first; expect(cancelled).toBe(0);
   b.abort(); await second; await until(() => cancelled === 1);
+});
+
+test('执行观察的迟到视图回放失败会释放自身，最后正常视图关闭后回收数据源', async () => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let requests = 0, cancelled = 0;
+  const snapshot = { session_id: 'session', thread_id: 'thread', active_job_id: null, requests: [], snapshot_version: 1 };
+  backend(() => {
+    requests++;
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "pending", id: null, data: snapshot }) + "\n"));
+      }, cancel() { cancelled++; },
+    }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+  });
+  const a = new AbortController(), b = new AbortController();
+  const versions: number[] = [];
+  const workspace = gatewayWorkspaceKey({ gatewayId: 'gateway-test', workspaceId: '00000000-0000-4000-8000-000000000001' });
+  const first = observeThreadExecution(49962, workspace, 'session', 'thread', {
+    pending: value => { versions.push(value.snapshot_version!); },
+  }, a.signal);
+  try {
+    await until(() => versions.length === 1);
+    await expect(observeThreadExecution(49962, workspace, 'session', 'thread', {
+      pending: () => { throw new Error('迟到视图渲染失败'); },
+    }, b.signal)).rejects.toThrow('迟到视图渲染失败');
+    stream.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "pending", id: null, data: { ...snapshot, snapshot_version: 2 } }) + "\n"));
+    await until(() => versions.length === 2);
+    expect(versions).toEqual([1, 2]);
+    expect(requests).toBe(1);
+    a.abort(); await first;
+    await until(() => cancelled === 1);
+    expect(RealtimeTestSocket.sockets[0]!.readyState).toBe(3);
+  } finally { a.abort(); b.abort(); await first; }
 });
 
 test('其它订阅持续心跳不会掩盖一个 source 的空闲超时', async () => {
@@ -108,10 +143,10 @@ test('其它订阅持续心跳不会掩盖一个 source 的空闲超时', async 
     start(controller) {
       if (url.pathname === '/healthy') heartbeat = setInterval(() => {
         active++;
-        controller.enqueue(new TextEncoder().encode(': heartbeat\n\n'));
+        controller.enqueue(new TextEncoder().encode('{"type":"heartbeat"}\n'));
       }, 5);
     }, cancel() { if (url.pathname === '/healthy') clearInterval(heartbeat); },
-  }), { headers: { 'Content-Type': 'text/event-stream' } }));
+  }), { headers: { 'Content-Type': 'application/x-ndjson' } }));
   const controller = new AbortController();
   const healthy = consumeRealtimeSubscription(49955, () => ({ path: '/healthy' }), {
     signal: controller.signal, idleTimeoutMs: 100, events: {},
@@ -132,7 +167,7 @@ test('首帧认证拒绝沿唯一凭据缓存刷新一次，不在 URL 暴露 to
     const url = new URL(String(input));
     return url.pathname.endsWith('/local-credential')
       ? Response.json({ data: { token: `credential-${++credentials}` } })
-      : new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } });
+      : new Response(new ReadableStream(), { headers: { 'Content-Type': 'application/x-ndjson' } });
   }, { preconnect: originalFetch.preconnect });
   const socketClass = globalThis.WebSocket;
   class AuthSocket extends RealtimeTestSocket {
@@ -160,16 +195,16 @@ test('首帧认证拒绝沿唯一凭据缓存刷新一次，不在 URL 暴露 to
 test('同一 WS 中各订阅保留自己的响应头期限', async () => {
   backend(async () => {
     await new Promise(resolve => setTimeout(resolve, 25));
-    return new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } });
+    return new Response(new ReadableStream(), { headers: { 'Content-Type': 'application/x-ndjson' } });
   });
   const url = 'ws://127.0.0.1:49957/api/gateway/realtime';
-  const first = openRealtimeResponse(url, 'token', { path: '/short' }, undefined, 10);
-  const second = openRealtimeResponse(url, 'token', { path: '/long' }, undefined, 100);
+  const first = openRealtimeSubscription(url, 'token', { path: '/short' }, undefined, 10);
+  const second = openRealtimeSubscription(url, 'token', { path: '/long' }, undefined, 100);
   await expect(first).rejects.toThrow('/short');
   const response = await second;
   expect(response.status).toBe(200);
   expect(RealtimeTestSocket.sockets).toHaveLength(1);
-  await response.body!.cancel();
+  await response.events.cancel();
 });
 
 test('六个订阅同时认证失败只刷新一次，不互相撤销新凭据连接', async () => {
@@ -178,7 +213,7 @@ test('六个订阅同时认证失败只刷新一次，不互相撤销新凭据�
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
     return new URL(String(input)).pathname.endsWith('/local-credential')
       ? Response.json({ data: { token: `credential-${++credentials}` } })
-      : new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } });
+      : new Response(new ReadableStream(), { headers: { 'Content-Type': 'application/x-ndjson' } });
   }, { preconnect: originalFetch.preconnect });
   const originalSocket = globalThis.WebSocket;
   class AuthSocket extends RealtimeTestSocket {
@@ -210,12 +245,12 @@ test('六个订阅同时认证失败只刷新一次，不互相撤销新凭据�
 test('响应开始后的订阅失败保留安全原因和自身关联，不中断共享连接的其它订阅', async () => {
   const streams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
   backend(url => new Response(new ReadableStream<Uint8Array>({ start(controller) { streams.set(url.pathname, controller); } }),
-    { headers: { 'Content-Type': 'text/event-stream' } }));
+    { headers: { 'Content-Type': 'application/x-ndjson' } }));
   const controller = new AbortController(), received: string[] = [];
   const first = consumeRealtimeSubscription(49960, () => ({ path: '/failed-owner' }), { events: {} });
   const rejected = first.catch(error => error);
   const second = consumeRealtimeSubscription(49960, () => ({ path: '/healthy-owner' }), {
-    signal: controller.signal, events: { changed: defineSseEvent(value => value, value => received.push(value)) },
+    signal: controller.signal, events: { changed: defineRealtimeEvent(value => value, value => received.push(String(value))) },
   });
   try {
     await until(() => streams.size === 2);
@@ -229,14 +264,14 @@ test('响应开始后的订阅失败保留安全原因和自身关联，不中�
       cause: { subscriptionId: identity, path: '/failed-owner', requestId: 'failed-request' } });
     expect(error.message).not.toContain('failed-request');
     expect(socket.readyState).toBe(1);
-    streams.get('/healthy-owner')!.enqueue(new TextEncoder().encode('event: changed\ndata: alive\n\n'));
+    streams.get('/healthy-owner')!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "changed", id: null, data: "alive" }) + "\n"));
     await until(() => received.length === 1);
     expect(received).toEqual(['alive']);
   } finally { controller.abort(); await second; }
 });
 
 test('共享连接错误按各自订阅包装，不变异共享异常或交错目标路径', async () => {
-  backend(() => new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } }));
+  backend(() => new Response(new ReadableStream(), { headers: { 'Content-Type': 'application/x-ndjson' } }));
   const first = consumeRealtimeSubscription(49961, () => ({ path: '/owner-a' }), { events: {} }).catch(error => error);
   const second = consumeRealtimeSubscription(49961, () => ({ path: '/owner-b' }), { events: {} }).catch(error => error);
   await until(() => RealtimeTestSocket.sockets[0]?.commands.filter(command => command.type === 'subscribe').length === 2);
@@ -250,4 +285,122 @@ test('共享连接错误按各自订阅包装，不变异共享异常或交错�
   expect(a.cause.cause).toBe(b.cause.cause);
   expect(a.cause.cause.path).toBeUndefined();
   expect(a.cause.cause.subscriptionId).toBeUndefined();
+});
+
+
+test('结构化事件按完整文本帧的 UTF8 字节确认，中文与换行不再经过 SSE', async () => {
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  backend(() => new Response(new ReadableStream<Uint8Array>({ start(controller) { source = controller; } }),
+    { headers: { 'Content-Type': 'application/x-ndjson' } }));
+  const controller = new AbortController(), values: unknown[] = [];
+  const pending = consumeRealtimeSubscription(49963, () => ({ path: '/unicode' }), {
+    signal: controller.signal, events: { changed: defineRealtimeEvent(value => value, value => values.push(value)) },
+  });
+  try {
+    await until(() => source !== undefined);
+    const socket = RealtimeTestSocket.sockets[0]!;
+    const subscriptionId = Number(socket.commands.find(command => command.type === 'subscribe')!.subscription_id);
+    const event = { type: 'event', event: 'changed', id: '23', data: { text: '中文\n下一行' } };
+    source.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
+    await until(() => socket.commands.some(command => command.type === 'ack'));
+    expect(values).toEqual([event.data]);
+    const wire = JSON.stringify({ ...event, subscription_id: subscriptionId });
+    expect(socket.commands.find(command => command.type === 'ack')!.consumed_bytes).toBe(new TextEncoder().encode(wire).byteLength);
+    expect(new TextEncoder().encode(wire).byteLength).toBeGreaterThan(wire.length);
+  } finally { controller.abort(); await pending; }
+});
+
+test('常驻源正常 EOF 后恢复自己的最新游标，兄弟订阅仍使用原连接', async () => {
+  const paths: string[] = [], received: number[] = [];
+  let attempts = 0, cursor = 0;
+  backend(url => {
+    paths.push(url.pathname + url.search);
+    return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      if (url.pathname !== '/recover') return;
+      const current = ++attempts;
+      controller.enqueue(new TextEncoder().encode(JSON.stringify({type:'event',event:'changed',id:String(current),data:current})+'\n'));
+      if (current === 1) controller.close();
+    } }), {headers:{'content-type':'application/x-ndjson'}});
+  });
+  const controller = new AbortController();
+  const sibling = consumeRealtimeSubscription(49964, () => ({path:'/sibling'}), {signal:controller.signal,events:{}});
+  const recovering = consumeRealtimeSubscription(49964, () => ({path:`/recover?after=${cursor}`}), {
+    signal:controller.signal,events:{changed:defineRealtimeEvent(Number,value=>{
+      cursor=value; received.push(value);
+    })},
+  });
+  try {
+    for (let i=0;i<150 && received.length<2;i++) await new Promise(resolve=>setTimeout(resolve,10));
+    expect(received).toEqual([1,2]);
+    expect(paths).toEqual(['/sibling','/recover?after=0','/recover?after=1']);
+    expect(RealtimeTestSocket.sockets).toHaveLength(1);
+  } finally {controller.abort(); await Promise.all([sibling,recovering]);}
+});
+
+test.each(['invalid-event','invalid-headers','unknown-type','missing-type'])('单订阅 %s 协议错误不关闭兄弟订阅，且取消原 source', async failure => {
+  const sources = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
+  const cancelled: string[] = [], received: unknown[] = [];
+  backend(url=>new Response(new ReadableStream<Uint8Array>({start(controller){sources.set(url.pathname,controller);},
+    cancel(){cancelled.push(url.pathname);}}),{headers:{'content-type':'application/x-ndjson'}}));
+  const controller = new AbortController();
+  const failed = consumeRealtimeSubscription(49965,()=>({path:'/broken'}),{events:{}}).catch(error=>error);
+  const healthy = consumeRealtimeSubscription(49965,()=>({path:'/healthy'}),{signal:controller.signal,
+    events:{changed:defineRealtimeEvent(data=>data,value=>received.push(value))}});
+  try {
+    await until(()=>sources.size===2);
+    const socket=RealtimeTestSocket.sockets[0]!;
+    const identity=Number(socket.commands.find(command=>command.path==='/broken')!.subscription_id);
+    if(failure==='invalid-event') socket.control({type:'event',subscription_id:identity,event:'changed',id:42,data:{}});
+    else if(failure==='invalid-headers') socket.control({type:'headers',subscription_id:identity,status:'bad',headers:{}});
+    else if(failure==='unknown-type') socket.control({type:'unknown',subscription_id:identity});
+    else socket.control({subscription_id:identity});
+    expect(await failed).toBeInstanceOf(Error);
+    expect(socket.readyState).toBe(1);
+    await until(()=>cancelled.includes('/broken'));
+    sources.get('/healthy')!.enqueue(new TextEncoder().encode('{"type":"event","event":"changed","data":"alive"}\n'));
+    await until(()=>received.length===1);
+    expect(received).toEqual(['alive']);
+    expect(cancelled).not.toContain('/healthy');
+  } finally {controller.abort();await healthy;}
+});
+
+test.each(['early-end', 'invalid-header-name'])('响应头前 %s 立即拒绝原请求，不挂住或关闭兄弟订阅', async failure => {
+  backend((_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {once:true});
+  }));
+  const url = 'ws://127.0.0.1:49967/api/gateway/realtime';
+  const failed = openRealtimeSubscription(url, 'token', {path:'/broken'}).catch(error => error);
+  const controller = new AbortController();
+  const healthy = openRealtimeSubscription(url, 'token', {path:'/healthy'}, controller.signal);
+  try {
+    await until(() => RealtimeTestSocket.sockets[0]?.commands.filter(command => command.type === 'subscribe').length === 2);
+    const socket = RealtimeTestSocket.sockets[0]!;
+    const identity = Number(socket.commands.find(command => command.path === '/broken')!.subscription_id);
+    socket.control(failure === 'early-end' ? {type:'end',subscription_id:identity}
+      : {type:'headers',subscription_id:identity,status:200,headers:{'bad\nname':'value'}});
+    expect(await failed).toBeInstanceOf(Error);
+    expect(socket.readyState).toBe(1);
+    const healthyId = Number(socket.commands.find(command => command.path === '/healthy')!.subscription_id);
+    socket.control({type:'headers',subscription_id:healthyId,status:200,headers:{}});
+    expect((await healthy).ok).toBe(true);
+  } finally {controller.abort();await healthy;}
+});
+
+test('每次都收到快照后立即 EOF 的源仍最多重试六次', async () => {
+  jest.useFakeTimers();
+  let snapshots=0, attempts=0;
+  backend(()=>{attempts++;return new Response('{"type":"event","event":"changed","data":{}}\n',
+    {headers:{'content-type':'application/x-ndjson'}});});
+  const controller=new AbortController();
+  const finished=consumeRealtimeSubscription(49966,()=>({path:'/short-lived'}),{signal:controller.signal,
+    events:{changed:defineRealtimeEvent(data=>data,()=>{snapshots++;})}}).catch(error=>error);
+  const flush=async()=>{for(let i=0;i<150;i++)await Promise.resolve();};
+  try {
+    await flush();
+    for(const delay of [1000,2000,4000,8000,16000,30000]){jest.advanceTimersByTime(delay);await flush();}
+    expect(await finished).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    expect(attempts).toBe(7);expect(snapshots).toBe(7);
+    jest.advanceTimersByTime(300000);await flush();
+    expect(attempts).toBe(7);
+  } finally {controller.abort();jest.useRealTimers();await finished;}
 });

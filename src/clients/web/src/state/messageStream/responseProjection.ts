@@ -155,8 +155,10 @@ export function messageStreamToResponseItems(
         .filter(Boolean)
         .join("\n");
       const text = block.redacted ? "" : block.text || structuredText;
-      if (text || block.redacted || block.items.length > 0) {
+      if (text || block.redacted || block.items.length > 0 || kind.startsWith("reasoning") && block.status === "running") {
         parts.push({
+          started_at: block.started_at,
+          activity_timing: block.activity_timing,
           id: block.block_id,
           kind,
           projection: "streaming",
@@ -195,6 +197,8 @@ export function messageStreamToResponseItems(
         text: "",
         tool_call_id: execution.tool_call_id,
         tool_name: execution.tool_name,
+        ui: execution.ui,
+        activity_timing: execution.activity_timing,
         tool_execution,
         arguments: toolArgumentsText(argumentsValue),
         outcome_unknown: outcomeUnknown,
@@ -248,4 +252,29 @@ export function messageStreamToResponseItems(
     });
   }
   return parts;
+}
+
+/** 活动轻摘要与正文窗口分离，直接读取同一个实体镜像。 */
+export function messageStreamActivityItems(stream: MessageStreamState): import("./types").LiveActivityItem[] {
+  return [
+    ...stream.toolExecutions.filter(item => item.status === "running" && !item.execution_completed_at)
+      .map(item => ({
+        id: item.tool_attempt_id ?? item.tool_execution_id, kind: "tool" as const,
+        toolName: item.tool_name, ui: item.ui, startedAt: item.started_at, elapsed: item.activity_timing,
+        sampleCurrent: item.last_event_seq === stream.lastEventSeq,
+        receivedAt: item.last_event_seq === stream.lastEventSeq ? stream.lastEventReceivedAt : undefined,
+        modelCall: typeof stream.toolCalls[item.tool_call_id]?.model_call_id === "string"
+          ? String(stream.toolCalls[item.tool_call_id].model_call_id) : undefined,
+        callId: item.tool_call_id,
+      })),
+    ...stream.blocks.filter(item => item.status === "running" && item.projection !== "intermediate"
+      && item.projection !== "superseded"
+      && ["reasoning", "reasoning_content", "reasoning_items", "thinking", "redacted_thinking"].includes(item.carrier_type))
+      .map(item => ({
+        id: item.block_id, kind: "thinking" as const, startedAt: item.started_at,
+        elapsed: item.activity_timing, sampleCurrent: item.last_event_seq === stream.lastEventSeq,
+        receivedAt: item.last_event_seq === stream.lastEventSeq ? stream.lastEventReceivedAt : undefined,
+        modelCall: item.model_call_id ?? undefined,
+      })),
+  ];
 }

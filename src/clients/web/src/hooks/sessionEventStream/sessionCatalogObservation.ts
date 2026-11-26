@@ -3,6 +3,7 @@ import {
   type SessionCatalogSnapshot,
 } from "../../api/session/sessionCatalogOperations";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
+import { RealtimeConnectionExhaustedError } from "../../api/stream/realtime";
 import {
   SESSION_STREAM_MAX_RECONNECT_ATTEMPTS,
   sessionStreamReconnectDelay,
@@ -57,6 +58,7 @@ export async function observeSessionCatalogChanges(
       if (options.signal.aborted) return;
       const cause = failure ?? error;
       options.onError(cause);
+      if (cause instanceof RealtimeConnectionExhaustedError) throw cause;
       if (attempt >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) {
         throw new Error(`会话目录推送连续重连失败，已停止自动重连；请刷新页面后重试：${String(cause)}`);
       }

@@ -307,6 +307,7 @@ class NodeDebugLaunchOrchestrator:
             source_actions = previous_actions if previous is not None else pending_actions
             runtime.actions.extend(action.model_copy(deep=True) for action in source_actions)
             del runtime.actions[:-context.max_actions]
+            runtime.on_changed = lambda: context.session_state.notify(*request.owner)
             context.runtimes[request.owner] = runtime
             context.session_state.consume_pending_breakpoints(request.owner)
             context.session_state.consume_pending_actions(request.owner)

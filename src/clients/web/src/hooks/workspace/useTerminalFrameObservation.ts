@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { observeTerminalResources } from "../../api/workspaceResources";
+import { observeWorkspaceResources } from "../../api/workspaceResources";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { errorMessage } from "../../utils/errorMessage";
 
@@ -14,23 +14,21 @@ export function useTerminalFrameObservation(frame: RefObject<HTMLIFrameElement>,
     if (!terminalId || !workspaceId || !gatewayId) return;
     const workspaceKey = gatewayWorkspaceKey({ gatewayId, workspaceId });
     let controller: AbortController | null = null;
-    let retry: ReturnType<typeof setTimeout> | undefined;
     let subscriptionId: string | undefined;
-    const stop = () => { controller?.abort(); controller = null; clearTimeout(retry); };
+    const stop = () => { controller?.abort(); controller = null; };
     const start = (id: string, target: Window) => {
       const observing = new AbortController();
       controller = observing;
       const post = (error?: string) => target.postMessage({
         type: "boxteam.terminal.resources", terminalId, subscriptionId: id, error,
       }, window.location.origin);
-      void observeTerminalResources(0, workspaceKey, ids => {
+      void observeWorkspaceResources(0, workspaceKey, ids => {
         if (!observing.signal.aborted && (ids === null || ids.includes(terminalId))) post();
       }, observing.signal).then(() => {
         if (!observing.signal.aborted) throw new Error("终端资源观察流已结束");
       }).catch(cause => {
         if (observing.signal.aborted) return;
         post(errorMessage(cause));
-        retry = setTimeout(() => start(id, target), 5000);
       });
     };
     const receive = (event: MessageEvent<unknown>) => {

@@ -6,7 +6,7 @@
 
 - `deps.py`：所有路由共享的工作区服务依赖提供者与产品 `verify_local_token`；通过当前请求的挂载范围取得容器。请求身份依赖直接使用 `boxteam_plugin_sdk.http.get_request_id`，不在产品中重导出。
 - canonical `session_id` / `thread_id` 的 `Annotated` 校验类型由 `app.schemas.canonical_params` 唯一定义，并复用 `app.core.session_catalog_store` 的唯一校验器。
-- `sse_heartbeat.py`：把异步事件源包装成带空闲心跳的 SSE 流的统一实现。
+- `stream_heartbeat.py`：事件源共用的空闲心跳与取消收尾；`event_stream.py` 编码常驻 NDJSON，`sse_heartbeat.py` 仅供有限搜索／模型测试 SSE。
 - Backend 与 Gateway 的进程级内部日志控制路由由 `boxteam_plugin_sdk.logging` 提供；不按工作区挂载，不依赖工作区容器，不按工作区复制共享 Backend 的日志设置。入口只接受无浏览器来源头的 loopback 请求，并核对原控制凭据；未显式配置凭据时拒绝管理，不接受固定开发 token。
 - `workspace_file_response.py`：复用 Starlette 文件响应的 Range 与头部实现，协调延迟 I/O 错误、发头时点和临时下载清理；普通 raw 完整 GET 按稳定 owner／规范 URI／stat 生成弱 ETag，当前读取权限通过后才可304，下载、临时及Range仍no-store。文件解析与归档准备仍归 Workspace 文件 owner，stat校验器不代替保存CAS。
 - 其余 `*.py`：按业务域（`sessions`、`messages`、`workspace`、`jobs`、`tools`、`mcp`、`node_debug`、`runtime` 等）拆分的路由实现。同层不再有前端 TS 文件；浏览器前端的 gateway API 客户端位于 `src/clients/web/src/gatewayApi.ts`，pending request 客户端位于 `src/clients/web/src/pendingRequestsApi.ts`，二者不属于本目录。
@@ -21,7 +21,9 @@ app/api/
 ├── HTTP 公共边界
 │   ├── deps.py                 工作区服务依赖与产品认证
 │   ├── errors.py               统一错误响应
-│   └── sse_heartbeat.py        SSE 空闲心跳
+│   ├── stream_heartbeat.py     共享空闲心跳与取消
+│   ├── event_stream.py         常驻 NDJSON 事件
+│   └── sse_heartbeat.py        有限 SSE 空闲心跳
 ├── 会话与执行
 │   ├── sessions.py             会话创建、查询与生命周期
 │   ├── session_navigation.py   会话目录导航
@@ -52,7 +54,7 @@ app/api/
 
 - 可以新增、调整或删除路由域的 `APIRouter` 与处理函数，并在 `app/main.py` 对应位置挂载。
 - 可以在 `deps.py` 中补充服务依赖提供者，但必须从应用容器取实例，并保持初始化缺失时显式报错的行为。
-- 可以调整请求/响应的 DTO 装配与 SSE 事件序列化调用，但 DTO 定义属于 `app/schemas`。
+- 可以调整请求/响应的 DTO 装配与 事件序列化调用，但 DTO 定义属于 `app/schemas`。
 
 # 不可修改内容
 
@@ -64,13 +66,13 @@ app/api/
 # 规范
 
 - 路由域文件名与 `APIRouter(prefix=..., tags=[...])` 的语义保持一致；新增路由域必须在 `app/main.py` 注册。
-- 统一使用 `APIResponse(data=..., request_id=request_id)` 封装响应；SSE 端点统一走 `sse_heartbeat.stream_sse_with_heartbeat`，空闲间隔取 `SSE_HEARTBEAT_INTERVAL_SECONDS`。
-- SSE 端点是领域事件 owner，页面由 Gateway `/api/gateway/realtime` 复用传输；新增常驻事件须同步 Gateway 允许列表与共享客户端，不要求页面直接建立 HTTP 长连接。快照／游标／权限仍归本领域，不新增跨领域聚合器。
+- 统一使用 `APIResponse(data=..., request_id=request_id)` 封装响应；常驻事件统一走 `event_stream.encode_event` 与 `stream_events_with_heartbeat`，返回 application/x-ndjson；有限 SSE 保留 `sse_heartbeat`。
+- 事件端点是领域 owner，页面由 Gateway `/api/gateway/realtime` 复用传输；新增常驻事件须同步 Gateway 允许列表与共享客户端，不要求页面直接建立 HTTP 长连接。快照／游标／权限仍归本领域，不新增跨领域聚合器。
 - 处理函数签名中的依赖参数应按仓库既有顺序排列：路径/查询参数、请求体、`Depends(verify_local_token)`、`Depends(get_request_id)`、服务依赖。
 - 失败必须显式抛出 `HTTPException` 或业务异常，禁止用虚假默认值或静默降级掩盖错误。
 - 本目录的单元测试放在 `tests/unit/api/`，公开协议契约测试放在 `tests/contracts/api/`。
 - 精确 thread 历史请求的 execution 选择器及游标合同归 DTO/history owner；API 只校验与转发，不建立第二历史投影、伪造 Turn 或唤醒 cold runtime。
-- 消息流 HTTP 快照、事件分页及 SSE 恢复快照在线程中执行原严格协议投影；SSE 普通增量沿原顺序直接编码，不为每片创建线程任务。
-- 持久任务管理查询及 SSE 的 SQLite 读取在线程池执行；运行历史按接受序号读取有界摘要页，正文只走单条详情。SSE 初始与 gap 快照携带在途运行基线，普通更新传递当前 task 与单条 run 摘要；会话关联只查询该 task 的原生成事实，不扫描其它任务历史。
+- 消息流 HTTP 快照、事件分页及 事件恢复快照在线程中执行原严格协议投影；事件普通增量沿原顺序直接编码，不为每片创建线程任务。
+- 持久任务管理查询及事件源的 SQLite 读取在线程池执行；运行历史按接受序号读取有界摘要页，正文只走单条详情。事件初始与 gap 快照携带在途运行基线，普通更新传递当前 task 与单条 run 摘要；会话关联只查询该 task 的原生成事实，不扫描其它任务历史。
 
 - `runtime_control.py` 共用本机控制凭据与 loopback 检查；隐藏进程关闭入口核 PID 和 Backend generation，拒绝浏览器来源，只调用原受管 HTTP server 的退出回调，不取得工作区服务图或声称已退出。

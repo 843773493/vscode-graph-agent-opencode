@@ -1,3 +1,5 @@
+import { readStreamChunk } from "./streamReader.js";
+
 /**
  * 标准 SSE 帧解析与流消费器。这里只处理传输语义，不解释业务 DTO。
  */
@@ -51,50 +53,6 @@ export function parseSseFrameBlock(block) {
     return null;
   }
   return { event, id, data: dataLines.join('\n') };
-}
-
-function readStreamChunk(reader, { idleTimeoutMs, idleTimeoutError, signal }, readError) {
-  if (idleTimeoutMs !== undefined && idleTimeoutMs <= 0) {
-    throw new Error(`SSE 空闲超时必须大于 0: ${idleTimeoutMs}`);
-  }
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timeoutId;
-    const finish = (callback, value) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (timeoutId !== undefined) {
-        globalThis.clearTimeout(timeoutId);
-      }
-      signal?.removeEventListener('abort', handleAbort);
-      callback(value);
-    };
-    const handleAbort = () => finish(
-      reject,
-      new DOMException('SSE 读取已中止', 'AbortError'),
-    );
-
-    if (signal?.aborted) {
-      handleAbort();
-      return;
-    }
-    signal?.addEventListener('abort', handleAbort, { once: true });
-    if (idleTimeoutMs !== undefined) {
-      timeoutId = globalThis.setTimeout(() => {
-        finish(
-          reject,
-          idleTimeoutError?.(idleTimeoutMs)
-            ?? new Error(`SSE 超过 ${idleTimeoutMs}ms 未收到任何数据`),
-        );
-      }, idleTimeoutMs);
-    }
-    void reader.read().then(
-      (result) => finish(resolve, result),
-      (error) => finish(reject, readError(error)),
-    );
-  });
 }
 
 function assertEventStreamResponse(response) {

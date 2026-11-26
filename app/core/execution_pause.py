@@ -28,6 +28,12 @@ class ExecutionPause:
         self._changed.set()
         self._changed = asyncio.Event()
 
+    async def wait_state_change(self, state: str) -> None:
+        """先核对已读状态再等待，订阅期间跨过暂停边界也不会漏通知。"""
+        while self.state == state:
+            changed = self._changed
+            await changed.wait()
+
     def request(self) -> None:
         if not self.requested:
             self.requested = True

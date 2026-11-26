@@ -377,6 +377,7 @@ class ConfigApplyPromotionMixin:
                         "Gateway active promotion 的 apply journal CAS 失败"
                     )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise

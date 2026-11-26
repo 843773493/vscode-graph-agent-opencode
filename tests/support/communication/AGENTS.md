@@ -30,3 +30,4 @@ communication/
 - 新通信测试辅助按 probe、组合装配或进程注入职责放置，并同步更新 `tests/support/AGENTS.md`。
 
 - 调用方可显式提供 `gateway_runtime_root` 将节点控制面隔离到本次 run/node；每个节点的 Backend 与 Gateway 必须共用对应 HOME 和凭据。
+- `entry_nodes` 只选择固定三节点中的入口，目标先启动，入口随后配对；默认 A→B/C，多入口验收使用 A/C→B。同机各入口独立申请隧道端口池，避免并行挑选同一端口。复用同一 SSH、进程和凭据装配，不另建拓扑或消息转发实现。

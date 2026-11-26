@@ -38,6 +38,7 @@ from boxteam_plugin_sdk.http import (
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from boxteam_plugin_sdk.logging import runtime_logging_router, runtime_logging_state
 from boxteam_plugin_sdk.observation import plugin_observation_router
+from boxteam_plugin_sdk.tool_ui import PluginServiceUi
 
 
 class PluginCommandContribution(BaseModel):
@@ -59,6 +60,7 @@ class PluginServiceContribution(BaseModel):
     service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     service_type: Literal["mcp", "terminal", "browser", "debug"]
     protocol: Literal["streamable-http", "http", "websocket", "dap"]
+    ui: PluginServiceUi | None = None
 
     @model_validator(mode="after")
     def protocol_matches_service(self) -> PluginServiceContribution:

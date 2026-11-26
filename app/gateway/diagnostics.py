@@ -365,6 +365,22 @@ def _collect_logs(
     return candidates, selected_log_id, log_results
 
 
+async def collect_gateway_log_catalog(
+    registry: GatewayWorkspaceRegistry, *, workspace_id: str | None = None,
+    log_id: str | None = None,
+) -> tuple[list[_LogCandidate], list[GatewayDiagnosticLogDTO]]:
+    """输出通道只发现已登记日志，不触发健康、配置或遥测检查。"""
+    targets = [target for target in registry.targets() if target.connection_kind == "local"]
+    if workspace_id is not None and not any(target.workspace_id == workspace_id for target in targets):
+        raise LookupError(f"Gateway 工作区不存在: {workspace_id}")
+    workspace_candidates = [candidate for target in targets for candidate in _workspace_candidates(target, registry)]
+    candidates, _, logs = await run_sync_shielded(
+        _collect_logs, workspace_candidates, selected_workspace_id=workspace_id,
+        selected_log_id=log_id, tail_lines=300, include_tail=False,
+    )
+    return candidates, logs
+
+
 async def collect_gateway_diagnostics(
     registry: GatewayWorkspaceRegistry,
     *,

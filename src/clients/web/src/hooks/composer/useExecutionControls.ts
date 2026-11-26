@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { controlThreadExecution, getThreadExecutionControl, type ExecutionControlAction } from "../../api/jobs";
+import { controlThreadExecution, getThreadExecutionControl, observeThreadExecution, type ExecutionControlAction } from "../../api/jobs";
 import type { ThreadExecutionControlDTO } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 import { t } from "../../../../shared/core/i18n/index.js";
 
 /** 控制镜像仅来自后端；每次挂载归属独立，迟到回执不得进入另一 Thread。 */
-export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId, activityKey, active }: {
+export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId, active }: {
   apiPort: number; workspaceId: string | null; sessionId: string | null; threadId: string | null;
-  activityKey: string; active: boolean;
+  active: boolean;
 }) {
   const owner = useMemo(() => ({ apiPort, workspaceId, sessionId, threadId }), [apiPort, workspaceId, sessionId, threadId]);
   const ownerRef = useRef(owner); ownerRef.current = owner;
@@ -39,42 +39,32 @@ export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId
   const error = value.owner === owner ? value.error : "";
 
   useEffect(() => {
+    if (!active || !workspaceId || !sessionId || !threadId) return;
     const controller = new AbortController();
     controllerRef.current = controller;
     pendingRef.current = false;
-    return () => { controller.abort(); };
-  }, [owner]);
-  useEffect(() => {
-    const confirm = () => {
-      if (!active || globalThis.document?.visibilityState === "hidden") { ++requestVersion.current; return; }
-      if (pendingRef.current) return;
-      // refresh 已将当前归属的错误发布到控件。
-      void refresh().catch(() => {});
-    };
-    confirm();
-    globalThis.document?.addEventListener("visibilitychange", confirm);
-    return () => globalThis.document?.removeEventListener("visibilitychange", confirm);
-  }, [refresh, activityKey, active]);
-  useEffect(() => {
-    if (!active || pending || !snapshot && !error
-      || snapshot?.state === "idle" && !snapshot.advancement_paused) return;
-    // 可见时重试失败读取；失效快照不用于控制，后端确认空闲后停止轮询。
-    const timer = globalThis.setTimeout(() => {
-      if (globalThis.document?.visibilityState === "hidden") return;
-      void refresh().catch(() => {});
-    }, snapshot?.state === "pausing" ? 500 : 2000);
-    return () => globalThis.clearTimeout(timer);
-  }, [value, refresh, active]);
+    void observeThreadExecution(apiPort, workspaceId, sessionId, threadId, {
+      control: snapshot => {
+        if (controller.signal.aborted || ownerRef.current !== owner) return;
+        ++requestVersion.current;
+        setValue(previous => ({ owner, snapshot, pending: previous.owner === owner && previous.pending, error: '' }));
+      },
+    }, controller.signal).catch(cause => {
+      if (!controller.signal.aborted && ownerRef.current === owner)
+        setValue({ owner, snapshot: null, pending: false, error: errorMessage(cause) });
+    });
+    return () => controller.abort();
+  }, [active, apiPort, workspaceId, sessionId, threadId, owner]);
 
   const control = useCallback(async (action: ExecutionControlAction) => {
     const controller = controllerRef.current;
     if (!snapshot || !workspaceId || !activeRef.current || pendingRef.current || ownerRef.current !== owner || !controller || controller.signal.aborted) return;
     pendingRef.current = true;
-    ++requestVersion.current;
+    const version = ++requestVersion.current;
     setValue({ owner, snapshot, pending: true, error: "" });
     try {
       const next = await controlThreadExecution(apiPort, workspaceId, snapshot, action, controller.signal);
-      if (ownerRef.current === owner && !controller.signal.aborted) setValue({ owner, snapshot: next, pending: false, error: "" });
+      if (ownerRef.current === owner && !controller.signal.aborted) setValue(previous => ({ owner, snapshot: requestVersion.current === version ? next : previous.snapshot, pending: false, error: "" }));
     } catch (cause) {
       let message = errorMessage(cause);
       if (ownerRef.current === owner) pendingRef.current = false;

@@ -553,6 +553,8 @@ URI 的可选 gateway authority 段 MUST 承载**稳定 gateway_id**：段缺省
 
 URI 解析 MUST 按唯一顺序执行：本地 parse（fail-closed）→ 无 authority 或 authority 等价本机时由本进程按 workspace registry 解析 → authority 指向对端时按联邦关系转发：本地 gateway 是自身联邦的 **hub** 时可直接解析其**直接 spoke** 的资源；本地 gateway 是 **spoke** 时通过其**唯一 hub** 做**一次有界 transit 解析** → 不可达、未共享或未找到时 MUST fail-closed 返回结构化拒绝码。系统 MUST NOT 回退到本地猜测路径、空路径或任何虚假默认值。
 
+此处“唯一 hub”约束本次中继选路，不限制原生 Gateway 接受多个入口。A、C 同时直达 B 的已认证连接相互独立；明确目标是某个已连接入口时可沿该连接请求，无法唯一确定中继时报告歧义，不遍历多个入口猜测路径。业务观察继续沿原工作区事件 owner 推送，不使用资源解析建立第二事件链路。
+
 跨边界 transit MUST 携带 `visited set`、`max_transit_gateways`、`max_gateway_hops` 与**总 deadline**，且这些上界 MUST 是**显式策略常量**（集中定义），MUST NOT 硬编码为散落的魔法数字；拓扑变化时 MUST 改策略而非重写解析器。
 
 解析命中的资源目标使用稳定身份与 URI，不把 owner 私有 locator 返回为消费者的定位依据；内容、展示与诊断按各字段职责传递。

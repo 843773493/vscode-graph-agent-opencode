@@ -14,7 +14,12 @@ from app.agents.middleware_prompts import (
     RUNTIME_WORKSPACE_SCOPE_FIELD,
 )
 from app.agents.providers import wire_finalize
-from app.agents.providers.wire_finalize import chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params
+from app.agents.providers.wire_finalize import (
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
+)
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
@@ -121,7 +126,7 @@ def test_runtime_scope_reaches_serialized_http_and_restores_without_host_root(fa
     try:
         result = tools["write_file"].invoke({
             "file_path": "r02-proof.txt", "content": "R02 工作区文件工具证据\n",
-            "expected_version": "absent", "runtime": runtime,
+            "runtime": runtime,
         })
         assert result.status == "success", result.content
         assert (files.workspace_root / "r02-proof.txt").read_text() == "R02 工作区文件工具证据\n"

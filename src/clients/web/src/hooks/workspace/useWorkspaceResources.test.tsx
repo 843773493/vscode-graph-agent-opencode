@@ -42,7 +42,7 @@ async function mount(kind: WorkspaceConnectionKind = "terminal", dispatch: Dispa
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     setInterval: (callback: () => void) => { intervals += 1; onChange = callback; return 1; }, clearInterval: () => {},
   } });
-  const observe = spyOn(api, "observeTerminalResources").mockImplementation((_port, _workspace, changed, signal) => {
+  const observe = spyOn(api, "observeWorkspaceResources").mockImplementation((_port, _workspace, changed, signal) => {
     onChange = () => changed(null);
     changed(null);
     return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));

@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.turn_terminal_status import (
@@ -25,10 +26,11 @@ from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.services.orchestration.event_stream.contracts import CanonicalItemObserverError
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class ToolCallbackBinding:
     tool_call_id: str
     started_at: str
+    ui: ToolUi | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +38,7 @@ class ActiveToolExecution:
     tool_call_id: str
     tool_name: str
     evidence: ToolExecutionEvidence | None = None
+    ui: ToolUi | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +83,7 @@ class MessageStreamToolCallsMixin:
         return await asyncio.shield(self._tool_call_binding(callback_run_id))
 
     def register_tool_start(
-        self, model_call_id: str, tool_call_id: str, callback_run_id: str,
+        self, model_call_id: str, tool_call_id: str, callback_run_id: str, ui: ToolUi | None = None,
     ) -> None:
         """源端 callback 冻结开始观察，并复用原身份交接，不另存计时表。"""
         started_at = datetime.now(UTC).isoformat()
@@ -88,7 +91,25 @@ class MessageStreamToolCallsMixin:
         binding = self._tool_call_binding(callback_run_id)
         if binding.done():
             raise RuntimeError(f"工具开始回调重复绑定: {callback_run_id}")
-        binding.set_result(ToolCallbackBinding(call_id, started_at))
+        binding.set_result(ToolCallbackBinding(call_id, started_at, ui))
+
+    async def bind_tool_ui(self, model_call_id: str, tool_call_id: str, ui: ToolUi | None) -> None:
+        """目标解析之后只补原 attempt 的展示值，下一份正常快照自然交付。"""
+        if ui is None:
+            return
+        provider_id = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), tool_call_id)
+        call_id = self._tool_call_ids_by_provider_key.get((model_call_id, provider_id))
+        for future in self._tool_call_bindings_by_callback_run_id.values():
+            if future.done() and not future.cancelled() and future.exception() is None:
+                callback = future.result()
+                if callback.tool_call_id == call_id:
+                    callback.ui = ui
+        for execution_id, active in self._active_tool_executions.items():
+            if active.tool_call_id == call_id:
+                self._active_tool_executions[execution_id] = replace(active, ui=ui)
+                if self.writer is not None:
+                    await self.writer.bind_tool_ui(execution_id, ui)
+                return
 
     def observe_tool_completion(self, callback_run_id: str) -> None:
         """inline callback 在流通知发布前记录结束；内部嵌套工具没有独立绑定。"""
@@ -139,6 +160,7 @@ class MessageStreamToolCallsMixin:
         tool_call_id: str,
         tool_name: str,
         started_at: str | None = None,
+        ui: ToolUi | None = None,
     ) -> None:
         if tool_execution_id in self._completed_tool_execution_ids:
             return
@@ -184,6 +206,7 @@ class MessageStreamToolCallsMixin:
                         "tool_attempt_id": tool_execution_id,
                         "tool_name": tool_name,
                         "started_at": started_at,
+                        **({"ui": ui.model_dump(mode="json", exclude_none=True)} if ui else {}),
                     },
                     model_call_id=model_call_id,
                     tool_execution_id=tool_execution_id,
@@ -206,7 +229,14 @@ class MessageStreamToolCallsMixin:
                 else:
                     pending.set_exception(error)
             raise
-        self._active_tool_executions[tool_execution_id] = ActiveToolExecution(tool_call_id, tool_name, evidence)
+        callback = self._tool_call_bindings_by_callback_run_id.get(tool_execution_id)
+        if callback is not None and callback.done() and not callback.cancelled() and callback.exception() is None:
+            latest_ui = callback.result().ui
+            if latest_ui is not None and latest_ui != ui:
+                ui = latest_ui
+                if self.writer is not None:
+                    await self.writer.bind_tool_ui(tool_execution_id, ui)
+        self._active_tool_executions[tool_execution_id] = ActiveToolExecution(tool_call_id, tool_name, evidence, ui)
         pending = self._pending_tool_starts.pop(tool_call_id, None)
         if pending is not None:
             pending.set_result((tool_execution_id, tool_name))
@@ -430,7 +460,11 @@ class MessageStreamToolCallsMixin:
             evidence = self._freeze_tool_execution(
                 tool_execution_id, normalized_status, normalized_outcome,
             )
+            active = self._active_tool_executions.get(tool_execution_id)
+            if active is not None and active.ui is not None:
+                payload["ui"] = active.ui.model_dump(mode="json", exclude_none=True)
             if evidence is not None:
+                payload["started_at"] = evidence.started_at
                 payload["execution_completed_at"] = evidence.execution_completed_at
             observer_error: Exception | None = None
             if self._canonical_item_sink is not None:

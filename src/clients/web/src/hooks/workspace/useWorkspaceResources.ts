@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeTerminalResources } from "../../api/workspaceResources";
+import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources } from "../../api/workspaceResources";
 import type { ResourceAction, ResourceThreadRef, WorkspaceConnectionKind, WorkspaceResourceDTO } from "../../api/workspaceResources";
 import { errorMessage } from "../../utils/errorMessage";
 import { HttpRequestError } from "../../api/http";
@@ -67,26 +67,18 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
   }, [scope]);
   useEffect(() => {
     if (!enabled || !workspaceId) return;
-    if (kind === "browser") {
-      void refresh(false);
-      const timer = window.setInterval(() => void refresh(false), 2000);
-      return () => { ++scope.generation; scope.pending = null; scope.invalidated = false; scope.observing = false; clearTimeout(scope.retry); window.clearInterval(timer); };
-    }
     scope.observing = true;
     const controller = new AbortController();
-    let retry: ReturnType<typeof setTimeout> | undefined;
     const observe = async () => {
       try {
-        await observeTerminalResources(apiPort, workspaceId, () => void refresh(false), controller.signal);
-        if (!controller.signal.aborted) throw new Error("终端资源观察流已结束");
+        await observeWorkspaceResources(apiPort, workspaceId, () => void refresh(false), controller.signal, kind);
+        if (!controller.signal.aborted) throw new Error("资源观察流已结束");
       } catch (cause) {
-        if (controller.signal.aborted) return;
-        setReadError(errorMessage(cause));
-        retry = setTimeout(() => void observe(), 5000);
+        if (!controller.signal.aborted && scopeRef.current === scope) setReadError(errorMessage(cause));
       }
     };
     void observe();
-    return () => { ++scope.generation; scope.pending = null; scope.invalidated = false; scope.observing = false; clearTimeout(scope.retry); controller.abort(); clearTimeout(retry); };
+    return () => { ++scope.generation; scope.pending = null; scope.invalidated = false; scope.observing = false; clearTimeout(scope.retry); controller.abort(); };
   }, [enabled, refresh, scope, workspaceId, kind, apiPort]);
   const mutate = useCallback(async (operation: () => Promise<WorkspaceResourceDTO>) => {
     if (!workspaceId || scopeRef.current !== scope) throw new Error(t("resources.errors.missingWorkspace"));

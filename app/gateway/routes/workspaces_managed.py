@@ -32,6 +32,7 @@ from app.gateway.managed_workspaces import (
 )
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.remote_gateway import (
+    disconnect_remote_gateway_connection,
     reconnect_remote_gateway,
     refresh_remote_gateway_projections,
 )
@@ -359,15 +360,17 @@ async def reconnect_gateway_connection(
 @router.delete("/api/gateway/remote-gateways/{connection_id}", response_model=APIResponse[GatewayWorkspaceListDTO])
 async def remove_gateway_connection(
     connection_id: str,
+    request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     port_forward_manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
 ):
     try:
-        registry.validate_remote_gateway_removal(connection_id)
         try:
-            await port_forward_manager.disconnect_host(connection_id)
+            await disconnect_remote_gateway_connection(registry=registry, connection_id=connection_id,
+                expected_revision=registry.remote_connection_revision(connection_id), config=request.app.state.gateway_config,
+                port_forwards=port_forward_manager)
         except (OSError, RuntimeError) as error:
             raise port_forward_http_error(error, stage="gateway_connection_remove") from error
         registry.remove_remote_gateway(connection_id)

@@ -1238,3 +1238,43 @@
     animation: none;
   }
 }
+
+/* 活动组维持原单行结构：描述先收缩，耗时与最右箭头保留。 */
+.chat-activity-group > .chat-thinking-toggle {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+}
+.chat-activity-group > .chat-thinking-toggle > .chat-activity-summary {
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+.chat-live-activity {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bt-text-muted);
+}
+.chat-live-activity-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.chat-live-activity-duration {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.chat-activity-group > .chat-thinking-toggle > .codicon { flex: 0 0 auto; }
+.chat-activity-group { container-type: inline-size; }
+@container (max-width: 280px) {
+  .chat-live-activity-description { display: none; }
+}
+@container (max-width: 160px) {
+  .chat-activity-group > .chat-thinking-toggle > .chat-activity-summary { display: none; }
+}

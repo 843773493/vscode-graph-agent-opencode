@@ -385,3 +385,20 @@ async def test_remote_diagnostics_rejects_conflicting_or_invalid_gateway_before_
     assert caught.value.status_code == 400
     registry.remote_gateway_url.assert_not_called()
     assert not requests
+
+
+async def test_two_log_catalog_readers_never_trigger_health_or_full_diagnostics(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.gateway import diagnostics
+
+    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
+
+    async def reject_probe(*args, **kwargs):
+        raise AssertionError("日志目录不能触发健康探测或完整诊断")
+
+    monkeypatch.setattr(registry, "list_dtos", reject_probe)
+    monkeypatch.setattr(diagnostics, "collect_gateway_diagnostics", reject_probe)
+    first, second = await asyncio.gather(*[diagnostics.collect_gateway_log_catalog(registry) for _ in range(2)])
+    assert first == second

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import Mock
 
 import httpx
 import pytest
 
+from app.api.event_stream import encode_event
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
@@ -217,10 +219,11 @@ async def test_changes_use_gateway_workspace_scope_and_ignore_heartbeat(
 
     def upstream(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, headers={"content-type": "text/event-stream"},
-            content=(b': heartbeat\n\nevent: terminals_changed\ndata: {"resource_ids":null}\n\n'
-                + f'event: terminals_changed\ndata: {{"resource_ids":["{TERMINAL_ID}"]}}\n\n'.encode()
-                + b': heartbeat\n\n'))
+        return httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+            content=(b'{"type":"heartbeat"}\n'
+                + encode_event("terminals_changed", {"resource_ids": None}).encode()
+                + encode_event("terminals_changed", {"resource_ids": [TERMINAL_ID]}).encode()
+                + b'{"type":"heartbeat"}\n'))
 
     monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
     terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
@@ -245,8 +248,8 @@ async def test_changes_reject_invalid_resource_identity(
 ) -> None:
     monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
     terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"},
-            content=f"event: terminals_changed\ndata: {data}\n\n".encode())))
+        lambda request: httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+            content=encode_event("terminals_changed", json.loads(data)).encode())))
     with pytest.raises(TypeError, match="resource_ids"):
         await anext(terminal_manager_client.changes())
 

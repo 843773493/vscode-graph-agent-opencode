@@ -28,6 +28,7 @@ from app.abstractions.session_context import SessionContextRevisionChangedError
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.exceptions import BaseAPIException, NotFoundError
 from app.core.failures import public_failure_message
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 
 __all__ = [
     "client_error_message",
@@ -92,7 +93,10 @@ def state_conflict_error(error: ClientStateConflictError) -> HTTPException:
 
 def _state_conflict_http_exception(error: Exception) -> HTTPException:
     """状态冲突响应的唯一构造实现（两个公开入口共用，零重复）。"""
-    return HTTPException(status_code=409, detail=client_error_message(error))
+    message = client_error_message(error)
+    if isinstance(error, SessionDeletionPendingError):
+        return HTTPException(status_code=409, detail={"code": "session_deletion_pending", "message": message})
+    return HTTPException(status_code=409, detail=message)
 
 
 def state_conflict_http_error(error: Exception) -> HTTPException:

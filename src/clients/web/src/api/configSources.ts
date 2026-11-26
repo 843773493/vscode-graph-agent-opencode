@@ -1,3 +1,8 @@
+import { defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
+import { HttpRequestError } from "./http";
+import type { GatewayRequestTarget } from "./workspaceIdentity";
+import { consumeRealtimeSubscription } from "./stream/realtime";
+import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
 import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
@@ -217,4 +222,29 @@ export async function discardConfigPending(port: number, target: GatewayWorkspac
       method: "POST", headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store", signal,
       body: JSON.stringify({ expected_active_revision: active.active_revision, expected_active_digest: active.active_digest }),
     }));
+}
+
+/** 配置正文仍由原来源读取；提交事件只使订阅范围失效。 */
+export async function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: () => void): Promise<void> {
+  let cursor = 0;
+  const observe = () => consumeRealtimeSubscription(0, () => {
+    const query = new URLSearchParams({ after: String(cursor) });
+    if (target.gateway_connection_id) query.set('gateway_connection_id', target.gateway_connection_id);
+    return { path: `${target.workspace_id ? '/api/v1/config' : '/api/gateway/config'}/events/stream?${query}`,
+      headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id,
+        ...(target.workspace_id ? { 'X-BoxTeam-Workspace-Id': target.workspace_id } : {}) } };
+  }, { signal, onConnected: changed, events: { config: defineRealtimeEvent((data, frame) => {
+    const value = data;
+    const validate = target.workspace_id ? validateConfigEventDTO : validateGatewayConfigEventDTO;
+    if (!validate(value) || !frame.id || !Number.isSafeInteger(Number(frame.id))) throw new RealtimeProtocolError('配置事件格式无效');
+    return Number(frame.id);
+  }, next => { cursor = next; changed(); }) } });
+  try { await observe(); }
+  catch (error) {
+    // 已保留的提交窗口之外只重置一次游标；最新正文由原 owner 补读。
+    if (!(error instanceof HttpRequestError) || error.status !== 410 || signal.aborted) throw error;
+    cursor = 0;
+    changed();
+    await observe();
+  }
 }

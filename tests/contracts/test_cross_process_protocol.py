@@ -100,7 +100,6 @@ def test_resource_read_request_and_media_result_survive_proto_wire() -> None:
     result = ResourceNavigationResultDTO.model_validate({
         "node": {"uri": request.uri, "resource_shape": "file", "operations": ["describe", "read"], "child_path": None},
         "content": "iVBORw==", "content_encoding": "base64", "media_type": "image", "mime_type": "image/png",
-        "content_hash": "sha256:" + "a" * 64,
     })
     encoded = ParseDict(result.model_dump(exclude_none=True), public_pb2.ResourceNavigationResultDTO()).SerializeToString()
     received = public_pb2.ResourceNavigationResultDTO.FromString(encoded)
@@ -177,7 +176,7 @@ def test_workspace_file_list_directory_identity_survives_proto_wire(kind: str, r
 
 def test_attachment_text_mutation_keeps_exact_target_through_proto_wire() -> None:
     uri = "boxteam://gateway_0123456789abcdef0123456789abcdef/workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_0123456789abcdef0123456789abcdef/derived/output.txt"
-    value = TextMutationRequest.from_command(CreateText(target=uri, content="处理结果 Ω\n", expected_version="absent"))
+    value = TextMutationRequest.from_command(CreateText(target=uri, content="处理结果 Ω\n"))
     encoded = ParseDict(value.model_dump(exclude_none=True), public_pb2.TextMutationRequest()).SerializeToString()
     decoded = public_pb2.TextMutationRequest.FromString(encoded)
     assert TextMutationRequest.model_validate(MessageToDict(decoded, preserving_proto_field_name=True)) == value

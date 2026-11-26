@@ -24,7 +24,7 @@ api/
 ├── session/
 │   ├── sessions.ts                  会话列表、详情、线程和 fork 请求
 │   ├── sessionCatalog*.ts           会话目录查询与变更请求
-│   ├── sessionActivity.ts            会话活动历史与 SSE endpoint
+│   ├── sessionActivity.ts            会话活动历史与实时事件 endpoint
 │   ├── sessionMessages.ts            消息、附件与执行请求
 │   ├── sessionApiFetchMock.ts          会话 API 单测共用 fetch 桩
 │   ├── sessionTurnHistory.ts         Turn 历史与分页请求

@@ -233,7 +233,7 @@ async def _wait_for_failed_job(
     pytest.fail(f"等待 Provider 403 终态超时: {job_id}")
 
 
-async def _read_failed_sse(
+async def _read_failed_events(
     client: httpx.AsyncClient,
     *,
     session_id: str,
@@ -246,33 +246,18 @@ async def _read_failed_sse(
         "GET",
         f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream",
         params={"thread_id": thread_id},
-        headers={**workspace_headers, "Accept": "text/event-stream"},
+        headers={**workspace_headers, "Accept": "application/x-ndjson"},
     ) as response:
         assert response.status_code == 200
-        assert response.headers.get("content-type", "").startswith("text/event-stream")
+        assert response.headers.get("content-type", "").startswith("application/x-ndjson")
         assert response.headers.get("X-Request-ID")
         assert response.headers.get("X-Message-Stream-ID")
-        event_type: str | None = None
-        event_seq: str | None = None
-        data_lines: list[str] = []
         async for line in response.aiter_lines():
-            if line.startswith("event: "):
-                event_type = line.removeprefix("event: ")
-            elif line.startswith("id: "):
-                event_seq = line.removeprefix("id: ")
-            elif line.startswith("data: "):
-                data_lines.append(line.removeprefix("data: "))
-            elif not line:
-                frame_type = event_type
-                frame_seq = event_seq
-                frame_data = "\n".join(data_lines)
-                event_type = None
-                event_seq = None
-                data_lines = []
-                if frame_type == "stream.failed":
-                    assert frame_seq is not None
-                    return frame_type, frame_seq, json.loads(frame_data)
-        pytest.fail("消息 SSE 在返回 stream.failed 前结束")
+            frame = json.loads(line)
+            if frame.get("type") == "event" and frame.get("event") == "stream.failed":
+                assert isinstance(frame["id"], str)
+                return frame["event"], frame["id"], frame["data"]
+        pytest.fail("消息事件流在返回 stream.failed 前结束")
 
 
 @pytest.mark.asyncio
@@ -355,7 +340,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
         assert len(failed_jobs) == 1
 
         stream_type, stream_event_seq, stream_failure = await asyncio.wait_for(
-            _read_failed_sse(
+            _read_failed_events(
                 client,
                 session_id=session_id,
                 turn_id=turn_id,

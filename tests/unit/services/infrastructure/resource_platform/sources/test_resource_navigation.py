@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import errno
-import hashlib
 import json
 import threading
 import time
@@ -612,13 +611,13 @@ async def test_read_format_is_explicit_and_line_windows_preserve_raw_text(naviga
     media = await owner.navigate(query.model_copy(update={"read_format": "auto"}), local_gateway_id=GATEWAY_ID)
     assert media.content_encoding == "base64" and base64.b64decode(media.content) == b"\xff\x00image"
     assert media.media_type == "image" and media.mime_type == "image/png" and not media.truncated
-    assert media.content_hash == "sha256:" + hashlib.sha256(b"\xff\x00image").hexdigest()
+    assert "content_hash" not in media.model_dump()
     (workspace / "text.txt").write_bytes(b"\xef\xbb\xbfalpha\r\nbeta\r\ngamma\n")
     text = await owner.navigate(ResourceNavigationRequest(uri=uri + "/text.txt", operation="read",
         line_offset=2, max_lines=1), local_gateway_id=GATEWAY_ID)
     assert text.content == "beta\r\n" and text.line_offset == 2 and text.content_encoding == "utf-8"
     assert text.truncated and text.truncation_reason == "line_limit"
-    assert text.content_hash == "sha256:" + hashlib.sha256((workspace / "text.txt").read_bytes()).hexdigest()
+    assert "content_hash" not in text.model_dump()
     for operation in ("list", "search", "describe"):
         with pytest.raises(ValidationError, match="格式和行范围"):
             ResourceNavigationRequest(uri=uri, operation=operation, query="text" if operation == "search" else None, line_offset=2)
@@ -626,27 +625,26 @@ async def test_read_format_is_explicit_and_line_windows_preserve_raw_text(naviga
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raw", [b"", b"\xef\xbb\xbfalpha\r\nbeta\n", "正文\r\n".encode()])
-async def test_read_hash_versions_original_bytes_and_not_display(navigation_case, raw) -> None:
+async def test_read_preserves_original_text_without_content_version(navigation_case, raw) -> None:
     owner, workspace, uri = navigation_case
     (workspace / "text.txt").write_bytes(raw)
     result = await owner.navigate(ResourceNavigationRequest(uri=uri + "/text.txt", operation="read"), local_gateway_id=GATEWAY_ID)
     assert result.content == raw.decode("utf-8")
-    assert result.content_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
-    assert (await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID)).content_hash is None
+    assert "content_hash" not in result.model_dump()
 
 
 @pytest.mark.asyncio
-async def test_response_truncation_keeps_full_hash_but_byte_window_does_not(navigation_case) -> None:
+async def test_response_and_byte_windows_report_distinct_truncation(navigation_case) -> None:
     owner, workspace, uri = navigation_case
     raw = ('正文"\\\n' * 500).encode()
     (workspace / "text.txt").write_bytes(raw)
     query = ResourceNavigationRequest(uri=uri + "/text.txt", operation="read", max_bytes=len(raw), max_response_bytes=1024)
     displayed = await owner.navigate(query, local_gateway_id=GATEWAY_ID)
     assert displayed.truncation_reason == "response_byte_limit"
-    assert displayed.content_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
-    assert displayed.content_hash != "sha256:" + hashlib.sha256(displayed.content.encode()).hexdigest()
+    assert "content_hash" not in displayed.model_dump()
+    assert "content_hash" not in displayed.model_dump()
     window = await owner.navigate(query.model_copy(update={"max_bytes": 16}), local_gateway_id=GATEWAY_ID)
-    assert window.truncation_reason == "file_byte_limit" and window.content_hash is None
+    assert window.truncation_reason == "file_byte_limit"
 
 
 @pytest.mark.asyncio
@@ -709,7 +707,7 @@ def artifact_case(navigation_case):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_artifact_search_is_single_file_bounded_and_reopenable(artifact_case, synchronous):
-    owner, uri, read, state = artifact_case
+    owner, uri, read, _state = artifact_case
     query = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="hit", limit=1)
     matches, cursor = [], None
     for _ in range(3):
@@ -725,7 +723,7 @@ async def test_artifact_search_is_single_file_bounded_and_reopenable(artifact_ca
     data = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="read", line_offset=3, max_lines=1),
                                 local_gateway_id=GATEWAY_ID, artifact_reader=read)
     assert data.content == "hit two\n"
-    assert data.content_hash == "sha256:" + hashlib.sha256(state["data"]).hexdigest()
+    assert "content_hash" not in data.model_dump()
     with pytest.raises(resource_navigation.ResourceUriResolveError, match="私有目录"):
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID, artifact_reader=read)
 
@@ -858,7 +856,7 @@ async def test_describe_reports_real_stat_without_reading_binary_content(
         assert result.node.stat.size == metadata.st_size
         assert result.node.stat.modified_at_ms == metadata.st_mtime_ns / 1_000_000
         assert result.node.stat.changed_at_ms == metadata.st_ctime_ns / 1_000_000
-        assert result.content is None and result.content_hash is None
+        assert result.content is None
         assert ResourceNavigationResultDTO.model_validate_json(result.model_dump_json()).node.stat == result.node.stat
     assert len(handles) == 1 and handles[0].closed
     missing = ResourceNavigationRequest(uri=uri + "/missing-directory", operation="describe")
@@ -885,13 +883,14 @@ async def test_describe_rejects_current_file_read_denial_before_returning_stat(
         assert target == path and args == ("rb",) and not kwargs
         raise error
 
-    monkeypatch.setattr(Path, "open", deny_open)
     request = ResourceNavigationRequest(uri=address, operation="describe")
-    with pytest.raises(PermissionError) as failure:
-        if synchronous:
-            owner.navigate_sync(request, local_gateway_id=GATEWAY_ID)
-        else:
-            await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", deny_open)
+        with pytest.raises(PermissionError) as failure:
+            if synchronous:
+                owner.navigate_sync(request, local_gateway_id=GATEWAY_ID)
+            else:
+                await owner.navigate(request, local_gateway_id=GATEWAY_ID)
     assert failure.value is error
     detail = public_failure_message(error)
     assert detail is not None and address in detail and "当前用户不可读取文件" in detail

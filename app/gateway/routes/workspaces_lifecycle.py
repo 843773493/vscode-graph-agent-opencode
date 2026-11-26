@@ -158,7 +158,7 @@ async def list_ssh_connections(
     except (OSError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
     return APIResponse(
-        data=SshConnectionOptionListDTO(items=options),
+        data=SshConnectionOptionListDTO(items=options, config_path=str(Path.home() / ".ssh" / "config")),
         request_id=request_id,
     )
 
@@ -257,7 +257,7 @@ async def add_remote_gateway(
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
 ):
     try:
-        connection = await run_sync_shielded(resolve_ssh_connection_request, payload, registry)
+        connection = await run_sync_shielded(resolve_ssh_connection_request, payload, registry, request.app.state.gateway_config.workspaces)
     except (LookupError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     try:

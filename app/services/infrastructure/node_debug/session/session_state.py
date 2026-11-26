@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import asyncio
+from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -9,6 +10,11 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugActionRecordDTO,
     NodeDebugBreakpointDTO,
     NodeDebugSessionManifestDTO,
+)
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannelService,
+    EventChannelSpec,
+    channel_name,
 )
 from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
     persistable_breakpoint,
@@ -46,11 +52,33 @@ class NodeDebugSessionState:
         runtimes: Mapping[NodeDebugOwner, NodeDebugRuntime],
         store: NodeDebugSessionStore | None = None,
     ) -> None:
+        self._events = EventChannelService().ensure_channel(EventChannelSpec(
+            name=channel_name("resource.observe", "node-debug"), overflow_policy="gap", max_queue_size=1,
+        ))
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._configuration_registry = configuration_registry
         self._runtimes = runtimes
         self._store = store
         self._pending_breakpoints: dict[NodeDebugOwner, list[NodeDebugBreakpointDTO]] = {}
         self._pending_actions: dict[NodeDebugOwner, list[NodeDebugActionRecordDTO]] = {}
+
+    def notify(self, session_id: str, thread_id: str) -> None:
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._events.publish, (session_id, thread_id))
+
+    async def changes(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
+        self._loop = asyncio.get_running_loop()
+        subscription = self._events.subscribe(label="debug-state")
+        try:
+            yield None
+            while True:
+                deliveries = (await subscription.next(), *subscription.pending())
+                if any(item.gap or item.event == (session_id, thread_id) for item in deliveries):
+                    yield None
+        finally:
+            self._events.unsubscribe(subscription)
+            if not self._events.subscriber_ids:
+                self._loop = None
 
     def ensure_loaded(
         self, session_id: str, thread_id: str
@@ -221,6 +249,7 @@ class NodeDebugSessionState:
         return actions
 
     def write_session_manifest(self, session_id: str, thread_id: str) -> None:
+        self.notify(session_id, thread_id)
         if self._store is None:
             return
         owner = normalize_node_debug_owner(session_id, thread_id)

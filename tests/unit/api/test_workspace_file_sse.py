@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+
 import asyncio
 from pathlib import Path
 from unittest.mock import Mock
@@ -81,7 +83,7 @@ async def _open_stream(
     workspace_service: WorkspaceService,
 ) -> tuple[object, _Source]:
     # 端点内联使用模块级常量，这里缩短间隔以观测空闲窗口。
-    monkeypatch.setattr(workspace_api, "SSE_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(workspace_api, "EVENT_HEARTBEAT_INTERVAL_SECONDS", 0.01)
     response = await stream_workspace_file_events(
         WorkspaceFileWatchRequest(paths=[]),
         "local-dev-token",
@@ -97,7 +99,7 @@ async def test_workspace_file_sse_uses_shared_no_cache_headers(
     workspace_service: WorkspaceService,
 ) -> None:
     """文件流与其它 SSE 端点必须发出同一份反缓存响应头。"""
-    monkeypatch.setattr(workspace_api, "SSE_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(workspace_api, "EVENT_HEARTBEAT_INTERVAL_SECONDS", 0.01)
     response = await stream_workspace_file_events(
         WorkspaceFileWatchRequest(paths=[]),
         "local-dev-token",
@@ -108,7 +110,7 @@ async def test_workspace_file_sse_uses_shared_no_cache_headers(
     try:
         assert response.headers["Cache-Control"] == "no-cache"
         assert response.headers["X-Accel-Buffering"] == "no"
-        assert response.media_type == "text/event-stream"
+        assert response.media_type == "application/x-ndjson"
     finally:
         await response.body_iterator.aclose()
 
@@ -123,7 +125,7 @@ async def test_workspace_file_sse_emits_heartbeat_while_idle(
 
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
-    assert frame == ": heartbeat\n\n"
+    assert frame == '{"type":"heartbeat"}\n'
     # 心跳必须是 SSE 注释，不得伪装成业务事件。
     assert "event:" not in frame
     assert "data:" not in frame
@@ -148,9 +150,9 @@ async def test_workspace_file_sse_emits_changes_frame(
 
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
-    assert frame.startswith("event: changes\ndata: ")
+    assert json.loads(frame)["event"] == "changes"
     assert '"kind":"create"' in frame
-    assert frame.endswith("\n\n")
+    assert frame.endswith("\n")
     assert ": heartbeat" not in frame
     await stream.aclose()
 
@@ -166,7 +168,7 @@ async def test_workspace_file_sse_error_frame_closes_source(
 
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
-    assert frame.startswith("event: error\ndata: ")
+    assert json.loads(frame)["event"] == "error"
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(anext(stream), timeout=0.5)
     # workspace 流与 trace/message 流的差异：收尾必须主动 aclose 源迭代器。
@@ -223,7 +225,7 @@ async def test_real_watch_failure_keeps_native_path_in_log_only(
     )
     try:
         frame = await asyncio.wait_for(anext(response.body_iterator), timeout=3)
-        assert frame.startswith("event: error\ndata: ")
+        assert json.loads(frame)["event"] == "error"
         assert "PermissionError" in frame and "errno=13" in frame
         assert str(root) not in frame
         assert str(root / "private.txt") in caplog.text

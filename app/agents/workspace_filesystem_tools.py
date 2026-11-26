@@ -102,7 +102,6 @@ class WorkspaceWriteFileSchema(_ToolSchema):
         description="Destination file path; prefer a workspace-relative path."
     )
     content: str = Field(description="Text content to write.")
-    expected_version: Literal["absent"] = Field(description="Explicitly require the destination to be absent.")
     runtime: Annotated[object, InjectedToolArg]
 
 
@@ -110,7 +109,6 @@ class WorkspaceEditFileSchema(_ToolSchema):
     file_path: str = Field(
         description="File path to edit; prefer a workspace-relative path."
     )
-    expected_version: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="Raw-byte version from the previous read_file result.")
     old_string: str = Field(description="Exact text to replace.")
     new_string: str = Field(description="Replacement text; must differ from old_string.")
     replace_all: bool = Field(
@@ -233,8 +231,6 @@ def _read_navigation_message(
         result.content, start_line=result.line_offset or 1,
     )
     def message_for(text: str, reason: str | None) -> ToolMessage:
-        if result.content_hash is not None:
-            text += f"\n[原文件字节版本：{result.content_hash}]"
         if reason is not None:
             text += f"\n[内容已截断：{reason}；目标 {result.node.uri}。按行继续或显式增加字节预算。]"
         return ToolMessage(content=text, name="read_file", tool_call_id=runtime.tool_call_id,
@@ -449,23 +445,23 @@ def configure_workspace_filesystem_tools(
             result = text_mutation_failure(error)
         return mutation_message(tool_name, result, runtime)
 
-    def sync_write_file(file_path: str, content: str, expected_version: str,
+    def sync_write_file(file_path: str, content: str,
                         runtime: ToolRuntime[None, FilesystemState]) -> ToolMessage:
-        return mutate_file("write_file", CreateText(target=file_path, content=content, expected_version=expected_version), runtime)
+        return mutate_file("write_file", CreateText(target=file_path, content=content), runtime)
 
-    async def async_write_file(file_path: str, content: str, expected_version: str,
+    async def async_write_file(file_path: str, content: str,
                                runtime: ToolRuntime[None, FilesystemState]) -> ToolMessage:
-        return await mutate_file_async("write_file", CreateText(target=file_path, content=content, expected_version=expected_version), runtime)
+        return await mutate_file_async("write_file", CreateText(target=file_path, content=content), runtime)
 
-    def sync_edit_file(file_path: str, old_string: str, new_string: str, expected_version: str,
+    def sync_edit_file(file_path: str, old_string: str, new_string: str,
                        runtime: ToolRuntime[None, FilesystemState], replace_all: bool = False) -> ToolMessage:
         return mutate_file("edit_file", EditText(target=file_path, old_string=old_string, new_string=new_string,
-            expected_version=expected_version, replace_all=replace_all), runtime)
+            replace_all=replace_all), runtime)
 
-    async def async_edit_file(file_path: str, old_string: str, new_string: str, expected_version: str,
+    async def async_edit_file(file_path: str, old_string: str, new_string: str,
                               runtime: ToolRuntime[None, FilesystemState], replace_all: bool = False) -> ToolMessage:
         return await mutate_file_async("edit_file", EditText(target=file_path, old_string=old_string, new_string=new_string,
-            expected_version=expected_version, replace_all=replace_all), runtime)
+            replace_all=replace_all), runtime)
 
     def search_request(
         tool_name: str, pattern: str, path: str | None, glob: str | None,
@@ -583,6 +579,14 @@ def configure_workspace_filesystem_tools(
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
             return _path_error(tool_name, runtime, error)
 
+    running = {
+        "ls": {"zh-cn": "正在查看目录", "en": "Listing files"},
+        "read_file": {"zh-cn": "正在读取文件", "en": "Reading files"},
+        "write_file": {"zh-cn": "正在写入文件", "en": "Writing files"},
+        "edit_file": {"zh-cn": "正在编辑代码", "en": "Editing code"},
+        "glob": {"zh-cn": "正在查找文件", "en": "Finding files"},
+        "grep": {"zh-cn": "正在搜索内容", "en": "Searching content"},
+    }
     replacements = {
         "ls": (sync_ls, async_ls, WorkspaceLsSchema),
         "read_file": (sync_read_file, async_read_file, WorkspaceReadFileSchema),
@@ -598,6 +602,7 @@ def configure_workspace_filesystem_tools(
         sync_implementation, async_implementation, schema = replacement
         middleware.tools[index] = StructuredTool.from_function(
             name=tool.name,
+            metadata={"ui": {"activity": {"running": running[tool.name]}}},
             description=FILESYSTEM_TOOL_DESCRIPTIONS[tool.name],
             func=sync_implementation,
             coroutine=async_implementation,

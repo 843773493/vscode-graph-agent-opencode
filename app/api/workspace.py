@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Annotated
@@ -17,10 +16,11 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import forbidden_http_error, state_conflict_http_error
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.api.workspace_file_response import WorkspaceFileResponse
 from app.core.exceptions import ForbiddenError
@@ -34,7 +34,7 @@ from app.protocol.codecs.workspace_events import (
     sse_error_to_proto,
 )
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.sse import SseErrorDTO, sse_responses
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.schemas.internal_v2.workspace import (
     WorkspaceContextDTO,
     WorkspaceDTO,
@@ -131,8 +131,8 @@ async def resolve_workspace_file_references(
     "/files/events",
     response_class=StreamingResponse,
     summary="订阅工作区和快捷路径文件变更",
-    responses=sse_responses(
-        "SSE 文件变更事件流",
+    responses=event_responses(
+        "文件变更事件流",
         {
             "changes": WorkspaceFileChangeBatchDTO,
             "error": SseErrorDTO,
@@ -153,18 +153,18 @@ async def stream_workspace_file_events(
         if cursor is None:
             cursor = await asyncio.to_thread(workspace_service.file_operations.store.latest_event_id)
             payload = payload.model_copy(update={"after_event_id": cursor})
-        source = await asyncio.to_thread(open_workspace_file_sse, payload, watch_service, workspace_service)
+        source = await asyncio.to_thread(open_workspace_file_events, payload, watch_service, workspace_service)
     except (OSError, RuntimeError) as error:
         detail = report_failure(error, detail=failure_detail(error, stage="workspace-files-open", label="文件订阅失败"))
         raise HTTPException(500, detail=detail) from error
     return StreamingResponse(
         source,
-        media_type="text/event-stream",
-        headers={**SSE_NO_CACHE_HEADERS, "X-Workspace-File-Cursor": str(cursor)},
+        media_type="application/x-ndjson",
+        headers={**EVENT_NO_CACHE_HEADERS, "X-Workspace-File-Cursor": str(cursor)},
     )
 
 
-def open_workspace_file_sse(
+def open_workspace_file_events(
     payload: WorkspaceFileWatchRequest,
     watch_service: WorkspaceFileWatchService,
     workspace_service: WorkspaceService,
@@ -189,33 +189,29 @@ def open_workspace_file_sse(
         raise HTTPException(status_code=400, detail=file_access_error_detail(error)) from error
 
     def encode_changes(batch: WorkspaceFileChangeBatch) -> str:
-        data = json.dumps(
-            file_change_batch_to_json(
-                file_change_batch_to_proto(
-                    {
-                        "overflow": batch.overflow,
-                        "directories": [item.model_dump() for item in batch.directories],
-                        "event_id": batch.event_id,
-                        "invalidated_roots": list(batch.invalidated_roots),
-                        "snapshots": [item.model_dump() for item in batch.snapshots],
-                        "changes": [
-                            {"kind": change.kind, "path": change.path}
-                            for change in batch.changes
-                        ],
-                    }
-                )
-            ),
-            ensure_ascii=False,
-            separators=(",", ":"),
+        data = file_change_batch_to_json(
+            file_change_batch_to_proto(
+                {
+                    "overflow": batch.overflow,
+                    "directories": [item.model_dump() for item in batch.directories],
+                    "event_id": batch.event_id,
+                    "invalidated_roots": list(batch.invalidated_roots),
+                    "snapshots": [item.model_dump() for item in batch.snapshots],
+                    "changes": [
+                        {"kind": change.kind, "path": change.path}
+                        for change in batch.changes
+                    ],
+                }
+            )
         )
-        return f"event: changes\ndata: {data}\n\n"
+        return encode_event("changes", data)
 
     async def generate():
         try:
             async with aclosing(
-                stream_sse_with_heartbeat(
+                stream_events_with_heartbeat(
                     file_events(workspace_service.file_operations, watch_service, roots, payload.after_event_id, references),
-                    heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+                    heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                     close_source_on_exit=True,
                 )
             ) as stream:
@@ -224,18 +220,14 @@ def open_workspace_file_sse(
                         yield batch
                         continue
                     if batch.error is not None:
-                        data = json.dumps(
-                            sse_error_to_json(sse_error_to_proto(batch.error)),
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        )
-                        yield f"event: error\ndata: {data}\n\n"
+                        data = sse_error_to_json(sse_error_to_proto(batch.error))
+                        yield encode_event("error", data)
                         return
                     yield await run_sync_shielded(encode_changes, batch)
         except (OSError, RuntimeError) as error:
             message = report_failure(error, detail=failure_detail(error, stage="workspace-files-stream", label="文件订阅失败"))
-            data = json.dumps(sse_error_to_json(sse_error_to_proto(message)), ensure_ascii=False)
-            yield f"event: error\ndata: {data}\n\n"
+            data = sse_error_to_json(sse_error_to_proto(message))
+            yield encode_event("error", data)
 
     return generate()
 

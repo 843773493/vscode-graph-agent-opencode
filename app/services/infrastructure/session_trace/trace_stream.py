@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncGenerator, Iterable, Iterator
 
@@ -119,7 +118,7 @@ async def stream_trace_records(
         while True:
             if subscription is not None:
                 subscription.check_overflow()
-            # 历史、空闲时的跨实例发现及实时序列中的缺口，统一走同一有界读取。
+            # 历史与实时序列缺口统一有界补读；空闲仅等待提交信号。
             records, watermark = await run_sync_shielded(
                 _read_trace_batch, database, session_id, offset, thread_id,
                 pending.start if pending is not None else None,
@@ -150,10 +149,7 @@ async def stream_trace_records(
                     yield pending
                     offset = pending.end
                 pending = None
-                try:
-                    delivery = await asyncio.wait_for(subscription.next(), timeout=1.0)
-                except TimeoutError:
-                    break
+                delivery = await subscription.next()
                 record = delivery.event
                 if record.end <= offset:
                     continue

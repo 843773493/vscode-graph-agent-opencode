@@ -1,7 +1,7 @@
 import type { APIResponse } from "../types/backend";
 import type { UserQuestionPageDTO, UserQuestionSummaryDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { validateUserQuestionSummaryDTO } from "../../../../shared/sseRuntimeValidators.js";
-import { decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
+import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { validateSseError } from "../sse/sseRuntimeSchemas";
 import { HttpRequestError, requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { consumeRealtimeSubscription } from "./stream/realtime";
@@ -29,14 +29,14 @@ export async function watchUserQuestions(owner: UserQuestionOwner, signal: Abort
   while (!signal.aborted) {
     try {
       await consumeRealtimeSubscription(owner.port, () => ({ path: path(owner) + '/events', headers: workspaceHeader(owner.workspaceKey) }), { signal, readError: cause => new QuestionStreamDisconnected("留言订阅读取失败", { cause }), events: {
-        changed: defineSseEvent((data, frame) => {
-          const value: unknown = decodeJsonSseData(data, frame);
-          if (!validateUserQuestionSummaryDTO(value)) throw new SseProtocolError("留言摘要协议无效");
+        changed: defineRealtimeEvent((data, frame) => {
+          const value: unknown = data;
+          if (!validateUserQuestionSummaryDTO(value)) throw new RealtimeProtocolError("留言摘要协议无效");
           const summary = value as UserQuestionSummaryDTO;
-          if (summary.session_id !== owner.sessionId || summary.thread_id !== owner.threadId) throw new SseProtocolError("留言归属不一致");
+          if (summary.session_id !== owner.sessionId || summary.thread_id !== owner.threadId) throw new RealtimeProtocolError("留言归属不一致");
           return summary;
         }, summary => { attempt = 0; onSummary(summary); }),
-        error: defineSseEvent((data, frame) => validateSseError(decodeJsonSseData(data, frame)), error => { throw new SseProtocolError(error.message); }),
+        error: defineRealtimeEvent((data, frame) => validateSseError(data), error => { throw new RealtimeProtocolError(error.message); }),
       } });
       if (!signal.aborted) throw new QuestionStreamDisconnected("留言订阅已关闭");
     } catch (error) {

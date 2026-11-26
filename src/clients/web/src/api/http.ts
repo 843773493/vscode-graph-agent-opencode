@@ -28,7 +28,7 @@ export const BULK_FILE_OPERATION_TIMEOUT_MS = 60_000;
  * 把上限压到 1s 并用 8MB multipart 请求体发给一个只接受连接、既不读也不回应的
  * 服务端时，超时发生在请求体发送阶段（t=1.00s）而不是响应头等待阶段。响应头
  * 一旦到达，consume 立即返回并清理定时器，响应体流动阶段由各入口既有的 SSE
- * 空闲超时（SSE_IDLE_TIMEOUT_MS）接管，健康长连不会被本上限截断。
+ * 空闲超时（REALTIME_IDLE_TIMEOUT_MS）接管，健康长连不会被本上限截断。
  *
  * 可达性：multipart 上传经本入口发送，前端 FILE_BATCH_LIMIT=100 只限制条目数，
  * 不限制单文件字节数，后端 upload 也没有字节上限，因此「单个大文件 + 慢链路」

@@ -170,7 +170,7 @@ class RegistryCoreMixin:
         self._route_change_events: dict[WorkspaceKey, asyncio.Event] = {}
         self._route_reference_counts: dict[WorkspaceKey, tuple[int, int]] = {}
         self._route_reference_connections: dict[WorkspaceKey, set[str]] = {}
-        self._remote_gateway_reference_counts: dict[str, int] = {}
+        self._remote_gateway_reference_counts: dict[str, tuple[int, int]] = {}
         self._route_signatures: dict[WorkspaceKey, tuple[object, ...]] = {}
         self._commit_observers: list[Callable[[], None]] = []
         self._load()

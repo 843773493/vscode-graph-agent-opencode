@@ -7,7 +7,7 @@ import ResourcePanel from '../../../web/src/components/panels/resourceTree/Resou
 import WorkspaceAttachmentPreview from '../../../web/src/components/workspace/preview/WorkspaceAttachmentPreview.js';
 import WorkspaceRuntimePreviewArea, { type WorkspaceRuntimePreviewTab } from '../../../web/src/components/workspace/WorkspaceRuntimePreviewArea.js';
 import { useThreadSessionRuntime } from '../../../web/src/hooks/session/useThreadSessionRuntime.js';
-import { useSessionResourcePolling } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
+import { useSessionResourceObservation } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
 import { resourceThreadAssociations } from '../../../web/src/state/display/workspaceResourceDisplay.js';
 import { createSessionConnection } from '../../../web/src/api/gateway/sessionConnections.js';
 import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
@@ -79,7 +79,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
     if (!visible) return;
     if (tab === 'changes') void content.refreshSessionChanges(owner.sessionId, input.selectedChangesetId);
   }, [tab, visible, owner.sessionId, input.selectedChangesetId, content.refreshSessionChanges]);
-  useSessionResourcePolling({ active: visible && tab === 'resources', workspaceId: owner.workspaceKey,
+  useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'resources', workspaceId: owner.workspaceKey,
     sessionId: owner.sessionId, refresh: content.refreshSessionResources, onStatusChange: reportResourceStatus });
   const openRuntime = (kind: 'terminal' | 'browser', id: string) => {
     const path = `${kind}://${id}`;

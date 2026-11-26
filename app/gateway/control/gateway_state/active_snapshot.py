@@ -15,6 +15,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
+from app.core.config_sources import config_revision
 from app.core.failures import failure_detail
 from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.config.state import (
@@ -460,6 +461,7 @@ class ConfigActiveSnapshotMixin:
                     ),
                 )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise
@@ -499,7 +501,7 @@ class ConfigActiveSnapshotMixin:
         source_generation: int, layer_revisions: dict[str, int],
         layer_digests: dict[str, str | None], candidate_id: str | None = None,
     ) -> None:
-        """有效业务不变时，在原 active 行更新来源，不分配业务 revision 或发事件。"""
+        """有效值不变时刷新来源；沿原 outbox 通知读者，不提升业务 revision。"""
         connection = cast("GatewayStateStore", self)._database.connection()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -539,7 +541,14 @@ class ConfigActiveSnapshotMixin:
                 "layer_revisions_json=?, layer_digests_json=? WHERE config_domain=?",
                 (dump_json(source_baseline), source_generation, dump_json(layer_revisions), dump_json(layer_digests), config_domain),
             )
+            self._insert_config_event(connection, ConfigEventInput(
+                event_id=f"config:sources:{config_revision(source_baseline)}", config_domain=config_domain,
+                candidate_id=candidate_id, attempt_id=None, apply_id=None, idempotency_key=None,
+                commit_revision=None, active_revision=expected_active_revision, pending_revision=None,
+                source="config-sources", result="unchanged", activation_scope="current",
+            ))
             connection.commit()
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise

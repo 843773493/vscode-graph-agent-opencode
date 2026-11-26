@@ -124,6 +124,7 @@ class AgentToolSettingsService:
             model_visibility_override=visibility_overrides.get(tool_id),
         )
         return ToolDTO(
+            ui=tool.get("ui"),
             tool_id=tool_id,
             name=tool["name"],
             origin=tool.get("origin", "builtin"),

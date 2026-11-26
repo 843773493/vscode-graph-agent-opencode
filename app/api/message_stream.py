@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Mapping
 from contextlib import aclosing
 from typing import Annotated
@@ -18,10 +17,11 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import not_found_http_error
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.exceptions import NotFoundError
 from app.protocol.codecs.message_stream import (
@@ -75,17 +75,13 @@ def _parse_after_seq(after_seq: int | None, last_event_id: str | None) -> int:
     return max(parsed, 0)
 
 
-def _sse_frame(event: MessageStreamEventRecord) -> str:
+def _event_frame(event: MessageStreamEventRecord) -> str:
     value = _public_event_json(event)
-    return (
-        f"id: {value['event_seq']}\n"
-        f"event: {value['type']}\n"
-        f"data: {json.dumps(value, ensure_ascii=False, separators=(',', ':'))}\n\n"
-    )
+    return encode_event(str(value["type"]), value, id=str(value["event_seq"]))
 
 
 def _public_event_json(event: MessageStreamEventRecord) -> dict[str, object]:
-    """SSE 与 HTTP 共用的公共线格式投影。"""
+    """事件流与 HTTP 共用的公共线格式投影。"""
     event_json = message_stream_to_json(message_stream_to_proto(event))
     if event_json["type"] != "stream.snapshot":
         return event_json
@@ -102,7 +98,7 @@ def _snapshot_projection(
     *,
     event_json: Mapping[str, object] | None = None,
 ) -> MessageStreamSnapshotDTO:
-    """stream.snapshot 的唯一公共投影：SSE 控制帧与 HTTP 快照共用同一份实现。"""
+    """stream.snapshot 的唯一公共投影：事件帧与 HTTP 快照共用同一份实现。"""
     try:
         if event_json is None:
             event_json = message_stream_to_json(message_stream_to_proto(event))
@@ -157,19 +153,15 @@ def _public_snapshot(
     return _snapshot_projection(event)
 
 
-async def _stream_message_sse(
+async def _stream_message_events(
     records: AsyncIterator[MessageStreamEventRecord],
     *,
     request: Request,
-    heartbeat_interval_seconds: float = SSE_HEARTBEAT_INTERVAL_SECONDS,
+    heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
 ) -> AsyncIterator[str]:
-    """在真实消息流事件之间发送 SSE 注释心跳。
-
-    与 ``_stream_trace_sse``、workspace 文件流同形：事件任务与心跳超时竞争，
-    超时即发 ``: heartbeat`` 注释帧（不是业务事件），客户端断开时立即停止。
-    """
+    """消息事件与结构化心跳共用取消和收尾。"""
     async with aclosing(
-        stream_sse_with_heartbeat(
+        stream_events_with_heartbeat(
             records,
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             close_source_on_exit=True,
@@ -182,9 +174,9 @@ async def _stream_message_sse(
                 continue
             # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
             if item.get("type") == "stream.snapshot":
-                yield await asyncio.to_thread(_sse_frame, item)
+                yield await asyncio.to_thread(_event_frame, item)
             else:
-                yield _sse_frame(item)
+                yield _event_frame(item)
 
 
 @router.get(
@@ -263,18 +255,18 @@ async def stream_message_events(
         ) from error
 
     return StreamingResponse(
-        _stream_message_sse(
+        _stream_message_events(
             store.stream_records(
                 session_id=session_id,
                 turn_stream_id=writer.turn_stream_id,
                 after_seq=cursor,
             ),
             request=request,
-            heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
         ),
-        media_type="text/event-stream",
+        media_type="application/x-ndjson",
         headers={
-            **SSE_NO_CACHE_HEADERS,
+            **EVENT_NO_CACHE_HEADERS,
             "X-Message-Stream-ID": writer.turn_stream_id,
             "X-Request-ID": request_id,
         },

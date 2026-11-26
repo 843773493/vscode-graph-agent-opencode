@@ -122,9 +122,9 @@ function installRotatingCredentialBackend(options: {
   } as { businessRequests: string[]; credentialRequests: number };
 }
 
-const emptySseStream = () => new Response(": heartbeat\n\n", {
+const emptySseStream = () => new Response('{"type":"heartbeat"}\n', {
   status: 200,
-  headers: { "content-type": "text/event-stream", "X-Workspace-File-Cursor": "0", "X-Message-Stream-ID": "stream_message_test" },
+  headers: { "content-type": "application/x-ndjson", "X-Workspace-File-Cursor": "0", "X-Message-Stream-ID": "stream_message_test" },
 });
 
 describe("统一请求屏障 requestGatewayResponse", () => {
@@ -304,13 +304,13 @@ describe("原始响应入口的响应头等待有界", () => {
         // 响应头立即可用，但响应体在远大于上限之后才结束；健康的慢响应体不能被该上限截断。
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"));
+            controller.enqueue(new TextEncoder().encode('{"type":"heartbeat"}\n'));
             globalThis.setTimeout(() => controller.close(), 400);
           },
         });
         return new Response(body, {
           status: 200,
-          headers: { "content-type": "text/event-stream" },
+          headers: { "content-type": "application/x-ndjson" },
         });
       },
       { preconnect: originalFetch.preconnect },
@@ -325,7 +325,7 @@ describe("原始响应入口的响应头等待有界", () => {
 
     await new Promise((resolve) => globalThis.setTimeout(resolve, 150));
     expect((requestSignal as AbortSignal | null)?.aborted).toBe(false);
-    expect(await response.text()).toBe(": heartbeat\n\n");
+    expect(await response.text()).toBe('{"type":"heartbeat"}\n');
   });
 });
 

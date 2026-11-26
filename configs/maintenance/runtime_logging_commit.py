@@ -192,6 +192,8 @@ def validate_runtime_logging_plan(
     for item in plan.inputs:
         if item.domain == "workspace" and item.kind in {"file", "source_layer"} and item.payload is not None:
             candidate = migrated_payload(item.payload, item.domain, plan, source_key=item.key)
+            if item.kind == "source_layer":
+                candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
             validate_config_document_payload(candidate, schema=schemas["workspace"])
     if any(item.domain == "workspace" and item.config_version == 3 for item in plan.inputs):
         from app.services.infrastructure.config_service import ConfigService

@@ -1,4 +1,4 @@
-"""通过既有联邦 relay 传输条件文本请求；不选路重试、不代执行文件。"""
+"""通过既有联邦 relay 传输文本修改请求；不选路重试、不代执行文件。"""
 from __future__ import annotations
 
 from collections.abc import Callable

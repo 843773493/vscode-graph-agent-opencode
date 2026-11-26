@@ -1,3 +1,4 @@
+import { RunOnceScheduler } from '../../upstream/src/vs/base/common/async.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { VSBuffer } from '../../upstream/src/vs/base/common/buffer.js';
 import { Emitter, Event } from '../../upstream/src/vs/base/common/event.js';
@@ -10,11 +11,13 @@ import { IModelService } from '../../upstream/src/vs/editor/common/services/mode
 import type { ITextModel } from '../../upstream/src/vs/editor/common/model.js';
 import { IMarkerService, MarkerSeverity, type IMarkerData } from '../../upstream/src/vs/platform/markers/common/markers.js';
 import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
-import { IFileService, FilePermission, FileType, FileSystemProviderCapabilities, FileSystemProviderErrorCode, createFileSystemProviderError,
+import { IFileService, FilePermission, FileType, FileChangeType, FileSystemProviderCapabilities, FileSystemProviderErrorCode, createFileSystemProviderError,
   type IFileChange, type IFileSystemProviderWithFileReadWriteCapability, type IFileWriteOptions, type IStat } from '../../upstream/src/vs/platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { ILabelService } from '../../upstream/src/vs/platform/label/common/label.js';
-import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { INotificationService, Severity, type INotificationHandle } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import { COMPARE_WITH_SAVED_COMMAND_ID } from '../../upstream/src/vs/workbench/contrib/files/browser/fileConstants.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { ITextFileService, TextFileEditorModelState } from '../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
 import { IFilesConfigurationService } from '../../upstream/src/vs/workbench/services/filesConfiguration/common/filesConfigurationService.js';
@@ -58,13 +61,16 @@ interface SourceEdit extends ConfigSourceBackup {
   initial?: SourceDocument;
   loading?: Promise<SourceDocument>;
   schemaStreams?: Set<SchemaStream>;
+  modifiedAt?: number;
+  observation?: { abort: AbortController; users: number; refresh: RunOnceScheduler };
 }
 
 /** 只适配原文本文件生命周期；正文、预检、CAS 和提交事实全部由原配置 owner 提供。 */
 class ConfigurationSourceFiles extends Disposable implements IFileSystemProviderWithFileReadWriteCapability {
   readonly capabilities = FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.PathCaseSensitive;
   readonly onDidChangeCapabilities = Event.None;
-  readonly onDidChangeFile = Event.None as Event<readonly IFileChange[]>;
+  private readonly fileChanges = this._register(new Emitter<readonly IFileChange[]>());
+  readonly onDidChangeFile = this.fileChanges.event;
   private readonly edits = new Map<string, SourceEdit>();
   private readonly changed = this._register(new Emitter<URI>());
   readonly onDidChangeSource = this.changed.event;
@@ -146,6 +152,34 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (!document) throw new Error(t('settings.editor.sourceNotRead'));
     return document;
   }
+  observeDraftVersion(model: ITextModel, commands: ICommandService): IDisposable {
+    const lifetime = new DisposableStore();
+    let warnedVersion: number | undefined, notification: INotificationHandle | undefined;
+    const check = lifetime.add(new RunOnceScheduler(() => {
+      const edit = this.edits.get(model.uri.toString());
+      if (!edit?.document) return;
+      const expected: unknown = edit.document.json_schema?.properties?.config_version?.const;
+      const actual: unknown = findNodeAtLocation(parseTree(model.getValue()), ['config_version'])?.value;
+      if (actual === expected) { notification?.close(); notification = undefined; return; }
+      if (typeof expected !== 'number' || typeof actual !== 'number' || warnedVersion === expected) return;
+      warnedVersion = expected;
+      notification?.close();
+      notification = this.notifications.prompt(Severity.Warning, t('settings.editor.draftVersionMismatch', edit.sourceKey, actual, expected), [{
+        label: t('settings.editor.compareWithSaved'),
+        run: () => commands.executeCommand(COMPARE_WITH_SAVED_COMMAND_ID, model.uri),
+      }]);
+    }, 300));
+    lifetime.add(model.onDidChangeContent(() => check.schedule()));
+    lifetime.add(this.onDidChangeSource(resource => { if (resource.toString() === model.uri.toString()) check.schedule(); }));
+    lifetime.add({ dispose: () => notification?.close() });
+    // 等待原模型完成草稿恢复；只读当前 schema，不新增请求或转换草稿。
+    check.schedule(0);
+    return lifetime;
+  }
+  acceptResolvedBaseline(resource: URI): void {
+    if (this.schemaDocument(resource)) return;
+    this.edit(resource).baseline = sourceBaseline(this.currentDocument(resource));
+  }
   observeConfigurationSchemas(resource: URI, owner: ConfigurationSourceOwner, observer: SchemaObserver): IDisposable {
     const edit = this.edit(resource);
     const streams = edit.schemaStreams ??= new Set<SchemaStream>();
@@ -177,6 +211,8 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
   release(resource: URI): void {
     const key = resource.toString();
     for (const stream of this.edits.get(key)?.schemaStreams ?? []) stream.abort.abort();
+    const observation = this.edits.get(key)?.observation;
+    observation?.abort.abort(); observation?.refresh.dispose();
     this.edits.delete(key);
     this.clearValidation(resource);
   }
@@ -195,6 +231,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     await this.document(resource);
   }
   private update(resource: URI, edit: SourceEdit, document: SourceDocument): SourceDocument {
+    if (edit.document?.file_digest !== document.file_digest) edit.modifiedAt = Math.max(Date.now(), (edit.modifiedAt ?? 0) + 1);
     edit.document = document;
     this.changed.fire(resource);
     const value: unknown = parse(document.jsonc);
@@ -222,7 +259,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (schema) return { type: FileType.File, ctime: 0, mtime: 0, size: VSBuffer.fromString(JSON.stringify(schema.json_schema)).byteLength, permissions: FilePermission.Readonly };
     const document = await this.document(resource);
     // 文件元数据只服务原文本模型；并发写入始终由来源的三个 CAS 基线决定，不另算 hash。
-    return { type: FileType.File, ctime: 0, mtime: 0, size: VSBuffer.fromString(document.jsonc).byteLength,
+    return { type: FileType.File, ctime: 0, mtime: this.edit(resource).modifiedAt ?? 0, size: VSBuffer.fromString(document.jsonc).byteLength,
       permissions: document.writable ? undefined : FilePermission.Readonly };
   }
   async readFile(resource: URI): Promise<Uint8Array> {
@@ -232,7 +269,8 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const document = edit.submission ? await this.query(resource) : edit.initial ?? await owner.read(edit.sourceKey);
     edit.initial = undefined;
     this.update(resource, edit, document);
-    edit.baseline = sourceBaseline(document);
+    // 比较已保存版本也会读文件；只有文本模型真正接受来源时才更新已有草稿的基线。
+    if (!this.models.getModel(resource)) edit.baseline = sourceBaseline(document);
     return VSBuffer.fromString(document.jsonc).buffer;
   }
   async query(resource: URI): Promise<SourceDocument> {
@@ -337,7 +375,38 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     edit.baseline = sourceBaseline(latest); this.update(resource, edit, latest);
     this.notifications.info(t('settings.editor.rebaseCompleted'));
   }
-  watch(): IDisposable { return Disposable.None; }
+  watch(resource: URI): IDisposable {
+    if (this.schemaDocument(resource)) return Disposable.None;
+    const edit = this.edit(resource);
+    if (!edit.observation) {
+      const abort = new AbortController();
+      let reading = false, again = false;
+      const refresh = new RunOnceScheduler(() => {
+        if (reading) { again = true; return; }
+        reading = true;
+        void edit.owner.read(edit.sourceKey, undefined, abort.signal).then(document => {
+          if (abort.signal.aborted) return;
+          const changed = edit.document?.file_digest !== document.file_digest;
+          this.update(resource, edit, document);
+          if (changed) this.fileChanges.fire([{ resource, type: FileChangeType.UPDATED }]);
+        }).catch(error => { if (!abort.signal.aborted) this.notifications.error(error); }).finally(() => {
+          reading = false;
+          if (again && !abort.signal.aborted) { again = false; refresh.schedule(); }
+        });
+      }, 120);
+      edit.observation = { abort, users: 0, refresh };
+      void edit.owner.watch(abort.signal, () => refresh.schedule()).catch(error => {
+        if (!abort.signal.aborted) this.notifications.error(error);
+      });
+    }
+    const observation = edit.observation;
+    ++observation.users;
+    return { dispose: () => {
+      if (--observation.users) return;
+      observation.abort.abort(); observation.refresh.dispose();
+      if (edit.observation === observation) edit.observation = undefined;
+    } };
+  }
   async mkdir(): Promise<void> { throw new Error(t('settings.editor.mkdirUnsupported')); }
   async readdir(): Promise<[string, FileType][]> { throw new Error(t('settings.editor.chooseSourceDirectory')); }
   async delete(): Promise<void> { throw new Error(t('settings.editor.deleteSourceUnsupported')); }
@@ -359,7 +428,8 @@ export async function restoreConfigSourceBackup(files: IFileService, resource: U
 class ConfigurationSourceEditors extends Disposable {
   constructor(@IFileService files: IFileService, @IDialogService dialogs: IDialogService, @INotificationService notifications: INotificationService,
     @IModelService models: IModelService, @IFilesConfigurationService configuration: IFilesConfigurationService, @IStorageService storage: IStorageService,
-    @ITextFileService textFiles: ITextFileService, @ILabelService labels: ILabelService, @IMarkerService markers: IMarkerService) {
+    @ITextFileService textFiles: ITextFileService, @ILabelService labels: ILabelService, @IMarkerService markers: IMarkerService,
+    @ICommandService commands: ICommandService) {
     super();
     const provider = this._register(new ConfigurationSourceFiles(dialogs, notifications, storage, models, markers));
     this._register(files.registerProvider(configSourceScheme, provider));
@@ -380,6 +450,9 @@ class ConfigurationSourceEditors extends Disposable {
         },
       }));
     }
+    this._register(textFiles.files.onDidResolve(({ model }) => {
+      if (model.resource.scheme === configSourceScheme && !model.isDirty()) provider.acceptResolvedBaseline(model.resource);
+    }));
     this._register(textFiles.files.onDidSave(({ model }) => {
       if (model.resource.scheme !== configSourceScheme || model.textEditorModel?.getValue() === provider.currentDocument(model.resource).jsonc) return;
       // 秘密占位随服务端数组位置归一；只刷新已经保存且未再编辑的原文本模型。
@@ -393,7 +466,10 @@ class ConfigurationSourceEditors extends Disposable {
       if (model.uri.scheme !== configSourceScheme) return;
       const lifetime = new DisposableStore();
       lifetime.add(configuration.disableAutoSave(model.uri));
+      // 配置 URI 不在原生工作区文件树内，观察随共享文本模型存活。
+      lifetime.add(files.watch(model.uri));
       lifetime.add(model.onDidChangeContent(() => provider.clearValidation(model.uri)));
+      lifetime.add(provider.observeDraftVersion(model, commands));
       autoSave.set(model.uri.toString(), lifetime);
     };
     this._register(models.onModelAdded(added));

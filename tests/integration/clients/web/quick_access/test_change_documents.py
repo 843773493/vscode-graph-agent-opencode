@@ -1,7 +1,6 @@
 """真实执行生成更改，正式 Workbench 验只读模型、原 Diff 和刷新恢复。"""
 
 import asyncio
-import hashlib
 import json
 import os
 import shutil
@@ -124,11 +123,11 @@ async def test_diff_and_source_models_share_references_and_restore(
     after = before.replace("v1", "v2")
     replies = [
         {"tool_calls": [{"index": 0, "id": "create-history", "type": "function", "function": {
-            "name": "write_file", "arguments": json.dumps({"file_path": "diff-history.txt", "content": before, "expected_version": "absent"}),
+            "name": "write_file", "arguments": json.dumps({"file_path": "diff-history.txt", "content": before}),
         }}]}, {"content": "首版已生成"},
         {"tool_calls": [{"index": 0, "id": "edit-history", "type": "function", "function": {
             "name": "edit_file", "arguments": json.dumps({"file_path": "diff-history.txt", "old_string": "v1", "new_string": "v2",
-                "replace_all": True, "expected_version": "sha256:" + hashlib.sha256(before.encode()).hexdigest()}),
+                "replace_all": True}),
         }}]}, {"content": "第二版已生成"},
     ]
     interactions = [cast(list[object], build_cassette(asset_id="change-documents", model="browser-chat-tool-loop-stub",

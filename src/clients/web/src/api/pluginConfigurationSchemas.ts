@@ -1,5 +1,5 @@
 import { consumeRealtimeSubscription } from './stream/realtime.js';
-import { decodeJsonSseData, defineSseEvent } from '../sse/sseClient.js';
+import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validatePluginConfigurationSchemasDTO } from '../../../../shared/sseRuntimeValidators.js';
 import { PluginConfigurationSchemasDTO, type PluginConfigurationSchemasRequest } from '../types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 
@@ -9,8 +9,8 @@ export async function watchPluginConfigurationSchemas(target: PluginConfiguratio
   await consumeRealtimeSubscription(0, () => ({ path: '/api/gateway/service-plugins/configuration-schemas/events',
     method: 'POST', body: JSON.stringify(target),
   }), { signal, events: {
-    snapshot: defineSseEvent((data, frame) => {
-      const value = decodeJsonSseData(data, frame);
+    snapshot: defineRealtimeEvent((data, frame) => {
+      const value = data;
       if (!validatePluginConfigurationSchemasDTO(value)) throw new Error('配置声明事件不符合公开合同：' + JSON.stringify(validatePluginConfigurationSchemasDTO.errors));
       return PluginConfigurationSchemasDTO.fromJSON(value);
     }, snapshot => {

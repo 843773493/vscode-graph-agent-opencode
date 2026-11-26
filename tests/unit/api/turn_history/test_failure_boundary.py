@@ -171,6 +171,7 @@ def test_history_business_rejection_keeps_existing_contract(
     assert response.status_code == status, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == REQUEST_ID
     expected = (failure.detail.model_dump(mode="json") if isinstance(failure, (StaleTurnCursorError, StaleTurnReferenceError))
+                else {"code": "session_deletion_pending", "message": str(failure)} if kind == "deleting"
                 else failure.args[0] if isinstance(failure, KeyError) else str(failure))
     assert response.json()["detail"] == expected
     assert not any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)

@@ -1,4 +1,4 @@
-"""双 Gateway、独立浏览器观察者与真实消息入口；模型使用统一回放。"""
+"""A/C 经真实 SSH 访问 B 同一工作区；独立浏览器与统一模型回放。"""
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +13,7 @@ from pathlib import Path
 import commentjson
 import pytest
 
+from app.gateway.federation.ports import principal_ref_for_gateway
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
@@ -68,7 +69,7 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "queue_configuration"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
 ) -> None:
@@ -80,13 +81,34 @@ async def test_cross_end_state_sync_through_two_gateways(
         business_assertion="two-gateways-workbench-goal-message-catalog-sync",
     ) as replay:
         async with open_communication_triad(
-            context, _prepare_workspace, same_backend_routes=True,
+            context, _prepare_workspace, entry_nodes=("a", "c"),
             backend_asgi_app="tests.support.e2e_control.backend_app:app",
             backend_environment={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true", "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key"},
             gateway_environment={"BOXTEAM_WEB_ASSETS": str(state_sync_web_assets)},
         ) as nodes:
-            source, target = nodes["a"], nodes["b"]
-            assert source.gateway is not None and target.gateway is not None
+            source, target, secondary = nodes["a"], nodes["b"], nodes["c"]
+            assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
+            if scope == "queue_configuration":
+                # 管理能力经 B 的原来源 writer 精确授予两端，不改产品默认授权边界。
+                path = "/api/gateway/config/sources/gateway_mutable_override"
+                original = await target.client.get(path)
+                assert original.status_code == 200, original.text
+                document = original.json()["data"]
+                node = commentjson.loads(document["jsonc"])
+                node.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
+                    "default_effect": "allow", "rules": [{"capability": capability, "effect": "allow",
+                        "principal_ref": principal_ref_for_gateway(entry.gateway_id)}
+                        for entry in (source, secondary) for capability in ("configuration_read", "configuration_write")],
+                }
+                granted = await target.client.put(path, json={
+                    "gateway_id": target.gateway_id, "source_key": document["source_key"],
+                    "jsonc": json.dumps(node, ensure_ascii=False, indent=2) + "\n",
+                    "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
+                    "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
+                    "expected_active_digest": document["active_digest"], "idempotency_key": "state-sync-permissions",
+                })
+                assert granted.status_code == 200, granted.text
+                assert granted.json()["data"]["edit"]["state"] == "active", granted.text
             configuration = commentjson.loads((target.workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
             endpoint = configuration["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
             interactions = build_cassette(
@@ -101,7 +123,7 @@ async def test_cross_end_state_sync_through_two_gateways(
                 "BOXTEAM_SYNC_MODEL_INTERACTIONS": json.dumps(interactions),
                 "BOXTEAM_SYNC_SCOPE": scope,
                 "BOXTEAM_SYNC_BASE_URL": f"http://127.0.0.1:{source.gateway.port}",
-                "BOXTEAM_SYNC_TARGET_URL": f"http://127.0.0.1:{target.gateway.port}",
+                "BOXTEAM_SYNC_SECONDARY_URL": f"http://127.0.0.1:{secondary.gateway.port}",
                 "BOXTEAM_SYNC_TARGET_GATEWAY": target.gateway_id,
                 "BOXTEAM_SYNC_WORKSPACE": target.workspace_id,
                 "BOXTEAM_SYNC_ARTIFACTS": str(context.artifacts_dir),
@@ -122,12 +144,12 @@ async def test_cross_end_state_sync_through_two_gateways(
                     )
             (context.artifacts_dir / "browser-process.json").write_text(json.dumps({
                 "command": command, "exit_code": completed.returncode,
-                "boundary": "real Workbench, two Gateways, localhost SSH, one Backend, model_stream replay",
+                "boundary": "real Workbench, A/C→B, localhost SSH, B owns the observed Workspace/Backend, model_stream replay",
             }, indent=2) + "\n", encoding="utf-8")
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
-            if scope == "messages":
+            if scope != "goal_catalog":
                 return
             measurements = {
                 endpoint: {

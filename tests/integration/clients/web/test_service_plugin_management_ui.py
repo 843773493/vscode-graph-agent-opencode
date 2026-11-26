@@ -279,13 +279,13 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
             assert result["explicitRetry"]["instance"]["package_version"] == "3.0.0"
             status_sse = result["runtimeStatusSseUi"]
             assert status_sse["path"] == "/api/gateway/service-plugins/status/events"
-            assert status_sse["eventContentType"].startswith("text/event-stream")
+            assert status_sse["eventContentType"].startswith("application/x-ndjson")
             assert status_sse["staleStatus"] == status_sse["stalePollState"] == "ready"
             assert status_sse["renderedState"] == "stopped" and status_sse["staleResponses"] == 1
             subscription = result["runtimeStatusSubscription"]
             assert subscription["path"] == status_sse["path"] and subscription["method"] == "POST"
             assert subscription["responseStatus"] == 200
-            assert subscription["contentType"].startswith("text/event-stream")
+            assert subscription["contentType"].startswith("application/x-ndjson")
             assert subscription["releasedOnScope"] == "defaults" and subscription["closedOnScopeChange"]
             assert subscription["terminalEvent"] == "requestfailed"
             assert subscription["failure"] == "net::ERR_ABORTED"

@@ -88,7 +88,9 @@ def test_session_detail_rejects_deleting_owner_before_physical_read(
     with TestClient(app) as client:
         response = client.get(f"/api/v1/sessions/{session_id}")
     assert response.status_code == 409, response.text
-    assert response.json()["detail"].startswith("session_deletion_pending:")
+    detail = response.json()["detail"]
+    assert detail["code"] == "session_deletion_pending"
+    assert detail["message"].startswith("session_deletion_pending:")
     assert str(catalog_workspace.workspace_root) not in response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
 

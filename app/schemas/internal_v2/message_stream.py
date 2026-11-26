@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 MessageStreamJsonObject = dict[str, JsonValue]
@@ -53,6 +54,7 @@ class MessageStreamFailureDTO(_MessageStreamDTO):
 
 
 class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
+    activity_timing: ActivityTiming | None = None
     block_id: str = Field(min_length=1)
     block_index: int | None = Field(default=None, ge=0)
     carrier_type: str | None = None
@@ -73,6 +75,8 @@ class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
 
 
 class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
+    ui: ToolUi | None = None
+    activity_timing: ActivityTiming | None = None
     # tool_execution_id 标识一次工具执行；tool_call_id 是对应模型调用作用域内
     # 的规范工具调用身份。当前工具执行事件将 tool_attempt_id 写成同一个执行 ID；
     # 它是执行关联标识，不是模型调用序号，也不表示工具重试次数。

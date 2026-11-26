@@ -792,11 +792,20 @@ export interface GatewayManagementTargetDTO {
   connection_error?: string | undefined;
   source_owner?: string | undefined;
   remote_gateway_port?: number | undefined;
+  host?: string | undefined;
+  port?: number | undefined;
+  username?: string | undefined;
+  ssh_config_host?: string | undefined;
+  private_key_path?: string | undefined;
+  configuration_revision?: string | undefined;
+  status?: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface GatewayManagementDirectoryDTO {
   local_gateway_id: string;
   items: GatewayManagementTargetDTO[];
+  revision: number;
 }
 
 export interface GatewayWorkspaceDTO {
@@ -864,15 +873,40 @@ export interface SshConnectionOptionDTO {
   connection_id: string;
   source: string;
   label: string;
-  host: string;
-  port: number;
-  username: string;
+  host?: string | undefined;
+  port?: number | undefined;
+  username?: string | undefined;
   ssh_config_host?: string | undefined;
   initial_path?: string | undefined;
 }
 
 export interface SshConnectionOptionListDTO {
   items: SshConnectionOptionDTO[];
+  config_path: string;
+}
+
+export interface UpdateRemoteGatewayRequest {
+  expected_revision: string;
+  name: string;
+  connection: AddRemoteGatewayRequest | undefined;
+  enabled?: boolean | undefined;
+}
+
+export interface RemoteGatewayTestRequest {
+  connection: AddRemoteGatewayRequest | undefined;
+  gateway_connection_id?: string | undefined;
+}
+
+export interface RemoteGatewayTestStageDTO {
+  stage: string;
+  status: string;
+  elapsed_ms: number;
+  detail: string;
+}
+
+export interface RemoteGatewayTestResultDTO {
+  stages: RemoteGatewayTestStageDTO[];
+  elapsed_ms: number;
 }
 
 export interface UpdateGatewayWorkspaceRequest {
@@ -6139,6 +6173,14 @@ function createBaseGatewayManagementTargetDTO(): GatewayManagementTargetDTO {
     connection_error: undefined,
     source_owner: undefined,
     remote_gateway_port: undefined,
+    host: undefined,
+    port: undefined,
+    username: undefined,
+    ssh_config_host: undefined,
+    private_key_path: undefined,
+    configuration_revision: undefined,
+    status: undefined,
+    enabled: undefined,
   };
 }
 
@@ -6156,6 +6198,16 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
       remote_gateway_port: isSet(object.remote_gateway_port)
         ? globalThis.Number(object.remote_gateway_port)
         : undefined,
+      host: isSet(object.host) ? globalThis.String(object.host) : undefined,
+      port: isSet(object.port) ? globalThis.Number(object.port) : undefined,
+      username: isSet(object.username) ? globalThis.String(object.username) : undefined,
+      ssh_config_host: isSet(object.ssh_config_host) ? globalThis.String(object.ssh_config_host) : undefined,
+      private_key_path: isSet(object.private_key_path) ? globalThis.String(object.private_key_path) : undefined,
+      configuration_revision: isSet(object.configuration_revision)
+        ? globalThis.String(object.configuration_revision)
+        : undefined,
+      status: isSet(object.status) ? globalThis.String(object.status) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -6182,6 +6234,30 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     if (message.remote_gateway_port !== undefined) {
       obj.remote_gateway_port = Math.round(message.remote_gateway_port);
     }
+    if (message.host !== undefined) {
+      obj.host = message.host;
+    }
+    if (message.port !== undefined) {
+      obj.port = Math.round(message.port);
+    }
+    if (message.username !== undefined) {
+      obj.username = message.username;
+    }
+    if (message.ssh_config_host !== undefined) {
+      obj.ssh_config_host = message.ssh_config_host;
+    }
+    if (message.private_key_path !== undefined) {
+      obj.private_key_path = message.private_key_path;
+    }
+    if (message.configuration_revision !== undefined) {
+      obj.configuration_revision = message.configuration_revision;
+    }
+    if (message.status !== undefined) {
+      obj.status = message.status;
+    }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -6197,12 +6273,20 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     message.connection_error = object.connection_error ?? undefined;
     message.source_owner = object.source_owner ?? undefined;
     message.remote_gateway_port = object.remote_gateway_port ?? undefined;
+    message.host = object.host ?? undefined;
+    message.port = object.port ?? undefined;
+    message.username = object.username ?? undefined;
+    message.ssh_config_host = object.ssh_config_host ?? undefined;
+    message.private_key_path = object.private_key_path ?? undefined;
+    message.configuration_revision = object.configuration_revision ?? undefined;
+    message.status = object.status ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
 
 function createBaseGatewayManagementDirectoryDTO(): GatewayManagementDirectoryDTO {
-  return { local_gateway_id: "", items: [] };
+  return { local_gateway_id: "", items: [], revision: 0 };
 }
 
 export const GatewayManagementDirectoryDTO: MessageFns<GatewayManagementDirectoryDTO> = {
@@ -6212,6 +6296,7 @@ export const GatewayManagementDirectoryDTO: MessageFns<GatewayManagementDirector
       items: globalThis.Array.isArray(object?.items)
         ? object.items.map((e: any) => GatewayManagementTargetDTO.fromJSON(e))
         : [],
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
     };
   },
 
@@ -6222,6 +6307,9 @@ export const GatewayManagementDirectoryDTO: MessageFns<GatewayManagementDirector
     }
     if (message.items?.length) {
       obj.items = message.items.map((e) => GatewayManagementTargetDTO.toJSON(e));
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
     }
     return obj;
   },
@@ -6235,6 +6323,7 @@ export const GatewayManagementDirectoryDTO: MessageFns<GatewayManagementDirector
     const message = createBaseGatewayManagementDirectoryDTO();
     message.local_gateway_id = object.local_gateway_id ?? "";
     message.items = object.items?.map((e) => GatewayManagementTargetDTO.fromPartial(e)) || [];
+    message.revision = object.revision ?? 0;
     return message;
   },
 };
@@ -6672,9 +6761,9 @@ function createBaseSshConnectionOptionDTO(): SshConnectionOptionDTO {
     connection_id: "",
     source: "",
     label: "",
-    host: "",
-    port: 0,
-    username: "",
+    host: undefined,
+    port: undefined,
+    username: undefined,
     ssh_config_host: undefined,
     initial_path: undefined,
   };
@@ -6686,9 +6775,9 @@ export const SshConnectionOptionDTO: MessageFns<SshConnectionOptionDTO> = {
       connection_id: isSet(object.connection_id) ? globalThis.String(object.connection_id) : "",
       source: isSet(object.source) ? globalThis.String(object.source) : "",
       label: isSet(object.label) ? globalThis.String(object.label) : "",
-      host: isSet(object.host) ? globalThis.String(object.host) : "",
-      port: isSet(object.port) ? globalThis.Number(object.port) : 0,
-      username: isSet(object.username) ? globalThis.String(object.username) : "",
+      host: isSet(object.host) ? globalThis.String(object.host) : undefined,
+      port: isSet(object.port) ? globalThis.Number(object.port) : undefined,
+      username: isSet(object.username) ? globalThis.String(object.username) : undefined,
       ssh_config_host: isSet(object.ssh_config_host) ? globalThis.String(object.ssh_config_host) : undefined,
       initial_path: isSet(object.initial_path) ? globalThis.String(object.initial_path) : undefined,
     };
@@ -6705,13 +6794,13 @@ export const SshConnectionOptionDTO: MessageFns<SshConnectionOptionDTO> = {
     if (message.label !== "") {
       obj.label = message.label;
     }
-    if (message.host !== "") {
+    if (message.host !== undefined) {
       obj.host = message.host;
     }
-    if (message.port !== 0) {
+    if (message.port !== undefined) {
       obj.port = Math.round(message.port);
     }
-    if (message.username !== "") {
+    if (message.username !== undefined) {
       obj.username = message.username;
     }
     if (message.ssh_config_host !== undefined) {
@@ -6731,9 +6820,9 @@ export const SshConnectionOptionDTO: MessageFns<SshConnectionOptionDTO> = {
     message.connection_id = object.connection_id ?? "";
     message.source = object.source ?? "";
     message.label = object.label ?? "";
-    message.host = object.host ?? "";
-    message.port = object.port ?? 0;
-    message.username = object.username ?? "";
+    message.host = object.host ?? undefined;
+    message.port = object.port ?? undefined;
+    message.username = object.username ?? undefined;
     message.ssh_config_host = object.ssh_config_host ?? undefined;
     message.initial_path = object.initial_path ?? undefined;
     return message;
@@ -6741,7 +6830,7 @@ export const SshConnectionOptionDTO: MessageFns<SshConnectionOptionDTO> = {
 };
 
 function createBaseSshConnectionOptionListDTO(): SshConnectionOptionListDTO {
-  return { items: [] };
+  return { items: [], config_path: "" };
 }
 
 export const SshConnectionOptionListDTO: MessageFns<SshConnectionOptionListDTO> = {
@@ -6750,6 +6839,7 @@ export const SshConnectionOptionListDTO: MessageFns<SshConnectionOptionListDTO> 
       items: globalThis.Array.isArray(object?.items)
         ? object.items.map((e: any) => SshConnectionOptionDTO.fromJSON(e))
         : [],
+      config_path: isSet(object.config_path) ? globalThis.String(object.config_path) : "",
     };
   },
 
@@ -6757,6 +6847,9 @@ export const SshConnectionOptionListDTO: MessageFns<SshConnectionOptionListDTO> 
     const obj: any = {};
     if (message.items?.length) {
       obj.items = message.items.map((e) => SshConnectionOptionDTO.toJSON(e));
+    }
+    if (message.config_path !== "") {
+      obj.config_path = message.config_path;
     }
     return obj;
   },
@@ -6767,6 +6860,171 @@ export const SshConnectionOptionListDTO: MessageFns<SshConnectionOptionListDTO> 
   fromPartial<I extends Exact<DeepPartial<SshConnectionOptionListDTO>, I>>(object: I): SshConnectionOptionListDTO {
     const message = createBaseSshConnectionOptionListDTO();
     message.items = object.items?.map((e) => SshConnectionOptionDTO.fromPartial(e)) || [];
+    message.config_path = object.config_path ?? "";
+    return message;
+  },
+};
+
+function createBaseUpdateRemoteGatewayRequest(): UpdateRemoteGatewayRequest {
+  return { expected_revision: "", name: "", connection: undefined, enabled: undefined };
+}
+
+export const UpdateRemoteGatewayRequest: MessageFns<UpdateRemoteGatewayRequest> = {
+  fromJSON(object: any): UpdateRemoteGatewayRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.String(object.expected_revision) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      connection: isSet(object.connection) ? AddRemoteGatewayRequest.fromJSON(object.connection) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
+    };
+  },
+
+  toJSON(message: UpdateRemoteGatewayRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== "") {
+      obj.expected_revision = message.expected_revision;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.connection !== undefined) {
+      obj.connection = AddRemoteGatewayRequest.toJSON(message.connection);
+    }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UpdateRemoteGatewayRequest>, I>>(base?: I): UpdateRemoteGatewayRequest {
+    return UpdateRemoteGatewayRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UpdateRemoteGatewayRequest>, I>>(object: I): UpdateRemoteGatewayRequest {
+    const message = createBaseUpdateRemoteGatewayRequest();
+    message.expected_revision = object.expected_revision ?? "";
+    message.name = object.name ?? "";
+    message.connection = (object.connection !== undefined && object.connection !== null)
+      ? AddRemoteGatewayRequest.fromPartial(object.connection)
+      : undefined;
+    message.enabled = object.enabled ?? undefined;
+    return message;
+  },
+};
+
+function createBaseRemoteGatewayTestRequest(): RemoteGatewayTestRequest {
+  return { connection: undefined, gateway_connection_id: undefined };
+}
+
+export const RemoteGatewayTestRequest: MessageFns<RemoteGatewayTestRequest> = {
+  fromJSON(object: any): RemoteGatewayTestRequest {
+    return {
+      connection: isSet(object.connection) ? AddRemoteGatewayRequest.fromJSON(object.connection) : undefined,
+      gateway_connection_id: isSet(object.gateway_connection_id)
+        ? globalThis.String(object.gateway_connection_id)
+        : undefined,
+    };
+  },
+
+  toJSON(message: RemoteGatewayTestRequest): unknown {
+    const obj: any = {};
+    if (message.connection !== undefined) {
+      obj.connection = AddRemoteGatewayRequest.toJSON(message.connection);
+    }
+    if (message.gateway_connection_id !== undefined) {
+      obj.gateway_connection_id = message.gateway_connection_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RemoteGatewayTestRequest>, I>>(base?: I): RemoteGatewayTestRequest {
+    return RemoteGatewayTestRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RemoteGatewayTestRequest>, I>>(object: I): RemoteGatewayTestRequest {
+    const message = createBaseRemoteGatewayTestRequest();
+    message.connection = (object.connection !== undefined && object.connection !== null)
+      ? AddRemoteGatewayRequest.fromPartial(object.connection)
+      : undefined;
+    message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseRemoteGatewayTestStageDTO(): RemoteGatewayTestStageDTO {
+  return { stage: "", status: "", elapsed_ms: 0, detail: "" };
+}
+
+export const RemoteGatewayTestStageDTO: MessageFns<RemoteGatewayTestStageDTO> = {
+  fromJSON(object: any): RemoteGatewayTestStageDTO {
+    return {
+      stage: isSet(object.stage) ? globalThis.String(object.stage) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      elapsed_ms: isSet(object.elapsed_ms) ? globalThis.Number(object.elapsed_ms) : 0,
+      detail: isSet(object.detail) ? globalThis.String(object.detail) : "",
+    };
+  },
+
+  toJSON(message: RemoteGatewayTestStageDTO): unknown {
+    const obj: any = {};
+    if (message.stage !== "") {
+      obj.stage = message.stage;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.elapsed_ms !== 0) {
+      obj.elapsed_ms = Math.round(message.elapsed_ms);
+    }
+    if (message.detail !== "") {
+      obj.detail = message.detail;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RemoteGatewayTestStageDTO>, I>>(base?: I): RemoteGatewayTestStageDTO {
+    return RemoteGatewayTestStageDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RemoteGatewayTestStageDTO>, I>>(object: I): RemoteGatewayTestStageDTO {
+    const message = createBaseRemoteGatewayTestStageDTO();
+    message.stage = object.stage ?? "";
+    message.status = object.status ?? "";
+    message.elapsed_ms = object.elapsed_ms ?? 0;
+    message.detail = object.detail ?? "";
+    return message;
+  },
+};
+
+function createBaseRemoteGatewayTestResultDTO(): RemoteGatewayTestResultDTO {
+  return { stages: [], elapsed_ms: 0 };
+}
+
+export const RemoteGatewayTestResultDTO: MessageFns<RemoteGatewayTestResultDTO> = {
+  fromJSON(object: any): RemoteGatewayTestResultDTO {
+    return {
+      stages: globalThis.Array.isArray(object?.stages)
+        ? object.stages.map((e: any) => RemoteGatewayTestStageDTO.fromJSON(e))
+        : [],
+      elapsed_ms: isSet(object.elapsed_ms) ? globalThis.Number(object.elapsed_ms) : 0,
+    };
+  },
+
+  toJSON(message: RemoteGatewayTestResultDTO): unknown {
+    const obj: any = {};
+    if (message.stages?.length) {
+      obj.stages = message.stages.map((e) => RemoteGatewayTestStageDTO.toJSON(e));
+    }
+    if (message.elapsed_ms !== 0) {
+      obj.elapsed_ms = Math.round(message.elapsed_ms);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RemoteGatewayTestResultDTO>, I>>(base?: I): RemoteGatewayTestResultDTO {
+    return RemoteGatewayTestResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RemoteGatewayTestResultDTO>, I>>(object: I): RemoteGatewayTestResultDTO {
+    const message = createBaseRemoteGatewayTestResultDTO();
+    message.stages = object.stages?.map((e) => RemoteGatewayTestStageDTO.fromPartial(e)) || [];
+    message.elapsed_ms = object.elapsed_ms ?? 0;
     return message;
   },
 };

@@ -48,7 +48,6 @@ async def test_real_patch_in_private_attempt_uses_same_file_owner(
     arguments = {
         "input": "*** Begin Patch\n*** Update File: target.txt\n@@\n alpha\n-beta\n+gamma\n+delta\n*** End Patch",
         "explanation": "隔离目录真实修改",
-        "expected_versions": json.loads(prepared.prompt.split("expected_versions = ")[1]),
         "target": {"relative": ".", "absolute": str(attempt_root), "uri": root_uri}[input_kind],
     }
     result = await prepared.tool.ainvoke(arguments) if asynchronous else prepared.tool.invoke(arguments)
@@ -90,7 +89,6 @@ async def test_real_patch_rejects_targets_outside_attempt_capability(
     arguments = {
         "input": f"*** Begin Patch\n*** Update File: {name}\n@@\n alpha\n-beta\n+changed\n*** End Patch",
         "explanation": "验证能力边界",
-        "expected_versions": {name: json.loads(prepared.prompt.split("expected_versions = ")[1])["target.txt"]},
         "target": target,
     }
     result = await prepared.tool.ainvoke(arguments) if asynchronous else prepared.tool.invoke(arguments)

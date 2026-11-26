@@ -11,25 +11,17 @@ import {
 } from "../../api/stream/sessionTraceStream";
 import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import { SseProtocolError } from "../../sse/sseClient";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+import { REALTIME_IDLE_TIMEOUT_MS } from "../../api/stream/realtimeIdleTimeout";
 import { isJobTerminalTraceType } from "../../state/traceEvents";
 import type { SessionStreamEvent } from "../../types/backend";
 import {
-  ACTIVE_JOB_RECONCILE_INTERVAL_MS,
-  ACTIVE_JOB_STALE_PROBE_INTERVAL_MS,
-  ACTIVE_JOB_TRACE_STALE_MS,
   SESSION_STREAM_MAX_RECONNECT_ATTEMPTS,
-  WORKSPACE_SESSION_FALLBACK_REFRESH_MS,
   sessionStreamReconnectDelay,
 } from "./sessionEventStreamPolicy";
 import { waitForReconnect } from "./waitForReconnect";
-import { reconcileActiveJob } from "./sessionJobReconciliation";
 import {
   flushSessionStreamEventBatch,
 } from "./batchUpdates";
-import {
-  refreshWorkspaceSessionList,
-} from "./sessionRefresh";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import {
   registerWorkspaceObservation,
@@ -45,11 +37,9 @@ export function useSessionEventStream({
   workspaceId,
   workspaceRequestTarget,
   sessionCacheKey,
-  activeJobId,
   timelineReady,
   initialEventCursor,
   refreshTurnHistory,
-  confirmSessionState,
   loadTerminalJobTurn,
   setState,
 }: {
@@ -59,19 +49,15 @@ export function useSessionEventStream({
   workspaceId: string | null;
   workspaceRequestTarget: GatewayWorkspaceRequestTarget | null;
   sessionCacheKey: string | null;
-  activeJobId: string | null;
   timelineReady: boolean;
   initialEventCursor: string | null;
   refreshTurnHistory: () => void;
-  confirmSessionState?: (afterSubscription: boolean) => Promise<void>;
   loadTerminalJobTurn: (jobId: string) => Promise<void>;
   setState: SetAppState;
 }) {
   const observationState = useWorkspaceObservationState(workspaceId);
   const streamAbortRef = useRef<AbortController | null>(null);
   const lastEventCursorRef = useRef<string | null>(null);
-  const lastBusinessEventAtRef = useRef<number>(Date.now());
-  const lastStaleProbeAtRef = useRef<number>(0);
   const routeRevisionRef = useRef<string | null>(null);
   // 游标失效恢复的有界计数。410 恢复必须触发 Turn bootstrap 重载，而重载会把
   // 本 effect 重建：计数若只放局部变量，每次重建都会归零，上限永远不可达，
@@ -102,55 +88,12 @@ export function useSessionEventStream({
     const targetWorkspaceId = workspaceId;
     const targetSessionCacheKey = sessionCacheKey ?? sessionId;
     lastEventCursorRef.current = initialEventCursor;
-    lastBusinessEventAtRef.current = Date.now();
-    lastStaleProbeAtRef.current = 0;
     routeRevisionRef.current = null;
-    let sessionListRefreshInFlight = false;
     // 游标失效恢复的作用域键：会话不变则沿用既有计数，切换会话才归零。
     const recoveryScopeKey = `${targetSessionCacheKey}::${sessionId}`;
     if (cursorGoneRecoveryRef.current.scopeKey !== recoveryScopeKey) {
       cursorGoneRecoveryRef.current = { scopeKey: recoveryScopeKey, count: 0 };
     }
-    const refreshWorkspaceSessionsForStream = (force: boolean = false) => {
-      if (
-        !targetWorkspaceId
-        || !workspaceRequestTarget
-        || sessionListRefreshInFlight
-        || (!force && document.visibilityState === "hidden")
-      ) {
-        return;
-      }
-      sessionListRefreshInFlight = true;
-      void refreshWorkspaceSessionList(
-        apiPort,
-        workspaceRequestTarget,
-        setState,
-      ).catch((error: unknown) => {
-        const message = errorMessage(error);
-        setState((latest) => ({
-          ...latest,
-          status: `刷新工作区会话失败: ${message}`,
-        }));
-      }).finally(() => {
-        sessionListRefreshInFlight = false;
-      });
-    };
-    // TODO: 工作区摘要事件流落地后删除这一低频完整快照兜底。
-    const sessionListRefreshIntervalId = window.setInterval(
-      refreshWorkspaceSessionsForStream,
-      WORKSPACE_SESSION_FALLBACK_REFRESH_MS,
-    );
-    const refreshVisibleWorkspaceSessions = () => {
-      if (document.visibilityState !== "hidden") {
-        refreshWorkspaceSessionsForStream();
-      }
-    };
-    document.addEventListener(
-      "visibilitychange",
-      refreshVisibleWorkspaceSessions,
-    );
-    window.addEventListener("focus", refreshVisibleWorkspaceSessions);
-    window.addEventListener("online", refreshVisibleWorkspaceSessions);
     const pendingStreamEvents: SessionStreamEvent[] = [];
     let flushTimerId: number | null = null;
 
@@ -175,8 +118,6 @@ export function useSessionEventStream({
     };
 
     const enqueueStreamEvent = (event: SessionStreamEvent, cursor: string) => {
-      lastBusinessEventAtRef.current = Date.now();
-      lastStaleProbeAtRef.current = 0;
       lastEventCursorRef.current = cursor;
       pendingStreamEvents.push(event);
       if (isJobTerminalTraceType(event.type)) {
@@ -213,12 +154,8 @@ export function useSessionEventStream({
               cursorGoneRecoveryRef.current.count = 0;
             },
             onConnected: (routeRevision) => {
-              void confirmSessionState?.(true);
               const previousRevision = routeRevisionRef.current;
               routeRevisionRef.current = routeRevision;
-              if (previousRevision !== routeRevision) {
-                lastBusinessEventAtRef.current = Date.now();
-              }
               if (
                 previousRevision
                 && routeRevision
@@ -230,7 +167,7 @@ export function useSessionEventStream({
                 }));
               }
             },
-            idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
+            idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
           });
         } catch (error) {
           if (controller.signal.aborted) {
@@ -241,7 +178,6 @@ export function useSessionEventStream({
             return;
           }
           if (error instanceof TraceCursorGoneError) {
-            void confirmSessionState?.(true);
             // 410 恢复不能像普通重连那样只靠局部计数：它会触发 Turn bootstrap
             // 重载并用 refreshTurnHistory 重建本 effect，局部计数每次都会被清零。
             // 因此这里累加 ref 计数并给出可见终态，杜绝「上游持续 410」的无上限风暴。
@@ -310,13 +246,6 @@ export function useSessionEventStream({
     return () => {
       unregisterObservation();
       window.clearTimeout(connectTimerId);
-      window.clearInterval(sessionListRefreshIntervalId);
-      document.removeEventListener(
-        "visibilitychange",
-        refreshVisibleWorkspaceSessions,
-      );
-      window.removeEventListener("focus", refreshVisibleWorkspaceSessions);
-      window.removeEventListener("online", refreshVisibleWorkspaceSessions);
       if (flushTimerId !== null) {
         window.clearTimeout(flushTimerId);
       }
@@ -328,8 +257,7 @@ export function useSessionEventStream({
     initialEventCursor,
     loadTerminalJobTurn,
     refreshTurnHistory,
-    confirmSessionState,
-    sessionCacheKey,
+      sessionCacheKey,
     sessionId,
     threadId,
     setState,
@@ -337,91 +265,6 @@ export function useSessionEventStream({
     observationState,
     workspaceId,
     workspaceRequestTarget,
-  ]);
-
-  useEffect(() => {
-    if (
-      apiPort === null
-      || !sessionId
-      || !sessionCacheKey
-      || !activeJobId
-      || observationState.paused
-    ) {
-      return;
-    }
-
-    let reconciliationInFlight = false;
-    const reconcile = () => {
-      const now = Date.now();
-      if (
-        reconciliationInFlight
-        || document.visibilityState === "hidden"
-        || now - lastBusinessEventAtRef.current < ACTIVE_JOB_TRACE_STALE_MS
-        || (
-          lastStaleProbeAtRef.current > 0
-          && now - lastStaleProbeAtRef.current
-            < ACTIVE_JOB_STALE_PROBE_INTERVAL_MS
-        )
-      ) {
-        return;
-      }
-      lastStaleProbeAtRef.current = now;
-      reconciliationInFlight = true;
-      void reconcileActiveJob(
-        apiPort,
-        sessionId,
-        workspaceId,
-        sessionCacheKey,
-        activeJobId,
-        setState,
-        {
-          afterCursor: lastEventCursorRef.current,
-          threadId,
-        },
-      ).then((result) => {
-        if (result.lastEventCursor) {
-          lastEventCursorRef.current = result.lastEventCursor;
-        }
-        if (result.recoveredEventCount > 0) {
-          lastBusinessEventAtRef.current = Date.now();
-          lastStaleProbeAtRef.current = 0;
-        }
-      }).catch((error: unknown) => {
-        const message = errorMessage(error);
-        setState((latest) => ({
-          ...latest,
-          status: `对账运行中任务失败: ${message}`,
-        }));
-      }).finally(() => {
-        reconciliationInFlight = false;
-      });
-    };
-    const reconcileWhenVisible = () => {
-      if (document.visibilityState !== "hidden") {
-        reconcile();
-      }
-    };
-    const intervalId = window.setInterval(
-      reconcile,
-      ACTIVE_JOB_RECONCILE_INTERVAL_MS,
-    );
-    document.addEventListener("visibilitychange", reconcileWhenVisible);
-    window.addEventListener("online", reconcileWhenVisible);
-
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener("visibilitychange", reconcileWhenVisible);
-      window.removeEventListener("online", reconcileWhenVisible);
-    };
-  }, [
-    activeJobId,
-    observationState,
-    apiPort,
-    sessionCacheKey,
-    sessionId,
-    threadId,
-    setState,
-    workspaceId,
   ]);
 
   return { abortCurrentStream };

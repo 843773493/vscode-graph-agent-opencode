@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.config_sources import config_revision
 from app.core.sqlite_state import SQLiteProcessOwnership
 from app.gateway.control.gateway_state import (
     _GATEWAY_MIGRATIONS,
@@ -64,6 +65,29 @@ def test_initialize_current_workspace_reenters_without_rewriting_it(
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert {path: path.read_bytes() for path in config.rglob("*") if path.is_file()} == after
+
+
+def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configuration(
+    startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = startup_home / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr("sys.argv", [
+        "boxteam", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
+    ])
+    main()
+    capsys.readouterr()
+    payload = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        source = store.sync_config_source(
+            config_key="inline:0", uri=None, config_version=4, presence="present",
+            payload=payload, layer_digest=config_revision(payload),
+        )
+    (startup_home / "config/gateway.jsonc").write_text(json.dumps({"config_version": 4}))
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["configuration"]["state"] == "completed"
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        assert store.get_source_layer("inline:0") == source
 
 
 @pytest.mark.parametrize("domain,current_version", [("gateway", 6), ("workspace", 4)])

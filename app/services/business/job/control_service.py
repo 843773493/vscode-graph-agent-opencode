@@ -1,23 +1,33 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Literal, Protocol
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.execution_pause import ExecutionPause
-from app.domain.itemized.execution_queue import ExecutionQueuePause, ExecutionQueueRecord
+from app.domain.itemized.execution_queue import (
+    ExecutionQueuePause,
+    ExecutionQueueRecord,
+)
 from app.schemas.internal_v2.common import ControlAction, JobStatus
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import JobControlRequest, JobControlResponseDTO
 from app.services.business.job.lifecycle import (
-    ACTIVE_JOB_STATUSES, PAUSABLE_JOB_STATUSES, TERMINAL_JOB_STATUSES,
+    ACTIVE_JOB_STATUSES,
+    PAUSABLE_JOB_STATUSES,
+    TERMINAL_JOB_STATUSES,
     transition_job_status,
 )
 from app.services.business.job.pending_queue import JobPendingQueue
 from app.services.business.job.pending_request_controller import PendingJob
 from app.services.business.job.pending_request_service import JobPendingRequestService
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannelService,
+    EventChannelSpec,
+    channel_name,
+)
 
 
 class JobControlTarget(PendingJob, Protocol):
@@ -56,6 +66,40 @@ class JobControlService:
         self._persist_terminal_status = persist_terminal_status
         # 只持有尚未恢复的 Thread 门；不复制队列、执行结果或任务生命周期。
         self._paused_threads: dict[tuple[str, str], ExecutionPause] = {}
+        self._observations = EventChannelService().ensure_channel(EventChannelSpec(
+            name=channel_name("job.control", "threads"), overflow_policy="gap", max_queue_size=64, history_size=0,
+        ))
+
+    def notify_changed(self, session_id: str) -> None:
+        self._observations.publish(session_id)
+
+    async def changes(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadExecutionControlDTO]:
+        subscription = self._observations.subscribe(label="thread-execution-control")
+        async def next_change() -> None:
+            while True:
+                changes = (await subscription.next(), *subscription.pending())
+                if any(item.gap or item.event == session_id for item in changes):
+                    return
+        try:
+            while True:
+                snapshot = await self.snapshot(session_id, thread_id)
+                # pending 消费者也需要同一提交通知；由它按自己的完整快照去重。
+                yield snapshot
+                job = self._current(session_id, thread_id)
+                gate = self._paused_threads.get((session_id, thread_id)) or (job.execution_pause if job else None)
+                notification = asyncio.create_task(next_change())
+                pause = asyncio.create_task(gate.wait_state_change(snapshot.state)) if gate is not None else None
+                tasks = [notification, *([pause] if pause is not None else [])]
+                try:
+                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                finally:
+                    for task in tasks:
+                        if not task.done(): task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            self._observations.unsubscribe(subscription)
 
     def advancement_paused(self, session_id: str, thread_id: str) -> bool:
         return (session_id, thread_id) in self._paused_threads
@@ -151,6 +195,7 @@ class JobControlService:
                 self._paused_threads.pop(key).resume()
         # 提交与内存发布必须一起结算；请求取消不能留下已落盘但仍推进的运行时。
         await run_cleanup_shielded(commit)
+        self.notify_changed(session_id)
 
     async def clear_advancement(self, session_id: str, thread_id: str | None) -> None:
         """停止策略要求继续或丢弃队列时释放暂停门；调用方持有调度锁。"""
@@ -164,6 +209,7 @@ class JobControlService:
             await self._pending_requests.execution_queue.pause(session_id, thread_id, execution_id=None)
             self._paused_threads.setdefault((session_id, thread_id), ExecutionPause()).request()
         await run_cleanup_shielded(commit)
+        self.notify_changed(session_id)
 
     async def control(self, job_id: str, control_request: JobControlRequest) -> JobControlResponseDTO:
         action = control_request.action

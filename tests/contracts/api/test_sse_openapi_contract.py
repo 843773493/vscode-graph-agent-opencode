@@ -11,19 +11,19 @@ def test_sse_endpoints_publish_event_contracts() -> None:
     paths = app.openapi()["paths"]
 
     task_response = paths["/api/v1/workspaces/{workspace_id}/persistent-tasks/events"]["get"]["responses"]["200"]
-    assert task_response["x-sse-events"] == {
+    assert task_response["x-realtime-events"] == {
         "changed": {"$ref": "#/components/schemas/PersistentTaskChangedDTO",
                     "x-protobuf-message": "boxteam.workspace.v2.PersistentTaskChangedDTO"},
         "error": {"$ref": "#/components/schemas/SseErrorDTO", "x-protobuf-message": "boxteam.workspace.v2.SseError"},
         "snapshot": {"$ref": "#/components/schemas/PersistentTaskListDTO",
                      "x-protobuf-message": "boxteam.workspace.v2.PersistentTaskListDTO"},
     }
-    assert set(task_response["content"]) == {"text/event-stream"}
+    assert set(task_response["content"]) == {"application/x-ndjson"}
 
     workspace_response = paths["/api/v1/workspaces/{workspace_id}/workspace/files/events"]["post"]["responses"][
         "200"
     ]
-    assert workspace_response["x-sse-events"] == {
+    assert workspace_response["x-realtime-events"] == {
         "changes": {
             "$ref": "#/components/schemas/WorkspaceFileChangeBatchDTO",
             "x-protobuf-message": "boxteam.workspace.v2.WorkspaceFileChangeBatch",
@@ -33,19 +33,19 @@ def test_sse_endpoints_publish_event_contracts() -> None:
             "x-protobuf-message": "boxteam.workspace.v2.SseError",
         },
     }
-    assert "text/event-stream" in workspace_response["content"]
+    assert "application/x-ndjson" in workspace_response["content"]
     assert "application/json" not in workspace_response["content"]
 
     trace_response = paths["/api/v1/workspaces/{workspace_id}/sessions/{session_id}/traces/stream"]["get"][
         "responses"
     ]["200"]
-    assert trace_response["x-sse-events"] == {
+    assert trace_response["x-realtime-events"] == {
         "trace": {
             "$ref": "#/components/schemas/TraceEventDTO",
             "x-protobuf-message": "boxteam.workspace.v2.TraceEvent",
         }
     }
-    assert set(trace_response["content"]) == {"text/event-stream"}
+    assert set(trace_response["content"]) == {"application/x-ndjson"}
 
     assert "/api/v1/workspaces/{workspace_id}/workspace/observations/stream" not in paths
     for path, event, model in [
@@ -53,8 +53,8 @@ def test_sse_endpoints_publish_event_contracts() -> None:
         ("/resources/events", "resources_changed", "WorkspaceResourceChangesDTO"),
     ]:
         response = paths["/api/v1/workspaces/{workspace_id}" + path]["get"]["responses"]["200"]
-        assert response["x-sse-events"][event]["$ref"] == "#/components/schemas/" + model
-        assert set(response["content"]) == {"text/event-stream"}
+        assert response["x-realtime-events"][event]["$ref"] == "#/components/schemas/" + model
+        assert set(response["content"]) == {"application/x-ndjson"}
 
     assert "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/events" not in paths
     assert "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/events/stream" not in paths
@@ -69,9 +69,9 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
             if not isinstance(operation, dict):
                 continue
             response = operation.get("responses", {}).get("200", {})
-            if "text/event-stream" not in response.get("content", {}):
+            if not {"text/event-stream", "application/x-ndjson"}.intersection(response.get("content", {})):
                 continue
-            events = response.get("x-sse-events")
+            events = response.get("x-sse-events", response.get("x-realtime-events"))
             assert isinstance(events, dict) and events
             for event_schema in events.values():
                 reference = event_schema["$ref"]
@@ -86,6 +86,9 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
         "WorkspaceFileChangeBatchDTO", "SseErrorDTO", "ConfigEventDTO",
         "UserQuestionSummaryDTO", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",
         "NavigationSnapshotDTO", "WorkspaceResourceChangesDTO",
+        "ThreadExecutionControlDTO", "PendingRequestListDTO",
+        "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO",
+        "NodeDebugStateDTO",
     }
 
     runtime_schema_path = (

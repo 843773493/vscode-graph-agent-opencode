@@ -551,8 +551,9 @@ async def test_running_crashed_operation_stays_pending_until_verified_stopped_re
     recovered = await terminal_owner.owner.get_resource(rid)
     assert recovered["reconciliation_status"] == "reconcile_required"
     assert terminal_owner.leases.get_lease("crashed-running").status == "reconcile_required"
-    with pytest.raises(ResourceConflict):
-        await terminal_owner.owner.cleanup_session(SESSION_A)
+    # 普通查询不结清旧占用；显式清理则可沿管理停止链核实。
+    assert (await terminal_owner.owner.get_resource(rid))["reconciliation_status"] == "reconcile_required"
+    assert terminal_owner.leases.get_lease("crashed-running").status == "reconcile_required"
     terminal_owner.transport.records[rid]["status"] = "terminated"
     recovered = await terminal_owner.owner.get_resource(rid)
     assert recovered["reconciliation_status"] == "reconcile_required"
@@ -573,8 +574,11 @@ async def test_stopped_unknown_identity_never_settles_crashed_operation(terminal
     recovered = await terminal_owner.owner.get_resource(rid)
     assert recovered["reconciliation_status"] == "reconcile_required"
     assert terminal_owner.leases.get_lease("crashed-unknown").status == "reconcile_required"
-    with pytest.raises(ResourceConflict):
+    with pytest.raises(RuntimeError, match="结果尚未核实"):
         await terminal_owner.owner.cleanup_session(SESSION_A)
+
+    assert terminal_owner.leases.get_lease("crashed-unknown").status == "reconcile_required"
+    assert terminal_owner.owner._store.get(rid).reconciliation_status == "unknown"
 
 
 @pytest.mark.asyncio
@@ -695,7 +699,7 @@ async def test_same_generation_cleanup_recovers_lost_delete_receipt_without_repl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,reconciliation,revision_delta", [("running", "verified", 0), ("deleted", "unknown", 0), ("deleted", "verified", -1)])
-async def test_same_generation_cleanup_never_replays_unconfirmed_or_stale_delete(terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch, status: str, reconciliation: str, revision_delta: int) -> None:
+async def test_cleanup_new_management_attempt_preserves_unknown_or_stale_delete(terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch, status: str, reconciliation: str, revision_delta: int) -> None:
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     calls = []
@@ -708,9 +712,15 @@ async def test_same_generation_cleanup_never_replays_unconfirmed_or_stale_delete
     runtime = terminal_owner.transport.records[rid]
     runtime.update(status=status, reconciliation_status=reconciliation)
     runtime["transport_owner_revision"] += revision_delta
-    with pytest.raises(ResourceConflict):
+    prior, = terminal_owner.leases.leases_for_resource(rid)
+    with pytest.raises(ResourceConflict if revision_delta else ConnectionError):
         await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
-    assert calls == [rid]
+    assert calls == [rid] * (1 if revision_delta else 2)
+    assert terminal_owner.leases.get_lease(prior.lease_id).status == "reconcile_required"
+    if not revision_delta:
+        attempts = terminal_owner.leases.leases_for_resource(rid)
+        assert len(attempts) == 2
+        assert len({attempt.operation_id for attempt in attempts}) == 2
     assert (await terminal_owner.owner.list_resources())[0]["reconciliation_status"] == "unknown"
 
 

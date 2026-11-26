@@ -33,7 +33,7 @@ function streamResponse(chunks: string[], init: RequestInit | undefined): Respon
     },
   }), {
     status: 200,
-    headers: { "content-type": "text/event-stream", "X-Workspace-File-Cursor": String(JSON.parse(String(init?.body)).after_event_id ?? 0) },
+    headers: { "content-type": "application/x-ndjson", "X-Workspace-File-Cursor": String(JSON.parse(String(init?.body)).after_event_id ?? 0) },
   });
 }
 
@@ -48,9 +48,9 @@ describe("工作区文件监听 SSE 客户端", () => {
     const requests = installStreamBackend((init) => {
       streamRequest = init;
       return streamResponse([
-        ": heartbeat\n\n",
-        `event: changes\ndata: ${JSON.stringify({ overflow: false, directories: [], event_id: 7,
-          invalidated_roots: [], snapshots: [], changes: [{ kind: "edit", path: `${ROOT}/a.ts` }] })}\n\n`,
+        '{"type":"heartbeat"}\n',
+        JSON.stringify({ type: "event", event: "changes", id: null, data: { overflow: false, directories: [], event_id: 7,
+          invalidated_roots: [], snapshots: [], changes: [{ kind: "edit", path: `${ROOT}/a.ts` }] } }) + "\n",
       ], init);
     });
     const batches: WorkspaceFileChangeBatchDTO[] = [];
@@ -77,7 +77,7 @@ describe("工作区文件监听 SSE 客户端", () => {
     const port = 48_102;
     const requests = installStreamBackend((init) => {
       return streamResponse([
-        "event: error\ndata: {\"message\":\"watch failed\"}\n\n",
+        JSON.stringify({ type: "event", event: "error", id: null, data: {"message":"watch failed"} }) + "\n",
       ], init);
     });
 
@@ -94,7 +94,7 @@ describe("工作区文件监听 SSE 客户端", () => {
         items: [{ name: "a.ts", path: `${ROOT}/src/a.ts`, kind: "file" }], truncated: false, limit: 500, next_cursor: null }] };
     const requests = installStreamBackend((requestInit) => {
       init = requestInit;
-      return streamResponse([`event: changes\ndata: ${JSON.stringify(batch)}\n\n`], requestInit);
+      return streamResponse([JSON.stringify({ type: "event", event: "changes", id: null, data: batch }) + "\n"], requestInit);
     });
     const batches: WorkspaceFileChangeBatchDTO[] = [];
     await streamWorkspaceFileEvents(48_103, [`${ROOT}/src`], {

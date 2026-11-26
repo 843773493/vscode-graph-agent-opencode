@@ -5,6 +5,7 @@
 // source: boxteam/gateway/v2/service_plugin.proto
 
 /* eslint-disable */
+import { PluginServiceUi } from "../../common/v1/tool_ui.js";
 
 export const protobufPackage = "boxteam.gateway.v2";
 
@@ -21,6 +22,7 @@ export interface PluginServiceContribution {
   service_id: string;
   service_type: string;
   protocol: string;
+  ui?: PluginServiceUi | undefined;
 }
 
 export interface PluginToolBinding {
@@ -266,6 +268,21 @@ export interface WorkspacePluginConfigurationDTO {
   state: string;
   revision?: string | undefined;
   error?: string | undefined;
+  service_ui: PluginBindingUi[];
+}
+
+export interface PluginBindingUi {
+  binding: PluginBinding | undefined;
+  services: { [key: string]: PluginServiceUi };
+}
+
+export interface PluginBindingUi_ServicesEntry {
+  key: string;
+  value: PluginServiceUi | undefined;
+}
+
+export interface WorkspacePluginRefreshRequest {
+  bindings: PluginBinding[];
 }
 
 export interface PluginUninstallResultDTO {
@@ -399,7 +416,7 @@ export const PluginExtensionRequirement: MessageFns<PluginExtensionRequirement> 
 };
 
 function createBasePluginServiceContribution(): PluginServiceContribution {
-  return { service_id: "", service_type: "", protocol: "" };
+  return { service_id: "", service_type: "", protocol: "", ui: undefined };
 }
 
 export const PluginServiceContribution: MessageFns<PluginServiceContribution> = {
@@ -408,6 +425,7 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
       service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
       service_type: isSet(object.service_type) ? globalThis.String(object.service_type) : "",
       protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      ui: isSet(object.ui) ? PluginServiceUi.fromJSON(object.ui) : undefined,
     };
   },
 
@@ -422,6 +440,9 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
     if (message.protocol !== "") {
       obj.protocol = message.protocol;
     }
+    if (message.ui !== undefined) {
+      obj.ui = PluginServiceUi.toJSON(message.ui);
+    }
     return obj;
   },
 
@@ -433,6 +454,7 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
     message.service_id = object.service_id ?? "";
     message.service_type = object.service_type ?? "";
     message.protocol = object.protocol ?? "";
+    message.ui = (object.ui !== undefined && object.ui !== null) ? PluginServiceUi.fromPartial(object.ui) : undefined;
     return message;
   },
 };
@@ -2056,7 +2078,7 @@ export const PluginRuntimeStatusDTO: MessageFns<PluginRuntimeStatusDTO> = {
 };
 
 function createBaseWorkspacePluginConfigurationDTO(): WorkspacePluginConfigurationDTO {
-  return { workspace_id: "", state: "", revision: undefined, error: undefined };
+  return { workspace_id: "", state: "", revision: undefined, error: undefined, service_ui: [] };
 }
 
 export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigurationDTO> = {
@@ -2066,6 +2088,9 @@ export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigur
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       revision: isSet(object.revision) ? globalThis.String(object.revision) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      service_ui: globalThis.Array.isArray(object?.service_ui)
+        ? object.service_ui.map((e: any) => PluginBindingUi.fromJSON(e))
+        : [],
     };
   },
 
@@ -2083,6 +2108,9 @@ export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigur
     if (message.error !== undefined) {
       obj.error = message.error;
     }
+    if (message.service_ui?.length) {
+      obj.service_ui = message.service_ui.map((e) => PluginBindingUi.toJSON(e));
+    }
     return obj;
   },
 
@@ -2097,6 +2125,141 @@ export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigur
     message.state = object.state ?? "";
     message.revision = object.revision ?? undefined;
     message.error = object.error ?? undefined;
+    message.service_ui = object.service_ui?.map((e) => PluginBindingUi.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBasePluginBindingUi(): PluginBindingUi {
+  return { binding: undefined, services: {} };
+}
+
+export const PluginBindingUi: MessageFns<PluginBindingUi> = {
+  fromJSON(object: any): PluginBindingUi {
+    return {
+      binding: isSet(object.binding) ? PluginBinding.fromJSON(object.binding) : undefined,
+      services: isObject(object.services)
+        ? (globalThis.Object.entries(object.services) as [string, any][]).reduce(
+          (acc: { [key: string]: PluginServiceUi }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: PluginServiceUi.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PluginBindingUi): unknown {
+    const obj: any = {};
+    if (message.binding !== undefined) {
+      obj.binding = PluginBinding.toJSON(message.binding);
+    }
+    if (message.services) {
+      const entries = globalThis.Object.entries(message.services) as [string, PluginServiceUi][];
+      if (entries.length > 0) {
+        obj.services = {};
+        entries.forEach(([k, v]) => {
+          obj.services[k] = PluginServiceUi.toJSON(v);
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginBindingUi>, I>>(base?: I): PluginBindingUi {
+    return PluginBindingUi.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginBindingUi>, I>>(object: I): PluginBindingUi {
+    const message = createBasePluginBindingUi();
+    message.binding = (object.binding !== undefined && object.binding !== null)
+      ? PluginBinding.fromPartial(object.binding)
+      : undefined;
+    message.services = (globalThis.Object.entries(object.services ?? {}) as [string, PluginServiceUi][]).reduce(
+      (acc: { [key: string]: PluginServiceUi }, [key, value]: [string, PluginServiceUi]) => {
+        if (value !== undefined) {
+          acc[key] = PluginServiceUi.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePluginBindingUi_ServicesEntry(): PluginBindingUi_ServicesEntry {
+  return { key: "", value: undefined };
+}
+
+export const PluginBindingUi_ServicesEntry: MessageFns<PluginBindingUi_ServicesEntry> = {
+  fromJSON(object: any): PluginBindingUi_ServicesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? PluginServiceUi.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: PluginBindingUi_ServicesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = PluginServiceUi.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginBindingUi_ServicesEntry>, I>>(base?: I): PluginBindingUi_ServicesEntry {
+    return PluginBindingUi_ServicesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginBindingUi_ServicesEntry>, I>>(
+    object: I,
+  ): PluginBindingUi_ServicesEntry {
+    const message = createBasePluginBindingUi_ServicesEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? PluginServiceUi.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspacePluginRefreshRequest(): WorkspacePluginRefreshRequest {
+  return { bindings: [] };
+}
+
+export const WorkspacePluginRefreshRequest: MessageFns<WorkspacePluginRefreshRequest> = {
+  fromJSON(object: any): WorkspacePluginRefreshRequest {
+    return {
+      bindings: globalThis.Array.isArray(object?.bindings)
+        ? object.bindings.map((e: any) => PluginBinding.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspacePluginRefreshRequest): unknown {
+    const obj: any = {};
+    if (message.bindings?.length) {
+      obj.bindings = message.bindings.map((e) => PluginBinding.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspacePluginRefreshRequest>, I>>(base?: I): WorkspacePluginRefreshRequest {
+    return WorkspacePluginRefreshRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspacePluginRefreshRequest>, I>>(
+    object: I,
+  ): WorkspacePluginRefreshRequest {
+    const message = createBaseWorkspacePluginRefreshRequest();
+    message.bindings = object.bindings?.map((e) => PluginBinding.fromPartial(e)) || [];
     return message;
   },
 };

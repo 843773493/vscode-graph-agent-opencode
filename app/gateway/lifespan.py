@@ -76,6 +76,7 @@ from app.gateway.runtime.consumer_protocol import (
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
+from app.gateway.runtime.log_stream import RuntimeLogStreams
 from app.gateway.runtime.logging_consumer import (
     RuntimeLoggingConsumer,
     logging_progress_recorder,
@@ -281,6 +282,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
     external_http = GatewayExternalHTTPTransport(app.state.secret_vault)
     await external_http.start(gateway_config.payload["network"])
     async with (
+        RuntimeLogStreams().lifespan() as log_streams,
         httpx.AsyncClient(timeout=None, trust_env=False) as http_client,
         httpx.AsyncClient(timeout=60, trust_env=False,
                           transport=external_http) as external_http_client,
@@ -306,6 +308,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
         ) as runtime_observation,
     ):
         app.state.runtime_observation = runtime_observation
+        app.state.runtime_log_streams = log_streams
         app.state.external_http_transport = external_http
         app.state.skill_source_owner = skill_source_owner
         app.state.http_client = http_client
@@ -388,7 +391,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             ),
             default_skill_groups=gateway_config.default_workspace_skill_groups,
         )
-        # SSE 会长期占用到工作区后端的连接。单独使用一个连接池，避免大量
+        # 事件流会长期占用到工作区后端的连接。单独使用一个连接池，避免大量
         # 会话事件流耗尽普通 API 请求的连接额度，导致 bootstrap 等请求排队。
         app.state.streaming_http_client = httpx.AsyncClient(
             timeout=None,

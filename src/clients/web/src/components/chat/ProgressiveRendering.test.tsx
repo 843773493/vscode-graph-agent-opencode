@@ -174,6 +174,19 @@ describe("折叠详情按需解析", () => {
     expect(html).not.toContain(hiddenTail);
   });
 
+  test("无 Turn 的 execution 使用同一活动标题，历史证据不启动本地时钟", () => {
+    const html = renderToStaticMarkup(<TranscriptTestView><ProcessActivity
+      process={{kind:"execution",id:"internal-execution"}} settled={false} showRawDetails={false}
+      groups={[{kind:"work",id:"internal-group",items:[{kind:"aggregated_text",id:"thinking",
+        text:"内部思考",partKind:"reasoning",active:true,timestamp:null,eventCount:1,rawEvents:[]}]}]}
+      activityItems={[{id:"thinking",kind:"thinking",startedAt:"2026-11-26T00:00:00Z",
+        sampleCurrent:false,elapsed:{elapsed_ms:5000}}]}
+    /></TranscriptTestView>);
+    expect(html).toContain("正在思考");
+    expect(html).toContain("internal-execution");
+    expect(html).not.toContain("chat-live-activity-duration");
+  });
+
   test("展开 reasoning 使用向下箭头", () => {
     const html = renderToStaticMarkup(
       <TranscriptTestView><ProcessActivity

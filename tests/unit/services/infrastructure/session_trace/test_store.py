@@ -432,7 +432,9 @@ async def test_live_trace_orders_external_commits_and_recovers_after_overflow(tr
 
     session_id = "ses_019c5c7e3adc77a3b10ccaa504be3e74"
     store, _ = trace_event_store_factory(session_id)
-    external = TraceEventStore(sessions_dir=store._path_resolver.sessions_root)
+    external = TraceEventStore(
+        sessions_dir=store._path_resolver.sessions_root, event_service=store._event_service,
+    )
     thread_id = store._path_resolver.main_thread_id(session_id)
     for job_id, owner in [("job_live", thread_id), ("job_other", "other-thread")]:
         await store.append(session_id, JobCreatedEvent(

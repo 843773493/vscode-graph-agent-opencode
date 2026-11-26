@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 
 from app.abstractions.session_resources import SessionResourceProviderProtocol
 from app.domain.session_stop import SessionStopPolicy
@@ -37,6 +37,31 @@ class SessionResourceProviderRegistry:
         if provider is None:
             raise ValueError(f"后台资源类型没有注册 provider: kind={kind}")
         return provider
+
+    async def changes(self, session_id: str) -> AsyncIterator[None]:
+        sources = [aiter(provider.changes(session_id)) for provider in self.providers()]
+        waiting = {asyncio.create_task(anext(source)): source for source in sources}
+        try:
+            # 每个源先建立订阅，再通知客户端首次快照；不会漏掉建立期间的提交。
+            await asyncio.gather(*waiting)
+            waiting = {asyncio.create_task(anext(source)): source for source in sources}
+            yield None
+            while waiting:
+                done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    source = waiting.pop(task)
+                    try:
+                        task.result()
+                    except StopAsyncIteration as error:
+                        raise RuntimeError("会话资源观察源意外结束") from error
+                    waiting[asyncio.create_task(anext(source))] = source
+                yield None
+        finally:
+            for task in waiting:
+                task.cancel()
+            await asyncio.gather(*waiting, return_exceptions=True)
+            for source in sources:
+                await source.aclose()
 
     async def list_resources(
         self,

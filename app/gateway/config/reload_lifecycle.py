@@ -225,6 +225,11 @@ class ReloadLifecycleMixin:
             applied_paths=self._status.applied_paths,
             deferred_paths=self._status.deferred_paths,
         )
+    def stream_events(self, *, after: int):
+        return self._state_store.config_event_notifications.records(
+            lambda cursor: self.list_events(after=cursor, limit=200), after,
+        )
+
     def list_events(self, *, after: int = 0, limit: int = 100):
         return self._state_store.list_config_events(
             config_domain=self._CONFIG_DOMAIN,

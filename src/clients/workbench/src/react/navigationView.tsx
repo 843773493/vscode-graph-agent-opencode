@@ -13,7 +13,8 @@ import { resolveAgentSessionsPreferences } from '../../../web/src/state/uiSettin
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { getSession } from '../../../web/src/api.js';
-import { HttpRequestError, onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { isSessionUnavailableError } from '../../../web/src/api/session/sessions.js';
+import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { AddRemoteGatewayConnectionRequest, GatewayRuntimeGroupRequest, GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { EditorsOrder, type IEditorIdentifier } from '../../upstream/src/vs/workbench/common/editor.js';
@@ -78,8 +79,8 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
         session = await getSession(0, sessionId, gatewayWorkspaceKey(target), { signal });
       } catch (cause) {
         signal.throwIfAborted();
-        if (!(cause instanceof HttpRequestError) || cause.status !== 404) throw cause;
-        // deleting 的完整 DTO 仍然可读；只有后端确认消失才关闭全部所属 Thread 标签。
+        if (!isSessionUnavailableError(cause)) throw cause;
+        // 逻辑删除已撤销业务准入；物理排空未完成也须关闭全部所属 Thread 标签。
         const deleted = matchingEditors().filter(({ editor }) => editor.owner.sessionId === sessionId);
         // 先把已删除 owner 从原版恢复布局中排除并提交，才能关闭可见标签；卸载时无法等待 IndexedDB。
         for (const { editor } of deleted) editor.restorable = false;

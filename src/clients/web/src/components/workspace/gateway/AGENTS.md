@@ -1,6 +1,6 @@
 # 目录用途
 
-`components/workspace/gateway/` 存放 Gateway 控制面的专用组件：原生设置内容 GatewaySettingsContent、连接对话框 GatewayConnectionDialog、入站访问面板 GatewayInboundAccessPanel、诊断面板 GatewayDiagnosticsPanel、背景资源 GatewayBackgroundAssets，以及工作区分组纯逻辑 gatewayWorkspacePresentation。
+`components/workspace/gateway/` 存放 Gateway 控制面的专用组件：原生设置内容 GatewaySettingsContent、连接列表 GatewayConnectionsPanel、内嵌 SSH 编辑器 GatewayConnectionEditor、设备授权对话框 GatewayConnectionDialog、入站访问面板 GatewayInboundAccessPanel、诊断面板 GatewayDiagnosticsPanel、背景资源 GatewayBackgroundAssets，以及工作区分组纯逻辑 gatewayWorkspacePresentation。
 
 日志查看与原记录定位统一交给 `boxteam.output.openLog`，设置页只展示诊断配置、进程概览和日志能力入口，不读取或保存日志正文。
 
@@ -31,3 +31,7 @@
 - 修改本目录后需要运行 `bun run --cwd src/clients/web build`。
 
 管理内容只嵌入原 Settings Pane；分类、范围及主工具栏由 Workbench 提供，不再挂载独立控制中心。连接与设备授权归入口 Gateway，运行管理按明确目标筛选；业务 writer 与原确认流程保持唯一。列表刷新只更新对应读取，不能按 revision 重建表单或一次性凭据展示；关闭连接信息后才释放该展示态。
+
+连接目录通过统一实时入口观察原 registry 的提交，空闲不轮询。连接参数草稿固定打开时的修订，远端更新不能覆盖输入；冲突显式重读。SSH 列表只枚举别名，选中后解析单项；测试不配对、不保存授权。连接改名不重建隧道，配置来源仍由原 source writer 修改。
+
+业务目录以 registry 修订拒绝迟到快照，不另维护请求版本。操作失败与提交后的界面刷新失败分别呈现；普通目录推送不得抹掉操作提示，显式刷新可重新读取。订阅、测试及草稿的生命周期属于当前 Pane，关闭只取消该 Pane 的观察和临时测试，不停止既有 Gateway 连接。

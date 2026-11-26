@@ -13,6 +13,8 @@ from uuid import uuid4
 import pytest
 from dotenv import load_dotenv
 
+from app.core.path_utils import workspace_context
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.plugins.packages import PluginPackageStore
 from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
@@ -22,7 +24,10 @@ from tests.support.session_catalog_owner import (
     FixtureCatalogOwner,
     fixture_catalog_scope,
 )
-from tests.support.workspaces import render_test_workspace_config
+from tests.support.workspaces import (
+    prepare_test_workspace,
+    render_test_workspace_config,
+)
 
 pytest_plugins = [
     "tests.harness.performance.plugin",
@@ -30,6 +35,19 @@ pytest_plugins = [
     "tests.harness.python.web_workbench",
     "tests.harness.python.artifacts",
 ]
+
+
+@pytest.fixture
+def empty_workspace_scope(tmp_path: Path) -> Iterator[tuple[str, Path]]:
+    """文件工具显式绑定隔离工作区，不借用其它测试目录的 fixture。"""
+    root = prepare_test_workspace(
+        workspace_root=tmp_path / "workspace",
+        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
+        template_items=(),
+    )
+    workspace_id = load_or_create_workspace_id(root)
+    with workspace_context(workspace_id, root):
+        yield workspace_id, root
 
 
 @pytest.fixture(scope="session")

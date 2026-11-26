@@ -4,8 +4,8 @@ import type {
   SessionStreamEvent,
   TraceEvent,
 } from "../../types/backend";
-import { decodeJsonSseData, defineSseEvent, SseProtocolError } from "../../sse/sseClient";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
+import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
 import { validateTraceEvent } from "../../sse/sseRuntimeSchemas";
 import { goalStreamMutation } from "../../protocol/sessionGoal";
 import {
@@ -88,7 +88,7 @@ export async function streamSessionEvents(
 ): Promise<void> {
   let afterCursor = options?.afterCursor ?? undefined;
   let connected = false;
-  const idleTimeoutMs = options?.idleTimeoutMs ?? SSE_IDLE_TIMEOUT_MS;
+  const idleTimeoutMs = options?.idleTimeoutMs ?? REALTIME_IDLE_TIMEOUT_MS;
   const deliveredCursors = new Set<string>();
   try {
     await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/traces/stream?${new URLSearchParams({ ...(afterCursor ? { after_event_id: afterCursor } : {}), ...(options?.threadId ? { thread_id: options.threadId } : {}) })}`, headers: workspaceHeader(options?.workspaceId) }), {
@@ -102,14 +102,14 @@ export async function streamSessionEvents(
         options?.onConnected?.(routeRevision);
       },
       events: {
-        trace: defineSseEvent(
+        trace: defineRealtimeEvent(
           (data, frame) => {
-            if (!frame.id) throw new SseProtocolError("SSE trace 缺少 id 行");
+            if (!frame.id) throw new RealtimeProtocolError("Trace 事件 缺少 id");
             if (deliveredCursors.has(frame.id)) {
-              throw new SseProtocolError(`SSE trace 重复 cursor: ${frame.id}`);
+              throw new RealtimeProtocolError(`Trace 事件 重复 cursor: ${frame.id}`);
             }
             deliveredCursors.add(frame.id);
-            const event = validateTraceOwner(decodeJsonSseData(data, frame), sessionId, options?.threadId);
+            const event = validateTraceOwner(data, sessionId, options?.threadId);
             return {
               cursor: frame.id,
               event,
@@ -136,12 +136,12 @@ function validateTraceOwner(value: unknown, sessionId: string, threadId?: string
   try {
     const event = validateTraceEvent(value);
     if (event.session_id !== sessionId || (threadId !== undefined && event.thread_id !== threadId)) {
-      throw new SseProtocolError(`Trace owner 不匹配: 请求 ${sessionId}/${threadId ?? "*"}，收到 ${event.session_id}/${event.thread_id}`);
+      throw new RealtimeProtocolError(`Trace owner 不匹配: 请求 ${sessionId}/${threadId ?? "*"}，收到 ${event.session_id}/${event.thread_id}`);
     }
     goalStreamMutation(event, { session_id: sessionId, thread_id: event.thread_id });
     return event;
   } catch (error) {
-    if (error instanceof SseProtocolError) throw error;
-    throw new SseProtocolError(error instanceof Error ? error.message : String(error), { cause: error });
+    if (error instanceof RealtimeProtocolError) throw error;
+    throw new RealtimeProtocolError(error instanceof Error ? error.message : String(error), { cause: error });
   }
 }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
@@ -90,9 +90,12 @@ class NodeDebugRuntime:
     dap_subscribers: set[asyncio.Queue[dict[str, object]]] = field(default_factory=set)
     pause_generation: int = 0
     configuration_done: bool = False
+    on_changed: Callable[[], None] | None = None
 
 
 def publish_dap_event(runtime: NodeDebugRuntime, event: str, body: dict[str, object]) -> None:
+    if runtime.on_changed is not None:
+        runtime.on_changed()
     message = {"event": event, "body": body}
     for subscriber in tuple(runtime.dap_subscribers):
         subscriber.put_nowait(message)

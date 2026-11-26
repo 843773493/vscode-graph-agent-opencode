@@ -4,6 +4,7 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
+import type { ActivityTiming, ToolUi } from "../../../common/v1/tool_ui_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
 /**
@@ -174,6 +175,11 @@ export declare type BlockStarted = Message<"boxteam.workspace.message.v1.BlockSt
    * @generated from field: string projection = 4;
    */
   projection: string;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 6;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**
@@ -504,6 +510,16 @@ export declare type ToolStarted = Message<"boxteam.workspace.message.v1.ToolStar
    * @generated from field: google.protobuf.Timestamp started_at = 6;
    */
   startedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 7;
+   */
+  ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 8;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**
@@ -572,6 +588,21 @@ export declare type ToolCompleted = Message<"boxteam.workspace.message.v1.ToolCo
    * @generated from field: google.protobuf.Timestamp execution_completed_at = 11;
    */
   executionCompletedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 12;
+   */
+  ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 13;
+   */
+  activityTiming?: ActivityTiming | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp started_at = 14;
+   */
+  startedAt?: Timestamp | undefined;
 };
 
 /**
@@ -813,6 +844,11 @@ export declare type MessageBlockSnapshot = Message<"boxteam.workspace.message.v1
    * @generated from field: google.protobuf.Timestamp completed_at = 17;
    */
   completedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 18;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**
@@ -909,6 +945,16 @@ export declare type ToolExecutionSnapshot = Message<"boxteam.workspace.message.v
    * @generated from field: google.protobuf.Timestamp execution_completed_at = 17;
    */
   executionCompletedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 18;
+   */
+  ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 19;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**

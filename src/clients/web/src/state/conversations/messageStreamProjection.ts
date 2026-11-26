@@ -2,6 +2,7 @@ import type { TurnResponseItem } from "../../types/backend";
 import type { AppState, ConversationView } from "../../types/frontend";
 import {
   messageStreamToResponseItems,
+  messageStreamActivityItems,
   type MessageStreamState,
 } from "../messageStream/index";
 import { isTerminalStatus } from "../messageStream/state";
@@ -160,6 +161,7 @@ export function applyMessageStreamProjection(
         status: terminalConversationStatus,
         activeJobOverlay: false,
         pending: false,
+        activityItems: messageStreamActivityItems(stream),
         messageStream: {
           connectionStatus: stream.connectionStatus,
           streamStatus: stream.streamStatus,
@@ -170,6 +172,7 @@ export function applyMessageStreamProjection(
             conversation,
             liveActivityStats.item_count,
           ),
+          recovery: stream.recovery,
           activeState: stream.activeState,
           activities: stream.activities,
           resumable: stream.resumable,
@@ -187,12 +190,14 @@ export function applyMessageStreamProjection(
       activityStats: liveActivityStats,
       status: terminalStatus,
       activeJobOverlay: !isTerminalStatus(stream.streamStatus),
+      activityItems: messageStreamActivityItems(stream),
       messageStream: {
         connectionStatus: stream.connectionStatus,
         streamStatus: stream.streamStatus,
         lastEventSeq: stream.lastEventSeq,
         failure: stream.failure,
         protocolError: stream.protocolError,
+        recovery: stream.recovery,
         activeState: stream.activeState,
         activities: stream.activities,
         resumable: stream.resumable,

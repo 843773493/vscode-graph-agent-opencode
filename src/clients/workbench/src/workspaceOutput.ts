@@ -1,5 +1,4 @@
 import { Disposable, DisposableStore, MutableDisposable } from '../upstream/src/vs/base/common/lifecycle.js';
-import { RunOnceScheduler } from '../upstream/src/vs/base/common/async.js';
 import { joinPath } from '../upstream/src/vs/base/common/resources.js';
 import type { URI } from '../upstream/src/vs/base/common/uri.js';
 import { VSBuffer } from '../upstream/src/vs/base/common/buffer.js';
@@ -19,7 +18,7 @@ import { IStatusbarService, StatusbarAlignment, type IStatusbarEntryAccessor } f
 import { Extensions, IOutputChannelRegistry, IOutputService, OUTPUT_VIEW_ID, OutputChannelUpdateMode } from '../upstream/src/vs/workbench/services/output/common/output.js';
 import { IWorkbenchEnvironmentService } from '../upstream/src/vs/workbench/services/environment/common/environmentService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../upstream/src/vs/workbench/common/contributions.js';
-import { getGatewayDiagnostics, locateGatewayDiagnosticLog, queryGatewayDiagnosticLogs, type GatewayLogTarget } from '../../web/src/gatewayApi.js';
+import { listGatewayDiagnosticLogs, watchGatewayDiagnosticLog, locateGatewayDiagnosticLog, queryGatewayDiagnosticLogs, type GatewayLogTarget } from '../../web/src/gatewayApi.js';
 import { watchPluginRuntimeStatus } from '../../web/src/api/pluginRuntimeStatus.js';
 import { DEFAULT_API_REQUEST_TIMEOUT_MS, onGatewayTokenInvalidated } from '../../web/src/api/http.js';
 import { errorSummary } from '../../web/src/utils/errorMessage.js';
@@ -35,7 +34,6 @@ interface LogSource {
   target: GatewayLogTarget;
   descriptor: GatewayDiagnosticLog;
   queryScope?: GatewayDiagnosticLogQueryScopeDTO;
-  read: (signal: AbortSignal) => Promise<GatewayDiagnosticLog>;
   text?: string;
   status?: string;
   followTail?: boolean;
@@ -55,7 +53,6 @@ export function diagnosticLogSelection(text: string, start: number, end: number)
 class WorkspaceOutput extends Disposable {
   private readonly registry = Registry.as<IOutputChannelRegistry>(Extensions.OutputChannels);
   private readonly sources = new Map<string, LogSource & { resource: URI }>();
-  private readonly refresh = this._register(new RunOnceScheduler(() => void this.readSelected(), 3000));
   private readonly status = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
   private scope?: { key: string; abort: AbortController };
   private reading?: AbortController;
@@ -115,7 +112,7 @@ class WorkspaceOutput extends Disposable {
     this.scope?.abort.abort(); this.scope = undefined;
     this.reading?.abort(); this.reading = undefined;
     this.navigation?.abort.abort();
-    this.refresh.cancel(); this.status.clear();
+    this.status.clear();
     const ids = [...this.sources.keys()];
     this.sources.clear(); this.workspaceScopedContext.reset();
     for (const id of ids) this.registry.removeChannel(id);
@@ -126,7 +123,7 @@ class WorkspaceOutput extends Disposable {
     if (!this.views.isViewVisible(OUTPUT_VIEW_ID)) {
       this.scope?.abort.abort(); this.reading?.abort();
       if (this.navigation && !this.navigation.opening) this.navigation.abort.abort();
-      this.refresh.cancel(); this.status.clear(); return;
+      this.status.clear(); return;
     }
     if (snapshot.loading) return;
     if (snapshot.error) { this.clearScope(); if (!this.navigation) this.notifications.error(snapshot.error); return; }
@@ -145,7 +142,7 @@ class WorkspaceOutput extends Disposable {
           || navigation.target.workspace_id && navigation.target.workspace_id !== workspace?.workspace_id)) navigation.abort.abort();
         // 显式打开自身会更改面板目标；原操作继续核验冻结的目标。
         this.navigation = undefined; this.clearScope(); this.navigation = navigation;
-      } else { this.scope.abort.abort(); this.reading?.abort(); this.refresh.cancel(); }
+      } else { this.scope.abort.abort(); this.reading?.abort(); }
       const scope = { key, abort: new AbortController() }; this.scope = scope;
       const register = async (log: GatewayDiagnosticLog, plugin = false, queryable = true) => {
         if (scope.abort.signal.aborted) return;
@@ -160,13 +157,7 @@ class WorkspaceOutput extends Disposable {
           workspaceScoped: log.source === 'workspace',
           queryScope: !queryable ? undefined : log.source === 'gateway' ? { source: log.source, workspace_ids: [] }
             : log.source === 'workspace' && logTarget.workspace_id ? { source: log.source, workspace_ids: [logTarget.workspace_id] } : undefined,
-          read: async signal => {
-            const result = await getGatewayDiagnostics(0, { target: logTarget, logId: log.log_id, tailLines: 300, signal });
-            const selected = result.logs.find(item => item.log_id === log.log_id);
-            if (result.gateway_id !== target.gateway_id || result.selected_log_id !== log.log_id || !selected
-              || selected.source !== log.source || selected.workspace_id !== log.workspace_id) throw new Error(t('plugins.logOwnerMismatch'));
-            return selected;
-          } };
+        };
         this.sources.set(id, source);
         await this.files.writeFile(resource, VSBuffer.fromString(''));
         if (scope.abort.signal.aborted || this.sources.get(id) !== source) return;
@@ -174,18 +165,16 @@ class WorkspaceOutput extends Disposable {
       };
       const requestedLog = this.navigation?.target.location?.reference?.log_id ?? this.navigation?.target.log_id;
       const discoveryTarget = requestedLog ? { ...target, workspace_id: this.navigation?.target.workspace_id } : diagnosticTarget;
-      this.loading = getGatewayDiagnostics(0, { target: discoveryTarget, includeTail: false,
-        logId: requestedLog, signal: scope.abort.signal }).then(async diagnostics => {
+      this.loading = listGatewayDiagnosticLogs(0, { ...discoveryTarget, log_id: requestedLog }, scope.abort.signal).then(async logs => {
         if (scope.abort.signal.aborted) return;
-        if (diagnostics.gateway_id !== target.gateway_id) throw new Error(t('plugins.logOwnerMismatch'));
-        for (const log of diagnostics.logs) await register(log, false, log.source === 'gateway'
-          || diagnostics.workspaces.some(item => item.workspace_id === log.workspace_id && item.connection_kind === 'local'));
+        for (const log of logs) await register(log);
+        const selectedLog = requestedLog ?? logs.find(log => log.source === 'workspace')?.log_id ?? logs[0]?.log_id;
         const initial = previous && this.sources.has(previous) ? previous
-          : diagnostics.selected_log_id ? this.idFor(target.gateway_id, diagnostics.selected_log_id) : undefined;
+          : selectedLog ? this.idFor(target.gateway_id, selectedLog) : undefined;
         if (scope.abort.signal.aborted) return;
         if (this.navigation) {
-          if (!this.navigation.target.log_id && !this.navigation.target.location && diagnostics.selected_log_id)
-            await this.output.showChannel(this.idFor(target.gateway_id, diagnostics.selected_log_id), true);
+          if (!this.navigation.target.log_id && !this.navigation.target.location && selectedLog)
+            await this.output.showChannel(this.idFor(target.gateway_id, selectedLog), true);
         } else {
           if (initial && (!this.initialized || !previous || previous.startsWith('boxteam.log.'))
             && this.output.getActiveChannel()?.id !== initial) await this.output.showChannel(initial, true);
@@ -209,16 +198,16 @@ class WorkspaceOutput extends Disposable {
             existing.plugin = true; continue;
           }
           const logId = plugin.log_id;
-          registrations.push(getGatewayDiagnostics(0, { target, logId, includeTail: false, signal: scope.abort.signal }).then(async result => {
+          registrations.push(listGatewayDiagnosticLogs(0, { ...target, log_id: logId }, scope.abort.signal).then(async logs => {
             if (scope.abort.signal.aborted || version !== runtimeVersion) return;
-            const log = result.logs.find(item => item.log_id === logId);
-            if (result.gateway_id !== target.gateway_id || result.selected_log_id !== logId || !log || log.source !== 'gateway') throw new Error(t('plugins.logOwnerMismatch'));
+            const log = logs.find(item => item.log_id === logId);
+            if (!log || log.source !== 'gateway') throw new Error(t('plugins.logOwnerMismatch'));
             await register(log, true);
           }));
         }
         for (const [id, source] of this.sources) if (source.plugin && !ids.has(id)) {
           if (this.navigation?.channelId === id) this.navigation.abort.abort();
-          if (this.output.getActiveChannel()?.id === id) { this.reading?.abort(); this.refresh.cancel(); this.status.clear(); }
+          if (this.output.getActiveChannel()?.id === id) { this.reading?.abort(); this.status.clear(); }
           this.sources.delete(id); this.registry.removeChannel(id);
         }
         void Promise.all(registrations).catch(error => { if (!scope.abort.signal.aborted) this.notifications.error(error instanceof Error ? error : String(error)); });
@@ -260,7 +249,7 @@ class WorkspaceOutput extends Disposable {
   }
 
   private async readSelected(report = true): Promise<void> {
-    this.refresh.cancel(); this.reading?.abort();
+    this.reading?.abort();
     const scope = this.scope;
     const source = this.sources.get(this.output.getActiveChannel()?.id ?? '');
     this.workspaceScopedContext.set(source?.workspaceScoped === true); this.showStatus(source);
@@ -270,27 +259,59 @@ class WorkspaceOutput extends Disposable {
     const navigation = this.navigation;
     scope.abort.signal.addEventListener('abort', cancel, { once: true });
     navigation?.abort.signal.addEventListener('abort', cancel, { once: true });
-    try {
-      const log = await source.read(reading.signal);
-      if (reading.signal.aborted) return;
-      if (log.status === 'unavailable') throw new Error(log.error ?? t('plugins.logUnreadable'));
-      await this.writeText(source, log.tail, reading.signal);
-      source.status = log.status === 'empty' ? t('gateway.diagnostics.emptyLog')
-        : log.truncated ? t('gateway.diagnostics.latestTailOnly') : t('bottom.gatewayLog.loaded');
-      this.showStatus(source); this.refresh.schedule();
-    } catch (error) {
+    let ready = false;
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const initial = new Promise<void>((done, failed) => { resolve = done; reject = failed; });
+    let text = '';
+    let desired: { log: GatewayDiagnosticLog; text: string } | undefined;
+    let writing = false;
+    const failed = (error: unknown) => {
       if (reading.signal.aborted) return;
       source.status = t(source.text === undefined ? 'gateway.diagnostics.readFailed' : 'gateway.diagnostics.refreshFailedWithSnapshot', errorSummary(error));
       this.showStatus(source);
-      if (report) this.notifications.error(error instanceof Error ? error : String(error)); else throw error;
-    } finally {
-      scope.abort.signal.removeEventListener('abort', cancel); navigation?.abort.signal.removeEventListener('abort', cancel);
+      if (!ready) { ready = true; reject(error); }
+      else if (report) this.notifications.error(error instanceof Error ? error : String(error));
+      reading.abort();
+    };
+    const flush = async () => {
+      if (writing) return;
+      writing = true;
+      try {
+        while (desired && !reading.signal.aborted) {
+          const next = desired; desired = undefined;
+          await this.writeText(source, next.text, reading.signal);
+          source.status = next.log.status === 'empty' ? t('gateway.diagnostics.emptyLog')
+            : next.log.truncated ? t('gateway.diagnostics.latestTailOnly') : t('bottom.gatewayLog.loaded');
+          this.showStatus(source);
+          if (!ready) { ready = true; resolve(); }
+        }
+      } catch (error) { failed(error); }
+      finally { writing = false; }
+    };
+    const aborted = () => { if (!ready) { ready = true; reject(reading.signal.reason); } };
+    reading.signal.addEventListener('abort', aborted, { once: true });
+    void watchGatewayDiagnosticLog(0, { ...source.target, log_id: source.descriptor.log_id }, (log, append) => {
+      if (reading.signal.aborted) return;
+      text = (append ? text + log.tail : log.tail).split('\n').slice(-300).join('\n').slice(-256 * 1024);
+      desired = { log, text };
+      void flush();
+    }, reading.signal).catch(failed).finally(() => {
+      scope.abort.signal.removeEventListener('abort', cancel);
+      navigation?.abort.signal.removeEventListener('abort', cancel);
+      reading.signal.removeEventListener('abort', aborted);
+    });
+    try { await initial; }
+    catch (error) {
+      if (reading.signal.aborted && this.reading !== reading) return;
+      if (!report) throw error;
+      if (!scope.abort.signal.aborted) this.notifications.error(error instanceof Error ? error : String(error));
     }
   }
 
   private async openLog(request: GatewayLogTarget, refresh = false): Promise<void> {
     await workspaceContext.ensureReady();
-    this.navigation?.abort.abort(); this.reading?.abort(); this.refresh.cancel();
+    this.navigation?.abort.abort(); this.reading?.abort();
     const navigation = { abort: new AbortController(), channelId: undefined as string | undefined, target: { ...request }, opening: true }; this.navigation = navigation;
     const lifetime = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
     const cancel = () => navigation.abort.abort(); lifetime.signal.addEventListener('abort', cancel, { once: true });
@@ -318,13 +339,13 @@ class WorkspaceOutput extends Disposable {
       if (request.location) await this.locate(source, request.location, navigation.abort.signal);
       else {
         source.followTail = true;
-        await this.readSelected(false); check(); this.refresh.cancel();
+        await this.readSelected(false); check();
         if (request.request_id) await this.findRequest(source, request.request_id, navigation.abort.signal);
       }
       check();
     } finally {
       lifetime.signal.removeEventListener('abort', cancel); lifetime.dispose();
-      if (this.navigation === navigation) { this.navigation = undefined; if (!navigation.abort.signal.aborted) this.refresh.schedule(); }
+      if (this.navigation === navigation) this.navigation = undefined;
     }
   }
 
@@ -332,7 +353,7 @@ class WorkspaceOutput extends Disposable {
     if (!source.queryScope || !location.scope || !location.reference || location.scope.source !== source.descriptor.source
       || source.descriptor.source === 'workspace' && !location.scope.workspace_ids.includes(source.target.workspace_id!)) throw new Error(t('plugins.logOwnerMismatch'));
     // 精确记录请求一旦开始就停止尾读；引用失效不能由下一轮刷新改看替换文件。
-    source.followTail = false; this.refresh.cancel();
+    source.followTail = false; this.reading?.abort();
     const result = await locateGatewayDiagnosticLog(0, location, { gatewayConnectionId: source.target.gateway_connection_id, signal });
     signal.throwIfAborted();
     if (!result.reference || !result.source || (Object.keys(location.reference) as (keyof typeof location.reference)[])
@@ -374,7 +395,7 @@ class WorkspaceOutput extends Disposable {
         const chosen = await this.quickInput.pick(picks, { title: t('bottom.gatewayLog.candidates'), matchOnDescription: true }, token.token);
         signal.throwIfAborted();
         if (chosen) {
-          source.followTail = false;
+          source.followTail = false; this.reading?.abort();
           await this.reveal(source, { startLineNumber: chosen.line, startColumn: chosen.column,
             endLineNumber: chosen.line, endColumn: chosen.column + query.length }, signal);
           source.status = t('bottom.gatewayLog.located'); this.showStatus(source);

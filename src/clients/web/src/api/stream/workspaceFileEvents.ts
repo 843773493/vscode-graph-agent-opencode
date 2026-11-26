@@ -1,9 +1,9 @@
 import type { WorkspaceFileStreamBatch } from "../../types/backend";
 import {
-  decodeJsonSseData,
-  defineSseEvent,
-} from "../../sse/sseClient";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+
+  defineRealtimeEvent,
+} from "../../../../../shared/realtime.js";
+import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
 import {
   validateSseError,
   validateWorkspaceFileChangeBatch,
@@ -25,7 +25,7 @@ export async function streamWorkspaceFileEvents(
   let afterEventId = options?.afterEventId;
   await consumeRealtimeSubscription(port, () => ({ path: '/api/v1/workspace/files/events', method: 'POST', headers: workspaceHeader(options?.workspaceId), body: JSON.stringify({ paths: [...paths], after_event_id: afterEventId }) }), {
     signal: options?.signal,
-    idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
+    idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
     idleTimeoutError: (timeoutMs) => new Error(
       `文件监听流超过 ${timeoutMs}ms 未收到任何数据`,
     ),
@@ -39,17 +39,17 @@ export async function streamWorkspaceFileEvents(
       options?.onConnected?.();
     },
     events: {
-      changes: defineSseEvent(
+      changes: defineRealtimeEvent(
         (data, frame) => validateWorkspaceFileChangeBatch(
-          decodeJsonSseData(data, frame),
+          data,
         ),
         (batch) => {
           options?.onBatch?.(batch);
           afterEventId = Math.max(afterEventId ?? 0, batch.event_id);
         },
       ),
-      error: defineSseEvent(
-        (data, frame) => validateSseError(decodeJsonSseData(data, frame)),
+      error: defineRealtimeEvent(
+        (data, frame) => validateSseError(data),
         (error) => {
           throw new Error(error.message);
         },

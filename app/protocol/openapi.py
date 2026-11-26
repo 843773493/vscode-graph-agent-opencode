@@ -176,7 +176,8 @@ GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "GatewayResourceAddressRequest", "GatewayThreadAddressRequest", "GatewayChangeAddressRequest", "GatewayResourceAddressDTO",
         "GatewayManagedWorkspaceListDTO", "CreateGatewayManagedWorkspaceRequest",
         "CreateFederationManagedWorkspaceRequest",
-        "SshConnectionOptionListDTO", "AddRemoteGatewayRequest",
+        "SshConnectionOptionListDTO", "AddRemoteGatewayRequest", "UpdateRemoteGatewayRequest",
+        "RemoteGatewayTestRequest", "RemoteGatewayTestResultDTO",
         "PortForwardListDTO", "CreatePortForwardRequest",
         "PortForwardHostsDTO",
         "GatewayHealthDTO", "GatewayDiagnosticsDTO", "DevelopmentRuntimeRestartDTO", "GatewayClientRecoveryDTO",
@@ -249,6 +250,14 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     "SseErrorDTO": file_events_pb2.DESCRIPTOR.message_types_by_name["SseError"],
     "PersistentTaskListDTO": public_pb2.DESCRIPTOR.message_types_by_name["PersistentTaskListDTO"],
     "PersistentTaskChangedDTO": public_pb2.DESCRIPTOR.message_types_by_name["PersistentTaskChangedDTO"],
+    **{name: public_pb2.DESCRIPTOR.message_types_by_name[name] for name in (
+        "ThreadExecutionControlDTO", "PendingRequestListDTO",
+        "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO",
+        "NodeDebugStateDTO",
+    )},
+    "GatewayDiagnosticLogDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticLogDTO"],
+    "GatewayManagementDirectoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayManagementDirectoryDTO"],
+    "GatewayConfigEventDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayConfigEventDTO"],
 }
 
 _SSE_DESCRIPTORS: Mapping[str, Descriptor] = {

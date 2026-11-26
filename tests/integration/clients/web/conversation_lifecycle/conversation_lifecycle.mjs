@@ -7326,8 +7326,8 @@ async function runMessageStreamAfter20(surface) {
   assert.ok(replay.requestId);
   assert.equal(replay.error, null, `after_seq=20 必须完成真实 body: ${JSON.stringify(replay)}`);
   assert.equal(replay.eof, true);
-  const events = replay.chunks.join("").split("\n\n").filter((frame) => frame.includes("\ndata:"))
-    .map((frame) => JSON.parse(frame.split("\n").find((line) => line.startsWith("data:")).slice(5)));
+  const events = replay.chunks.join("").split("\n").filter(Boolean).map(line => JSON.parse(line))
+    .filter(frame => frame.type === "event").map(frame => frame.data);
   assert.ok(events.length > 0);
   assert.equal(events[0].event_seq, 21, "续读必须从真实 seq21 开始");
   assert.ok(events.every((event, index) => event.event_seq === index + 21
@@ -7345,9 +7345,9 @@ async function runAttachmentCapabilityBoundary(owner, source, targetFile, source
     { label: `attachment-capability-boundary-${label}`, calls: [
       { id: "attachment-alias-read", name: "read_file", arguments: { path: alias } },
       { id: "attachment-source-read", name: "read_file", arguments: { path: sourceFile } },
-      { id: "attachment-uri-write", name: "write_file", arguments: { file_path: targetFile, content: "forbidden rewrite", expected_version: "absent" } },
-      { id: "attachment-alias-write", name: "write_file", arguments: { file_path: alias, content: "forbidden rewrite", expected_version: "absent" } },
-      { id: "attachment-alias-edit", name: "edit_file", arguments: { file_path: alias, expected_version: `sha256:${"0".repeat(64)}`, old_string: "独占附件事实", new_string: "forbidden rewrite" } },
+      { id: "attachment-uri-write", name: "write_file", arguments: { file_path: targetFile, content: "forbidden rewrite" } },
+      { id: "attachment-alias-write", name: "write_file", arguments: { file_path: alias, content: "forbidden rewrite" } },
+      { id: "attachment-alias-edit", name: "edit_file", arguments: { file_path: alias, old_string: "独占附件事实", new_string: "forbidden rewrite" } },
     ] }, finalResponse(`attachment-capability-boundary-final-${label}`, "同一工作区附件引用均可读，原件写入已明确拒绝。"),
   ]);
   assert.equal(completed.turn.response_items.filter((part) => part.kind === "tool_result").length, 5);
@@ -11848,7 +11848,7 @@ async function installPageDiagnostics(page) {
     headers(request, frame) {
       const entry = realtimeFacts.get(request), original = entry.request;
       const headers = frame.headers;
-      const fact = { ...original, status: frame.status, receivedAt: Date.now(),
+      const fact = { ...original, status: frame.status, receivedAt: Date.now(), bodyText: frame.error_body,
         requestId: headers['x-request-id'] ?? null, contentType: headers['content-type'] ?? null,
         subscriptions: original.body.subscriptions,
         connectedSubscriptions: frame.status === 200 ? [request.subscription_id] : [] };
@@ -11860,13 +11860,6 @@ async function installPageDiagnostics(page) {
           headers: { requestId: fact.requestId, messageStreamId: headers['x-message-stream-id'] ?? null,
             contentType: fact.contentType, contentLength: headers['content-length'] ?? null } });
         messageStreamResponses.push(fact);
-      }
-    },
-    data(request, bytes) {
-      const fact = realtimeFacts.get(request)?.response;
-      if (fact && fact.status !== 200) {
-        fact.bodyText = (fact.bodyText ?? '') + bytes.toString('utf8');
-        assert.ok(Buffer.byteLength(fact.bodyText) <= 65536, '订阅错误正文不得无界缓存');
       }
     },
     end(request, frame) {

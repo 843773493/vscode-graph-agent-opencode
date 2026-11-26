@@ -25,7 +25,7 @@ export interface RealtimeRequest_HeadersEntry {
   value: string;
 }
 
-/** ready、headers、end、error 使用 JSON；正文使用 uint32 大端订阅 ID + 原字节的二进制帧。 */
+/** 所有帧均为 JSON 文本；event 的 data 是结构化业务正文，不嵌套 SSE 或 JSON 字符串。 */
 export interface RealtimeResponse {
   type: string;
   subscription_id?: number | undefined;
@@ -33,6 +33,12 @@ export interface RealtimeResponse {
   headers: { [key: string]: string };
   message?: string | undefined;
   request_id?: string | undefined;
+  event?: string | undefined;
+  id?: string | undefined;
+  data: any | undefined;
+  error_body?: string | undefined;
+  detail: any | undefined;
+  path?: string | undefined;
 }
 
 export interface RealtimeResponse_HeadersEntry {
@@ -182,6 +188,12 @@ function createBaseRealtimeResponse(): RealtimeResponse {
     headers: {},
     message: undefined,
     request_id: undefined,
+    event: undefined,
+    id: undefined,
+    data: undefined,
+    error_body: undefined,
+    detail: undefined,
+    path: undefined,
   };
 }
 
@@ -207,6 +219,12 @@ export const RealtimeResponse: MessageFns<RealtimeResponse> = {
         : {},
       message: isSet(object.message) ? globalThis.String(object.message) : undefined,
       request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : undefined,
+      event: isSet(object.event) ? globalThis.String(object.event) : undefined,
+      id: isSet(object.id) ? globalThis.String(object.id) : undefined,
+      data: isSet(object?.data) ? object.data : undefined,
+      error_body: isSet(object.error_body) ? globalThis.String(object.error_body) : undefined,
+      detail: isSet(object?.detail) ? object.detail : undefined,
+      path: isSet(object.path) ? globalThis.String(object.path) : undefined,
     };
   },
 
@@ -236,6 +254,24 @@ export const RealtimeResponse: MessageFns<RealtimeResponse> = {
     if (message.request_id !== undefined) {
       obj.request_id = message.request_id;
     }
+    if (message.event !== undefined) {
+      obj.event = message.event;
+    }
+    if (message.id !== undefined) {
+      obj.id = message.id;
+    }
+    if (message.data !== undefined) {
+      obj.data = message.data;
+    }
+    if (message.error_body !== undefined) {
+      obj.error_body = message.error_body;
+    }
+    if (message.detail !== undefined) {
+      obj.detail = message.detail;
+    }
+    if (message.path !== undefined) {
+      obj.path = message.path;
+    }
     return obj;
   },
 
@@ -258,6 +294,12 @@ export const RealtimeResponse: MessageFns<RealtimeResponse> = {
     );
     message.message = object.message ?? undefined;
     message.request_id = object.request_id ?? undefined;
+    message.event = object.event ?? undefined;
+    message.id = object.id ?? undefined;
+    message.data = object.data ?? undefined;
+    message.error_body = object.error_body ?? undefined;
+    message.detail = object.detail ?? undefined;
+    message.path = object.path ?? undefined;
     return message;
   },
 };

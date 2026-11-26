@@ -37,7 +37,10 @@ from app.schemas.gateway.plugin_installation import (
     PluginInstallOperationDTO,
 )
 from app.schemas.gateway.plugin_private_inputs import PluginPrivateInputWriteRequest
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import (
+    PluginBinding,
+    WorkspacePluginRefreshRequest,
+)
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginSnapshot
 from configs.plugin_parameters import PluginPrivateInputReference
 
@@ -396,11 +399,11 @@ async def test_startup_handoff_reports_failed_binding_without_rejecting_authenti
         state="failed", error="插件包版本不存在")
     runtime.slots = {GatewayPluginRuntime.key(binding): slot}
     request = cast(Request, SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator)),
+        app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator, service_plugins=runtime)),
         headers={"X-BoxTeam-Backend-Generation": "original-generation"},
         state=SimpleNamespace(request_id="original-request"),
     ))
-    response = await management_plugins.refresh_workspace(target.workspace_id, request, wait_for_handoff=True)
+    response = await management_plugins.refresh_workspace(target.workspace_id, WorkspacePluginRefreshRequest(bindings=[]), request, wait_for_handoff=True)
     assert response.data is not None and response.data.state == "failed"
     assert response.data.workspace_id == target.workspace_id
     assert response.data.error and "missing.plugin/probe" in response.data.error
@@ -425,3 +428,42 @@ async def test_startup_handoff_still_rejects_unverified_configuration_owner(
     assert coordinator.snapshots == {}
     runtime.apply_scope.assert_not_awaited()
     assert coordinator.states[target.workspace_id].state == ("waiting" if failure == "transport" else "failed")
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_refresh_delivers_exact_static_service_ui_without_waiting_for_runtime(
+    startup_plugin_handoff, waiting: bool,
+) -> None:
+    """无密参交接也携带声明；waiting 不借旧运行 revision 切换文案。"""
+    import commentjson
+
+    from app.schemas.gateway.service_plugin import (
+        ServicePluginManifest,
+        WorkspacePluginConfigurationDTO,
+    )
+
+    target, runtime, coordinator = startup_plugin_handoff
+    manifest = commentjson.loads((Path.cwd() / "resources/plugins/developer-tools/plugin.jsonc").read_text())
+    plugin = ServicePluginManifest.model_validate(next(item for item in manifest["plugins"] if item["id"] == "terminal"))
+    binding = PluginBinding(package_id=manifest["package_id"], plugin_id=plugin.id,
+        package_version=manifest["version"], workspace_id=target.workspace_id, enabled=True)
+    runtime.declaration = Mock(return_value=plugin)
+    state = WorkspacePluginConfigurationDTO(workspace_id=target.workspace_id,
+        state="waiting" if waiting else "ready", revision="older-runtime")
+    coordinator.request_refresh = Mock(return_value=state)
+    coordinator.refresh_startup = AsyncMock(return_value=state)
+    request = cast(Request, SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator, service_plugins=runtime)),
+        headers={"X-BoxTeam-Backend-Generation": "original-generation"},
+        state=SimpleNamespace(request_id="activity-ui"),
+    ))
+    response = await management_plugins.refresh_workspace(target.workspace_id,
+        WorkspacePluginRefreshRequest(bindings=[binding]), request, wait_for_handoff=not waiting)
+    assert response.data is not None
+    assert response.data.revision == "older-runtime"
+    declaration, = response.data.service_ui
+    assert declaration.binding == binding
+    assert declaration.services["http"].tools["exec_command"].activity.running["zh-cn"] == "正在执行命令"
+    assert "socket" not in declaration.services
+    runtime.declaration.assert_called_once_with(binding)
+    runtime.apply_scope.assert_not_awaited()

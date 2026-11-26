@@ -1,6 +1,6 @@
 # 目录用途
 
-`src/clients/web/src/api/stream/` 存放浏览器前端的实时事件传输与 SSE 解析与消息流快照 API 客户端：Turn 消息流订阅、会话 Trace 历史与事件流、工作区文件变更监听流，以及消息流快照的严格 DTO 校验。
+`src/clients/web/src/api/stream/` 存放浏览器前端的实时事件传输、有限 SSE 解析与消息流快照 API 客户端：Turn 消息流订阅、会话 Trace 历史与事件流、工作区文件变更监听流，以及消息流快照的严格 DTO 校验。
 
 `federatedSearch.ts` 消费 Gateway 的请求级搜索流，复用共享 SSE 与生成校验器，核对范围、事件顺序、领域归属及唯一终态。跨目标并发、配额、独立 cursor 和错误均由 Gateway 调度，本模块不预检工作区、不另建 fan-out、不自动重试分支。一个总期限覆盖建连与正文消费，取消回收原 reader。
 
@@ -11,14 +11,14 @@
 与相邻文件的边界：
 
 - `api/http.ts`（上级目录）：统一请求屏障（Gateway 本机凭据、重试、超时）与 JSON 解包。本包所有 HTTP 入口都基于它，不自带传输层。历史查询走 `requestJson`，常驻事件统一走 `realtime.ts`，有限请求流走 `requestGatewayResponse`。
-- `api/session/`（上级目录）：会话域 API。大多数模块提供一次性请求-响应操作；`sessionActivity.ts` 按会话领域拥有活动流 endpoint，通过 `realtime.ts` 消费原 SSE。本包负责共享连接及消息、Trace、工作区文件流客户端，不重复实现会话活动 endpoint。
+- `api/session/`（上级目录）：会话域 API。大多数模块提供一次性请求-响应操作；`sessionActivity.ts` 按会话领域拥有活动流 endpoint，通过 `realtime.ts` 消费结构化事件。本包负责共享连接及消息、Trace、工作区文件流客户端，不重复实现会话活动 endpoint。
 - `messageStreamSnapshot.ts`：本包内唯一负责**严格 DTO 校验**的模块——对快照帧逐字段校验（未知字段、非负整数、布尔、必填数组），与 `api/http.ts` 的统一请求屏障职责不同，不得把校验逻辑上移到 http。
 - 包内依赖：`sessionMessageStream.ts` 使用 `messageStreamSnapshot.ts` 校验事件和快照；`sessionTraceStream.ts`、`workspaceFileEvents.ts` 使用 `realtime.ts` 共享 Gateway WebSocket。测试可以跨这些客户端做集成断言。
 - `types/`、`sseClient`、`sseRuntimeSchemas`：协议类型与 SSE 运行时原语的权威来源，本包只消费。
 
 # 可修改内容
 
-- SSE 事件订阅的通道建立、帧解析、游标（`Last-Event-ID`）处理与专用游标失效错误。
+- 实时事件订阅的通道建立、帧解析、游标（`Last-Event-ID`）处理与专用游标失效错误。
 - 消息流快照与事件的严格 DTO 校验规则。
 - 工作区文件变更批次的校验与转发。
 - 本包内部的模块拆分与符号导出调整。
@@ -41,4 +41,6 @@
 - 修改本目录后需要运行前端静态检查和 `bun run build`。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
-- `realtime.ts` 是业务事件唯一订阅入口，凭据复用 `http.ts`，连接、动态订阅和字节反压复用 `src/shared/realtime.js`；本层负责 SSE 消费与有界重连；重连重新调用请求工厂获取各 owner 最新游标，不能叠加传输重试。
+- `realtime.ts` 是业务事件唯一订阅入口，凭据复用 `http.ts`，连接、动态订阅、字节反压和重试预算复用 `src/shared/realtime.js`；本层负责 JSON 事件消费与错误归属，不构造 SSE Response 或解析 SSE；重连重新调用请求工厂获取各 owner 最新游标，不能叠加传输重试。
+
+- 常驻观察的 EOF 视为意外断连，通过共享有界重试重新取得领域游标；消息流等有限领域流显式声明 `allowEnd`。403、410、协议错误不自动重试。凭据刷新仍由本层负责，退避与预算唯一实现在 `src/shared/realtime.js`。

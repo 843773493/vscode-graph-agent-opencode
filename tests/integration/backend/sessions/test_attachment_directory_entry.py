@@ -476,21 +476,19 @@ async def test_directory_file_owner_navigation_mutation_and_revision_share_origi
     assert original.content == "原件 Ω\n"
     with pytest.raises(PermissionError, match="只读"):
         await service.update_file_content(path=ref.file_id, content="不得覆盖", expected_revision=original.revision)
-    created = container.text_mutations.execute(CreateText(target=result_uri, content="first Ω\n", expected_version="absent"))
+    created = container.text_mutations.execute(CreateText(target=result_uri, content="first Ω\n"))
     assert created["status"] == "success" and created["files"][0]["path"] == result_uri
     before = await service.get_file_content(path=result_uri)
     saved = await service.update_file_content(path=result_uri, content="second Ω\n", expected_revision=before.revision)
     with pytest.raises(WorkspaceFileConflictError):
         await service.update_file_content(path=result_uri, content="过时写入", expected_revision=before.revision)
-    edited = await container.text_mutations.execute_async(EditText(target=result_uri, old_string="second", new_string="third",
-        expected_version="sha256:" + saved.revision))
+    edited = await container.text_mutations.execute_async(EditText(target=result_uri, old_string="second", new_string="third"))
     assert edited["status"] == "success"
-    version = "sha256:" + sha256_hex("third Ω\n".encode())
     patched = container.text_mutations.execute(PatchText(target=root,
         input="*** Begin Patch\n*** Update File: derived/处理结果.txt\n@@\n-third Ω\n+final Ω\n*** End Patch",
-        expected_versions={"derived/处理结果.txt": version}, explanation="只改处理输出"))
+        explanation="只改处理输出"))
     assert patched["status"] == "success"
-    assert TextMutationRequest.from_command(CreateText(target=result_uri, content="x", expected_version="absent")).command.target == result_uri
+    assert TextMutationRequest.from_command(CreateText(target=result_uri, content="x")).command.target == result_uri
     for sync in (False, True):
         request = ResourceNavigationRequest(uri=result_uri, operation="read")
         result = navigation.navigate_sync(request, local_gateway_id=gateway) if sync else await navigation.navigate(request, local_gateway_id=gateway)
@@ -565,7 +563,7 @@ async def test_directory_file_access_does_not_open_native_private_paths_or_follo
         with pytest.raises(ForbiddenError):
             await service.list_files(path=target)
     with pytest.raises(PermissionError):
-        container.text_mutations.execute(CreateText(target=file_uri_child(root, "preview", "bad.txt"), content="x", expected_version="absent"))
+        container.text_mutations.execute(CreateText(target=file_uri_child(root, "preview", "bad.txt"), content="x"))
     derived = file_uri_child(root, "derived")
     private = native / "derived/.boxteam"
     private.mkdir()

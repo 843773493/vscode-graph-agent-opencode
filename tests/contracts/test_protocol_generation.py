@@ -85,7 +85,7 @@ def test_resource_navigation_wire_keeps_bounded_request_and_lightweight_nodes() 
         "node": 1, "entries": 2, "content": 3, "truncated": 4,
         "next_cursor": 5, "truncation_reason": 6, "view": 7,
         "content_encoding": 8, "media_type": 9, "mime_type": 10, "line_offset": 11,
-        "matches": 12, "content_hash": 13, "contexts": 14,
+        "matches": 12, "contexts": 14,
     }
     listing = public_pb2.ResourceNavigationResultDTO(node=root, entries=[file], truncated=True,
         next_cursor="opaque-next", truncation_reason="entry_limit", view="live")
@@ -271,18 +271,16 @@ def test_gateway_complete_backend_group_request_and_results_preserve_wire_contra
 def test_text_mutation_wire_binds_one_command_and_preserves_unknown_observations():
     request = public_pb2.TextMutationRequest(timeout_ms=2700, max_response_bytes=65536)
     request.create.target = "boxteam://workspace/ws/resources/files/root/new.txt"
-    request.create.expected_version = "absent"
     request.create.content = "你好\r\n"
     request.edit.target = "boxteam://workspace/ws/resources/files/root/existing.txt"
     request.edit.old_string = "old"
     request.edit.new_string = "new"
-    request.edit.expected_version = "sha256:" + "a" * 64
     decoded = public_pb2.TextMutationRequest.FromString(request.SerializeToString())
     assert decoded.WhichOneof("command") == "edit" and not decoded.HasField("create")
-    assert decoded.edit.expected_version == "sha256:" + "a" * 64 and decoded.timeout_ms == 2700
+    assert decoded.edit.new_string == "new" and decoded.timeout_ms == 2700
     response = public_pb2.TextMutationTransferDTO()
     response.receipt.status, response.receipt.effect = "error", "unknown"
-    file = response.receipt.files.add(path=decoded.edit.target, state="unknown", expected_version=decoded.edit.expected_version)
+    file = response.receipt.files.add(path=decoded.edit.target, state="unknown")
     assert not file.HasField("exists") and not file.HasField("intended_version")
     parsed = public_pb2.TextMutationTransferDTO.FromString(response.SerializeToString())
     assert parsed.receipt.effect == "unknown" and parsed.snapshots == []

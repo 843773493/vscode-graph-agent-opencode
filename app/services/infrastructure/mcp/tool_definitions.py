@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
 from langchain_core.tools import BaseTool
 
 from app.agents.model_tool_schema import (
@@ -140,6 +141,7 @@ class ToolDefinition:
     """工具契约与发布资源：后者还包含参与资源 revision 的 Skill 关联。"""
 
     metadata: ToolMetadata
+    ui: ToolUi | None = field(default=None, kw_only=True, compare=False)
     schema_hash: str
     description: str
     _input_schema_json: bytes
@@ -170,6 +172,7 @@ def definition_from_tool(tool: BaseTool, metadata: ToolMetadata) -> ToolDefiniti
     schema = export_model_tool_json_schema(tool)
     return ToolDefinition(
         metadata, extension_schema_hash(schema), tool.description, canonical_json_bytes(schema),
+        ui=None if (tool.metadata or {}).get("ui") is None else ToolUi.model_validate(tool.metadata["ui"]),
         plugin_tool_source=plugin_tool_source_from_tool(tool),
         product_tool_contract=(
             (tool.name, 1) if metadata.origin == "custom"

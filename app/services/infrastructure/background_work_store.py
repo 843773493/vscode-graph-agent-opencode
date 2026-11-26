@@ -24,6 +24,10 @@ class BackgroundWorkStore:
         self._topology = NavigationTopologyGate(sessions_dir)
         self._lifecycle = SessionLifecycleGate(sessions_dir)
 
+    def changes(self, session_id: str) -> AsyncIterator[None]:
+        path = self._resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+        return SessionControlStore.changes(path)
+
     def session_ids(self) -> list[str]:
         _revision, nodes = self._resolver.catalog_store.read_nodes_snapshot(kind="session")
         return [node.node_id for node in nodes if node.state == "active"]

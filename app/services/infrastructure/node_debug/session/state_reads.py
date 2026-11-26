@@ -36,6 +36,20 @@ class NodeDebugStateReadMixin:
         self._configuration_registry.refresh_new_files(session_id, thread_id)
         runtime = self._runtimes.get(owner)
         await self._reconcile_session_sources(session_id, thread_id, runtime)
+        return await self._snapshot_state(session_id, thread_id)
+
+    async def stream_state(self, session_id: str, thread_id: str):
+        first = True
+        async for _ in self._session_state.changes(session_id, thread_id):
+            if first:
+                first = False
+                yield await self.get_state(session_id, thread_id)
+            else:
+                yield await self._snapshot_state(session_id, thread_id)
+
+    async def _snapshot_state(self, session_id: str, thread_id: str) -> NodeDebugStateDTO:
+        owner = session_id, thread_id
+        runtime = self._runtimes.get(owner)
         if runtime is None:
             selection = self._configuration_registry.selection(session_id, thread_id)
             claim = self._claim_runtime.active_claim(session_id, thread_id)

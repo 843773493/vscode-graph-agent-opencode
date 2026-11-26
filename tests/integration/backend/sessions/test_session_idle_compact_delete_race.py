@@ -21,6 +21,7 @@ from app.api.deps import (
 )
 from app.api.sessions import router as sessions_router
 from app.core.job_event_bus import JobEventBus
+from app.core.workspace_identity import bind_workspace_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.session import SessionDTO
@@ -35,7 +36,11 @@ from app.services.business.session_navigation.operations_service import (
 from app.services.business.session_navigation.service import SessionCatalogService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from app.services.infrastructure.session_trace.store import TraceEventStore
+from app.services.orchestration.execution_queue import ExecutionQueueService
 from tests.harness.python.run_context import TestRunContext
 from tests.support.session_navigation.catalog_intents import create_catalog_intent
 from tests.unit.core.catalog_workspace_helper import (
@@ -94,6 +99,7 @@ async def harness() -> AsyncIterator[_Harness]:
     if run_context.workspace_root.exists():
         shutil.rmtree(run_context.workspace_root)
     workspace = build_catalog_workspace(run_context.output_root)
+    bind_workspace_id(workspace.workspace_root, workspace.workspace_id)
     session_service = SessionService(
         config_service=ConfigService(),
         trace_event_store=TraceEventStore(sessions_dir=workspace.sessions_root),
@@ -106,6 +112,11 @@ async def harness() -> AsyncIterator[_Harness]:
         job_event_bus=JobEventBus(),
         job_executor=_ImmediateJobExecutor(),
         session_lifecycle_guard=session_service.assert_session_active,
+        execution_queue_service=ExecutionQueueService(
+            sessions_dir=workspace.sessions_root,
+            owner=RolloutCheckpointSaver(sessions_dir=workspace.sessions_root),
+            input_reader=lambda _: pytest.fail("空队列不应读取消息正文"),
+        ),
     )
     catalog_service = SessionCatalogService(
         session_service=session_service,
@@ -130,7 +141,7 @@ async def harness() -> AsyncIterator[_Harness]:
         compaction_service
     )
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=api, raise_app_exceptions=False),
+        transport=httpx.ASGITransport(app=api),
         base_url="http://session-idle-delete-race.test",
         timeout=10,
     ) as client:
@@ -217,7 +228,7 @@ async def test_compaction_during_real_delete_returns_conflict_before_checkpoint_
         )
 
         assert compact.status_code == 409, compact.text
-        assert "session_deletion_pending" in compact.json()["detail"]
+        assert compact.json()["detail"]["code"] == "session_deletion_pending"
         assert session_get_calls == 0
         assert harness.checkpoint_adapter.load_calls == 0
         assert harness.compactor.source_calls == harness.compactor.request_calls == 0

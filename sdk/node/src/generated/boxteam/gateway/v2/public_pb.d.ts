@@ -3407,6 +3407,46 @@ export declare type GatewayManagementTargetDTO = Message<"boxteam.gateway.v2.Gat
    * @generated from field: optional int64 remote_gateway_port = 7;
    */
   remoteGatewayPort?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string host = 8;
+   */
+  host?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 port = 9;
+   */
+  port?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string username = 10;
+   */
+  username?: string | undefined;
+
+  /**
+   * @generated from field: optional string ssh_config_host = 11;
+   */
+  sshConfigHost?: string | undefined;
+
+  /**
+   * @generated from field: optional string private_key_path = 12;
+   */
+  privateKeyPath?: string | undefined;
+
+  /**
+   * @generated from field: optional string configuration_revision = 13;
+   */
+  configurationRevision?: string | undefined;
+
+  /**
+   * @generated from field: optional string status = 14;
+   */
+  status?: string | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 15;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -3428,6 +3468,11 @@ export declare type GatewayManagementDirectoryDTO = Message<"boxteam.gateway.v2.
    * @generated from field: repeated boxteam.gateway.v2.GatewayManagementTargetDTO items = 2;
    */
   items: GatewayManagementTargetDTO[];
+
+  /**
+   * @generated from field: int64 revision = 3;
+   */
+  revision: bigint;
 };
 
 /**
@@ -3733,19 +3778,19 @@ export declare type SshConnectionOptionDTO = Message<"boxteam.gateway.v2.SshConn
   label: string;
 
   /**
-   * @generated from field: string host = 4;
+   * @generated from field: optional string host = 4;
    */
-  host: string;
+  host?: string | undefined;
 
   /**
-   * @generated from field: int64 port = 5;
+   * @generated from field: optional int64 port = 5;
    */
-  port: bigint;
+  port?: bigint | undefined;
 
   /**
-   * @generated from field: string username = 6;
+   * @generated from field: optional string username = 6;
    */
-  username: string;
+  username?: string | undefined;
 
   /**
    * @generated from field: optional string ssh_config_host = 8;
@@ -3772,6 +3817,11 @@ export declare type SshConnectionOptionListDTO = Message<"boxteam.gateway.v2.Ssh
    * @generated from field: repeated boxteam.gateway.v2.SshConnectionOptionDTO items = 1;
    */
   items: SshConnectionOptionDTO[];
+
+  /**
+   * @generated from field: string config_path = 2;
+   */
+  configPath: string;
 };
 
 /**
@@ -3779,6 +3829,110 @@ export declare type SshConnectionOptionListDTO = Message<"boxteam.gateway.v2.Ssh
  * Use `create(SshConnectionOptionListDTOSchema)` to create a new message.
  */
 export declare const SshConnectionOptionListDTOSchema: GenMessage<SshConnectionOptionListDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.UpdateRemoteGatewayRequest
+ */
+export declare type UpdateRemoteGatewayRequest = Message<"boxteam.gateway.v2.UpdateRemoteGatewayRequest"> & {
+  /**
+   * @generated from field: string expected_revision = 1;
+   */
+  expectedRevision: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.AddRemoteGatewayRequest connection = 3;
+   */
+  connection?: AddRemoteGatewayRequest | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 4;
+   */
+  enabled?: boolean | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.UpdateRemoteGatewayRequest.
+ * Use `create(UpdateRemoteGatewayRequestSchema)` to create a new message.
+ */
+export declare const UpdateRemoteGatewayRequestSchema: GenMessage<UpdateRemoteGatewayRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.RemoteGatewayTestRequest
+ */
+export declare type RemoteGatewayTestRequest = Message<"boxteam.gateway.v2.RemoteGatewayTestRequest"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.AddRemoteGatewayRequest connection = 1;
+   */
+  connection?: AddRemoteGatewayRequest | undefined;
+
+  /**
+   * @generated from field: optional string gateway_connection_id = 2;
+   */
+  gatewayConnectionId?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.RemoteGatewayTestRequest.
+ * Use `create(RemoteGatewayTestRequestSchema)` to create a new message.
+ */
+export declare const RemoteGatewayTestRequestSchema: GenMessage<RemoteGatewayTestRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.RemoteGatewayTestStageDTO
+ */
+export declare type RemoteGatewayTestStageDTO = Message<"boxteam.gateway.v2.RemoteGatewayTestStageDTO"> & {
+  /**
+   * @generated from field: string stage = 1;
+   */
+  stage: string;
+
+  /**
+   * @generated from field: string status = 2;
+   */
+  status: string;
+
+  /**
+   * @generated from field: int64 elapsed_ms = 3;
+   */
+  elapsedMs: bigint;
+
+  /**
+   * @generated from field: string detail = 4;
+   */
+  detail: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.RemoteGatewayTestStageDTO.
+ * Use `create(RemoteGatewayTestStageDTOSchema)` to create a new message.
+ */
+export declare const RemoteGatewayTestStageDTOSchema: GenMessage<RemoteGatewayTestStageDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.RemoteGatewayTestResultDTO
+ */
+export declare type RemoteGatewayTestResultDTO = Message<"boxteam.gateway.v2.RemoteGatewayTestResultDTO"> & {
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.RemoteGatewayTestStageDTO stages = 1;
+   */
+  stages: RemoteGatewayTestStageDTO[];
+
+  /**
+   * @generated from field: int64 elapsed_ms = 2;
+   */
+  elapsedMs: bigint;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.RemoteGatewayTestResultDTO.
+ * Use `create(RemoteGatewayTestResultDTOSchema)` to create a new message.
+ */
+export declare const RemoteGatewayTestResultDTOSchema: GenMessage<RemoteGatewayTestResultDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.UpdateGatewayWorkspaceRequest

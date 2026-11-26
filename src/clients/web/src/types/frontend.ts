@@ -119,6 +119,7 @@ export interface ConversationView {
     status: string;
     tool_call_id?: string | null;
   }>;
+  activityItems?: import("../state/messageStream/types").LiveActivityItem[];
   responseItems?: TurnResponseItem[];
   messageStream?: {
     connectionStatus: MessageStreamState["connectionStatus"];
@@ -127,6 +128,7 @@ export interface ConversationView {
     failure: MessageStreamState["failure"];
     protocolError?: MessageStreamState["protocolError"];
     activeState?: MessageStreamState["activeState"];
+    recovery?: MessageStreamState["recovery"];
     activities?: MessageStreamState["activities"];
     resumable: boolean;
   };

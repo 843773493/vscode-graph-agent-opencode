@@ -1,5 +1,5 @@
 import { consumeRealtimeSubscription } from "../stream/realtime";
-import { decodeJsonSseData, defineSseEvent } from "../../sse/sseClient";
+import {  defineRealtimeEvent } from "../../../../../shared/realtime.js";
 import type { APIResponse } from "../../types/backend";
 import {
   gatewayWorkspaceRequestHeaders,
@@ -242,8 +242,8 @@ export function streamSessionCatalogSnapshots(
   return consumeRealtimeSubscription(port, () => ({ path: '/api/v1/session-catalog/snapshot/events', headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
     signal: options.signal,
     events: {
-      session_navigation: defineSseEvent(
-        (data, frame) => decodeJsonSseData(data, frame) as SessionCatalogSnapshot,
+      session_navigation: defineRealtimeEvent(
+        (data, frame) => data as SessionCatalogSnapshot,
         options.onSnapshot,
       ),
     },

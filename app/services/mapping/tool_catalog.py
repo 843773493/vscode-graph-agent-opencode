@@ -41,6 +41,7 @@ def tools_to_catalog_definitions(
         group_fields = group.as_catalog_fields()
         tools.append(
             {
+                "ui": (tool.metadata or {}).get("ui"),
                 "id": tool_name,
                 "name": tool_name,
                 "origin": "custom" if spec is not None else "builtin",
@@ -56,6 +57,7 @@ def tools_to_catalog_definitions(
         if metadata.tool_id in tool_map:
             raise RuntimeError(f"扩展工具与 Agent 工具命名冲突: {metadata.tool_id}")
         tools.append({
+            "ui": definition.ui.model_dump(mode="json", exclude_none=True) if definition.ui else None,
             "id": metadata.tool_id, "name": metadata.tool_id, "origin": metadata.origin,
             "description": definition.description, "parameters": definition.input_schema,
             "category": metadata.kind, "kind": metadata.kind, "group_id": metadata.group_id,

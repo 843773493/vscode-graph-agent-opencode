@@ -143,24 +143,25 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 for forbidden in (str(workspace), str(home), "local-dev-token"):
                     assert forbidden not in response.text
                 assert set(response.json()["data"]) == {"node", "entries", "content", "truncated", "next_cursor", "truncation_reason", "view",
-                                                        "content_encoding", "media_type", "mime_type", "line_offset", "matches", "content_hash", "contexts"}
+                                                        "content_encoding", "media_type", "mime_type", "line_offset", "matches", "contexts"}
                 assert response.json()["data"]["view"] == "live"
                 assert response.json()["data"]["node"]["uri"] == parse_resource_uri(uri, local_gateway_id=gateway_id).display_uri
                 for node in (response.json()["data"]["node"], *response.json()["data"]["entries"]):
-                    assert set(node) == {"uri", "resource_shape", "operations", "child_path", "stat"}
+                    assert set(node) == {"uri", "canonical_uri", "resource_shape", "operations", "child_path", "stat"}
+                    if node["canonical_uri"] is not None:
+                        assert parse_resource_uri(node["canonical_uri"], local_gateway_id=gateway_id).scope_id == workspace_id
                 return response.json()["data"]
 
             files_root = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root",))
             root = await navigate(files_root, "describe")
             assert root["node"]["stat"]["size"] == workspace.stat().st_size
-            assert root["content_hash"] is None
-            assert root["node"] == {"uri": files_root, "resource_shape": "directory", "operations": ["describe", "list", "search"],
+            assert root["node"] == {"uri": files_root, "canonical_uri": files_root, "resource_shape": "directory", "operations": ["describe", "list", "search"],
                                     "child_path": "file_segments", "stat": root["node"]["stat"]}
             binary_uri = files_root + "/src/nontext.bin"
             binary_stat = await navigate(binary_uri, "describe")
             assert binary_stat["node"]["resource_shape"] == "file"
             assert binary_stat["node"]["stat"]["size"] == 3
-            assert binary_stat["content"] is None and binary_stat["content_hash"] is None
+            assert binary_stat["content"] is None
             # 未知二进制类型不能伪装文本；auto 只分派原 owner 已支持的媒体。
             for read_format in ("text", "auto"):
                 nontext = await client.post(path, json={"uri": binary_uri, "operation": "read", "read_format": read_format})
@@ -186,14 +187,11 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert (await navigate(found["entries"][0]["uri"], "read"))["content"] == "工作区源码 Ω\n"
             bounded = await navigate(found["entries"][0]["uri"], "read", max_bytes=4)
             assert bounded["content"] == "工" and bounded["truncated"]
-            assert bounded["content_hash"] is None
-            full = await navigate(found["entries"][0]["uri"], "read")
-            assert full["content_hash"] == "sha256:" + hashlib.sha256((workspace / "src/中文 文件.v2.md").read_bytes()).hexdigest()
+            await navigate(found["entries"][0]["uri"], "read")
             file_uri = found["entries"][0]["uri"]
             preview = await client.get("/api/v1/workspace/files/content", params={"path": file_uri})
             assert preview.status_code == 200, preview.text
             original_revision = preview.json()["data"]["revision"]
-            assert "sha256:" + original_revision == full["content_hash"]
             saved = await client.put("/api/v1/workspace/files/content", params={"path": file_uri}, json={
                 "content": "HTTP保存的正文 Ω\r\n", "expected_revision": original_revision,
             })
@@ -205,7 +203,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             # 后续 stat 可观察新正文，不能替用户旧草稿推进 CAS 基线。
             changed_stat = await navigate(file_uri, "describe")
             assert changed_stat["node"]["stat"]["size"] == len(saved_raw)
-            assert changed_stat["content"] is None and changed_stat["content_hash"] is None
+            assert changed_stat["content"] is None
             stale = await client.put("/api/v1/workspace/files/content", params={"path": file_uri}, json={
                 "content": "过时草稿不得覆盖", "expected_revision": original_revision,
             })
@@ -213,7 +211,6 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             for response in (preview, saved, stale):
                 assert response.headers["X-Request-ID"] == response.json()["request_id"]
                 assert str(workspace) not in response.text
-            assert (await navigate(file_uri, "read"))["content_hash"] == "sha256:" + hashlib.sha256(saved_raw).hexdigest()
             assert (await navigate(files_root, "list", limit=1))["truncated"]
             bulk = await navigate(files_root, "search", query="bulk-needle", limit=7)
             assert len(bulk["entries"]) == 7 and bulk["truncated"]
@@ -247,7 +244,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert agents["content"] == "工作区规范\n"
             assert agents["node"]["operations"] == ["describe", "read"] and agents["node"]["child_path"] is None
             readonly = await client.put("/api/v1/workspace/files/content", params={"path": agents_uri}, json={
-                "content": "不得通过普通文件入口改写只读来源", "expected_revision": agents["content_hash"].removeprefix("sha256:"),
+                "content": "不得通过普通文件入口改写只读来源", "expected_revision": hashlib.sha256("工作区规范\n".encode()).hexdigest(),
             })
             assert readonly.status_code == 400, readonly.text
             assert "文件入口必须指向" in readonly.text
@@ -472,6 +469,11 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS,
                 timeout=60, trust_env=False,
             ) as recovered_client:
+                # Gateway 就绪早于托管后端；先走真实工作区初始化，再计删除收尾期限。
+                recovered_workspace = await recovered_client.get("/api/v1/workspace")
+                assert recovered_workspace.status_code == 200, recovered_workspace.text
+                assert recovered_workspace.json()["data"]["workspace_id"] == workspace_id
+                assert recovered_workspace.headers["X-Request-ID"] == recovered_workspace.json()["request_id"]
                 settled = await wait_for_navigation_operation(recovered_client, operation_id, wait_for_settlement=True)
                 assert settled["state"] == "committed" and settled["settlement"] == "settled"
                 assert settled["receipt_revision"] > receipt["receipt_revision"]

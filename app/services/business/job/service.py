@@ -220,6 +220,7 @@ class JobService:
             get_current_jobs=lambda: self._thread_current_job,
             persist_terminal_status=self._persist_terminal_execution_status,
             input_owner=input_owner,
+            on_changed=lambda session_id: self._control_service.notify_changed(session_id),
         )
         self._control_service = JobControlService(
             get_jobs=lambda: self._jobs,
@@ -656,6 +657,9 @@ class JobService:
 
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
         return await self._control_service.snapshot(session_id, thread_id)
+
+    def stream_thread_control(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadExecutionControlDTO]:
+        return self._control_service.changes(session_id, thread_id)
 
     async def control_thread_advancement(
         self, session_id: str, thread_id: str, *, action: str,
@@ -1269,6 +1273,7 @@ class JobService:
                 return
 
             self._thread_current_job.pop((finished_job.session_id, finished_job.thread_id))
+            self._control_service.notify_changed(finished_job.session_id)
             should_dispatch = self._pending_queue.peek_head(finished_job.session_id, finished_job.thread_id) is not None
 
         if not should_dispatch:
@@ -1799,6 +1804,7 @@ class JobService:
         reason: str,
     ) -> None:
         event_job_id = snapshot.active_job_id
+        self._control_service.notify_changed(snapshot.session_id)
         if event_job_id is None and snapshot.requests:
             event_job_id = snapshot.requests[0].job_id
         if event_job_id is None or self._bus is None:

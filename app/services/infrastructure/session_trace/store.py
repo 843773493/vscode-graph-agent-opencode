@@ -63,7 +63,7 @@ class TraceEventStore:
         )
         self._writers: list[TraceDatabase | None] = [None] * TRACE_STORE_LOCK_SHARDS
         self._closed = False
-        self._event_service = event_service if event_service is not None else EventChannelService()
+        self._event_service = event_service or EventChannelService()
 
     @staticmethod
     def _shard(session_id: str) -> int:
@@ -78,6 +78,25 @@ class TraceEventStore:
             name=channel_name(SESSION_TRACE_CHANNEL_KIND, f"{session_id}:{thread_id or '*'}"),
             overflow_policy="fail_closed", history_size=0,
         )
+
+    @staticmethod
+    def _observation_spec(session_id: str, thread_id: str) -> EventChannelSpec:
+        return EventChannelSpec(name=channel_name("resource.observe", f"trace:{session_id}:{thread_id}"),
+                                overflow_policy="gap", max_queue_size=1, history_size=0)
+
+    async def changes(self, session_id: str, thread_id: str):
+        spec = self._observation_spec(session_id, thread_id)
+        channel = self._event_service.ensure_channel(spec)
+        subscription = channel.subscribe(label="thread-history")
+        try:
+            yield None
+            while True:
+                await subscription.next()
+                subscription.pending()
+                yield None
+        finally:
+            channel.unsubscribe(subscription)
+            self._event_service.remove_channel_if_unused(spec.name)
 
     def _database_path(self, session_id: str) -> Path:
         return (
@@ -137,6 +156,11 @@ class TraceEventStore:
                 if channel is not None:
                     channel.publish(record)
                     self._event_service.remove_channel_if_unused(channel.spec.name)
+            if record.thread_id is not None:
+                observation = self._event_service.find_channel(self._observation_spec(session_id, record.thread_id).name)
+                if observation is not None:
+                    observation.publish(True)
+
 
     def read_events(
         self,

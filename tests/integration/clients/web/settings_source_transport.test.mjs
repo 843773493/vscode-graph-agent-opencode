@@ -51,6 +51,21 @@ test('来源编辑器只编码一次 URI，Tab 路径保留真实来源键', () 
   }
 });
 
+test('比较读取保留草稿CAS，原文本模型接受已保存正文才更新基线', async () => {
+  const f = fixture();
+  try {
+    await f.files.readFile(f.resource);
+    const original = f.files.backup(f.resource);
+    f.files.models.getModel = () => ({ getValue: () => '{"draft":true}' });
+    f.document.file_digest = 'externally-updated';
+    await f.files.readFile(f.resource);
+    expect(f.files.currentDocument(f.resource).file_digest).toBe('externally-updated');
+    expect(f.files.backup(f.resource)).toEqual(original);
+    f.files.acceptResolvedBaseline(f.resource);
+    expect(f.files.backup(f.resource).baseline.base_file_digest).toBe('externally-updated');
+  } finally { f.files.dispose(); }
+});
+
 function fixture({ confirm, respond } = { confirm: async () => ({ confirmed: true }) }) {
   const calls = [], sourceKey = 'gateway_mutable_override';
   const document = { gateway_id: 'gateway-a', source_key: sourceKey, writable: true, jsonc: '{}\n',

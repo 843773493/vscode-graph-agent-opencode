@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from asyncio import timeout
 from collections.abc import Iterator
 from contextlib import aclosing, contextmanager
@@ -27,10 +26,11 @@ from app.api.deps import (
     get_workspace_service,
     verify_local_token,
 )
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.resource_uri import (
     ResourceUriGrammarError,
@@ -52,7 +52,7 @@ from app.schemas.internal_v2.skill_sources import (
     SkillSourcesMetadataDTO,
     SkillSourcesRefreshDTO,
 )
-from app.schemas.internal_v2.sse import sse_responses
+from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.text_mutation import (
     TextMutationReceiptDTO,
     TextMutationRequest,
@@ -104,24 +104,27 @@ from app.services.infrastructure.workspace_service import WorkspaceService
 
 router = APIRouter(prefix="/resources", tags=["resources"])
 
-@router.get("/events", response_class=StreamingResponse, responses=sse_responses("终端资源变更", {"resources_changed": WorkspaceResourceChangesDTO}))
-async def terminal_resource_events(
+@router.get("/events", response_class=StreamingResponse, responses=event_responses("工作区资源变更", {"resources_changed": WorkspaceResourceChangesDTO}))
+async def workspace_resource_events(
     _: Annotated[str, Depends(verify_local_token)],
-    owner: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
+    terminal: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
+    browser: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    kind: Literal["terminal", "browser"] = "terminal",
 ):
-    return StreamingResponse(_stream_terminal_changes(owner), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
+    owner = terminal if kind == "terminal" else browser
+    return StreamingResponse(_stream_resource_changes(owner), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
-async def _stream_terminal_changes(owner: TerminalResourceOwner):
-    async with aclosing(stream_sse_with_heartbeat(
-        owner.changes(), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+async def _stream_resource_changes(owner: WorkspaceResourceOwner):
+    async with aclosing(stream_events_with_heartbeat(
+        owner.changes(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
     )) as changes:
         async for item in changes:
             if isinstance(item, str):
                 yield item
             else:
-                payload = json.dumps({"resource_ids": None if item is None else sorted(item)}, separators=(",", ":"))
-                yield f'event: resources_changed\ndata: {payload}\n\n'
+                payload = {"resource_ids": None if item is None else sorted(item)}
+                yield encode_event("resources_changed", payload)
 
 
 @contextmanager

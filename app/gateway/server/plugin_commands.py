@@ -20,9 +20,10 @@ from fastapi.responses import StreamingResponse
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.async_channel import run_channel
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
@@ -53,7 +54,7 @@ from app.schemas.gateway.plugin_commands import (
 )
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.sse import sse_responses
+from app.schemas.internal_v2.sse import event_responses
 
 router = APIRouter()
 Auth = Annotated[GatewayAuthContext, Depends(verify_gateway_access)]
@@ -143,7 +144,7 @@ async def publications(payload: PluginContributionTarget, request: Request,
     except httpx.HTTPStatusError as error:
         raise HTTPException(error.response.status_code, error.response.json().get("detail")) from error
 @router.post("/api/gateway/service-plugins/commands/events", response_class=StreamingResponse,
-    responses=sse_responses("原绑定的完整命令贡献快照", {"snapshot": PluginCommandSnapshotDTO}))
+    responses=event_responses("原绑定的完整命令贡献快照", {"snapshot": PluginCommandSnapshotDTO}))
 async def publication_events(payload: PluginContributionTarget, request: Request, auth: Auth) -> StreamingResponse:
     references = ExitStack()
     body: UpstreamResponseBody | None = None
@@ -163,10 +164,10 @@ async def publication_events(payload: PluginContributionTarget, request: Request
                     if stopped.is_set() or not federation_capability_allowed(request, auth, "read"):
                         return
                     snapshot = _authorized_snapshot(request, payload, auth)
-                    yield f"event: snapshot\ndata: {snapshot.model_dump_json()}\n\n"
+                    yield encode_event('snapshot', snapshot)
                     await run_channel(changed.wait(), policy_changed.wait())
 
-            source = stream_sse_with_heartbeat(frames(), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            source = stream_events_with_heartbeat(frames(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                                                close_source_on_exit=True)
             stopped = asyncio.Event()
             registry = request.app.state.registry
@@ -180,7 +181,7 @@ async def publication_events(payload: PluginContributionTarget, request: Request
             registry.add_commit_observer(check)
             references.callback(registry.remove_commit_observer, check)
         else:
-            client = request.app.state.service_plugins.client
+            client = request.app.state.streaming_http_client
             upstream = client.build_request("POST", remote.url, headers=remote.headers,
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}), timeout=None)
             response = await send_upstream_request(client, upstream,
@@ -190,7 +191,7 @@ async def publication_events(payload: PluginContributionTarget, request: Request
                 await response.aread()
                 raise HTTPException(response.status_code, response.json().get("detail"))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
-                or response.headers.get("content-type", "").split(";", 1)[0] != "text/event-stream"):
+                or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("贡献事件流回执的请求身份或协议不符")
             source, stopped = body, remote.stopped
         result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,

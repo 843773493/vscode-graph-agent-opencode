@@ -123,6 +123,9 @@ async def test_equal_profile_reference_refresh_survives_restart(installed_worksp
     assert active.to_dict()["llm"]["providers"]["primary"]["config_ref"] == "#/profiles/same-options"
     assert active.graph.resolve_provider("primary").location.pointer == "/profiles/same-options"
     assert case.service.get_llm_model(reference) == options
+    events = case.service.list_config_events()
+    assert len(events) == 1 and events[0].result == "unchanged"
+    assert events[0].active_revision == case.store.get_active_config_snapshot("workspace").active_revision
     await case.service.close()
     restored = ConfigService(config_dir=case.config_root, config_path=source,
                              workspace_root=case.workspace, workspace_state_store=case.store, source_owner=case.source_owner,

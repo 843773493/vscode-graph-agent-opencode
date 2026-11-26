@@ -387,9 +387,10 @@ class ResourceNavigation:
         matches: list[ResourceNavigationMatchDTO] = []
         contexts: dict[tuple[str, int], ResourceNavigationContextDTO] = {}
         seen: set[str] = set()
-        # 预留固定长度的续页及截断字段，序列化后的实际正文仍在 _response 核验。
+        # 按扫描及单文件预算计算续点的最大编码长度，避免固定预留量挤掉合法小页。
+        cursor_reserve = self._encode_cursor(binding, SearchPosition(request.scan_limit, request.max_bytes + 1, "x" * 64))
         response_bytes = self._size(ResourceNavigationResultDTO(
-            node=node, truncated=True, next_cursor="x" * 512, truncation_reason="response_byte_limit",
+            node=node, truncated=True, next_cursor=cursor_reserve, truncation_reason="response_byte_limit",
         ))
         private_paths = (self._file_paths.private_path_filter(root_uri=parsed.display_uri)
                          if parsed.kind in {"files", "attachments"} else nullcontext(None))
@@ -689,14 +690,12 @@ class ResourceNavigation:
     ) -> ResourceNavigationResultDTO:
         self._check_deadline(deadline)
         truncated = len(data) > request.max_bytes
-        content_hash = None if truncated else "sha256:" + hashlib.sha256(data).hexdigest()
         if media_type is not None:
             if truncated:
                 raise ResourceFileOperationError("output_limit_exceeded", "媒体原件超过读取字节上限，请显式增加 max_bytes", reason="file_byte_limit")
             result = ResourceNavigationResultDTO(
                 node=node, content=base64.b64encode(data).decode("ascii"), content_encoding="base64",
                 media_type=media_type, mime_type=mime_type,
-                content_hash=content_hash,
             )
             # 媒体必须完整；不能裁剪 base64 后伪报有效原件。
             return self._response(result, request, deadline)
@@ -719,7 +718,6 @@ class ResourceNavigation:
         result = ResourceNavigationResultDTO(
             node=node, content=content, content_encoding="utf-8", media_type="text",
             line_offset=request.line_offset, truncated=truncated, truncation_reason=reason,
-            content_hash=content_hash,
         )
         if self._size(result) > request.max_response_bytes:
             # JSON 转义计入总响应，只裁完整字符并披露截断。

@@ -186,7 +186,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const executionControls = useExecutionControls({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT, workspaceId: currentWorkspaceId,
     sessionId: currentSessionId, threadId: threadId ?? state.currentSession?.thread_id ?? null,
-    activityKey: JSON.stringify([state.currentActiveJobId, state.queuedPendingCount]),
     active: status?.active ?? true,
   });
   const showInterrupt = Boolean(executionControls.snapshot?.job_id);

@@ -24,7 +24,7 @@
 - Gateway 来源文档与 JSONC 预检／保存请求同样递归核对 Gateway descriptor；原生 Gateway 身份、来源权限与原 pending/claim 恢复继续由 Gateway 配置 owner 负责。
 - 联邦manifest、完整工作区列表及启停／重启回执共用该检查，远端连接摘要与配置游标递归核对；原服务快照Struct边界、联邦深度、配置状态及生命周期前置条件继续归Pydantic和原owner。
 - Gateway 工作区注册、更新、排序、激活及导航树与面包屑共用该检查，嵌套导航节点由 descriptor 递归核对；原生路径输入、显式空值、节点类型配对与放置约束仍归 Pydantic，导航和生命周期仍归原 owner。
-- 文件 HTTP 的请求、目录、内容、操作回执和快捷目录共用该检查；正文修改的命令、版本字典、回执及前后件快照也从 proto 递归核对，不另列字段映射。原生路径输入、传输封套的固定 URI、版本和命令互斥校验继续由对应业务模型负责。
+- 文件 HTTP 的请求、目录、内容、操作回执和快捷目录共用该检查；正文修改的命令、回执及前后件快照也从 proto 递归核对，不另列字段映射。原生路径输入、传输封套的固定 URI、当前文本匹配和命令互斥校验继续由对应业务模型负责；Web 正文保存保留 expected_revision。
 - Terminal／Browser 的资源创建、管理、传输授权和会话资源 HTTP 共用该检查；嵌套 Thread 身份、资源引用和列表成员由 descriptor 递归核对，版本与业务动作约束仍属于 Pydantic 和资源 owner。
 - Job 详情、步骤、控制、派发快照及 Session Goal 共用该检查；原时间字段、控制目标、队列计数和预算约束继续归 Pydantic，不将任意 JSON 正文当作具名 proto 消息。
 - Fork 的来源点、创建及跨 Gateway 传输共用该检查；冻结 capture、资源 owner、发布结果和分块成员从 descriptor 递归核对，锚点、资源选择、授权角色及分块边界仍由原 Pydantic 和业务 owner 校验。

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
 from pydantic import BaseModel, Field, field_validator
 
 
 class ToolDTO(BaseModel):
+    ui: ToolUi | None = None
     tool_id: str
     name: str
     origin: str = "builtin"

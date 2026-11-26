@@ -18,10 +18,11 @@ from app.api.errors import (
     not_found_http_error,
     state_conflict_http_error,
 )
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.exceptions import NotFoundError
 from app.core.shielded_cleanup import run_sync_shielded
@@ -40,7 +41,7 @@ from app.schemas.internal_v2.persistent_task import (
     PersistentTaskRunListDTO,
     PersistentTaskUpdateRequest,
 )
-from app.schemas.internal_v2.sse import SseErrorDTO, sse_responses
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.orchestration.persistent_tasks.generator_import import (
     import_generator,
@@ -80,37 +81,37 @@ async def create_task(payload: PersistentTaskCreateRequest, request_id: RequestI
 
 
 @router.get("/events", response_class=StreamingResponse,
-            responses=sse_responses("持久任务初始快照与精确更新", {
+            responses=event_responses("持久任务初始快照与精确更新", {
                 "snapshot": PersistentTaskListDTO, "changed": PersistentTaskChangedDTO, "error": SseErrorDTO,
             }))
 async def task_events(service: TaskService, session_id: str | None = None):
-    return StreamingResponse(stream_sse_with_heartbeat(
-        open_persistent_task_sse(service, session_id), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
-        close_source_on_exit=True), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
+    return StreamingResponse(stream_events_with_heartbeat(
+        open_persistent_task_events(service, session_id), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
+        close_source_on_exit=True), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
-async def open_persistent_task_sse(service: PersistentTaskService, session_id: str | None = None):
+async def open_persistent_task_events(service: PersistentTaskService, session_id: str | None = None):
     """独立接口与工作区聚合流共享同一任务订阅及错误语义。"""
     channel = service.runtime.events
 
     subscription = channel.subscribe(label="persistent-task-management")
     try:
         snapshot = await run_sync_shielded(service.snapshot, session_id)
-        yield "event: snapshot\ndata: " + snapshot.model_dump_json() + "\n\n"
+        yield encode_event("snapshot", snapshot)
         while True:
             delivery = await subscription.next()
             event = delivery.event
             if delivery.gap or event.task_id is None:
                 snapshot = await run_sync_shielded(service.snapshot, session_id)
                 snapshot = snapshot.model_copy(update={"history_invalidated": delivery.gap or event.history_invalidated})
-                yield "event: snapshot\ndata: " + snapshot.model_dump_json() + "\n\n"
+                yield encode_event("snapshot", snapshot)
             else:
                 changed = await run_sync_shielded(service.changed, event.task_id, event.run_id, session_id)
-                yield "event: changed\ndata: " + changed.model_dump_json() + "\n\n"
+                yield encode_event("changed", changed)
     except (KeyError, NotFoundError) as error:
         # 会话已删除时显式结束订阅，不把业务缺失伪装成可重连的网络断线。
         failure = SseErrorDTO(message=client_error_message(error))
-        yield "event: error\ndata: " + failure.model_dump_json() + "\n\n"
+        yield encode_event("error", failure)
     finally:
         channel.unsubscribe(subscription)
 

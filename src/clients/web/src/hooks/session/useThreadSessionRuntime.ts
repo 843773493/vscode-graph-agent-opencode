@@ -87,7 +87,6 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     workspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, getCurrentTimeline: getCurrentTurnTimeline,
     reloadNonce: state.sessionHistoryReloadNonce, setState,
   });
-  const activeJobId = state.activeJobIdsBySession.get(scopeKey) ?? null;
   const [streamReloadNonce, setStreamReloadNonce] = useState(0);
   const loadTerminalJobTurn = useSessionJobTurnLoader({
     state, loadTurnDetails: history.loadTurnDetails, latestStateRef,
@@ -108,9 +107,9 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   const { abortCurrentStream } = useSessionEventStream({
     apiPort: active ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: owner.workspaceKey, workspaceRequestTarget: null, sessionCacheKey: scopeKey,
-    activeJobId, timelineReady: timeline?.phase === "ready" && timeline.projectionState === "ready",
+    timelineReady: timeline?.phase === "ready" && timeline.projectionState === "ready",
     initialEventCursor: timeline?.eventCursor ?? null, refreshTurnHistory: history.refreshTurnHistory,
-    loadTerminalJobTurn, confirmSessionState: execution.confirmSessionState, setState,
+    loadTerminalJobTurn, setState,
   });
   useSessionMessageStream({
     reloadNonce: streamReloadNonce,

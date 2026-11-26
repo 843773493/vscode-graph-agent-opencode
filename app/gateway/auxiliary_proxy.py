@@ -21,7 +21,7 @@ def _terminal_asset(path: str) -> FileResponse:
         "terminalShortcuts.js": client / "terminalShortcuts.js",
         "shared/commandText.js": root / "src/workspace-services/terminal/shared/commandText.js",
         "shared/realtime.js": root / "src/shared/realtime.js",
-        "shared/sse.js": root / "src/shared/sse.js",
+        "shared/streamReader.js": root / "src/shared/streamReader.js",
         "shared/sseRuntime.js": root / "src/shared/sseRuntime.js",
         "shared/sseRuntimeValidators.js": root / "src/shared/sseRuntimeValidators.js",
         "protocol/messages.js": root / "src/workspace-services/terminal/protocol/messages.js",

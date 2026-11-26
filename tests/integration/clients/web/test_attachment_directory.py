@@ -135,7 +135,7 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
     content = "模型生成的派生文件 Ω\n"
     edited = "浏览器修改后的派生文件 Ω\n"
     calls += plan([{"tool_calls": [{"index": 0, "id": "write-directory-result", "type": "function", "function": {
-        "name": "write_file", "arguments": json.dumps({"file_path": derived, "content": content, "expected_version": "absent"}),
+        "name": "write_file", "arguments": json.dumps({"file_path": derived, "content": content}),
     }}]}, {"content": "派生文件已生成。"}])
     sent = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "在附件目录的派生区写入处理结果。"},

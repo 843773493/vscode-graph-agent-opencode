@@ -15,9 +15,10 @@ from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.async_channel import run_channel
 from app.core.failures import HTTP_FAILURE_HEADER
@@ -70,6 +71,7 @@ from app.schemas.gateway.plugin_private_inputs import (
 from app.schemas.gateway.service_plugin import (
     InstalledPluginPackageDTO,
     PluginBinding,
+    PluginBindingUi,
     PluginConfigurationSchemaDTO,
     PluginConfigurationSchemasDTO,
     PluginConfigurationSchemasRequest,
@@ -80,6 +82,7 @@ from app.schemas.gateway.service_plugin import (
     PluginVersionRequest,
     RestartPluginRequest,
     WorkspacePluginConfigurationDTO,
+    WorkspacePluginRefreshRequest,
 )
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginCandidateApply,
@@ -87,7 +90,7 @@ from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginValidation,
 )
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.sse import sse_responses
+from app.schemas.internal_v2.sse import event_responses
 from app.services.infrastructure.config.plugin_private_inputs import (
     validate_private_input,
 )
@@ -118,10 +121,24 @@ async def workspace_parameter_schemas(workspace_id: CanonicalWorkspaceId, bindin
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/refresh", include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
-async def refresh_workspace(workspace_id: CanonicalWorkspaceId, request: Request,
+async def refresh_workspace(workspace_id: CanonicalWorkspaceId, candidate: WorkspacePluginRefreshRequest, request: Request,
     wait_for_handoff: bool = False,
 ) -> APIResponse[WorkspacePluginConfigurationDTO]:
     try:
+        if any(binding.workspace_id != workspace_id for binding in candidate.bindings):
+            raise ValueError("插件展示声明必须属于认证交付的工作区")
+        owner = request.app.state.service_plugins
+        service_ui = []
+        for binding in candidate.bindings:
+            try:
+                declaration = owner.declaration(binding)
+            except (FileNotFoundError, ValueError):
+                # 原运行 owner 负责报告不可用绑定；辅助文案不能阻止失败回执。
+                continue
+            service_ui.append(PluginBindingUi(binding=binding, services={
+                service.service_id: service.ui
+                for service in declaration.contributes.services if service.ui is not None
+            }))
         if wait_for_handoff:
             state = await request.app.state.workspace_plugin_bindings.refresh_startup(
                 workspace_id, request.headers.get("X-BoxTeam-Backend-Generation", ""),
@@ -130,7 +147,7 @@ async def refresh_workspace(workspace_id: CanonicalWorkspaceId, request: Request
             state = request.app.state.workspace_plugin_bindings.request_refresh(workspace_id)
     except (ValueError, LookupError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(409, str(error)) from error
-    return APIResponse(data=state, request_id=get_request_id(request))
+    return APIResponse(data=state.model_copy(update={"service_ui": service_ui}), request_id=get_request_id(request))
 
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/validate", include_in_schema=False,
@@ -298,7 +315,7 @@ async def _configuration_schema_snapshot(payload: PluginConfigurationSchemasRequ
 
 
 @router.post("/api/gateway/service-plugins/configuration-schemas/events", response_class=StreamingResponse,
-    responses=sse_responses("目标安装域的完整配置声明快照", {"snapshot": PluginConfigurationSchemasDTO}))
+    responses=event_responses("目标安装域的完整配置声明快照", {"snapshot": PluginConfigurationSchemasDTO}))
 async def configuration_schema_events(payload: PluginConfigurationSchemasRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -342,13 +359,13 @@ async def configuration_schema_events(payload: PluginConfigurationSchemasRequest
                     snapshot = await _configuration_schema_snapshot(payload, request, auth, owner)
                     if stopped.is_set():
                         return
-                    yield f"event: snapshot\ndata: {snapshot.model_dump_json()}\n\n"
+                    yield encode_event('snapshot', snapshot)
                     await run_channel(installed_change(), policy_changed.wait())
 
-            source = stream_sse_with_heartbeat(frames(), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            source = stream_events_with_heartbeat(frames(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                                                close_source_on_exit=True)
         else:
-            client = request.app.state.http_client
+            client = request.app.state.streaming_http_client
             upstream = client.build_request("POST", remote.url, headers=remote.headers,
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}), timeout=None)
             response = await send_upstream_request(client, upstream,
@@ -358,7 +375,7 @@ async def configuration_schema_events(payload: PluginConfigurationSchemasRequest
                 await response.aread()
                 raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
-                or response.headers.get("content-type", "").split(";", 1)[0] != "text/event-stream"):
+                or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("配置声明事件的请求身份或协议不符")
             source, stopped = body, remote.stopped
         result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,
@@ -543,7 +560,7 @@ def _plugin_runtime_status_snapshot(request: Request, owner: GatewayPluginRuntim
 
 
 @router.post("/api/gateway/service-plugins/status/events", response_class=StreamingResponse,
-    responses=sse_responses("目标 Gateway 的完整插件运行状态快照", {"snapshot": PluginRuntimeStatusDTO}))
+    responses=event_responses("目标 Gateway 的完整插件运行状态快照", {"snapshot": PluginRuntimeStatusDTO}))
 async def runtime_status_events(payload: PluginTarget, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -567,13 +584,13 @@ async def runtime_status_events(payload: PluginTarget, request: Request,
                     if not federation_capability_allowed(request, auth, "service_plugin_runtime_manage"):
                         return
                     snapshot = _plugin_runtime_status_snapshot(request, owner)
-                    yield f"event: snapshot\ndata: {snapshot.model_dump_json()}\n\n"
+                    yield encode_event('snapshot', snapshot)
                     await run_channel(wait_for_change(changed), wait_for_change(policy_changed))
 
-            source = stream_sse_with_heartbeat(frames(), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            source = stream_events_with_heartbeat(frames(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                 close_source_on_exit=True)
         else:
-            client = request.app.state.http_client
+            client = request.app.state.streaming_http_client
             upstream = client.build_request("POST", remote.url, headers=remote.headers,
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}), timeout=None)
             response = await send_upstream_request(client, upstream,
@@ -583,7 +600,7 @@ async def runtime_status_events(payload: PluginTarget, request: Request,
                 await response.aread()
                 raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
-                or response.headers.get("content-type", "").split(";", 1)[0] != "text/event-stream"):
+                or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("插件运行状态流的请求身份或协议不符")
             source, stopped = body, remote.stopped
         result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,

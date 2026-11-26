@@ -1,55 +1,94 @@
 import React from "react";
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { RealtimeTestSocket, useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 import { apiErrorResponse, apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment,
   TEST_GATEWAY_WORKSPACE_KEY } from "../../tests/fixtures/session/gatewayEnvironment";
 import { useExecutionControls } from "./useExecutionControls";
 
+useRealtimeSocket();
 let renderer: ReactTestRenderer | undefined;
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
-  jest.useRealTimers();
   restoreGatewayTestEnvironment();
 });
 
-test.each([false, true])("控制读取连续失败后自动恢复，曾取得快照=%s", async (loaded) => {
-  jest.useFakeTimers();
-  const snapshot = { session_id: "ses_control", thread_id: "thr_control", job_id: null,
-    execution_id: "exec_lost", state: "paused" as const, advancement_paused: true, can_resume: true };
-  let healthy = loaded;
+const snapshot = { session_id: "ses_control", thread_id: "thr_control", job_id: null,
+  execution_id: "exec_lost", state: "paused" as const, advancement_paused: true, can_resume: true };
+
+async function until(check: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (check()) return;
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1)); });
+  }
+  throw new Error("执行控制状态未收敛");
+}
+
+test("执行状态通过共享实时订阅更新，控制失败从后端重新读取后恢复", async () => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let cancelled = 0;
+  let failControl = true;
   const requests: string[] = [];
   installGatewayFetch(({ path, method }) => {
+    requests.push(`${method} ${path}`);
+    if (path === "/api/v1/jobs/control/events") return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n")); },
+      cancel() { cancelled++; },
+    }), { headers: { "Content-Type": "application/x-ndjson" } });
     expect(path).toBe("/api/v1/jobs/control");
-    requests.push(method);
-    return healthy ? apiSuccessResponse(snapshot) : apiErrorResponse(503, "后端重启中");
+    if (method === "POST" && failControl) return apiErrorResponse(503, "后端重启中");
+    return apiSuccessResponse(method === "GET" ? snapshot : { ...snapshot, state: "running", can_resume: false });
   });
   let controls!: ReturnType<typeof useExecutionControls>;
   function Probe({ active }: { active: boolean }) {
-    controls = useExecutionControls({ apiPort: 0, workspaceId: TEST_GATEWAY_WORKSPACE_KEY,
-      sessionId: snapshot.session_id, threadId: snapshot.thread_id, activityKey: "unchanged", active });
+    controls = useExecutionControls({ apiPort: 49961, workspaceId: TEST_GATEWAY_WORKSPACE_KEY,
+      sessionId: snapshot.session_id, threadId: snapshot.thread_id, active });
     return null;
   }
   await act(async () => { renderer = create(<Probe active />); });
-  if (loaded) {
-    expect(controls.snapshot?.can_resume).toBe(true);
-    healthy = false;
-    await act(async () => { jest.advanceTimersByTime(2000); });
-  }
-  expect(controls.snapshot).toBeNull();
-  expect(controls.error).toContain("后端重启中");
+  await until(() => controls.snapshot?.can_resume === true);
+  expect(RealtimeTestSocket.sockets).toHaveLength(1);
+  expect(requests).toEqual(["GET /api/v1/jobs/control/events"]);
   await act(async () => { await controls.control("resume"); });
-  expect(requests.every(method => method === "GET")).toBe(true);
-  // 同一错误连续发生也须继续恢复；不能依赖错误文案或 activityKey 变化。
-  await act(async () => { jest.advanceTimersByTime(2000); });
-  healthy = true;
-  await act(async () => { jest.advanceTimersByTime(2000); });
   expect(controls.snapshot).toEqual(snapshot);
-  expect(controls.error).toBe("");
+  expect(controls.error).toContain("后端重启中");
+  expect(requests.slice(-2)).toEqual(["POST /api/v1/jobs/control", "GET /api/v1/jobs/control"]);
+  failControl = false;
   await act(async () => { await controls.control("resume"); });
-  expect(requests.at(-1)).toBe("POST");
+  expect(controls.snapshot?.state).toBe("running");
+  expect(controls.error).toBe("");
+  await act(async () => { stream.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n")); });
+  await until(() => controls.snapshot?.state === "paused");
   await act(async () => { renderer!.update(<Probe active={false} />); });
-  const count = requests.length;
-  await act(async () => { jest.advanceTimersByTime(10_000); });
-  expect(requests).toHaveLength(count);
+  await until(() => cancelled === 1);
+});
+
+test("订阅失败明确显示原因且不能发送控制，重新激活后取得新的后端快照", async () => {
+  let healthy = false;
+  let controls!: ReturnType<typeof useExecutionControls>;
+  let posts = 0;
+  installGatewayFetch(({ path, method }) => {
+    if (method === "POST") posts++;
+    expect(path).toBe("/api/v1/jobs/control/events");
+    if (!healthy) return apiErrorResponse(503, "后端重启中");
+    return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n"));
+    } }), { headers: { "Content-Type": "application/x-ndjson" } });
+  });
+  function Probe({ active }: { active: boolean }) {
+    controls = useExecutionControls({ apiPort: 49962, workspaceId: TEST_GATEWAY_WORKSPACE_KEY,
+      sessionId: snapshot.session_id, threadId: snapshot.thread_id, active });
+    return null;
+  }
+  await act(async () => { renderer = create(<Probe active />); });
+  await until(() => controls.error.includes("后端重启中"));
+  expect(controls.snapshot).toBeNull();
+  await act(async () => { await controls.control("resume"); });
+  expect(posts).toBe(0);
+  await act(async () => { renderer!.update(<Probe active={false} />); });
+  healthy = true;
+  await act(async () => { renderer!.update(<Probe active />); });
+  await until(() => controls.snapshot?.can_resume === true);
+  expect(controls.error).toBe("");
 });

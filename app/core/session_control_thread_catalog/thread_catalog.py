@@ -247,6 +247,7 @@ class ThreadCatalogMixin:
             self._connection.execute("ROLLBACK")
             raise
         self._connection.execute("COMMIT")
+        self._notify_committed()
 
     @staticmethod
     def _graph_binding_record_from_row(
@@ -334,6 +335,7 @@ class ThreadCatalogMixin:
             self._connection.execute("ROLLBACK")
             raise
         self._connection.execute("COMMIT")
+        self._notify_committed()
 
     def cas_fence_transition(self, expected_generation: int, new_state: str) -> bool:
         """CAS 推进 fence 状态（语义对齐 R10
@@ -395,6 +397,7 @@ class ThreadCatalogMixin:
             self._connection.execute("ROLLBACK")
             return False
         self._connection.execute("COMMIT")
+        self._notify_committed()
         return True
 
     def get_main_thread(self) -> sqlite3.Row:

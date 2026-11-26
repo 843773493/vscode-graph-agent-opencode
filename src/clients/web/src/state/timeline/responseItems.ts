@@ -170,7 +170,7 @@ export function responseItemsToTimelineItems(
     ) {
       // redacted/encrypted reasoning 可能只有存在性和元数据，没有可读正文；
       // 不能因 text 为空丢掉该时间线项，否则前端无法显示隐藏提示。
-      if (!text && part.projection !== "summary" && part.kind !== "reasoning_encrypted") continue;
+      if (!text && part.projection !== "summary" && part.kind !== "reasoning_encrypted" && part.status !== "running") continue;
       const encrypted = part.kind === "reasoning_encrypted";
       items.push({
         kind: "aggregated_text",

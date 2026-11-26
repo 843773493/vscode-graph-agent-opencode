@@ -79,7 +79,7 @@ export function useSessionMessageStream({
     const updateState = (update: (current: MessageStreamState) => MessageStreamState) => {
       setState((previous) => {
         if (controller.signal.aborted || !hasSessionOwner(previous, targetSessionId, targetWorkspaceId)) return previous;
-        // 此更新只改消息流镜像；其余状态映射保持共享，避免每个 SSE 帧都复制整份 AppState。
+        // 此更新只改消息流镜像；其余状态映射保持共享，避免每个 事件帧都复制整份 AppState。
         const next = { ...previous };
         const messageStreams = previous.messageStreamsByTurnStream ?? new Map();
         const currentKey = turnStreamId ? streamCacheKey(turnStreamId) : pendingStreamKey;
@@ -109,7 +109,7 @@ export function useSessionMessageStream({
     };
 
     const markConnection = (status: MessageStreamState["connectionStatus"]) => {
-      updateState((current) => ({ ...current, connectionStatus: status }));
+      updateState((current) => ({ ...current, connectionStatus: status, lastEventReceivedAt: undefined }));
     };
 
     const notifyTerminal = () => {
@@ -175,7 +175,7 @@ export function useSessionMessageStream({
         turnStreamId = snapshotTurnStreamId;
       }
       if (snapshot.thread_id !== targetThreadId) throw new Error("消息流快照 thread owner 与请求不一致");
-      updateState((current) => applyMessageStreamSnapshot(current, snapshot));
+      updateState((current) => ({...applyMessageStreamSnapshot(current, snapshot), lastEventReceivedAt: undefined}));
       lastEventSeq = Math.max(lastEventSeq, snapshot.snapshot_seq);
       terminalSeen = snapshot.stream_status === "completed"
         || snapshot.stream_status === "interrupted"
@@ -187,7 +187,7 @@ export function useSessionMessageStream({
       }
     };
 
-    // gap 态有界兜底：SSE 连接保持打开、但本连接内事件序号不连续时，reducer 会把
+    // gap 态有界兜底：事件连接保持打开、但本连接内事件序号不连续时，reducer 会把
     // 连接镜像置为 "gap" 并缓冲乱序事件，服务端通常会在下一次投递时补发
     // stream.snapshot 收敛。但这条路径没有任何错误分支可命中（连接未断），若服务端
     // 因保留窗口或丢帧不再补发，页面会永久停在缺口态。turn-message-stream 规范的
@@ -228,10 +228,18 @@ export function useSessionMessageStream({
       turnStreamId = event.turn_stream_id;
       // React 的函数式 setState updater 可能在当前回调返回后才执行，不能
       // 在 updater 内给这里的游标和终态变量赋值。否则真实浏览器会一直用旧
-      // 的 after_seq 重连，并在 SSE 结束时才一次性从历史看到完整响应。
+      // 的 after_seq 重连，并在 事件流结束时才一次性从历史看到完整响应。
       const previousSeq = lastEventSeq;
       lastEventSeq = Math.max(lastEventSeq, event.event_seq);
-      updateState((current) => applyMessageStreamEvent(current, event));
+      const receivedAt = performance.now();
+      updateState((current) => {
+        const updated = applyMessageStreamEvent(current, event);
+        return updated === current ? current : {...updated,
+          // 只有带新样本的开始事件才能校准时钟；正文增量不能把旧 elapsed 当成新样本。
+          lastEventReceivedAt: (event.type === "tool.started" || event.type === "block.started")
+            && updated.lastEventSeq === event.event_seq
+            ? receivedAt : undefined};
+      });
 
       if (event.type === "stream.snapshot" || event.event_seq === previousSeq + 1) {
         // 能收敛缺口的帧（连续业务事件或权威快照）到达后复位，允许下一次真实缺口
@@ -246,7 +254,7 @@ export function useSessionMessageStream({
         terminalSeen = true;
         terminalStatus = eventTerminalStatus;
         terminalFailure = failureFromEvent(event);
-        // 终态由事件本身确定，不应等待 SSE 连接自然关闭；服务端可能在
+        // 终态由事件本身确定，不应等待 事件连接自然关闭；服务端可能在
         // 发送终态后继续保持连接，前端仍必须立即允许下一条消息。
         notifyTerminal();
       }
@@ -275,12 +283,13 @@ export function useSessionMessageStream({
                   ...current,
                   turnStreamId: turnStreamId ?? current.turnStreamId,
                   connectionStatus: "connected",
+                  lastEventReceivedAt: undefined,
                 }));
               },
               onEvent: applyEvent,
             },
           );
-          // 先让 fetch/SSE 完整消费终态帧，再清理活动 Job，避免最后一个
+          // 先让 实时订阅 完整消费终态帧，再清理活动 Job，避免最后一个
           // 正常响应被流清理误判为 ERR_ABORTED。
           notifyTerminal();
         } catch (error) {

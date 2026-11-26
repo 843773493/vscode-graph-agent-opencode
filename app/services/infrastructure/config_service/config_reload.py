@@ -717,8 +717,17 @@ class ConfigReloadMixin:
             response = await client.post(
                 f"{gateway_url}/api/internal/service-plugins/workspaces/{workspace_id}/refresh",
                 headers={"X-Local-Token": token, "X-Request-ID": request_id},
+                json={"bindings": [binding.model_dump(mode="json") for binding in service.get_workspace_plugin_binding_snapshot()[0]]},
             )
             response.raise_for_status()
+            from app.schemas.gateway.service_plugin import (
+                WorkspacePluginConfigurationDTO,
+            )
+            from app.schemas.internal_v2.common import APIResponse
+            state = APIResponse[WorkspacePluginConfigurationDTO].model_validate_json(response.content).data
+            if state is None or state.workspace_id != workspace_id:
+                raise RuntimeError("Gateway 插件交接缺少当前工作区回执")
+            service.set_plugin_service_ui(state.service_ui)
 
     async def _notify_workspace_plugin_binding_change(
         self, *, previous: ConfigSnapshot, candidate: ConfigSnapshot,

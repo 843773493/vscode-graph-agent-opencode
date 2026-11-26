@@ -188,7 +188,7 @@ export class TerminalManager {
   }
 
   observe(response) {
-    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "X-Accel-Buffering": "no" });
+    response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-cache", "X-Accel-Buffering": "no" });
     const stop = () => {
       clearInterval(heartbeat);
       this.stateObservers.delete(notify);
@@ -196,11 +196,11 @@ export class TerminalManager {
     };
     const notify = (resourceIds = null) => {
       // 慢订阅者断开后读当前快照，不积压资源事件或输出正文。
-      if (!response.write(`event: terminals_changed\ndata: ${JSON.stringify({ resource_ids: resourceIds })}\n\n`)) stop();
+      if (!response.write(JSON.stringify({ type: "event", event: "terminals_changed", id: null, data: { resource_ids: resourceIds } }) + "\n")) stop();
     };
     this.stateObservers.add(notify);
     const heartbeat = setInterval(() => {
-      if (!response.write(": heartbeat\n\n")) stop();
+      if (!response.write('{"type":"heartbeat"}\n')) stop();
     }, 15_000);
     response.once("close", () => { clearInterval(heartbeat); this.stateObservers.delete(notify); });
     notify();

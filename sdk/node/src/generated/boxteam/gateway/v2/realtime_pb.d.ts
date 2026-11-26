@@ -4,6 +4,7 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
+import type { Value } from "@bufbuild/protobuf/wkt";
 
 /**
  * Describes the file boxteam/gateway/v2/realtime.proto.
@@ -64,7 +65,7 @@ export declare type RealtimeRequest = Message<"boxteam.gateway.v2.RealtimeReques
 export declare const RealtimeRequestSchema: GenMessage<RealtimeRequest>;
 
 /**
- * ready、headers、end、error 使用 JSON；正文使用 uint32 大端订阅 ID + 原字节的二进制帧。
+ * 所有帧均为 JSON 文本；event 的 data 是结构化业务正文，不嵌套 SSE 或 JSON 字符串。
  *
  * @generated from message boxteam.gateway.v2.RealtimeResponse
  */
@@ -98,6 +99,36 @@ export declare type RealtimeResponse = Message<"boxteam.gateway.v2.RealtimeRespo
    * @generated from field: optional string request_id = 6;
    */
   requestId?: string | undefined;
+
+  /**
+   * @generated from field: optional string event = 7;
+   */
+  event?: string | undefined;
+
+  /**
+   * @generated from field: optional string id = 8;
+   */
+  id?: string | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Value data = 9;
+   */
+  data?: Value | undefined;
+
+  /**
+   * @generated from field: optional string error_body = 10;
+   */
+  errorBody?: string | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Value detail = 11;
+   */
+  detail?: Value | undefined;
+
+  /**
+   * @generated from field: optional string path = 12;
+   */
+  path?: string | undefined;
 };
 
 /**

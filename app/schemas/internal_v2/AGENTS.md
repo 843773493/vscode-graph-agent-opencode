@@ -41,7 +41,7 @@ internal_v2/
     ├── workspace.py
     │                                 工作区信息与观察订阅
     ├── workspace_file_operations.py / text_mutation.py
-    │                                 文件集合操作与条件文本修改
+    │                                 文件集合操作与文本修改
     ├── workspace_resource.py / resource_navigation.py
     │                                 工作区资源归属与只读资源导航
     └── artifact.py                   内部 Artifact 描述

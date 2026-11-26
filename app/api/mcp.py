@@ -1,16 +1,23 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import (
     get_mcp_catalog_owner,
     get_mcp_connection_service,
     verify_local_token,
+)
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.mcp import (
@@ -26,6 +33,7 @@ from app.schemas.internal_v2.mcp import (
     McpToolDTO,
     McpWorkspaceTargetDTO,
 )
+from app.schemas.internal_v2.sse import event_responses
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.mcp import McpCatalogOwner, McpCatalogRelistError
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
@@ -76,8 +84,12 @@ async def list_mcp_servers(
             await owner.relist_servers_without_notifications()
         except McpCatalogRelistError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
+    return _catalog_response(owner, service, request_id, check_errors=not refresh)
+
+
+def _catalog_response(owner: McpCatalogOwner, service: McpConnectionService, request_id: str, *, check_errors: bool = False) -> McpServerListResponseDTO:
     snapshot = owner.management_snapshot()
-    if not refresh:
+    if check_errors:
         errors = [server.last_relist_error for server in snapshot.servers if server.last_relist_error]
         if errors:
             raise HTTPException(status_code=503, detail="; ".join(errors))
@@ -106,6 +118,33 @@ async def list_mcp_servers(
         data=servers, request_id=request_id, target=_target(service),
         catalog_revision=snapshot.catalog_revision, catalog_generation=snapshot.catalog_generation,
     )
+
+
+@router.get("/events", response_class=StreamingResponse, responses=event_responses(
+    "MCP 目录与连接操作完整快照", {"servers": McpServerListResponseDTO, "operations": McpConnectionOperationListResponseDTO},
+    models={model.__name__: model for model in (McpServerListResponseDTO, McpConnectionOperationListResponseDTO)},
+))
+async def mcp_events(
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    owner: Annotated[McpCatalogOwner, Depends(get_mcp_catalog_owner)],
+    service: Annotated[McpConnectionService, Depends(get_mcp_connection_service)],
+):
+    return StreamingResponse(_stream_mcp_events(owner, service, request_id), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
+
+
+async def _stream_mcp_events(owner: McpCatalogOwner, service: McpConnectionService, request_id: str):
+    async with aclosing(stream_events_with_heartbeat(
+        service.changes(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+    )) as changes:
+        async for change in changes:
+            if isinstance(change, str):
+                yield change
+                continue
+            catalog = _catalog_response(owner, service, request_id)
+            operations = McpConnectionOperationListResponseDTO(data=service.list_operations(), request_id=request_id, target=_target(service))
+            yield encode_event('servers', catalog)
+            yield encode_event('operations', operations)
 
 
 @contextmanager

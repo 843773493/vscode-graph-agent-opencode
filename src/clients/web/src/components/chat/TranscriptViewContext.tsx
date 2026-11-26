@@ -4,6 +4,9 @@ import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from 
 import type { DisclosureOverrides, TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { disclosureKey } from "../../state/timeline/transcriptNodes";
 
+/** Workbench 编辑器的可见性；只控制本地阅读 UI 的后台开销。 */
+export const TranscriptVisibilityContext = React.createContext(true);
+
 export interface TranscriptView {
   disclosures: DisclosureOverrides;
   setDisclosure: (key: string, value: boolean, defaultValue: boolean) => void;

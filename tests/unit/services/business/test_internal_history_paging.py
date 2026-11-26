@@ -326,6 +326,32 @@ def test_internal_projection_keeps_original_historical_owner() -> None:
     )
 
 
+def test_internal_tool_history_keeps_real_attempt_duration_without_a_turn() -> None:
+    from app.domain.itemized.identity.item_projection import ToolExecutionEvidence
+
+    entry = replace(_entry(80, logical_item_ordinal=20),
+        session_id="ses_019bef80066f7038ae8e88ccb2e5e2ea",
+        thread_id="thr_019bef80066f7038ae8e88ccb2e5e2ea",
+        elapsed_ms=21,
+        item=CanonicalItemRecord.create(item_sequence=80, item_id="internal-tool",
+            semantic_kind=SemanticKind.TOOL_CALL, payload_kind=PayloadKind.TOOL_CALL,
+            status=CanonicalItemStatus.COMPLETED,
+            producer_ref={"producer_kind":"runtime", "producer_id":"execution-1"},
+            payload={"tool_calls":[{"id":"call-1", "name":"read_file", "args":{}}]}))
+    evidence = ToolExecutionEvidence(session_id=entry.session_id, thread_id=entry.thread_id,
+        turn_stream_id="original-stream", tool_invocation_id="invocation", tool_attempt_id="attempt",
+        tool_execution_id="attempt", started_seq=1, started_at="2026-11-26T00:00:00Z",
+        execution_completed_at="2026-11-26T00:00:05Z", status="completed")
+    execution, = build_internal_execution_history((replace(entry, tool_execution=evidence),),
+        include=("internal", "tool_call"), budget=HistoryProjectionBudget())
+    part, = execution.response_items
+    assert execution.execution_id == entry.execution_id
+    assert part.source.elapsed_ms == 21
+    assert part.activity_timing.elapsed_ms == 5000
+    assert part.tool_execution.tool_attempt_id == "attempt"
+    assert part.source.turn_id is None
+
+
 def test_internal_projection_rejects_conflicting_execution_owners() -> None:
     entry = _entry(80, logical_item_ordinal=20)
     conflicting = replace(

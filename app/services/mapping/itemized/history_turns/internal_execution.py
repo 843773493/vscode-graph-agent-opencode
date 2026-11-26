@@ -117,7 +117,7 @@ def build_internal_execution_history(
                 logical_item_ordinal=entry.logical_item_ordinal,
                 elapsed_ms=entry.elapsed_ms,
             )
-        projection.response_items.extend(part.model_copy(update={"tool_execution": execution, "tool_outcome": entry.tool_outcome, "source":part.source.model_copy(
+        projection.response_items.extend(part.model_copy(update={"tool_execution": execution, "activity_timing": execution.activity_timing if execution is not None else None, "tool_outcome": entry.tool_outcome, "source":part.source.model_copy(
             update=entry.coordinates or {})}) for part in parts)
 
     # 与同页 Turn 消费同一个正文预算；保留全部成员身份和明确截断事实。

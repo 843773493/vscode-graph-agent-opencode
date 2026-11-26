@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
+import { applyEdits, modify } from "jsonc-parser";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
@@ -11,7 +12,7 @@ import { testControl } from "../../../support/e2e_control/browser_client.mjs";
 
 const required = name => { assert(process.env[name], `缺少 ${name}`); return process.env[name]; };
 const base = required("BOXTEAM_SYNC_BASE_URL");
-const direct = required("BOXTEAM_SYNC_TARGET_URL");
+const secondary = required("BOXTEAM_SYNC_SECONDARY_URL");
 const artifacts = required("BOXTEAM_SYNC_ARTIFACTS");
 const owner = { gatewayId: required("BOXTEAM_SYNC_TARGET_GATEWAY"), workspaceId: required("BOXTEAM_SYNC_WORKSPACE") };
 const headers = { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId, "Content-Type": "application/json" };
@@ -22,6 +23,7 @@ const result = { status: "running", phase: "launch", owner, scope,
   fault: scope === "messages" ? "真实 POST 已提交后丢弃响应，并暂时阻断原身份 GET；不伪造业务响应" : "第二观察者真实断网后重连；不伪造业务响应" };
 const errors = [];
 const pages = [];
+const closeObservers = [];
 
 async function timed(action) {
   const start = performance.now();
@@ -99,15 +101,21 @@ try {
   context.addCleanup("同步验收 Chromium", () => browser.close());
   for (let index = 0; index < 2; index++) {
     const profile = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    await profile.grantPermissions(["clipboard-read", "clipboard-write"]);
     context.addCleanup(`独立观察者 ${index}`, () => profile.close());
     const page = await profile.newPage();
     pages.push(page);
     page.on("pageerror", error => errors.push(String(error)));
     const observer = await observePage(page, perf, profile);
-    if (observer.close) context.addCleanup(`页面观测 ${index}`, () => observer.close());
+    if (observer.close) {
+      let observing = true;
+      const close = async () => { if (observing) { observing = false; await observer.close(); } };
+      closeObservers[index] = close;
+      context.addCleanup(`页面观测 ${index}`, close);
+    }
   }
   result.phase = "target-initialization";
-  result.initialization = (await timed(() => Promise.all([open(pages[0], base), open(pages[1], direct)]))).ms;
+  result.initialization = (await timed(() => Promise.all([open(pages[0], base), open(pages[1], secondary)]))).ms;
   const created = (await api(pages[0], "/api/v1/sessions", { method: "POST", body: JSON.stringify({ title: "跨端同步验收", agent_id: "default" }) })).body.data;
   owner.sessionId = created.session_id;
   owner.threadId = (await api(pages[0], `/api/v1/sessions/${owner.sessionId}/main-thread`)).body.data.thread_id;
@@ -256,6 +264,90 @@ try {
     await pages[0].unroute("**/api/v1/**", fault);
     result.message = { acceptance, recovered, posts, draftBPreserved: true };
   }
+  if (scope === "queue_configuration") {
+    result.phase = "queue-sync";
+    const controlPath = `/api/v1/jobs/control?session_id=${owner.sessionId}&thread_id=${owner.threadId}`;
+    const control = (await api(pages[0], controlPath)).body.data;
+    await api(pages[0], controlPath, { method: "POST", body: JSON.stringify({ action: "pause", expected_execution_id: control.execution_id }) });
+    const queue = pane => pane.locator('.chat-pending-composer-item[role="listitem"]');
+    for (const message of ["排队消息 A", "排队消息 B", "排队消息 C"]) {
+      await first.getByTestId("composer-input").fill(message);
+      await first.getByTestId("composer-input").press("Enter");
+      for (const pane of [first, second]) await expect(queue(pane).last()).toContainText(message);
+    }
+    for (const pane of [first, second]) await expect(queue(pane)).toHaveCount(3);
+    const order = pane => queue(pane).locator('.chat-pending-composer-item-content').allTextContents();
+    const lostReorder = async route => {
+      const request = route.request(), pathname = new URL(request.url()).pathname;
+      if (pathname.endsWith(`/threads/${owner.threadId}/pending-requests/order`)
+          || request.method() === "GET" && pathname === `/api/v1/sessions/${owner.sessionId}/pending-requests`) await route.abort("failed");
+      else await route.continue();
+    };
+    await pages[0].route("**/api/v1/**", lostReorder);
+    await queue(first).nth(2).locator('.chat-pending-drag-handle').press("Alt+ArrowUp");
+    await expect.poll(() => order(first)).toEqual(["排队消息 A", "排队消息 B", "排队消息 C"]);
+    await expect(queue(first).nth(2).locator('.chat-pending-drag-handle')).toBeEnabled();
+    await pages[0].unroute("**/api/v1/**", lostReorder);
+    await queue(first).nth(2).locator('.chat-pending-drag-handle').press("Alt+ArrowUp");
+    for (const pane of [first, second]) await expect.poll(() => order(pane)).toEqual(["排队消息 A", "排队消息 C", "排队消息 B"]);
+    await queue(second).nth(1).getByRole("button", { name: "撤回排队消息", exact: true }).click();
+    for (const pane of [first, second]) await expect.poll(() => order(pane)).toEqual(["排队消息 A", "排队消息 B"]);
+    await pages[1].context().setOffline(true);
+    await queue(first).nth(0).getByRole("button", { name: "撤回排队消息", exact: true }).click();
+    await expect(queue(first)).toHaveCount(1);
+    await pages[1].context().setOffline(false);
+    await expect.poll(() => order(second)).toEqual(["排队消息 B"]);
+    result.queue = { failedReorderRestored: true, reordered: true, withdrawn: true, offlineRecovered: true };
+
+    result.phase = "configuration-sync";
+    const sourceKey = "workspace_root_mutable_override";
+    const sourcePath = `/api/v1/config/sources/${sourceKey}`;
+    const before = (await api(pages[0], sourcePath)).body.data;
+    for (const page of pages) await page.evaluate(location => globalThis.workbench.commands.executeCommand("boxteam.settings.openSource", { location }),
+      { version: 2, gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, source_key: sourceKey, name: "跨端配置" });
+    const changed = applyEdits(before.jsonc, modify(before.jsonc, ["settings", "workspace", "ui", "auto_summarize"], !before.effective.ui.auto_summarize,
+      { formattingOptions: { insertSpaces: true, tabSize: 2 } })) + "\n// 跨端配置同步标记\n";
+    const saved = (await api(pages[0], sourcePath, { method: "PUT", body: JSON.stringify({
+      gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, source_key: sourceKey, jsonc: changed,
+      base_file_digest: before.file_digest, base_layer_revision: before.layer_revision, base_layer_digest: before.layer_digest,
+      expected_active_revision: before.active_revision, expected_active_digest: before.active_digest,
+      idempotency_key: `sync_${crypto.randomUUID()}`,
+    }) })).body.data;
+    assert(saved.edit.source_saved);
+    for (const page of pages) await expect.poll(async () => {
+      const editor = page.locator('.editor-group-container.active .editor-instance:visible .monaco-editor .view-lines').last();
+      await editor.click();
+      await page.keyboard.press("Control+A");
+      await page.keyboard.press("Control+C");
+      return page.evaluate(() => navigator.clipboard.readText());
+    }, { timeout: 15_000 }).toContain("跨端配置同步标记");
+    const confirmed = (await api(pages[1], sourcePath)).body.data;
+    assert.equal(confirmed.file_digest, saved.file_digest);
+    assert.equal(confirmed.effective.ui.auto_summarize, !before.effective.ui.auto_summarize);
+    result.configuration = { saved: true, bothOpenEditorsUpdated: true, activeValue: confirmed.effective.ui.auto_summarize };
+    // 回到原会话，后续继续验证关闭一端及空闲请求预算。
+    for (const page of pages) await thread(page);
+  }
+  result.phase = "close-one-observer";
+  await closeObservers[0]?.();
+  await pages[0].context().close();
+  const survivingGoalPath = `/api/v1/sessions/${owner.sessionId}/goal`;
+  const control = (await api(pages[1], `/api/v1/persistent-tasks?session_id=${owner.sessionId}`)).body.data.session_goal;
+  await api(pages[1], survivingGoalPath, { method: "PUT", body: JSON.stringify({
+    operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`, expected_control_revision: control.control_revision,
+    objective: "关闭另一端后继续更新", status: "paused",
+  }) });
+  await expect(await showTasks(second)).toContainText("关闭另一端后继续更新", { timeout: 35_000 });
+  result.closedObserver = { survivingClientUpdated: true };
+  await pages[1].waitForLoadState("networkidle");
+  const idleRequests = [];
+  const recordIdle = request => { if (new URL(request.url()).pathname.startsWith("/api/")) idleRequests.push({ method: request.method(), url: request.url() }); };
+  pages[1].on("request", recordIdle);
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  pages[1].off("request", recordIdle);
+  assert.deepEqual(idleRequests, [], "空闲时不得持续产生业务 HTTP 请求，失败与取消也计入");
+  result.idle = { observationMs: 3000, businessHttpRequests: idleRequests };
+  await pages[1].screenshot({ path: path.join(artifacts, "surviving-client.png"), fullPage: true });
   assert.deepEqual(errors, []);
   result.status = "passed";
 } catch (error) {

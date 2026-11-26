@@ -1,5 +1,6 @@
 import datetime
 
+from boxteam.common.v1 import tool_ui_pb2 as _tool_ui_pb2
 from google.protobuf import struct_pb2 as _struct_pb2
 from google.protobuf import timestamp_pb2 as _timestamp_pb2
 from google.protobuf.internal import containers as _containers
@@ -167,16 +168,18 @@ class ModelFailed(_message.Message):
     def __init__(self, model_call_id: _Optional[str] = ..., attempt: _Optional[int] = ..., outcome: _Optional[_Union[ModelCallOutcome, str]] = ..., error_code: _Optional[str] = ..., message: _Optional[str] = ..., retryable: _Optional[bool] = ...) -> None: ...
 
 class BlockStarted(_message.Message):
-    __slots__ = ("block_id", "block_index", "carrier_type", "projection")
+    __slots__ = ("block_id", "block_index", "carrier_type", "projection", "activity_timing")
     BLOCK_ID_FIELD_NUMBER: _ClassVar[int]
     BLOCK_INDEX_FIELD_NUMBER: _ClassVar[int]
     CARRIER_TYPE_FIELD_NUMBER: _ClassVar[int]
     PROJECTION_FIELD_NUMBER: _ClassVar[int]
+    ACTIVITY_TIMING_FIELD_NUMBER: _ClassVar[int]
     block_id: str
     block_index: int
     carrier_type: str
     projection: str
-    def __init__(self, block_id: _Optional[str] = ..., block_index: _Optional[int] = ..., carrier_type: _Optional[str] = ..., projection: _Optional[str] = ...) -> None: ...
+    activity_timing: _tool_ui_pb2.ActivityTiming
+    def __init__(self, block_id: _Optional[str] = ..., block_index: _Optional[int] = ..., carrier_type: _Optional[str] = ..., projection: _Optional[str] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ...) -> None: ...
 
 class BlockDelta(_message.Message):
     __slots__ = ("block_id", "block_index", "local_seq", "carrier_type", "operation", "text", "item", "redacted", "projection")
@@ -291,23 +294,27 @@ class ToolCallCompleted(_message.Message):
     def __init__(self, tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., status: _Optional[str] = ..., completion_reason: _Optional[str] = ..., arguments_complete: _Optional[bool] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ...) -> None: ...
 
 class ToolStarted(_message.Message):
-    __slots__ = ("tool_execution_id", "tool_call_id", "tool_name", "tool_invocation_id", "tool_attempt_id", "started_at")
+    __slots__ = ("tool_execution_id", "tool_call_id", "tool_name", "tool_invocation_id", "tool_attempt_id", "started_at", "ui", "activity_timing")
     TOOL_EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_NAME_FIELD_NUMBER: _ClassVar[int]
     TOOL_INVOCATION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_ATTEMPT_ID_FIELD_NUMBER: _ClassVar[int]
     STARTED_AT_FIELD_NUMBER: _ClassVar[int]
+    UI_FIELD_NUMBER: _ClassVar[int]
+    ACTIVITY_TIMING_FIELD_NUMBER: _ClassVar[int]
     tool_execution_id: str
     tool_call_id: str
     tool_name: str
     tool_invocation_id: str
     tool_attempt_id: str
     started_at: _timestamp_pb2.Timestamp
-    def __init__(self, tool_execution_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    ui: _tool_ui_pb2.ToolUi
+    activity_timing: _tool_ui_pb2.ActivityTiming
+    def __init__(self, tool_execution_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ...) -> None: ...
 
 class ToolCompleted(_message.Message):
-    __slots__ = ("tool_execution_id", "tool_call_id", "tool_name", "status", "result", "error", "outcome", "completion_reason", "tool_invocation_id", "tool_attempt_id", "execution_completed_at")
+    __slots__ = ("tool_execution_id", "tool_call_id", "tool_name", "status", "result", "error", "outcome", "completion_reason", "tool_invocation_id", "tool_attempt_id", "execution_completed_at", "ui", "activity_timing", "started_at")
     TOOL_EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -319,6 +326,9 @@ class ToolCompleted(_message.Message):
     TOOL_INVOCATION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_ATTEMPT_ID_FIELD_NUMBER: _ClassVar[int]
     EXECUTION_COMPLETED_AT_FIELD_NUMBER: _ClassVar[int]
+    UI_FIELD_NUMBER: _ClassVar[int]
+    ACTIVITY_TIMING_FIELD_NUMBER: _ClassVar[int]
+    STARTED_AT_FIELD_NUMBER: _ClassVar[int]
     tool_execution_id: str
     tool_call_id: str
     tool_name: str
@@ -330,7 +340,10 @@ class ToolCompleted(_message.Message):
     tool_invocation_id: str
     tool_attempt_id: str
     execution_completed_at: _timestamp_pb2.Timestamp
-    def __init__(self, tool_execution_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., status: _Optional[_Union[ToolExecutionStatus, str]] = ..., result: _Optional[str] = ..., error: _Optional[str] = ..., outcome: _Optional[_Union[ToolExecutionOutcome, str]] = ..., completion_reason: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., execution_completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    ui: _tool_ui_pb2.ToolUi
+    activity_timing: _tool_ui_pb2.ActivityTiming
+    started_at: _timestamp_pb2.Timestamp
+    def __init__(self, tool_execution_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., status: _Optional[_Union[ToolExecutionStatus, str]] = ..., result: _Optional[str] = ..., error: _Optional[str] = ..., outcome: _Optional[_Union[ToolExecutionOutcome, str]] = ..., completion_reason: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., execution_completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class InterruptRequested(_message.Message):
     __slots__ = ("interrupt_request_id", "reason")
@@ -389,7 +402,7 @@ class StreamFailure(_message.Message):
     def __init__(self, code: _Optional[str] = ..., message: _Optional[str] = ..., after_interrupt_requested: _Optional[bool] = ..., resumable: _Optional[bool] = ..., details: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., terminal_commit_id: _Optional[int] = ..., terminal_outcome: _Optional[str] = ...) -> None: ...
 
 class MessageBlockSnapshot(_message.Message):
-    __slots__ = ("block_id", "block_index", "carrier_type", "status", "text", "items", "redacted", "projection", "model_call_id", "completion_reason", "partial", "started_seq", "last_event_seq", "completed_seq", "started_at", "updated_at", "completed_at")
+    __slots__ = ("block_id", "block_index", "carrier_type", "status", "text", "items", "redacted", "projection", "model_call_id", "completion_reason", "partial", "started_seq", "last_event_seq", "completed_seq", "started_at", "updated_at", "completed_at", "activity_timing")
     BLOCK_ID_FIELD_NUMBER: _ClassVar[int]
     BLOCK_INDEX_FIELD_NUMBER: _ClassVar[int]
     CARRIER_TYPE_FIELD_NUMBER: _ClassVar[int]
@@ -407,6 +420,7 @@ class MessageBlockSnapshot(_message.Message):
     STARTED_AT_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     COMPLETED_AT_FIELD_NUMBER: _ClassVar[int]
+    ACTIVITY_TIMING_FIELD_NUMBER: _ClassVar[int]
     block_id: str
     block_index: int
     carrier_type: str
@@ -424,10 +438,11 @@ class MessageBlockSnapshot(_message.Message):
     started_at: _timestamp_pb2.Timestamp
     updated_at: _timestamp_pb2.Timestamp
     completed_at: _timestamp_pb2.Timestamp
-    def __init__(self, block_id: _Optional[str] = ..., block_index: _Optional[int] = ..., carrier_type: _Optional[str] = ..., status: _Optional[str] = ..., text: _Optional[str] = ..., items: _Optional[_Iterable[_Union[_struct_pb2.Struct, _Mapping]]] = ..., redacted: _Optional[bool] = ..., projection: _Optional[str] = ..., model_call_id: _Optional[str] = ..., completion_reason: _Optional[str] = ..., partial: _Optional[bool] = ..., started_seq: _Optional[int] = ..., last_event_seq: _Optional[int] = ..., completed_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    activity_timing: _tool_ui_pb2.ActivityTiming
+    def __init__(self, block_id: _Optional[str] = ..., block_index: _Optional[int] = ..., carrier_type: _Optional[str] = ..., status: _Optional[str] = ..., text: _Optional[str] = ..., items: _Optional[_Iterable[_Union[_struct_pb2.Struct, _Mapping]]] = ..., redacted: _Optional[bool] = ..., projection: _Optional[str] = ..., model_call_id: _Optional[str] = ..., completion_reason: _Optional[str] = ..., partial: _Optional[bool] = ..., started_seq: _Optional[int] = ..., last_event_seq: _Optional[int] = ..., completed_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ...) -> None: ...
 
 class ToolExecutionSnapshot(_message.Message):
-    __slots__ = ("tool_execution_id", "tool_call_id", "tool_name", "status", "result", "error", "outcome", "completion_reason", "started_seq", "last_event_seq", "completed_seq", "started_at", "updated_at", "completed_at", "tool_invocation_id", "tool_attempt_id", "execution_completed_at")
+    __slots__ = ("tool_execution_id", "tool_call_id", "tool_name", "status", "result", "error", "outcome", "completion_reason", "started_seq", "last_event_seq", "completed_seq", "started_at", "updated_at", "completed_at", "tool_invocation_id", "tool_attempt_id", "execution_completed_at", "ui", "activity_timing")
     TOOL_EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -445,6 +460,8 @@ class ToolExecutionSnapshot(_message.Message):
     TOOL_INVOCATION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_ATTEMPT_ID_FIELD_NUMBER: _ClassVar[int]
     EXECUTION_COMPLETED_AT_FIELD_NUMBER: _ClassVar[int]
+    UI_FIELD_NUMBER: _ClassVar[int]
+    ACTIVITY_TIMING_FIELD_NUMBER: _ClassVar[int]
     tool_execution_id: str
     tool_call_id: str
     tool_name: str
@@ -462,7 +479,9 @@ class ToolExecutionSnapshot(_message.Message):
     tool_invocation_id: str
     tool_attempt_id: str
     execution_completed_at: _timestamp_pb2.Timestamp
-    def __init__(self, tool_execution_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., status: _Optional[_Union[ToolExecutionStatus, str]] = ..., result: _Optional[str] = ..., error: _Optional[str] = ..., outcome: _Optional[_Union[ToolExecutionOutcome, str]] = ..., completion_reason: _Optional[str] = ..., started_seq: _Optional[int] = ..., last_event_seq: _Optional[int] = ..., completed_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., execution_completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    ui: _tool_ui_pb2.ToolUi
+    activity_timing: _tool_ui_pb2.ActivityTiming
+    def __init__(self, tool_execution_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., status: _Optional[_Union[ToolExecutionStatus, str]] = ..., result: _Optional[str] = ..., error: _Optional[str] = ..., outcome: _Optional[_Union[ToolExecutionOutcome, str]] = ..., completion_reason: _Optional[str] = ..., started_seq: _Optional[int] = ..., last_event_seq: _Optional[int] = ..., completed_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., execution_completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ...) -> None: ...
 
 class ModelCallSnapshot(_message.Message):
     __slots__ = ("model_call_id", "attempt", "status", "outcome", "completion_reason", "retryable", "model", "started_seq", "last_event_seq", "completed_seq", "started_at", "updated_at", "completed_at")

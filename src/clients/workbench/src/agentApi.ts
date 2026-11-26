@@ -27,7 +27,7 @@ class GatewayClient {
     return body.data;
   }
 
-  workspaces(checkHealth = true, signal?: AbortSignal): Promise<GatewayWorkspaceList> {
+  workspaces(checkHealth = false, signal?: AbortSignal): Promise<GatewayWorkspaceList> {
     return this.request(`/api/gateway/workspaces?check_health=${checkHealth}`, { signal });
   }
 

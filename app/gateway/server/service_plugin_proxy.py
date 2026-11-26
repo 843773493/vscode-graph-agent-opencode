@@ -28,7 +28,7 @@ from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from app.api.sse_heartbeat import SSE_NO_CACHE_HEADERS
+from app.api.event_stream import EVENT_NO_CACHE_HEADERS
 from app.core.async_channel import close_channel, run_channel
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.federation.policy import (
@@ -47,10 +47,7 @@ from app.gateway.proxy_upstream import (
     relay_websocket_upstream_to_client,
     send_upstream_request,
 )
-from app.gateway.server.management_routes import (
-    check_management_route,
-    management_gateway_route,
-)
+from app.gateway.server.management_routes import management_gateway_route
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.service_plugin import PluginBinding, PluginTarget
 
@@ -80,22 +77,8 @@ def plugin_gateway_route(request: Request, payload: PluginTarget,
     with management_gateway_route(request, gateway_id=payload.gateway_id,
         gateway_connection_id=payload.gateway_connection_id, auth=auth) as remote:
         if remote is not None:
-            stopped = asyncio.Event()
-
-            def check() -> None:
-                try:
-                    check_management_route(request, remote)
-                except LookupError:
-                    stopped.set()
-
-            registry = request.app.state.registry
-            registry.add_commit_observer(check)
-            try:
-                check()
-                yield _ServiceRoute(httpx.URL(remote.base_url + request.url.path), remote.headers,
-                    stopped, "", payload.gateway_id, True)
-            finally:
-                registry.remove_commit_observer(check)
+            yield _ServiceRoute(httpx.URL(remote.base_url + request.url.path), remote.headers,
+                remote.stopped, "", payload.gateway_id, True)
             return
         yield None
 
@@ -127,18 +110,7 @@ def _route(connection: HTTPConnection, auth: GatewayAuthContext, binding: Plugin
         if remote is not None:
             headers.update(remote.headers)
             url = build_upstream_url(remote.base_url, (), connection.url.path.lstrip("/"))
-            retired = asyncio.Event()
-            def check_remote() -> None:
-                try:
-                    check_management_route(connection, remote)
-                except LookupError:
-                    retired.set()
-            registry.add_commit_observer(check_remote)
-            try:
-                check_remote()
-                yield _ServiceRoute(url.copy_merge_params(tuple(query)), headers, retired, selected_instance or "", gateway_id, True)
-            finally:
-                registry.remove_commit_observer(check_remote)
+            yield _ServiceRoute(url.copy_merge_params(tuple(query)), headers, remote.stopped, selected_instance or "", gateway_id, True)
             return
         # 工作区插件与 Backend 路由换代分离；Backend 单独重启不能退役原服务连接。
         workspace_id = binding.workspace_id or caller_workspace_id
@@ -214,7 +186,7 @@ class _PluginSnapshotResponse(StreamingResponse):
     def __init__(self, source: AsyncIterable[bytes | str], *, request: Request, auth: GatewayAuthContext,
                  stopped: asyncio.Event, close: Callable[[], None], body: UpstreamResponseBody | None,
                  capabilities: tuple[Capability, ...] = ("read",)) -> None:
-        super().__init__(source, media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
+        super().__init__(source, media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
         self.request, self.auth, self.stopped, self.close, self.body = request, auth, stopped, close, body
         self.capabilities = capabilities
 
@@ -256,7 +228,7 @@ class _PluginSnapshotResponse(StreamingResponse):
 
 
 class _ServiceResponse(StreamingResponse):
-    """整个 HTTP 响应随原实例／授权退役，空闲 SSE 也能立即结束。"""
+    """整个 HTTP 响应随原实例／授权退役，空闲事件流 也能立即结束。"""
 
     def __init__(self, body: UpstreamResponseBody, *, request: Request, auth: GatewayAuthContext,
                  route: _ServiceRoute, response: httpx.Response,

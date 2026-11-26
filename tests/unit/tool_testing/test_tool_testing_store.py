@@ -87,7 +87,8 @@ def test_store_io_failure_keeps_original_in_diagnostics(
     assert native not in str(caught.value) and str(store.root) not in str(caught.value)
     assert f"stage={stage}" in str(caught.value) and "errno=13" in str(caught.value)
     record, = [entry for entry in caplog.records if entry.name == "app.tool_testing.store"]
-    assert record.exc_info is not None and record.exc_info[1] is original
+    assert record.exc_info is None
+    assert native in record.getMessage() and "PermissionError" in record.getMessage()
     if sink_fails:
         secondary, = diagnostic_sink.errors
         assert str(secondary) in "\n".join(original.__notes__)
@@ -171,14 +172,15 @@ def test_corrupt_record_rejection_survives_diagnostic_io_failure(
         record.write_bytes(broken)
     blocker = tmp_path / "diagnostic-sink-private"
     blocker.write_text("普通文件不能作为日志目录")
-    primaries: list[BaseException | None] = []
+    diagnostics: list[str] = []
     secondaries: list[OSError] = []
     call_handlers = logging.Logger.callHandlers
 
     def reject_log(logger: logging.Logger, record: logging.LogRecord) -> None:
         call_handlers(logger, record)
         if record.name == store_module.logger.name:
-            primaries.append(record.exc_info[1] if record.exc_info else None)
+            assert record.exc_info is None
+            diagnostics.append(record.getMessage())
             try:
                 (blocker / "service.log").write_text(record.getMessage())
             except OSError as error:
@@ -190,10 +192,11 @@ def test_corrupt_record_rejection_survives_diagnostic_io_failure(
         error_type = TypeError if damage in {"object", "directory"} else ValueError
         with pytest.raises(error_type) as caught:
             store.list_runs() if listing else store.read_run("run_a")
-    primary, = primaries
+    diagnostic, = diagnostics
     secondary, = secondaries
+    primary = caught.value.__cause__
     assert primary is not None
-    assert caught.value.__cause__ is primary
+    assert type(primary).__name__ in diagnostic and str(primary) in diagnostic
     assert str(secondary) in "\n".join(primary.__notes__)
     assert "diagnostic_sink_error=NotADirectoryError" in str(caught.value)
     assert "private" not in str(caught.value) and str(store.root) not in str(caught.value)

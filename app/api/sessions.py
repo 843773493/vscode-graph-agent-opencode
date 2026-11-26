@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Annotated, Literal
@@ -38,10 +37,11 @@ from app.api.errors import (
     state_conflict_error,
     state_conflict_http_error,
 )
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.core.exceptions import NotFoundError
 from app.core.resource_uri import parse_session_thread_uri
@@ -98,7 +98,7 @@ from app.schemas.internal_v2.session_resource import (
     SessionResourceKind,
     SessionResourceListDTO,
 )
-from app.schemas.internal_v2.sse import sse_responses
+from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.team import TeamBoardDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.trace_search import TraceLocationDTO, TraceReferenceDTO
@@ -106,6 +106,7 @@ from app.schemas.internal_v2.workspace import (
     FileTreeShortcutRequest,
     SessionFileTreeSettingsDTO,
 )
+from app.schemas.internal_v2.workspace_resource import WorkspaceResourceChangesDTO
 from app.services.business.context_compaction_service import ContextCompactionService
 from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
@@ -393,6 +394,51 @@ async def get_session(
     except (RuntimeError, TimeoutError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/{session_id}/threads/{thread_id}/history/events", response_class=StreamingResponse, responses=event_responses(
+    "Thread 历史失效通知", {"history_changed": WorkspaceResourceChangesDTO},
+))
+async def thread_history_events(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+    traces: Annotated[TraceEventStore, Depends(get_trace_event_store)],
+):
+    await service.ensure_trace_cursor(session_id, None, thread_id=thread_id)
+    async def events():
+        async with aclosing(stream_events_with_heartbeat(
+            traces.changes(session_id, thread_id),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as source:
+            async for change in source:
+                if isinstance(change, str):
+                    yield change
+                else:
+                    yield encode_event("history_changed", {"resource_ids": None})
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
+
+
+@router.get("/{session_id}/child-threads/events", response_class=StreamingResponse, responses=event_responses(
+    "子 Thread 清单失效通知", {"children_changed": WorkspaceResourceChangesDTO},
+))
+async def child_thread_events(
+    session_id: CanonicalSessionId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+):
+    await service.get(session_id)
+    async def events():
+        async with aclosing(stream_events_with_heartbeat(
+            service.child_thread_changes(session_id),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as source:
+            async for change in source:
+                if isinstance(change, str):
+                    yield change
+                else:
+                    yield encode_event("children_changed", {"resource_ids": None})
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
 @router.get(
@@ -725,6 +771,27 @@ async def locate_session_llm_request_log(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get("/{session_id}/resources/events", response_class=StreamingResponse, responses=event_responses(
+    "会话后台资源失效通知", {"resources_changed": WorkspaceResourceChangesDTO},
+))
+async def session_resource_events(
+    session_id: CanonicalSessionId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionResourceService, Depends(get_session_resource_service)],
+):
+    async def events():
+        async with aclosing(stream_events_with_heartbeat(
+            service.changes(session_id),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as source:
+            async for change in source:
+                if isinstance(change, str):
+                    yield change
+                else:
+                    yield encode_event("resources_changed", {"resource_ids": None})
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
+
+
 @router.get(
     "/{session_id}/resources",
     response_model=APIResponse[SessionResourceListDTO],
@@ -883,7 +950,7 @@ async def control_session_resource(
     "/{session_id}/traces/stream",
     response_class=StreamingResponse,
     summary="订阅会话执行轨迹流",
-    responses=sse_responses("SSE Trace 事件流", {"trace": TraceEventDTO}),
+    responses=event_responses("Trace 事件流", {"trace": TraceEventDTO}),
 )
 async def stream_session_traces(
     session_id: CanonicalSessionId,
@@ -905,13 +972,13 @@ async def stream_session_traces(
         )
     cursor = last_event_id or after_event_id
     return StreamingResponse(
-        await open_session_trace_sse(session_id, cursor, session_service, config_service, thread_id=thread_id),
-        media_type="text/event-stream",
-        headers=SSE_NO_CACHE_HEADERS,
+        await open_session_trace_events(session_id, cursor, session_service, config_service, thread_id=thread_id),
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
     )
 
 
-async def open_session_trace_sse(
+async def open_session_trace_events(
     session_id: str,
     cursor: str | None,
     session_service: SessionService,
@@ -928,7 +995,7 @@ async def open_session_trace_sse(
         # 漏接会把「找不到会话」落成无上下文 500（NotFoundError 默认 status_code=500）。
         raise not_found_http_error(exc) from exc
 
-    return _stream_trace_sse(
+    return _stream_trace_events(
         session_service.stream_trace_events(session_id, cursor, thread_id=thread_id),
         heartbeat_interval_seconds=(
             config_service.get_trace_stream_heartbeat_interval_seconds()
@@ -936,17 +1003,17 @@ async def open_session_trace_sse(
     )
 
 
-async def _stream_trace_sse(
+async def _stream_trace_events(
     events: AsyncIterator[tuple[TraceEventDTO, str]],
     *,
-    heartbeat_interval_seconds: float = SSE_HEARTBEAT_INTERVAL_SECONDS,
+    heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
 ) -> AsyncIterator[str]:
-    """在真实 Trace 事件之间发送 SSE 注释心跳。"""
+    """在真实 Trace 事件之间发送 结构化心跳。"""
     if heartbeat_interval_seconds <= 0:
-        raise ValueError("SSE 心跳间隔必须大于 0")
+        raise ValueError("事件心跳间隔必须大于 0")
 
     async with aclosing(
-        stream_sse_with_heartbeat(
+        stream_events_with_heartbeat(
             events,
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             close_source_on_exit=True,
@@ -958,12 +1025,8 @@ async def _stream_trace_sse(
                 continue
             event, cursor = item
             event_payload = event.model_dump(mode="json")
-            data = json.dumps(
-                trace_to_json(trace_to_proto(event_payload)),
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            yield f"id: {cursor}\nevent: trace\ndata: {data}\n\n"
+            data = trace_to_json(trace_to_proto(event_payload))
+            yield encode_event("trace", data, id=cursor)
 
 
 def _trace_cursor_gone_http_error(exc: TraceCursorGoneError) -> HTTPException:

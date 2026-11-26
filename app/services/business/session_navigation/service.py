@@ -321,6 +321,37 @@ class SessionCatalogService(SessionCatalogReadService):
         )
         return snapshot
 
+    async def navigation_changes(self):
+        # 两个原 owner 的提交信号合流；心跳不读取目录或配置。
+        sources = [aiter(self.operations.changes()), aiter(self._session_service.catalog_projection_changes())]
+        waiting = {asyncio.create_task(anext(source)): source for source in sources}
+        try:
+            snapshot, _ = await asyncio.gather(*waiting)
+            waiting = {asyncio.create_task(anext(source)): source for source in sources}
+            snapshot.projection_revision = catalog_projection_revision(snapshot.catalog_revision, self._session_service.catalog_projection_revision)
+            yield snapshot
+            while True:
+                done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    source = waiting.pop(task)
+                    try:
+                        value = task.result()
+                        if value is not None:
+                            snapshot = value
+                    except StopAsyncIteration as error:
+                        raise RuntimeError("会话目录观察源意外结束") from error
+                    waiting[asyncio.create_task(anext(source))] = source
+                snapshot = snapshot.model_copy(update={"projection_revision": catalog_projection_revision(
+                    snapshot.catalog_revision, self._session_service.catalog_projection_revision,
+                )})
+                yield snapshot
+        finally:
+            for task in waiting:
+                task.cancel()
+            await asyncio.gather(*waiting, return_exceptions=True)
+            for source in sources:
+                await source.aclose()
+
     def navigation_events(
         self,
         *,

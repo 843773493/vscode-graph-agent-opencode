@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from contextlib import aclosing
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.abstractions.job_service import JobServiceProtocol
@@ -15,17 +17,27 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error, unimplemented_http_error
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.artifact import ArtifactDTO
 from app.schemas.internal_v2.common import APIResponse, ControlAction
+from app.schemas.internal_v2.execution_control import (
+    ThreadExecutionControlDTO,
+    ThreadExecutionControlRequest,
+)
 from app.schemas.internal_v2.job import (
     JobControlRequest,
     JobControlResponseDTO,
     JobDTO,
     StepDTO,
 )
-from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO, ThreadExecutionControlRequest
-from app.services.orchestration.session_stop import SessionStopService
+from app.schemas.internal_v2.pending_request import PendingRequestListDTO
+from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.tool_approval import (
     ToolApprovalCommandDTO,
     ToolApprovalDTO,
@@ -34,8 +46,38 @@ from app.schemas.internal_v2.tool_approval import (
 from app.services.business.job.control_service import JobControlRuntimeError
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.orchestration.execution_step.approval import ToolApprovalService
+from app.services.orchestration.session_stop import SessionStopService
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+
+@router.get("/control/events", response_class=StreamingResponse, responses=event_responses(
+    "Thread 执行控制与队列快照", {"control": ThreadExecutionControlDTO, "pending": PendingRequestListDTO},
+    models={model.__name__: model for model in (ThreadExecutionControlDTO, PendingRequestListDTO)},
+))
+async def execution_events(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[JobServiceProtocol, Depends(get_job_service)],
+):
+    async def events():
+        previous_control = previous_pending = None
+        async with aclosing(stream_events_with_heartbeat(
+            service.stream_thread_control(session_id, thread_id),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as changes:
+            async for control in changes:
+                if isinstance(control, str):
+                    yield control
+                    continue
+                pending = await service.list_pending(session_id, thread_id=thread_id)
+                if control != previous_control:
+                    yield encode_event('control', control)
+                    previous_control = control
+                if pending != previous_pending:
+                    yield encode_event('pending', pending)
+                    previous_pending = pending
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
+
 
 # JobControlService 当前只实现了这三个动作，其余动作由它显式拒绝为「尚未实现」。
 UNIMPLEMENTED_CONTROL_ACTIONS = frozenset(

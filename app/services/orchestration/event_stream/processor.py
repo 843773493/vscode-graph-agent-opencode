@@ -624,6 +624,7 @@ async def process_agent_event_stream(
                         tool_call_id=message_stream_tool_call_ids_by_run_id[run_id],
                         tool_name=display_context.tool_name,
                         started_at=callback_binding.started_at,
+                        ui=callback_binding.ui,
                     )
                     activity_bindings: list[tuple[str, str, str | None]] = []
                     if (

@@ -64,6 +64,7 @@ class RemoteGatewayConnection:
     remote_config_state: str | None = None
     remote_restart_required: bool = False
     remote_candidate_ref: str | None = None
+    enabled: bool = True
 
     @classmethod
     def from_registry_record(cls, item: dict[str, object]) -> RemoteGatewayConnection:
@@ -95,6 +96,9 @@ class RemoteGatewayConnection:
             raise ValueError(
                 "Gateway registry 远程连接 remote_restart_required 必须是布尔值"
             )
+        enabled = item.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("Gateway registry 远程连接 enabled 必须是布尔值")
         return cls(
             connection_id=str(item["connection_id"]),
             name=str(item["name"]),
@@ -129,6 +133,7 @@ class RemoteGatewayConnection:
             remote_config_state=cast(str | None, item.get("remote_config_state")),
             remote_restart_required=remote_restart_required,
             remote_candidate_ref=cast(str | None, item.get("remote_candidate_ref")),
+            enabled=enabled,
         )
 
 

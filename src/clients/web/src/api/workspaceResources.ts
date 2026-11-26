@@ -2,35 +2,35 @@ import type { APIResponse } from "../types/backend";
 import type { ResourceThreadRef, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { consumeRealtimeSubscription } from "./stream/realtime";
-import { decodeJsonSseData, defineSseEvent } from "../sse/sseClient";
+import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validateResourceChanges } from "../../../../shared/sseRuntime.js";
 
 export type { ResourceThreadRef, WorkspaceResourceDTO };
 export type ResourceAction = "promote" | "attach" | "detach" | "stop" | "delete";
 export type WorkspaceConnectionKind = "terminal" | "browser";
 
-interface TerminalObserver { changed: (ids: string[] | null) => void; finish: (error?: unknown) => void }
-interface TerminalObservation { controller: AbortController; observers: Set<TerminalObserver>; connected: boolean }
-const terminalObservations = new Map<string, TerminalObservation>();
+interface ResourceObserver { changed: (ids: string[] | null) => void; finish: (error?: unknown) => void }
+interface ResourceObservation { controller: AbortController; observers: Set<ResourceObserver>; connected: boolean }
+const resourceObservations = new Map<string, ResourceObservation>();
 
-/** 相同工作区共享一次终端失效订阅；它只是逻辑订阅，物理连接仍归实时入口。 */
-export function observeTerminalResources(port: number, workspaceId: string, onChanged: (resourceIds: string[] | null) => void, signal: AbortSignal): Promise<void> {
+/** 相同工作区与资源类型共享一次失效订阅；它只是逻辑订阅，物理连接仍归实时入口。 */
+export function observeWorkspaceResources(port: number, workspaceId: string, onChanged: (resourceIds: string[] | null) => void, signal: AbortSignal, kind: WorkspaceConnectionKind = "terminal"): Promise<void> {
   if (signal.aborted) return Promise.resolve();
-  const key = JSON.stringify([port, workspaceId]);
-  let source = terminalObservations.get(key);
+  const key = JSON.stringify([port, workspaceId, kind]);
+  let source = resourceObservations.get(key);
   const start = !source;
   if (!source) {
     source = { controller: new AbortController(), observers: new Set(), connected: false };
-    terminalObservations.set(key, source);
+    resourceObservations.set(key, source);
   }
   const current = source;
   return new Promise<void>((resolve, reject) => {
-    const observer: TerminalObserver = { changed: onChanged, finish: error => {
+    const observer: ResourceObserver = { changed: onChanged, finish: error => {
       if (!current.observers.delete(observer)) return;
       signal.removeEventListener('abort', abort);
       if (!current.observers.size) {
         current.controller.abort();
-        if (terminalObservations.get(key) === current) terminalObservations.delete(key);
+        if (resourceObservations.get(key) === current) resourceObservations.delete(key);
       }
       if (error === undefined) resolve(); else reject(error);
     } };
@@ -40,9 +40,9 @@ export function observeTerminalResources(port: number, workspaceId: string, onCh
     if (current.connected) {
       try { onChanged(null); } catch (error) { observer.finish(error); }
     }
-    if (start) void consumeRealtimeSubscription(port, () => ({ path: '/api/v1/resources/events', headers: workspaceHeader(workspaceId) }), {
+    if (start) void consumeRealtimeSubscription(port, () => ({ path: `/api/v1/resources/events?kind=${kind}`, headers: workspaceHeader(workspaceId) }), {
       signal: current.controller.signal, onConnected: () => { current.connected = true; },
-      events: { resources_changed: defineSseEvent((data, frame) => validateResourceChanges(decodeJsonSseData(data, frame)), ids => {
+      events: { resources_changed: defineRealtimeEvent((data, frame) => validateResourceChanges(data), ids => {
         for (const listener of [...current.observers]) {
           try { listener.changed(ids); } catch (error) { listener.finish(error); }
         }
@@ -102,4 +102,12 @@ export async function controlWorkspaceResource(
       body: JSON.stringify({ expected_revision: resource.owner_revision, thread }),
     },
   ));
+}
+
+export async function observeSessionResources(port: number, workspaceId: string, sessionId: string, signal: AbortSignal,
+  changed: () => void): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/resources/events`,
+    headers: workspaceHeader(workspaceId) }), { signal, events: {
+      resources_changed: defineRealtimeEvent((data, frame) => validateResourceChanges(data), changed),
+    } });
 }

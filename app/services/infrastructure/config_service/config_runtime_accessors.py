@@ -16,6 +16,12 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 class ConfigRuntimeAccessorsMixin:
     _get_effective_config: Callable[[], dict[str, Any]]
 
+    def config_changes(self):
+        return self._event_cursor.changes()
+
+    def stream_config_events(self, *, after: int):
+        return self._event_cursor.stream(after=after)
+
     def list_config_events(
         self,
         *,

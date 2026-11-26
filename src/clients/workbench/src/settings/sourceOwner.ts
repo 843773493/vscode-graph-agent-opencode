@@ -2,7 +2,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, GatewayConfigSourcePreflightDTO, GatewayConfigSourcesDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import type { ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import { getConfigSourceDocument, listConfigSources, preflightConfigSource, saveConfigSource } from '../../../web/src/api/configSources.js';
+import { getConfigSourceDocument, watchConfigChanges, listConfigSources, preflightConfigSource, saveConfigSource } from '../../../web/src/api/configSources.js';
 import { watchPluginConfigurationSchemas } from '../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../agentApi.js';
 import type { PluginConfigurationSchemasDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
@@ -29,6 +29,7 @@ export class ConfigurationSourceOwner {
     this.target = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id,
       workspace_id: target.workspace_id };
   }
+  watch(signal: AbortSignal, changed: () => void): Promise<void> { return watchConfigChanges(this.target, signal, changed); }
   private get workspace(): GatewayWorkspaceRequestTarget {
     return { gateway_id: this.target.gateway_id, workspace_id: this.target.workspace_id!, gateway_connection_id: this.target.gateway_connection_id };
   }

@@ -37,13 +37,13 @@ async function withTransport(callback) {
     return new Response(new ReadableStream({
       start(controller) { connection.controller = controller; },
       cancel() { connection.cancelled = true; },
-    }), { headers: { 'Content-Type': 'text/event-stream', 'X-Request-ID': `watch-${connections.length}`, 'X-Workspace-File-Cursor': '0' } });
+    }), { headers: { 'Content-Type': 'application/x-ndjson', 'X-Request-ID': `watch-${connections.length}`, 'X-Workspace-File-Cursor': '0' } });
   });
   const watch = resource => { const handle = provider.watch(resource, { recursive: false, excludes: [] }); handles.push(handle); return handle; };
   let cursor = 0;
   const changes = (connection, items, overflow = false) => connection.controller.enqueue(encoder.encode(
-    `event: changes\ndata: ${JSON.stringify({ event_id: ++cursor, overflow, changes: items,
-      directories: [], snapshots: [], invalidated_roots: [] })}\n\n`));
+    JSON.stringify({ type: "event", event: "changes", id: null, data: { event_id: ++cursor, overflow, changes: items,
+      directories: [], snapshots: [], invalidated_roots: [] } }) + "\n"));
   let failure;
   try {
     await callback({ connections, events, errors, watch, changes });

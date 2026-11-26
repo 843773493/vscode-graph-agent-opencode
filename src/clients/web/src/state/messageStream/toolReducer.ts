@@ -7,6 +7,7 @@ import {
   defaultedTextValue,
   isRecord,
   lifecycleFromValue,
+  toolUiFromValue,
   optionalTextValue,
   stringValue,
   toolExecutionOutcomeValue,
@@ -92,6 +93,7 @@ function toolFromPayload(
   const toolCallId = stringValue(payload.tool_call_id);
   if (!toolCallId) throw new Error("工具执行事件缺少 tool_call_id");
   return {
+    ui: toolUiFromValue(payload.ui),
     tool_execution_id: executionId,
     tool_call_id: toolCallId,
     tool_invocation_id: optionalTextValue(payload.tool_invocation_id),

@@ -6,6 +6,10 @@ import type {
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
 import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "./http";
 
+import { consumeRealtimeSubscription } from "./stream/realtime";
+import { defineRealtimeEvent, type RealtimeFrame } from "../../../../shared/realtime.js";
+import { validateMcpServerListResponseDTO, validateMcpConnectionOperationListResponseDTO } from "../../../../shared/sseRuntimeValidators.js";
+
 export type { McpConnectionOperationDTO, McpServerDTO };
 
 type McpResponse = McpServerListResponseDTO | McpConnectionOperationListResponseDTO | McpConnectionOperationResponseDTO | McpAuthorizationResponseDTO
@@ -73,4 +77,25 @@ export async function writeMcpPrivateHeader(port: number, target: GatewayWorkspa
     throw new Error("MCP 私有 Header 写入响应不属于本次目标或请求");
   }
   return reference;
+}
+
+/** MCP 目录与连接操作由原 owner 发布完整快照；重连重新取得当前快照。 */
+export async function watchMcpCatalog(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal,
+  servers: (value: McpServerListResponseDTO) => void, operations: (value: McpConnectionOperationListResponseDTO) => void): Promise<void> {
+  const decode = (data: unknown, frame: RealtimeFrame) => {
+    const value = data;
+    const valid = frame.event === 'servers' ? validateMcpServerListResponseDTO(value) : validateMcpConnectionOperationListResponseDTO(value);
+    if (!valid) throw new Error('MCP 事件不符合公开合同');
+    const snapshot = value as McpServerListResponseDTO | McpConnectionOperationListResponseDTO;
+    if (snapshot.target?.gateway_id !== target.gateway_id || snapshot.target.workspace_id !== target.workspace_id)
+      throw new Error('MCP 事件不属于请求的 Gateway／工作区');
+    return snapshot;
+  };
+  await consumeRealtimeSubscription(port, () => ({ path: '/api/v1/mcp/events', headers: gatewayWorkspaceRequestHeaders(target) }), {
+    signal, events: {
+      servers: defineRealtimeEvent(decode, value => servers(value as McpServerListResponseDTO)),
+      operations: defineRealtimeEvent(decode, value => operations(value as McpConnectionOperationListResponseDTO)),
+    },
+  });
+  if (!signal.aborted) throw new Error('MCP 目录观察流已结束');
 }

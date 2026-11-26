@@ -30,8 +30,10 @@ class JobPendingRequestService:
         get_current_jobs: Callable[[], dict[tuple[str, str], str]],
         persist_terminal_status: Callable[[PendingJob, str], Awaitable[bool]],
         input_owner: JobInputOwnerProtocol | None,
+        on_changed: Callable[[str], None],
     ) -> None:
         self._execution_queue = execution_queue
+        self._on_changed = on_changed
         self._pending_queue = pending_queue
         # 只区分可否使用进程内摘要投影；恢复阶段以持久 claim 为准。
         self._loaded_sessions: set[str] = set()
@@ -103,7 +105,11 @@ class JobPendingRequestService:
 
     async def refresh_version(self, session_id: str) -> None:
         if self._execution_queue is not None:
-            self._pending_queue.set_snapshot_version(session_id, await self._execution_queue.snapshot_version(session_id))
+            version = await self._execution_queue.snapshot_version(session_id)
+            changed = version != self._pending_queue.snapshot_version(session_id)
+            self._pending_queue.set_snapshot_version(session_id, version)
+            if changed:
+                self._on_changed(session_id)
 
     async def delete(self, session_id: str) -> None:
         self._loaded_sessions.discard(session_id)

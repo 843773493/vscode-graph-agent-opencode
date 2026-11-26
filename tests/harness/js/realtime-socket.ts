@@ -19,12 +19,7 @@ export class RealtimeTestSocket {
     queueMicrotask(() => this.onopen?.());
   }
   control(frame: object): void { this.onmessage?.({ data: JSON.stringify(frame) }); }
-  bytes(id: number, bytes: Uint8Array): void {
-    const buffer = new ArrayBuffer(4 + bytes.length);
-    new DataView(buffer).setUint32(0, id);
-    new Uint8Array(buffer, 4).set(bytes);
-    this.onmessage?.({ data: buffer });
-  }
+  event(id: number, frame: object): void { this.control({ ...frame, subscription_id: id }); }
   send(raw: string): void {
     const command = JSON.parse(raw);
     this.commands.push(command);
@@ -45,17 +40,27 @@ export class RealtimeTestSocket {
         body: command.body, signal: controller.signal,
       });
       const headers = Object.fromEntries(response.headers);
-      this.control({ type: 'headers', subscription_id: id, status: response.status, headers });
-      const reader = response.body?.getReader();
-      if (reader) {
-        this.readers.set(id, reader);
-        while (!controller.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (value.length) this.bytes(id, value);
+      if (!response.ok) {
+        this.control({ type: 'headers', subscription_id: id, status: response.status, headers, error_body: await response.text() });
+      } else {
+        this.control({ type: 'headers', subscription_id: id, status: response.status, headers });
+        const reader = response.body?.getReader();
+        if (reader) {
+          this.readers.set(id, reader);
+          const decoder = new TextDecoder();
+          let pending = '';
+          try {
+            while (!controller.signal.aborted) {
+              const { value, done } = await reader.read();
+              pending += decoder.decode(value, { stream: !done });
+              const lines = pending.split('\n');
+              pending = lines.pop()!;
+              for (const line of lines) this.event(id, JSON.parse(line));
+              if (done) break;
+            }
+            if (pending && !controller.signal.aborted) throw new Error('不完整的 JSON 事件行');
+          } finally { this.readers.delete(id); reader.releaseLock(); }
         }
-        this.readers.delete(id);
-        reader.releaseLock();
       }
       this.control({ type: 'end', subscription_id: id });
     } catch (error) {

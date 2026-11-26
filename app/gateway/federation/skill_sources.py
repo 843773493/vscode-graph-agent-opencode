@@ -150,10 +150,10 @@ async def serve_gateway_skill_sources(
     service: FederationRpcService, request: dict[str, object],
     *, session: FederationChannelSession, deadline_at: float | None,
 ) -> dict[str, object]:
-    """spoke 仅接受当前唯一 hub 直达自己的来源读取，不转发到任何 Gateway。"""
+    """目标只接受已登记入口直达自己的来源读取，不转发到任何 Gateway。"""
     remaining_deadline(deadline_at)
-    if session.local_role != "spoke" or service.hub_channel is not session:
-        raise FederationError(FEDERATION_CAPABILITY_DENIED, "Gateway Skill source 只允许唯一 hub 直达 owner")
+    if session.local_role != "spoke":
+        raise FederationError(FEDERATION_CAPABILITY_DENIED, "Gateway Skill source 只允许已登记入口直达 owner")
     if request.get("origin_gateway_id") != session.peer_gateway_id or request.get("gateway_id") != service.gateway_id:
         raise FederationError(FEDERATION_UNKNOWN_PEER, "Gateway Skill source origin/target owner mismatch")
     service._authorize(capability="read", origin=session.peer_gateway_id, session=session)

@@ -13,7 +13,7 @@ import pytest
 from fastapi import FastAPI
 
 from app.api.deps import get_message_stream_store, get_session_service
-from app.api.message_stream import _sse_frame
+from app.api.message_stream import _event_frame
 from app.api.message_stream import router as message_stream_router
 from app.core.path_utils import get_session_path_resolver
 from app.core.trace_middleware import TraceMiddleware
@@ -261,7 +261,7 @@ async def test_non_snapshot_event_wire_format_is_unchanged(
             **envelope,
         }
         expected = message_stream_to_json(message_stream_to_proto(event))
-        frame = _sse_frame(event)
+        frame = _event_frame(event)
         data_line = next(
             line.removeprefix("data:")
             for line in frame.splitlines()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -89,11 +88,10 @@ async def test_directory_claim_and_release_share_holder_before_target_publicatio
     # 真实条件修改再显式删除回到基线；原 holder 保护交接，竞争从持久待处理事实开始。
     with store.directory_access(identity):
         temporary = file_uri_child(store.directory_uri(identity), "derived", "handoff.txt")
-        created = container.text_mutations.execute(CreateText(target=temporary, content="temporary", expected_version="absent"))
+        created = container.text_mutations.execute(CreateText(target=temporary, content="temporary"))
         assert created["status"] == "success"
         deleted = container.text_mutations.execute(PatchText(
             target=store.directory_uri(identity), input="*** Begin Patch\n*** Delete File: derived/handoff.txt\n*** End Patch",
-            expected_versions={"derived/handoff.txt": "sha256:" + hashlib.sha256(b"temporary").hexdigest()},
             explanation="显式恢复初始基线，验证 fork 与工作副本释放的原 holder 交接",
         ))
         assert deleted["status"] == "success"

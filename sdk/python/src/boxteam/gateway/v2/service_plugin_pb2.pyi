@@ -1,4 +1,5 @@
 from google.protobuf import struct_pb2 as _struct_pb2
+from boxteam.common.v1 import tool_ui_pb2 as _tool_ui_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf import descriptor as _descriptor
 from google.protobuf import message as _message
@@ -16,14 +17,16 @@ class PluginExtensionRequirement(_message.Message):
     def __init__(self, extension_point: _Optional[str] = ..., version: _Optional[int] = ...) -> None: ...
 
 class PluginServiceContribution(_message.Message):
-    __slots__ = ("service_id", "service_type", "protocol")
+    __slots__ = ("service_id", "service_type", "protocol", "ui")
     SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
     SERVICE_TYPE_FIELD_NUMBER: _ClassVar[int]
     PROTOCOL_FIELD_NUMBER: _ClassVar[int]
+    UI_FIELD_NUMBER: _ClassVar[int]
     service_id: str
     service_type: str
     protocol: str
-    def __init__(self, service_id: _Optional[str] = ..., service_type: _Optional[str] = ..., protocol: _Optional[str] = ...) -> None: ...
+    ui: _tool_ui_pb2.PluginServiceUi
+    def __init__(self, service_id: _Optional[str] = ..., service_type: _Optional[str] = ..., protocol: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.PluginServiceUi, _Mapping]] = ...) -> None: ...
 
 class PluginToolBinding(_message.Message):
     __slots__ = ("tool_id", "contract_version", "schema_hash", "service_id")
@@ -448,16 +451,39 @@ class PluginRuntimeStatusDTO(_message.Message):
     def __init__(self, plugins: _Optional[_Iterable[_Union[PluginSlotStatusDTO, _Mapping]]] = ..., configured_bindings: _Optional[_Iterable[_Union[PluginBinding, _Mapping]]] = ..., workspace_configurations: _Optional[_Iterable[_Union[WorkspacePluginConfigurationDTO, _Mapping]]] = ...) -> None: ...
 
 class WorkspacePluginConfigurationDTO(_message.Message):
-    __slots__ = ("workspace_id", "state", "revision", "error")
+    __slots__ = ("workspace_id", "state", "revision", "error", "service_ui")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_UI_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
     state: str
     revision: str
     error: str
-    def __init__(self, workspace_id: _Optional[str] = ..., state: _Optional[str] = ..., revision: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
+    service_ui: _containers.RepeatedCompositeFieldContainer[PluginBindingUi]
+    def __init__(self, workspace_id: _Optional[str] = ..., state: _Optional[str] = ..., revision: _Optional[str] = ..., error: _Optional[str] = ..., service_ui: _Optional[_Iterable[_Union[PluginBindingUi, _Mapping]]] = ...) -> None: ...
+
+class PluginBindingUi(_message.Message):
+    __slots__ = ("binding", "services")
+    class ServicesEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: _tool_ui_pb2.PluginServiceUi
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[_tool_ui_pb2.PluginServiceUi, _Mapping]] = ...) -> None: ...
+    BINDING_FIELD_NUMBER: _ClassVar[int]
+    SERVICES_FIELD_NUMBER: _ClassVar[int]
+    binding: PluginBinding
+    services: _containers.MessageMap[str, _tool_ui_pb2.PluginServiceUi]
+    def __init__(self, binding: _Optional[_Union[PluginBinding, _Mapping]] = ..., services: _Optional[_Mapping[str, _tool_ui_pb2.PluginServiceUi]] = ...) -> None: ...
+
+class WorkspacePluginRefreshRequest(_message.Message):
+    __slots__ = ("bindings",)
+    BINDINGS_FIELD_NUMBER: _ClassVar[int]
+    bindings: _containers.RepeatedCompositeFieldContainer[PluginBinding]
+    def __init__(self, bindings: _Optional[_Iterable[_Union[PluginBinding, _Mapping]]] = ...) -> None: ...
 
 class PluginUninstallResultDTO(_message.Message):
     __slots__ = ("package_id", "package_version", "uninstalled")

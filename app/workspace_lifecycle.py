@@ -571,6 +571,7 @@ class WorkspaceLifespan:
                         f"{gateway_url}/api/internal/service-plugins/workspaces/"
                         f"{container.workspace_id}/refresh",
                         params={"wait_for_handoff": "true"},
+                        json={"bindings": [binding.model_dump(mode="json") for binding in bindings]},
                         headers={
                             "X-Local-Token": get_gateway_local_token(),
                             "X-BoxTeam-Backend-Generation": os.environ["BOXTEAM_BACKEND_GENERATION"],
@@ -582,6 +583,7 @@ class WorkspaceLifespan:
                     raise RuntimeError(
                         f"Gateway 未完成原工作区插件配置交接: {state!r}"
                     )
+                container.config_service.set_plugin_service_ui(state.service_ui)
                 if state.state == "failed":
                     logger.error("工作区插件恢复存在失败，继续初始化独立业务: workspace_id=%s error=%s",
                         container.workspace_id, state.error)

@@ -368,3 +368,35 @@ async def test_preparation_and_subtree_delete_share_deadline_without_blocking_er
     finally:
         release.set()
         await asyncio.gather(preparation, return_exceptions=True)
+
+
+async def test_deleting_session_detail_confirms_removal_before_physical_settlement(
+    navigation_api: tuple[AppContainer, httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container, client, _created_id = navigation_api
+    catalog = container.session_catalog_service
+    session = await container.session_service.create(SessionCreateRequest(title="删除准入与物理收尾"))
+    deletion_owner = catalog.path_resolver._delete_service
+    original_drain = deletion_owner._drain
+
+    async def blocked_drain(_record: SubtreeDeleteRecord, _idempotency_key: str) -> None:
+        raise RuntimeError("资源收尾尚未核实")
+
+    operation_id = create_prefixed_id("op")
+    monkeypatch.setattr(deletion_owner, "_drain", blocked_drain)
+    response = await client.post("/api/v1/session-catalog/operations:enqueue", json={"intents": [{
+        "client_operation_id": operation_id, "client_sequence": 2, "kind": "delete_session",
+        "target_node_id": session.session_id, "base_catalog_revision": catalog.path_resolver.revision,
+    }]})
+    assert response.status_code == 202, response.text
+    receipt = await _settlement(client, operation_id, "repair_required")
+    assert receipt.state == "committed"
+    detail = await client.get(f"/api/v1/sessions/{session.session_id}", headers={"X-Request-ID": "deleting-owner"})
+    assert detail.status_code == 409, detail.text
+    assert detail.json()["detail"]["code"] == "session_deletion_pending"
+    assert detail.json()["request_id"] == detail.headers["X-Request-ID"] == "deleting-owner"
+    monkeypatch.setattr(deletion_owner, "_drain", original_drain)
+    await catalog.operations.stop()
+    await catalog.operations.start()
+    assert (await _settlement(client, operation_id, "settled")).state == "committed"
+    assert (await client.get(f"/api/v1/sessions/{session.session_id}")).status_code == 404

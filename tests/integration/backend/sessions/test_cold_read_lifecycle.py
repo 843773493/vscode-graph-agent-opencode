@@ -189,7 +189,7 @@ async def test_cold_history_releases_topology_but_guards_handles_until_delete(
             if message_url is not None:
                 rejected = await history_client.get(message_url)
                 assert rejected.status_code == 409, rejected.text
-                assert "session_deletion_pending" in rejected.json()["detail"]
+                assert rejected.json()["detail"]["code"] == "session_deletion_pending"
                 assert "data" not in rejected.json()
             resume_delete.set()
             await asyncio.wait_for(drain_waiting.wait(), 3)
@@ -349,7 +349,7 @@ async def test_cancelled_message_read_guards_worker_handles_until_delete(
             await asyncio.wait_for(drain_waiting.wait(), 3)
             rejected = await history_client.get(url)
             assert rejected.status_code == 409, rejected.text
-            assert "session_deletion_pending" in rejected.json()["detail"]
+            assert rejected.json()["detail"]["code"] == "session_deletion_pending"
             # 连续取消也不能使不可取消的同步线程逃逸读准入。
             for _ in range(2):
                 read_task.cancel()

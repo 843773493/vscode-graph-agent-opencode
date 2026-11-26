@@ -1,8 +1,7 @@
 import { stripCommandMarkerLines } from "./shared/commandText.js";
 import { installTerminalUserActions } from "./terminalUserActions.js";
 import { TerminalConnection } from "./terminalConnection.js";
-import { consumeSseResponse, decodeJsonSseData, defineSseEvent } from "./shared/sse.js";
-import { openRealtimeResponse } from "./shared/realtime.js";
+import { openRealtimeSubscription, consumeRealtimeEvents, defineRealtimeEvent, runWithRealtimeReconnect, RealtimeDisconnectedError, RealtimeTransportError } from "./shared/realtime.js";
 import { validateResourceChanges } from "./shared/sseRuntime.js";
 
 const params = new URLSearchParams(window.location.search);
@@ -77,7 +76,6 @@ let deleted = false;
 let snapshotDisplay = "";
 let currentTerminalStatus = null;
 let statusObservation = null;
-let statusRetryTimer = null;
 let statusSyncRetryTimer = null;
 let statusSyncPending = null;
 let statusDirty = false;
@@ -333,8 +331,6 @@ function requestStatusSync(attempt = 0) {
 function stopStatusObservation() {
   statusObservation?.abort();
   statusObservation = null;
-  if (statusRetryTimer !== null) window.clearTimeout(statusRetryTimer);
-  statusRetryTimer = null;
   window.clearTimeout(statusSyncRetryTimer);
 }
 
@@ -368,32 +364,34 @@ async function startStatusObservation() {
       await observeHostResources(controller);
       return;
     }
-    const url = new URL('/api/gateway/realtime', ownerApiBase);
-    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    const response = await openRealtimeResponse(url.href, gatewayToken, {
-      path: '/api/v1/resources/events', headers: {
-        'X-BoxTeam-Workspace-ID': workspaceId, 'X-BoxTeam-Target-Gateway-ID': targetGatewayId,
-      },
+    await runWithRealtimeReconnect(async () => {
+      const url = new URL('/api/gateway/realtime', ownerApiBase);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      const response = await openRealtimeSubscription(url.href, gatewayToken, {
+        path: '/api/v1/resources/events', headers: {
+          'X-BoxTeam-Workspace-ID': workspaceId, 'X-BoxTeam-Target-Gateway-ID': targetGatewayId,
+        },
+      }, controller.signal);
+      if (!response.ok) {
+        await response.events.cancel();
+        throw Object.assign(new RealtimeTransportError(response.status,
+          `终端状态订阅失败: HTTP ${response.status}: ${response.errorBody ?? ''}`,
+          response.headers.get('X-Request-ID'), { detail: response.errorBody, path: '/api/v1/resources/events' }),
+          { retryable: response.status >= 500 || response.status === 429 });
+      }
+      await consumeRealtimeEvents(response, {
+        signal: controller.signal, idleTimeoutMs: 45_000,
+        events: { resources_changed: defineRealtimeEvent(value => value, value => {
+          const resourceIds = validateResourceChanges(value);
+          if (resourceIds === null || resourceIds.includes(terminalId)) {
+            void requestStatusSync().catch(error => setStatus(error.message, true));
+          }
+        }) },
+      });
+      if (!controller.signal.aborted) throw new RealtimeDisconnectedError("终端状态订阅意外结束");
     }, controller.signal);
-    if (!response.ok) throw new Error(`终端状态订阅失败: HTTP ${response.status}`);
-    await consumeSseResponse(response, {
-      signal: controller.signal, idleTimeoutMs: 45_000,
-      events: { resources_changed: defineSseEvent(decodeJsonSseData, value => {
-        const resourceIds = validateResourceChanges(value);
-        if (resourceIds === null || resourceIds.includes(terminalId)) {
-          void requestStatusSync().catch(error => setStatus(error.message, true));
-        }
-      }) },
-    });
-    if (!controller.signal.aborted) throw new Error("终端状态订阅已断开");
   } catch (error) {
-    if (!controller.signal.aborted) {
-      setStatus(error instanceof Error ? error.message : String(error), true);
-      statusRetryTimer = window.setTimeout(() => {
-        statusRetryTimer = null;
-        void startStatusObservation();
-      }, 5000);
-    }
+    if (!controller.signal.aborted) setStatus(error instanceof Error ? error.message : String(error), true);
   } finally {
     if (statusObservation === controller) statusObservation = null;
   }
@@ -596,7 +594,7 @@ attachToggle.addEventListener("click", () => {
 });
 
 refreshSnapshotButton.addEventListener("click", () => {
-  void loadSnapshot().catch((error) => {
+  void loadSnapshot().then(() => { void startStatusObservation(); }).catch((error) => {
     setStatus(error instanceof Error ? error.message : String(error), true);
   });
 });

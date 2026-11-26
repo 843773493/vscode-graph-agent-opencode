@@ -13,6 +13,10 @@ import type {
 } from "../types/backend";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 
+import { consumeRealtimeSubscription } from "./stream/realtime";
+import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
+import { validateNodeDebugStateDTO } from "../../../../shared/sseRuntimeValidators.js";
+
 const NODE_DEBUG_TIMEOUT_MS = 15000;
 
 export async function getNodeDebugCapabilities(
@@ -222,4 +226,19 @@ export async function applyNodeDebugAction(
       },
     ),
   );
+}
+
+/** 调试状态沿统一 WS 推送，专用 DAP 字节协议继续独立。 */
+export async function observeNodeDebugState(port: number, workspaceId: string | null, sessionId: string, threadId: string,
+  signal: AbortSignal, onState: (state: NodeDebugState) => void): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({
+    path: `/api/v1/debug/node/events?${new URLSearchParams({ session_id: sessionId, thread_id: threadId })}`,
+    headers: workspaceHeader(workspaceId),
+  }), { signal, events: { state: defineRealtimeEvent((data, frame) => {
+    const state = data;
+    if (!validateNodeDebugStateDTO(state)) throw new RealtimeProtocolError('调试状态事件格式无效');
+    const snapshot = state as NodeDebugState;
+    if (snapshot.session_id !== sessionId || snapshot.thread_id !== threadId) throw new RealtimeProtocolError('调试状态事件归属不一致');
+    return snapshot;
+  }, onState) } });
 }

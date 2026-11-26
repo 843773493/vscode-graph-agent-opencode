@@ -20,10 +20,11 @@ mixin）与连接生命周期方法（``__init__``/``connection``/``close``/
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -124,6 +125,11 @@ def _store_failure(path: object, stage: str, reason: str, error: BaseException |
     return detail
 
 
+# 同一 Session 的不同控制库句柄共享提交信号；观察不创建数据库或周期读取。
+_commit_observers: dict[Path, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+_commit_observers_lock = threading.RLock()
+
+
 class SessionControlStore(
     CollaborationFanoutMixin,
     BackgroundWorkMixin,
@@ -220,6 +226,31 @@ class SessionControlStore(
         self._collaboration_publication = callback
         self._publication_lock = publication_lock
 
+    def _notify_committed(self) -> None:
+        with _commit_observers_lock:
+            for loop, changed in _commit_observers.get(self.database_path, ()):
+                loop.call_soon_threadsafe(changed.set)
+
+    @classmethod
+    async def changes(cls, database_path: Path) -> AsyncIterator[None]:
+        path = database_path.resolve()
+        loop, changed = asyncio.get_running_loop(), asyncio.Event()
+        listener = loop, changed
+        with _commit_observers_lock:
+            _commit_observers.setdefault(path, set()).add(listener)
+        try:
+            yield None
+            while True:
+                await changed.wait()
+                changed.clear()
+                yield None
+        finally:
+            with _commit_observers_lock:
+                listeners = _commit_observers[path]
+                listeners.remove(listener)
+                if not listeners:
+                    del _commit_observers[path]
+
     def _begin_immediate(self) -> None:
         """开启写事务（BEGIN IMMEDIATE），锁冲突转明确领域错误。
 
@@ -270,6 +301,7 @@ class SessionControlStore(
             try:
                 yield self._connection
                 self._connection.execute("COMMIT")
+                self._notify_committed()
             except BaseException as error:
                 self._collaboration_notifications.clear()
                 try:

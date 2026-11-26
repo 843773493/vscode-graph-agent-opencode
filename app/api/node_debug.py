@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import aclosing
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import get_node_debug_service, verify_local_token
 from app.api.errors import forbidden_http_error, state_conflict_http_error
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.core.async_channel import run_channel
 from app.core.exceptions import ForbiddenError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
@@ -33,6 +41,7 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugStartRequest,
     NodeDebugStateDTO,
 )
+from app.schemas.internal_v2.sse import event_responses
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.dap_protocol import (
     NodeDebugDAPSession,
@@ -46,6 +55,27 @@ router = APIRouter(prefix="/debug/node", tags=["node-debug"])
 
 # 各入口共用同一异常闭集，与 _configuration_error 的判定分支一一对应。
 _CONFIGURATION_ERRORS = (FileNotFoundError, ForbiddenError, TypeError, ValueError, RuntimeError)
+
+
+@router.get("/events", response_class=StreamingResponse, responses=event_responses(
+    "Node 调试状态快照", {"state": NodeDebugStateDTO}, models={"NodeDebugStateDTO": NodeDebugStateDTO},
+))
+async def node_debug_events(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
+):
+    async def events():
+        async with aclosing(stream_events_with_heartbeat(
+            service.stream_state(session_id, thread_id),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as source:
+            async for state in source:
+                if isinstance(state, str):
+                    yield state
+                else:
+                    yield encode_event('state', state)
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
 @router.websocket("/runs/{run_id}/dap")

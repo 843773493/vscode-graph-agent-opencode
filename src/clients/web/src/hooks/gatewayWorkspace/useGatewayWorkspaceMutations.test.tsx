@@ -1208,7 +1208,7 @@ describe("Gateway 受管工作区新增", () => {
 });
 
 describe("Gateway 远程工作区新增", () => {
-  test("注册失败后回读权威列表、写入连接失败文案并原样抛出", async () => {
+  test("注册失败只回读目录，错误交给调用方，不把本地 Gateway 标成故障", async () => {
     const events: string[] = [];
     const failure = new Error("连接被拒绝");
     const add = spyOnGatewayApi("addRemoteGatewayConnection").mockImplementation(async () => {
@@ -1230,26 +1230,27 @@ describe("Gateway 远程工作区新增", () => {
       resetWorkspaceScopedState: () => { events.push("reset"); },
     });
 
+    const before = state();
     await expect(hook.addRemoteGatewayConnection({
       remote_gateway_port: 8014,
       ssh_config_host: "remote-host",
     })).rejects.toBe(failure);
 
-    expect(events).toEqual(["reset", "api", "list"]);
+    expect(events).toEqual(["api", "list"]);
     expect(add).toHaveBeenCalledTimes(1);
     expect(list).toHaveBeenCalledTimes(1);
     expect(list).toHaveBeenCalledWith(API_PORT);
-    expect(calls.reset).toBe(1);
+    expect(calls.reset).toBe(0);
     expect(calls.finish).toBe(0);
     const next = state();
     expect(next.gatewayWorkspaces).toBe(authoritativeList.items);
     expect(next.gatewayWorkspacesStale).toBe(false);
-    expect(next.activeGatewayWorkspaceId).toBe(workspaceKey("ws-current"));
-    expect(next.gatewayError).toBe("连接被拒绝");
+    expect(next.activeGatewayWorkspaceId).toBe(workspaceKey("ws-active"));
+    expect(next.gatewayError).toBeNull();
     expect(next.error).toBeNull();
-    expect(next.status).toBe("连接远程 Gateway 失败: 连接被拒绝");
-    expect(next.workspaceSwitching).toBe(false);
-    expect(next.isBootstrapping).toBe(false);
+    expect(next.status).not.toContain("连接被拒绝");
+    expect(next.workspaceSwitching).toBe(before.workspaceSwitching);
+    expect(next.isBootstrapping).toBe(before.isBootstrapping);
   });
 
   test("注册失败且权威列表回读失败时保留旧列表、标记失效并展示两个错误", async () => {
@@ -1353,28 +1354,22 @@ describe("Gateway 远程工作区新增", () => {
     expect(state().gatewayError).toBeNull();
   });
 
-  test("远程 Gateway 已连接但界面同步失败时写入复合文案", async () => {
-    spyOnGatewayApi("addRemoteGatewayConnection").mockResolvedValue(workspaceList(null, []));
-    const { hook, state, calls } = await mountHook(appState(), {
-      finishWorkspaceRefresh: async () => {
-        throw new Error("刷新失败");
-      },
-    });
-
-    const message = "远程 Gateway 已连接，但界面同步失败: 刷新失败";
-    await expect(hook.addRemoteGatewayConnection({
-      remote_gateway_port: 8014,
-      ssh_config_host: "remote-host",
-    })).rejects.toThrow(message);
-
-    expect(calls.reset).toBe(1);
-    expect(calls.finish).toBe(1);
-    const next = state();
-    expect(next.gatewayError).toBe(message);
-    expect(next.error).toBeNull();
-    expect(next.status).toBe(message);
-    expect(next.workspaceSwitching).toBe(false);
-    expect(next.isBootstrapping).toBe(false);
+  test("注册等待和成功只更新目录，保留当前工作区与会话，不做工作区重载", async () => {
+    let complete!: (value: GatewayWorkspaceList) => void, begin!: () => void;
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    spyOnGatewayApi("addRemoteGatewayConnection").mockImplementation(() => new Promise(resolve => { complete = resolve; begin(); }));
+    const { hook, state, calls } = await mountHook(appState());
+    const previous = state();
+    const pending = hook.addRemoteGatewayConnection({ remote_gateway_port: 8014, ssh_config_host: "remote-host" });
+    await act(async () => { await started; });
+    expect(calls.reset).toBe(0);
+    expect(state().activeGatewayWorkspaceId).toBe(previous.activeGatewayWorkspaceId);
+    const result = workspaceList(workspaceKey("ws-active"), [gatewayWorkspace({ workspace_id: "ws-active" })]);
+    await act(async () => { complete(result); await pending; });
+    expect(state().gatewayWorkspaces).toBe(result.items);
+    expect(state().activeGatewayWorkspaceId).toBe(previous.activeGatewayWorkspaceId);
+    expect(calls.reset).toBe(0);
+    expect(calls.finish).toBe(0);
   });
 });
 

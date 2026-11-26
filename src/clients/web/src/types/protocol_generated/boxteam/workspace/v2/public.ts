@@ -7,6 +7,7 @@
 /* eslint-disable */
 import { ConfigNodeInspectionDTO } from "../../common/v1/config.js";
 import { Error } from "../../common/v1/error.js";
+import { ActivityTiming, ToolUi } from "../../common/v1/tool_ui.js";
 import { PluginServiceReference } from "../../gateway/v2/service_plugin.js";
 import { AttachmentRef } from "./message.js";
 
@@ -1480,6 +1481,7 @@ export interface PendingRequestDTO {
   turn_id?: string | undefined;
   execution_binding: { [key: string]: any } | undefined;
   reorderable: boolean;
+  request_id?: string | undefined;
 }
 
 export interface PendingRequestListDTO {
@@ -2535,10 +2537,6 @@ export interface ResourceNavigationResultDTO {
   mime_type?: string | undefined;
   line_offset?: number | undefined;
   matches: ResourceNavigationMatchDTO[];
-  /** 完整原始文件字节的 sha256；字节窗口未读全时缺省，不是展示片段的版本。 */
-  content_hash?:
-    | string
-    | undefined;
   /** 与命中来自同一次读取；每页按资源及行号去重，不计入匹配条数。 */
   contexts: ResourceNavigationContextDTO[];
 }
@@ -2793,6 +2791,7 @@ export interface ToolDTO {
   model_visibility_locked?: boolean | undefined;
   availability?: string | undefined;
   availability_detail?: string | undefined;
+  ui?: ToolUi | undefined;
 }
 
 export interface ToolSelectionChange {
@@ -3286,6 +3285,9 @@ export interface TurnResponseItemDTO {
     | undefined;
   /** 单个非文本输出块的按需正文；摘要只交付 carrier_type，不携带媒体数据。 */
   content?: { [key: string]: any } | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
+  started_at?: string | undefined;
 }
 
 export interface TurnMessageGroupSourceDTO {
@@ -3602,27 +3604,19 @@ export interface TextMutationGrantTarget {
 export interface CreateText {
   target: string;
   content: string;
-  expected_version: string;
 }
 
 export interface EditText {
   target: string;
   old_string: string;
   new_string: string;
-  expected_version: string;
   replace_all: boolean;
 }
 
 export interface PatchText {
   target: string;
   input: string;
-  expected_versions: { [key: string]: string };
   explanation: string;
-}
-
-export interface PatchText_ExpectedVersionsEntry {
-  key: string;
-  value: string;
 }
 
 export interface TextMutationRequest {
@@ -3645,7 +3639,6 @@ export interface TextMutationFileDTO {
   path: string;
   operation?: string | undefined;
   state: string;
-  expected_version: string;
   intended_version?: string | undefined;
   exists?: boolean | undefined;
   content_hash?: string | undefined;
@@ -13973,6 +13966,7 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     turn_id: undefined,
     execution_binding: undefined,
     reorderable: false,
+    request_id: undefined,
   };
 }
 
@@ -14003,6 +13997,7 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
       execution_binding: isObject(object.execution_binding) ? object.execution_binding : undefined,
       reorderable: isSet(object.reorderable) ? globalThis.Boolean(object.reorderable) : false,
+      request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : undefined,
     };
   },
 
@@ -14074,6 +14069,9 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.reorderable !== false) {
       obj.reorderable = message.reorderable;
     }
+    if (message.request_id !== undefined) {
+      obj.request_id = message.request_id;
+    }
     return obj;
   },
 
@@ -14104,6 +14102,7 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.turn_id = object.turn_id ?? undefined;
     message.execution_binding = object.execution_binding ?? undefined;
     message.reorderable = object.reorderable ?? false;
+    message.request_id = object.request_id ?? undefined;
     return message;
   },
 };
@@ -20405,7 +20404,6 @@ function createBaseResourceNavigationResultDTO(): ResourceNavigationResultDTO {
     mime_type: undefined,
     line_offset: undefined,
     matches: [],
-    content_hash: undefined,
     contexts: [],
   };
 }
@@ -20429,7 +20427,6 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
       matches: globalThis.Array.isArray(object?.matches)
         ? object.matches.map((e: any) => ResourceNavigationMatchDTO.fromJSON(e))
         : [],
-      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : undefined,
       contexts: globalThis.Array.isArray(object?.contexts)
         ? object.contexts.map((e: any) => ResourceNavigationContextDTO.fromJSON(e))
         : [],
@@ -20474,9 +20471,6 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     if (message.matches?.length) {
       obj.matches = message.matches.map((e) => ResourceNavigationMatchDTO.toJSON(e));
     }
-    if (message.content_hash !== undefined) {
-      obj.content_hash = message.content_hash;
-    }
     if (message.contexts?.length) {
       obj.contexts = message.contexts.map((e) => ResourceNavigationContextDTO.toJSON(e));
     }
@@ -20502,7 +20496,6 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     message.mime_type = object.mime_type ?? undefined;
     message.line_offset = object.line_offset ?? undefined;
     message.matches = object.matches?.map((e) => ResourceNavigationMatchDTO.fromPartial(e)) || [];
-    message.content_hash = object.content_hash ?? undefined;
     message.contexts = object.contexts?.map((e) => ResourceNavigationContextDTO.fromPartial(e)) || [];
     return message;
   },
@@ -22012,6 +22005,7 @@ function createBaseToolDTO(): ToolDTO {
     model_visibility_locked: undefined,
     availability: undefined,
     availability_detail: undefined,
+    ui: undefined,
   };
 }
 
@@ -22038,6 +22032,7 @@ export const ToolDTO: MessageFns<ToolDTO> = {
       availability_detail: isSet(object.availability_detail)
         ? globalThis.String(object.availability_detail)
         : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
     };
   },
 
@@ -22091,6 +22086,9 @@ export const ToolDTO: MessageFns<ToolDTO> = {
     if (message.availability_detail !== undefined) {
       obj.availability_detail = message.availability_detail;
     }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
     return obj;
   },
 
@@ -22115,6 +22113,7 @@ export const ToolDTO: MessageFns<ToolDTO> = {
     message.model_visibility_locked = object.model_visibility_locked ?? undefined;
     message.availability = object.availability ?? undefined;
     message.availability_detail = object.availability_detail ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
     return message;
   },
 };
@@ -24734,6 +24733,9 @@ function createBaseTurnResponseItemDTO(): TurnResponseItemDTO {
     tool_execution: undefined,
     tool_outcome: undefined,
     content: undefined,
+    ui: undefined,
+    activity_timing: undefined,
+    started_at: undefined,
   };
 }
 
@@ -24789,6 +24791,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
         : undefined,
       tool_outcome: isSet(object.tool_outcome) ? globalThis.String(object.tool_outcome) : undefined,
       content: isObject(object.content) ? object.content : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
     };
   },
 
@@ -24887,6 +24892,15 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     if (message.content !== undefined) {
       obj.content = message.content;
     }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
     return obj;
   },
 
@@ -24932,6 +24946,11 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
       : undefined;
     message.tool_outcome = object.tool_outcome ?? undefined;
     message.content = object.content ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
+    message.started_at = object.started_at ?? undefined;
     return message;
   },
 };
@@ -26873,7 +26892,7 @@ export const TextMutationGrantTarget: MessageFns<TextMutationGrantTarget> = {
 };
 
 function createBaseCreateText(): CreateText {
-  return { target: "", content: "", expected_version: "" };
+  return { target: "", content: "" };
 }
 
 export const CreateText: MessageFns<CreateText> = {
@@ -26881,7 +26900,6 @@ export const CreateText: MessageFns<CreateText> = {
     return {
       target: isSet(object.target) ? globalThis.String(object.target) : "",
       content: isSet(object.content) ? globalThis.String(object.content) : "",
-      expected_version: isSet(object.expected_version) ? globalThis.String(object.expected_version) : "",
     };
   },
 
@@ -26893,9 +26911,6 @@ export const CreateText: MessageFns<CreateText> = {
     if (message.content !== "") {
       obj.content = message.content;
     }
-    if (message.expected_version !== "") {
-      obj.expected_version = message.expected_version;
-    }
     return obj;
   },
 
@@ -26906,13 +26921,12 @@ export const CreateText: MessageFns<CreateText> = {
     const message = createBaseCreateText();
     message.target = object.target ?? "";
     message.content = object.content ?? "";
-    message.expected_version = object.expected_version ?? "";
     return message;
   },
 };
 
 function createBaseEditText(): EditText {
-  return { target: "", old_string: "", new_string: "", expected_version: "", replace_all: false };
+  return { target: "", old_string: "", new_string: "", replace_all: false };
 }
 
 export const EditText: MessageFns<EditText> = {
@@ -26921,7 +26935,6 @@ export const EditText: MessageFns<EditText> = {
       target: isSet(object.target) ? globalThis.String(object.target) : "",
       old_string: isSet(object.old_string) ? globalThis.String(object.old_string) : "",
       new_string: isSet(object.new_string) ? globalThis.String(object.new_string) : "",
-      expected_version: isSet(object.expected_version) ? globalThis.String(object.expected_version) : "",
       replace_all: isSet(object.replace_all) ? globalThis.Boolean(object.replace_all) : false,
     };
   },
@@ -26937,9 +26950,6 @@ export const EditText: MessageFns<EditText> = {
     if (message.new_string !== "") {
       obj.new_string = message.new_string;
     }
-    if (message.expected_version !== "") {
-      obj.expected_version = message.expected_version;
-    }
     if (message.replace_all !== false) {
       obj.replace_all = message.replace_all;
     }
@@ -26954,14 +26964,13 @@ export const EditText: MessageFns<EditText> = {
     message.target = object.target ?? "";
     message.old_string = object.old_string ?? "";
     message.new_string = object.new_string ?? "";
-    message.expected_version = object.expected_version ?? "";
     message.replace_all = object.replace_all ?? false;
     return message;
   },
 };
 
 function createBasePatchText(): PatchText {
-  return { target: "", input: "", expected_versions: {}, explanation: "" };
+  return { target: "", input: "", explanation: "" };
 }
 
 export const PatchText: MessageFns<PatchText> = {
@@ -26969,20 +26978,6 @@ export const PatchText: MessageFns<PatchText> = {
     return {
       target: isSet(object.target) ? globalThis.String(object.target) : "",
       input: isSet(object.input) ? globalThis.String(object.input) : "",
-      expected_versions: isObject(object.expected_versions)
-        ? (globalThis.Object.entries(object.expected_versions) as [string, any][]).reduce(
-          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
-            globalThis.Object.defineProperty(acc, key, {
-              value: globalThis.String(value),
-              enumerable: true,
-              configurable: true,
-              writable: true,
-            });
-            return acc;
-          },
-          {},
-        )
-        : {},
       explanation: isSet(object.explanation) ? globalThis.String(object.explanation) : "",
     };
   },
@@ -26994,15 +26989,6 @@ export const PatchText: MessageFns<PatchText> = {
     }
     if (message.input !== "") {
       obj.input = message.input;
-    }
-    if (message.expected_versions) {
-      const entries = globalThis.Object.entries(message.expected_versions) as [string, string][];
-      if (entries.length > 0) {
-        obj.expected_versions = {};
-        entries.forEach(([k, v]) => {
-          obj.expected_versions[k] = v;
-        });
-      }
     }
     if (message.explanation !== "") {
       obj.explanation = message.explanation;
@@ -27017,50 +27003,7 @@ export const PatchText: MessageFns<PatchText> = {
     const message = createBasePatchText();
     message.target = object.target ?? "";
     message.input = object.input ?? "";
-    message.expected_versions = (globalThis.Object.entries(object.expected_versions ?? {}) as [string, string][])
-      .reduce((acc: { [key: string]: string }, [key, value]: [string, string]) => {
-        if (value !== undefined) {
-          acc[key] = globalThis.String(value);
-        }
-        return acc;
-      }, {});
     message.explanation = object.explanation ?? "";
-    return message;
-  },
-};
-
-function createBasePatchText_ExpectedVersionsEntry(): PatchText_ExpectedVersionsEntry {
-  return { key: "", value: "" };
-}
-
-export const PatchText_ExpectedVersionsEntry: MessageFns<PatchText_ExpectedVersionsEntry> = {
-  fromJSON(object: any): PatchText_ExpectedVersionsEntry {
-    return {
-      key: isSet(object.key) ? globalThis.String(object.key) : "",
-      value: isSet(object.value) ? globalThis.String(object.value) : "",
-    };
-  },
-
-  toJSON(message: PatchText_ExpectedVersionsEntry): unknown {
-    const obj: any = {};
-    if (message.key !== "") {
-      obj.key = message.key;
-    }
-    if (message.value !== "") {
-      obj.value = message.value;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<PatchText_ExpectedVersionsEntry>, I>>(base?: I): PatchText_ExpectedVersionsEntry {
-    return PatchText_ExpectedVersionsEntry.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<PatchText_ExpectedVersionsEntry>, I>>(
-    object: I,
-  ): PatchText_ExpectedVersionsEntry {
-    const message = createBasePatchText_ExpectedVersionsEntry();
-    message.key = object.key ?? "";
-    message.value = object.value ?? "";
     return message;
   },
 };
@@ -27188,7 +27131,6 @@ function createBaseTextMutationFileDTO(): TextMutationFileDTO {
     path: "",
     operation: undefined,
     state: "",
-    expected_version: "",
     intended_version: undefined,
     exists: undefined,
     content_hash: undefined,
@@ -27202,7 +27144,6 @@ export const TextMutationFileDTO: MessageFns<TextMutationFileDTO> = {
       path: isSet(object.path) ? globalThis.String(object.path) : "",
       operation: isSet(object.operation) ? globalThis.String(object.operation) : undefined,
       state: isSet(object.state) ? globalThis.String(object.state) : "",
-      expected_version: isSet(object.expected_version) ? globalThis.String(object.expected_version) : "",
       intended_version: isSet(object.intended_version) ? globalThis.String(object.intended_version) : undefined,
       exists: isSet(object.exists) ? globalThis.Boolean(object.exists) : undefined,
       content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : undefined,
@@ -27222,9 +27163,6 @@ export const TextMutationFileDTO: MessageFns<TextMutationFileDTO> = {
     }
     if (message.state !== "") {
       obj.state = message.state;
-    }
-    if (message.expected_version !== "") {
-      obj.expected_version = message.expected_version;
     }
     if (message.intended_version !== undefined) {
       obj.intended_version = message.intended_version;
@@ -27249,7 +27187,6 @@ export const TextMutationFileDTO: MessageFns<TextMutationFileDTO> = {
     message.path = object.path ?? "";
     message.operation = object.operation ?? undefined;
     message.state = object.state ?? "";
-    message.expected_version = object.expected_version ?? "";
     message.intended_version = object.intended_version ?? undefined;
     message.exists = object.exists ?? undefined;
     message.content_hash = object.content_hash ?? undefined;

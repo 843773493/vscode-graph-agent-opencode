@@ -114,16 +114,16 @@ async def test_plugin_refresh_uses_bound_gateway_address(
 
     def handle(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, json={"code": 0, "data": True})
+        return httpx.Response(200, json={"code": 0, "data": {"workspace_id": "12345678-1234-5678-1234-567812345678", "state": "waiting", "service_ui": []}, "request_id": request.headers["X-Request-ID"]})
 
     client_type = httpx.AsyncClient
     monkeypatch.setattr(config_reload_module.httpx, "AsyncClient", lambda **kwargs:
                         client_type(**kwargs, transport=httpx.MockTransport(handle)))
     monkeypatch.setattr(config_reload_module, "get_gateway_local_token", lambda: "test-token")
-    await service._notify_gateway_workspace_plugins(workspace_id="workspace-test", candidate_id="candidate-test")
+    await service._notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", candidate_id="candidate-test")
     assert len(requests) == 1
     assert str(requests[0].url) == (
-        f"{launched_url or configured_url}/api/internal/service-plugins/workspaces/workspace-test/refresh"
+        f"{launched_url or configured_url}/api/internal/service-plugins/workspaces/12345678-1234-5678-1234-567812345678/refresh"
     )
     assert requests[0].headers["X-Request-ID"] == "config-candidate-test"
 
@@ -2036,7 +2036,7 @@ async def test_plugin_binding_candidate_is_validated_after_pending_and_before_pu
         assert request.url.path.endswith("/refresh")
         return httpx.Response(
             200,
-            json={"data": {}, "request_id": request.headers["X-Request-ID"]},
+            json={"data": {"workspace_id": load_or_create_workspace_id(workspace_root), "state": "waiting"}, "request_id": request.headers["X-Request-ID"]},
         )
 
     monkeypatch.setattr(

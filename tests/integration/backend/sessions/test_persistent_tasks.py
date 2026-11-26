@@ -455,10 +455,10 @@ async def test_real_http_sse_delivers_snapshot_then_precise_task_updates(restart
     task = await _create(case, _configuration(target))
     async with case.client.stream("GET", ROOT + "/events") as response:
         assert response.status_code == 200
-        assert response.headers["content-type"].startswith("text/event-stream")
+        assert response.headers["content-type"].startswith("application/x-ndjson")
         lines = response.aiter_lines()
-        assert await anext(lines) == "event: snapshot"
         initial = await anext(lines)
+        assert json.loads(initial)["event"] == "snapshot"
         assert task["task_id"] in initial and '"lifecycle":"active"' in initial
         assert await anext(lines) == ""
         paused = await _control(case, task, "pause")

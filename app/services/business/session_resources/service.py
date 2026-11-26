@@ -25,6 +25,11 @@ class SessionResourceService:
         self._session_service = session_service
         self._provider_registry = provider_registry
 
+    async def changes(self, session_id: str):
+        await self._session_service.get(session_id)
+        async for change in self._provider_registry.changes(session_id):
+            yield change
+
     async def list(
         self,
         session_id: str,

@@ -749,7 +749,7 @@ test("状态订阅只在已提交的资源/命令状态变化时通知，输出�
   const frames = [];
   let close;
   const response = {
-    writeHead(status, headers) { assert.equal(status, 200); assert.equal(headers["content-type"], "text/event-stream"); },
+    writeHead(status, headers) { assert.equal(status, 200); assert.equal(headers["content-type"], "application/x-ndjson"); },
     write(frame) { frames.push(frame); return true; },
     once(event, callback) { assert.equal(event, "close"); close = callback; },
     end() { close(); },
@@ -757,7 +757,7 @@ test("状态订阅只在已提交的资源/命令状态变化时通知，输出�
   const stop = manager.observe(response);
   try {
     assert.equal(frames.length, 1);
-    assert.deepEqual(JSON.parse(frames[0].split("data: ")[1]), { resource_ids: null });
+    assert.deepEqual(JSON.parse(frames[0]).data, { resource_ids: null });
     terminal.buffer += "output";
     terminal.outputSequence += 1;
     terminal.touch();
@@ -766,7 +766,7 @@ test("状态订阅只在已提交的资源/命令状态变化时通知，输出�
     terminal.markModelBackgrounded();
     await manager.persist();
     assert.equal(frames.length, 2);
-    assert.deepEqual(JSON.parse(frames[1].split("data: ")[1]), { resource_ids: [id] });
+    assert.deepEqual(JSON.parse(frames[1]).data, { resource_ids: [id] });
     await manager.persist();
     assert.equal(frames.length, 2);
     stop();

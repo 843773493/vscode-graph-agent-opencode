@@ -44,7 +44,7 @@ function streamResponse(
     }),
     {
       status: 200,
-      headers: { "content-type": "text/event-stream", ...headers },
+      headers: { "content-type": "application/x-ndjson", ...headers },
     },
   );
 }
@@ -83,7 +83,7 @@ function traceBlock(
   event: SessionStreamEvent,
   cursor: string = `tc1.${event.event_id}`,
 ): string {
-  return `id: ${cursor}\nevent: trace\ndata: ${JSON.stringify(event)}\n\n`;
+  return JSON.stringify({ type: "event", event: "trace", id: String(cursor), data: event }) + "\n";
 }
 
 afterEach(() => {
@@ -96,14 +96,16 @@ afterEach(() => {
 describe("会话 SSE 客户端", () => {
   test("心跳只刷新连接活跃时间而不产生业务事件", async () => {
     const port = 49_001;
-    installStreamBackend(port, () => streamResponse([": heartbeat\n\n"]));
+    installStreamBackend(port, () => streamResponse(['{"type":"heartbeat"}\n']));
     let activityCount = 0;
+    const controller = new AbortController();
     const received: SessionStreamEvent[] = [];
 
     await streamSessionEvents(port, "ses_heartbeat_test", {
-      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
+      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50, signal: controller.signal,
       onActivity: () => {
         activityCount += 1;
+        controller.abort();
       },
       onEvent: (event) => {
         received.push(event);
@@ -128,7 +130,7 @@ describe("会话 SSE 客户端", () => {
           }),
           {
             status: 200,
-            headers: { "content-type": "text/event-stream" },
+            headers: { "content-type": "application/x-ndjson" },
           },
         ),
     );
@@ -148,13 +150,15 @@ describe("会话 SSE 客户端", () => {
     );
     const received: SessionStreamEvent[] = [];
     const receivedCursors: string[] = [];
+    const controller = new AbortController();
 
     await streamSessionEvents(port, "ses_stream_test", {
-      afterCursor: "evt_previous",
+      afterCursor: "evt_previous", signal: controller.signal,
       workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
       onEvent: (event, cursor) => {
         received.push(event);
         receivedCursors.push(cursor);
+        controller.abort();
       },
     });
 
@@ -177,7 +181,7 @@ describe("会话 SSE 客户端", () => {
 
     await expect(
       streamSessionEvents(port, "ses_stream_test", { workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50 }),
-    ).rejects.toThrow("SSE trace 重复 cursor: tc1.duplicate");
+    ).rejects.toThrow("Trace 事件 重复 cursor: tc1.duplicate");
   });
 
   test("真实 WS 订阅请求拒绝其它会话的 trace，且不交付事件", async () => {
@@ -207,7 +211,7 @@ describe("会话 SSE 客户端", () => {
     const port = 49_010;
     const event: Record<string, unknown> = { ...traceEvent("evt_missing_thread") };
     delete event.thread_id;
-    installStreamBackend(port, () => streamResponse([`id: scope\nevent: trace\ndata: ${JSON.stringify(event)}\n\n`]));
+    installStreamBackend(port, () => streamResponse([JSON.stringify({ type: "event", event: "trace", id: String("scope"), data: event }) + "\n"]));
     await expect(streamSessionEvents(port, "ses_stream_test", {
       workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
     })).rejects.toThrow("thread_id");
@@ -218,16 +222,18 @@ describe("会话 SSE 客户端", () => {
     installStreamBackend(
       port,
       () => streamResponse(
-        [": heartbeat\n\n"],
+        ['{"type":"heartbeat"}\n'],
         { "X-BoxTeam-Route-Revision": "gw_stream:7" },
       ),
     );
     let routeRevision = "";
+    const controller = new AbortController();
 
     await streamSessionEvents(port, "ses_stream_test", {
-      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
+      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50, signal: controller.signal,
       onConnected: (value) => {
         routeRevision = value ?? "";
+        controller.abort();
       },
     });
 

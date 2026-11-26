@@ -261,7 +261,7 @@ async def test_configuration_schema_events_follow_publication_and_revoke_without
     async def snapshot() -> dict[str, object]:
         message = await asyncio.wait_for(outgoing.get(), 3)
         assert message["type"] == "http.response.body"
-        return json.loads(message["body"].decode().split("data: ", 1)[1])
+        return json.loads(message["body"].decode())["data"]
 
     try:
         start = await asyncio.wait_for(outgoing.get(), 3)

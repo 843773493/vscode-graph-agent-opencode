@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field
 from pydantic.json_schema import models_json_schema
 
 from app.protocol.openapi import protobuf_message_name_for_model
+from app.schemas.gateway.config import GatewayConfigEventDTO
+from app.schemas.gateway.diagnostics import GatewayDiagnosticLogDTO
+from app.schemas.gateway.management_targets import GatewayManagementDirectoryDTO
 from app.schemas.gateway.plugin_commands import (
     PluginCommandSnapshotDTO,
 )
@@ -16,11 +19,18 @@ from app.schemas.gateway.service_plugin import (
     PluginRuntimeStatusDTO,
 )
 from app.schemas.internal_v2.config import ConfigEventDTO
+from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.llm_probe import (
     LlmTestDeltaDTO,
     LlmTestResultDTO,
     LlmTestStartDTO,
 )
+from app.schemas.internal_v2.mcp import (
+    McpConnectionOperationListResponseDTO,
+    McpServerListResponseDTO,
+)
+from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
+from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskChangedDTO,
     PersistentTaskListDTO,
@@ -40,6 +50,14 @@ class SseErrorDTO(BaseModel):
 SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
     model.__name__: model
     for model in (
+        GatewayConfigEventDTO,
+        NodeDebugStateDTO,
+        GatewayDiagnosticLogDTO,
+        GatewayManagementDirectoryDTO,
+        ThreadExecutionControlDTO,
+        PendingRequestListDTO,
+        McpServerListResponseDTO,
+        McpConnectionOperationListResponseDTO,
         TraceEventDTO,
         NavigationSnapshotDTO,
         WorkspaceResourceChangesDTO,
@@ -60,16 +78,16 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
 }
 
 
-def sse_responses(
+def _stream_responses(
     description: str,
     events: Mapping[str, type[BaseModel]],
-    *, models: Mapping[str, type[BaseModel]] = SSE_EVENT_MODELS,
+    *, media_type: str, extension: str, models: Mapping[str, type[BaseModel]] = SSE_EVENT_MODELS,
 ) -> dict[int | str, dict[str, Any]]:
     event_refs: dict[str, dict[str, str]] = {}
     for event_name, model in events.items():
         registered = models.get(model.__name__)
         if registered is not model:
-            raise RuntimeError(f"SSE DTO 未注册: {model.__name__}")
+            raise RuntimeError(f"流事件 DTO 未注册: {model.__name__}")
         event_refs[event_name] = {
             "$ref": f"#/components/schemas/{model.__name__}",
         }
@@ -79,10 +97,21 @@ def sse_responses(
     return {
         200: {
             "description": description,
-            "content": {"text/event-stream": {"schema": {"type": "string"}}},
-            "x-sse-events": event_refs,
+            "content": {media_type: {"schema": {"type": "string"}}},
+            extension: event_refs,
         }
     }
+
+
+def sse_responses(description: str, events: Mapping[str, type[BaseModel]], *,
+                  models: Mapping[str, type[BaseModel]] = SSE_EVENT_MODELS) -> dict[int | str, dict[str, Any]]:
+    return _stream_responses(description, events, media_type="text/event-stream", extension="x-sse-events", models=models)
+
+
+def event_responses(description: str, events: Mapping[str, type[BaseModel]], *,
+                    models: Mapping[str, type[BaseModel]] = SSE_EVENT_MODELS) -> dict[int | str, dict[str, Any]]:
+    return _stream_responses(description, events, media_type="application/x-ndjson", extension="x-realtime-events",
+                             models=models)
 
 
 def install_sse_openapi_components(app: FastAPI, *, models: Mapping[str, type[BaseModel]] = SSE_EVENT_MODELS) -> None:

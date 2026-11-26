@@ -214,7 +214,6 @@ export function useGatewayWorkspaceMutations({
       const selectionIntent = selectionIntentRef.current;
       const listRequest = ++gatewayListRequestRef.current;
       const resolvedApiPort = apiPort ?? DEFAULT_BACKEND_PORT;
-      resetWorkspaceScopedState();
       const requestIsCurrent = () =>
         listRequest === gatewayListRequestRef.current
         && selectionIntent === selectionIntentRef.current;
@@ -226,48 +225,23 @@ export function useGatewayWorkspaceMutations({
           if (requestIsCurrent()) {
             try {
               const workspaces = await apiListGatewayWorkspaces(resolvedApiPort);
-              setState((prev) => requestIsCurrent() ? ({
-                ...withFreshGatewayWorkspaceList(prev, workspaces.items),
-                ...activeGatewayWorkspaceFields(workspaces),
-              }) : prev);
+              setState((prev) => requestIsCurrent() ? withFreshGatewayWorkspaceList(prev, workspaces.items) : prev);
             } catch (reconciliationError) {
               message += t("gateway.workspace.readGatewayWorkspaceListFailedSuffix", errorMessage(reconciliationError));
               setState((prev) => requestIsCurrent()
-                ? { ...prev, gatewayWorkspacesStale: true }
+                ? { ...prev, gatewayWorkspacesStale: true, gatewayError: message,
+                  status: t("gateway.workspace.connectRemoteGatewayFailed", message) }
                 : prev);
             }
           }
-          setState((prev) => requestIsCurrent() ? ({
-            ...prev,
-            workspaceSwitching: false,
-            gatewayError: message,
-            status: t("gateway.workspace.connectRemoteGatewayFailed", message),
-            isBootstrapping: false,
-          }) : prev);
           throw error;
         }
       }, (workspaces) => {
-        setState((prev) => ({
-          ...withFreshGatewayWorkspaceList(prev, workspaces.items),
-          ...(selectionIntent === selectionIntentRef.current ? activeGatewayWorkspaceFields(workspaces) : {}),
-        }));
+        setState((prev) => withFreshGatewayWorkspaceList(prev, workspaces.items));
       });
-      try {
-        await finishWorkspaceRefresh(undefined, { selectionIntent });
-      } catch (error) {
-        const detail = errorMessage(error);
-        const message = t("gateway.workspace.remoteGatewayConnectedButSyncFailed", detail);
-        setState((prev) => selectionIntent === selectionIntentRef.current ? ({
-          ...prev,
-          workspaceSwitching: false,
-          gatewayError: message,
-          status: message,
-          isBootstrapping: false,
-        }) : prev);
-        throw new Error(message);
-      }
+      // 添加连接只扩充目录，不切换工作区，也不重新加载当前会话。
     },
-    [apiPort, finishWorkspaceRefresh, resetWorkspaceScopedState, setState],
+    [apiPort, gatewayListRequestRef, runGatewayWorkspaceListTask, selectionIntentRef, setState],
   );
 
   const removeGatewayWorkspace = useCallback(

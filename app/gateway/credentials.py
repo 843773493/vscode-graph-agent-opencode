@@ -11,6 +11,7 @@ from pathlib import Path
 from traceback import format_exception
 from typing import Literal
 
+import portalocker
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.core.file_permissions import (
@@ -53,15 +54,11 @@ class FederationCredentialStore:
             token=secrets.token_urlsafe(48),
             expires_at=datetime.now(UTC) + lifetime,
         )
-        credentials = self._load()
-        credentials[connection_id] = credential
-        self._save(credentials)
+        self.put(credential)
         return credential
 
     def put(self, credential: FederationCredential) -> None:
-        credentials = self._load()
-        credentials[credential.connection_id] = credential
-        self._save(credentials)
+        self._update_credential(credential.connection_id, credential)
 
     def get(self, connection_id: str) -> FederationCredential:
         credential = self._load().get(connection_id)
@@ -94,8 +91,18 @@ class FederationCredentialStore:
         return tuple(self._load().values())
 
     def remove(self, connection_id: str) -> None:
-        credentials = self._load()
-        if credentials.pop(connection_id, None) is not None:
+        self._update_credential(connection_id, None)
+
+    def _update_credential(self, connection_id: str, credential: FederationCredential | None) -> None:
+        # SSH 配对命令与 Gateway 可能并发写同一文件；原子替换只保护读者，
+        # 读改写须共同持有独立锁文件，不能锁住即将被替换的凭据 inode。
+        self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(self._storage_path.with_suffix(".lock"), mode="a+b", timeout=10):
+            credentials = self._load()
+            if credential is not None:
+                credentials[connection_id] = credential
+            elif credentials.pop(connection_id, None) is None:
+                return
             self._save(credentials)
 
     def _load(self) -> dict[str, FederationCredential]:

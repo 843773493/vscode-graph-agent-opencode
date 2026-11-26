@@ -1,4 +1,7 @@
 import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
+import * as catalogStreams from "../../api/session/sessionCatalogOperations";
+import { RealtimeConnectionExhaustedError } from "../../api/stream/realtime";
+import { observeSessionCatalogChanges } from "../sessionEventStream/sessionCatalogObservation";
 useRealtimeSocket();
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -857,7 +860,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
             connections.push(connection);
           },
           cancel() { connection.cancelled = true; },
-        }), { headers: { "Content-Type": "text/event-stream" } });
+        }), { headers: { "Content-Type": "application/x-ndjson" } });
       }
       if (path === "/api/v1/session-catalog/snapshot") {
         snapshotRequests += 1;
@@ -882,8 +885,8 @@ describe("navigation 事件的真实 runtime 消费", () => {
     }
     function sendSnapshot(): void {
       const connection = connections[connections.length - 1];
-      const frame = `event: session_navigation\ndata: ${JSON.stringify({ workspace_id: WORKSPACE_ID,
-        catalog_revision: 7 + watermark, event_seq_watermark: watermark, generation: 1 })}\n\n`;
+      const frame = JSON.stringify({ type: "event", event: "session_navigation", id: null, data: { workspace_id: WORKSPACE_ID,
+        catalog_revision: 7 + watermark, event_seq_watermark: watermark, generation: 1 } }) + "\n";
       connection.controller.enqueue(encoder.encode(frame));
     }
     const runtime = createSessionCatalogOutboxRuntime({ apiPort: API_PORT,
@@ -1044,7 +1047,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
     delete: async () => { throw new Error("目录对账不得删除 outbox"); },
   };
 
-  test("同 event watermark 的结算版本仍经过 owner GET；pending保留，200整替，404只关闭已删除owner", async () => {
+  for (const removedStatus of [404, 409]) test(`同 event watermark 经 owner GET，普通409保留；${removedStatus}删除确认关闭owner`, async () => {
     const key = sessionScopeKey(GATEWAY_WORKSPACE_ID, owner.session_id);
     const mirror = createAppStateMirror({
       ...createSessionHookState({
@@ -1054,6 +1057,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
     });
     let revision = 7;
     let status = 200;
+    let deleting = false;
     let listCalls = 0;
     let initialized!: () => void;
     const ready = new Promise<void>((resolve) => { initialized = resolve; });
@@ -1062,7 +1066,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
     let completed!: () => void;
     const removed = new Promise<void>((resolve) => { completed = resolve; });
     const errors: string[] = [];
-    const fresh = { ...owner, title: "deleting owner 的完整 DTO", updated_at: "2026-10-13T01:00:00Z" };
+    const fresh = { ...owner, title: "active owner 的完整 DTO", updated_at: "2026-10-13T01:00:00Z" };
     installGatewayFetch(({ path, init }) => {
       if (path === "/api/gateway/health") return apiSuccessResponse({ gateway_id: GATEWAY_ID });
       if (path === "/api/v1/session-catalog/snapshot") return apiSuccessResponse({
@@ -1075,7 +1079,9 @@ describe("navigation 对账中的已打开会话 owner", () => {
       if (path === `/api/v1/sessions/${owner.session_id}`) {
         expect(init?.signal?.aborted).toBe(false);
         if (status === 200) return apiSuccessResponse(fresh);
-        const response = apiErrorResponse(status, status === 409 ? "会话日期目录正在隔离" : "Session not found");
+        const response = deleting && status === 409
+          ? new Response(JSON.stringify({ detail: { code: "session_deletion_pending", message: "会话正在删除" } }), { status: 409 })
+          : apiErrorResponse(status, status === 409 ? "会话日期目录正在隔离" : "Session not found");
         response.headers.set("X-Request-ID", `request-catalog-owner-${status}`);
         return response;
       }
@@ -1106,7 +1112,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
       expect(mirror.current().currentSession).toEqual(fresh);
       expect(errors.some((message) => message.includes("会话日期目录正在隔离"))).toBe(true);
       expect(errors).toContain(`对账会话目录操作失败 (${GATEWAY_WORKSPACE_ID}): 会话日期目录正在隔离 [request_id=request-catalog-owner-409]`);
-      status = 404; revision = 9;
+      status = removedStatus; deleting = true; revision = 9;
       await notifications.send();
       await removed;
       expect(mirror.current().currentSession).toBeNull();
@@ -1231,4 +1237,17 @@ describe("navigation 对账中的已打开会话 owner", () => {
       } finally { runtime.dispose(); }
     });
   }
+});
+
+test("共享连接重试耗尽后，会话目录不再叠加业务重连", async () => {
+  const failure = new RealtimeConnectionExhaustedError("共享连接重试耗尽");
+  const stream = spyOn(catalogStreams, "streamSessionCatalogSnapshots").mockRejectedValue(failure);
+  const errors: unknown[] = [];
+  try {
+    await expect(observeSessionCatalogChanges(0, { gateway_id: "gateway-one", workspace_id: "workspace-one" }, {
+      signal: new AbortController().signal, onSnapshot: async () => {}, onError: error => { errors.push(error); },
+    })).rejects.toBe(failure);
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([failure]);
+  } finally { stream.mockRestore(); }
 });

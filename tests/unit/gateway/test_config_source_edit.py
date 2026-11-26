@@ -210,7 +210,7 @@ async def test_user_and_local_share_writer_and_removing_local_reveals_user(sourc
     cleared = await case.service.save_source_edit(source_key=LOCAL, request=request)
     assert cleared.effective["logging"]["runtime"]["level"] == "debug"
     assert len(case.calls) == before_calls + 1
-    assert len(case.service.list_events()) == 2
+    assert [event.result for event in case.service.list_events()] == ["applied", "unchanged", "applied"]
 
 
 async def test_comment_only_save_preserves_bytes_and_does_not_promote(source_owner: SourceOwner) -> None:
@@ -228,8 +228,12 @@ async def test_comment_only_save_preserves_bytes_and_does_not_promote(source_own
     assert updated.effective_digest == active.effective_digest
     assert updated.payload == active.payload
     assert updated.source_baseline != active.source_baseline
-    assert not case.calls and not case.service.list_events()
+    assert not case.calls
+    events = case.service.list_events()
+    assert len(events) == 1 and events[0].result == "unchanged"
+    assert events[0].active_revision == active.active_revision
     assert await case.service.save_source_edit(source_key=SOURCE, request=request) == saved
+    assert case.service.list_events() == events
 
 
 def _connection(host: str = "known.test", *, explicit: bool = True) -> dict[str, object]:
@@ -378,7 +382,9 @@ async def test_rebuilt_owner_real_watcher_start_recovers_original_source_candida
         assert replay.edit == saved.edit
         assert len(case.calls) == (1 if change == "hot" else 0)
         events = rebuilt.list_events()
-        assert len(events) == (0 if change == "unchanged" else 1)
+        assert len(events) == 1
+        if change == "unchanged":
+            assert events[0].result == "unchanged"
         assert all(event.candidate_id == accepted.candidate_id for event in events)
     finally:
         await rebuilt.stop()
@@ -508,13 +514,13 @@ async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_sav
         assert case.service.config.revision == initial.revision
         assert case.service.config.payload == initial.payload
         assert case.service.config.source_details != initial.source_details
-        assert not case.service.list_events()
+        assert [event.result for event in case.service.list_events()] == ["unchanged"]
         request = case.request(_source_text({"permissions": {"federation": {"default_effect": "deny"}}}, parent="user:gateway"), source=LOCAL, key="hot-runtime")
         applied = await case.service.save_source_edit(source_key=LOCAL, request=request)
         assert applied.edit is not None and applied.edit.state == "active"
         assert case.app.state.gateway_config is case.service.config
         assert case.service.config.payload["permissions"]["federation"]["default_effect"] == "deny"
-        assert len(case.service.list_events()) == 1
+        assert [event.result for event in case.service.list_events()] == ["unchanged", "applied"]
     finally:
         await case.service.stop()
 

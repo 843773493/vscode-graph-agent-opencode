@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.tool_ui import ToolUi
 
 from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
@@ -201,6 +202,9 @@ class MessageStreamWriter:
             job_id=self.job_id,
             event_id=event_id,
         )
+
+    async def bind_tool_ui(self, execution_id: str, ui: ToolUi) -> None:
+        await self._store.bind_tool_ui(self.turn_stream_id, execution_id, ui)
 
     async def snapshot(self) -> dict[str, Any]:
         """返回不消耗 event_seq 的 snapshot 控制帧。"""
@@ -1586,6 +1590,15 @@ class MessageStreamStore:
                 block_id=str(item["block_id"]),
                 job_id=job_id,
             )
+
+    async def bind_tool_ui(self, turn_stream_id: str, execution_id: str, ui: ToolUi) -> None:
+        async with self._lock_for(turn_stream_id):
+            state = self._states[turn_stream_id]
+            self._states[turn_stream_id] = {**state, "tool_executions": [
+                {**item, "ui": ui.model_dump(mode="json", exclude_none=True)}
+                if item["tool_execution_id"] == execution_id else item
+                for item in state["tool_executions"]
+            ]}
 
     async def snapshot_event(self, turn_stream_id: str) -> dict[str, Any]:
         """构造与 checkpoint 高水位一致的控制帧，不追加事件日志。"""

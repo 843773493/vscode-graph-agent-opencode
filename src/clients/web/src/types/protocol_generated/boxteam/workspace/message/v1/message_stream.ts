@@ -5,6 +5,7 @@
 // source: boxteam/workspace/message/v1/message_stream.proto
 
 /* eslint-disable */
+import { ActivityTiming, ToolUi } from "../../../common/v1/tool_ui.js";
 
 export const protobufPackage = "boxteam.workspace.message.v1";
 
@@ -432,6 +433,7 @@ export interface BlockStarted {
   block_index: number;
   carrier_type: string;
   projection: string;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface BlockDelta {
@@ -508,6 +510,8 @@ export interface ToolStarted {
     | undefined;
   /** 原工具 callback 的开始观察；缺来源时不以镜像时间补造。 */
   started_at: string | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface ToolCompleted {
@@ -525,6 +529,9 @@ export interface ToolCompleted {
     | undefined;
   /** 原 owner 的真实完成观察，不是本事件的 emitted_at。 */
   execution_completed_at: string | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
+  started_at: string | undefined;
 }
 
 export interface InterruptRequested {
@@ -578,6 +585,7 @@ export interface MessageBlockSnapshot {
   started_at: string | undefined;
   updated_at: string | undefined;
   completed_at: string | undefined;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface ToolExecutionSnapshot {
@@ -598,6 +606,8 @@ export interface ToolExecutionSnapshot {
   tool_invocation_id?: string | undefined;
   tool_attempt_id?: string | undefined;
   execution_completed_at: string | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface ModelCallSnapshot {
@@ -949,7 +959,7 @@ export const ModelFailed: MessageFns<ModelFailed> = {
 };
 
 function createBaseBlockStarted(): BlockStarted {
-  return { block_id: "", block_index: 0, carrier_type: "", projection: "" };
+  return { block_id: "", block_index: 0, carrier_type: "", projection: "", activity_timing: undefined };
 }
 
 export const BlockStarted: MessageFns<BlockStarted> = {
@@ -959,6 +969,7 @@ export const BlockStarted: MessageFns<BlockStarted> = {
       block_index: isSet(object.block_index) ? globalThis.Number(object.block_index) : 0,
       carrier_type: isSet(object.carrier_type) ? globalThis.String(object.carrier_type) : "",
       projection: isSet(object.projection) ? globalThis.String(object.projection) : "",
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -976,6 +987,9 @@ export const BlockStarted: MessageFns<BlockStarted> = {
     if (message.projection !== "") {
       obj.projection = message.projection;
     }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -988,6 +1002,9 @@ export const BlockStarted: MessageFns<BlockStarted> = {
     message.block_index = object.block_index ?? 0;
     message.carrier_type = object.carrier_type ?? "";
     message.projection = object.projection ?? "";
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };
@@ -1398,6 +1415,8 @@ function createBaseToolStarted(): ToolStarted {
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
     started_at: undefined,
+    ui: undefined,
+    activity_timing: undefined,
   };
 }
 
@@ -1410,6 +1429,8 @@ export const ToolStarted: MessageFns<ToolStarted> = {
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -1433,6 +1454,12 @@ export const ToolStarted: MessageFns<ToolStarted> = {
     if (message.started_at !== undefined) {
       obj.started_at = message.started_at;
     }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -1447,6 +1474,10 @@ export const ToolStarted: MessageFns<ToolStarted> = {
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.started_at = object.started_at ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };
@@ -1464,6 +1495,9 @@ function createBaseToolCompleted(): ToolCompleted {
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
     execution_completed_at: undefined,
+    ui: undefined,
+    activity_timing: undefined,
+    started_at: undefined,
   };
 }
 
@@ -1483,6 +1517,9 @@ export const ToolCompleted: MessageFns<ToolCompleted> = {
       execution_completed_at: isSet(object.execution_completed_at)
         ? globalThis.String(object.execution_completed_at)
         : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
     };
   },
 
@@ -1521,6 +1558,15 @@ export const ToolCompleted: MessageFns<ToolCompleted> = {
     if (message.execution_completed_at !== undefined) {
       obj.execution_completed_at = message.execution_completed_at;
     }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
     return obj;
   },
 
@@ -1540,6 +1586,11 @@ export const ToolCompleted: MessageFns<ToolCompleted> = {
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.execution_completed_at = object.execution_completed_at ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
+    message.started_at = object.started_at ?? undefined;
     return message;
   },
 };
@@ -1783,6 +1834,7 @@ function createBaseMessageBlockSnapshot(): MessageBlockSnapshot {
     started_at: undefined,
     updated_at: undefined,
     completed_at: undefined,
+    activity_timing: undefined,
   };
 }
 
@@ -1806,6 +1858,7 @@ export const MessageBlockSnapshot: MessageFns<MessageBlockSnapshot> = {
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       completed_at: isSet(object.completed_at) ? globalThis.String(object.completed_at) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -1862,6 +1915,9 @@ export const MessageBlockSnapshot: MessageFns<MessageBlockSnapshot> = {
     if (message.completed_at !== undefined) {
       obj.completed_at = message.completed_at;
     }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -1887,6 +1943,9 @@ export const MessageBlockSnapshot: MessageFns<MessageBlockSnapshot> = {
     message.started_at = object.started_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
     message.completed_at = object.completed_at ?? undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };
@@ -1910,6 +1969,8 @@ function createBaseToolExecutionSnapshot(): ToolExecutionSnapshot {
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
     execution_completed_at: undefined,
+    ui: undefined,
+    activity_timing: undefined,
   };
 }
 
@@ -1935,6 +1996,8 @@ export const ToolExecutionSnapshot: MessageFns<ToolExecutionSnapshot> = {
       execution_completed_at: isSet(object.execution_completed_at)
         ? globalThis.String(object.execution_completed_at)
         : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -1991,6 +2054,12 @@ export const ToolExecutionSnapshot: MessageFns<ToolExecutionSnapshot> = {
     if (message.execution_completed_at !== undefined) {
       obj.execution_completed_at = message.execution_completed_at;
     }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -2016,6 +2085,10 @@ export const ToolExecutionSnapshot: MessageFns<ToolExecutionSnapshot> = {
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.execution_completed_at = object.execution_completed_at ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };

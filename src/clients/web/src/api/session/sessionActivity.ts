@@ -3,8 +3,8 @@ import type {
   CursorPage,
   SessionActivity,
 } from "../../types/backend";
-import { decodeJsonSseData, defineSseEvent } from "../../sse/sseClient";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+import {  defineRealtimeEvent } from "../../../../../shared/realtime.js";
+import { REALTIME_IDLE_TIMEOUT_MS } from "../stream/realtimeIdleTimeout";
 import {
   HttpRequestError,
   gatewayWorkspaceRequestHeaders,
@@ -62,10 +62,10 @@ export async function streamSessionActivity(
   try {
     await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/session-catalog/events/stream?after=${after}`, headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
     signal: options.signal,
-    idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
+    idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
     onActivity: options.onActivity,
     events: {
-      session_activity: defineSseEvent(
+      session_activity: defineRealtimeEvent(
         (data, frame) => {
           if (!frame.id) throw new Error("Workspace 会话活动流缺少 id 行");
           const cursor = Number(frame.id);
@@ -74,7 +74,7 @@ export async function streamSessionActivity(
           }
           return {
             cursor,
-            event: decodeJsonSseData(data, frame) as SessionActivity,
+            event: data as SessionActivity,
           };
         },
         ({ cursor, event }) => {
@@ -82,8 +82,8 @@ export async function streamSessionActivity(
           after = cursor;
         },
       ),
-      cursor_gone: defineSseEvent(
-        (data, frame) => decodeJsonSseData(data, frame),
+      cursor_gone: defineRealtimeEvent(
+        (data, frame) => data,
         () => {
           throw new SessionActivityCursorGoneError(after);
         },

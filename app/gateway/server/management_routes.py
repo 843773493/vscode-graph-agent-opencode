@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from boxteam_plugin_sdk.http import get_request_id
 from starlette.requests import HTTPConnection
 
 from app.core.path_utils import get_gateway_root
 from app.gateway.auth import GatewayAuthContext
-from app.gateway.credentials import FederationCredentialStore
+from app.gateway.credentials import FederationCredential, FederationCredentialStore
+from app.gateway.protocol.proxy import is_realtime_subscription_path
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceRouteLease
 from app.gateway.registry.routes import BackendManagementRoute
 
@@ -25,6 +27,8 @@ class GatewayManagementRoute:
     connection_id: str | None = None
     connection_identity: tuple[object, object] | None = None
     management_routes: tuple[BackendManagementRoute, ...] = ()
+    credential: FederationCredential = field(kw_only=True)
+    stopped: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 def check_management_route(request: HTTPConnection, route: GatewayManagementRoute) -> None:
@@ -58,12 +62,22 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
     connection = connections[0]
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").get(connection.connection_id)
     identity = registry.remote_gateway_route_identity(connection.connection_id)
-    url = registry.acquire_remote_gateway_reference(connection.connection_id)
+    streaming = request.scope["type"] == "websocket" or is_realtime_subscription_path(request.scope["method"], request.url.path)
+    url = registry.acquire_remote_gateway_reference(connection.connection_id, streaming=streaming)
+    def check() -> None:
+        try:
+            check_management_route(request, route)
+        except LookupError:
+            route.stopped.set()
     try:
         route = GatewayManagementRoute(url, True, {"X-Request-ID": get_request_id(request),
             "X-BoxTeam-Federation-Token": credential.token, "X-BoxTeam-Target-Gateway-Id": gateway_id,
-            "X-BoxTeam-Gateway-Id": registry.gateway_id}, [], connection.connection_id, identity)
+            "X-BoxTeam-Gateway-Id": registry.gateway_id}, [], connection.connection_id, identity, credential=credential)
         check_management_route(request, route)
-        yield route
+        registry.add_commit_observer(check)
+        try:
+            yield route
+        finally:
+            registry.remove_commit_observer(check)
     finally:
-        registry.release_remote_gateway_reference(connection.connection_id)
+        registry.release_remote_gateway_reference(connection.connection_id, streaming=streaming)

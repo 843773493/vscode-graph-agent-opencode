@@ -678,6 +678,7 @@ async def test_remote_gateway_registration_closes_staged_runtime_before_commit(
             ssh_config_host=connection.ssh_config_host,
             remote_gateway_port=connection.remote_gateway_port,
             connection_id=connection.connection_id,
+            expected_revision=registry.remote_connection_revision(connection.connection_id),
         )
 
     assert raised.value is failure
@@ -781,6 +782,7 @@ async def test_remote_gateway_registration_keeps_published_runtime_after_observe
                 ssh_config_host=connection.ssh_config_host,
                 remote_gateway_port=connection.remote_gateway_port,
                 connection_id=connection.connection_id,
+                expected_revision=registry.remote_connection_revision(connection.connection_id),
             )
         assert raised.value is failure
         assert registry.registry_revision == previous_revision + 1

@@ -109,6 +109,9 @@ class SessionService:
         """目录默认 Provider 投影沿用配置 owner 已发布的版本。"""
         return self._config_service.get_revision()
 
+    def catalog_projection_changes(self):
+        return self._config_service.config_changes()
+
     @contextmanager
     def catalog_projection(self) -> Iterator[str]:
         """版本与默认 Provider 投影共用配置 owner 的现有发布屏障。"""
@@ -443,6 +446,12 @@ class SessionService:
             session_id,
             limit=limit,
         )
+
+    async def child_thread_changes(self, session_id: str):
+        # 所有写入者共用原控制库的提交边界；不因窗口增加启动扫描任务。
+        path = self._path_resolver.resolve_session_node(session_id) / "session-control.sqlite"
+        async for _ in SessionControlStore.changes(path):
+            yield None
 
     async def list_child_threads(self, session_id: str) -> ChildThreadListDTO:
         """列出 owner Session 的 durable child thread（8.5-B 权威投影）。

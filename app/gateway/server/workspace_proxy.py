@@ -26,6 +26,7 @@ from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from app.api.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.core.async_channel import close_channel, run_channel
 from app.core.history_loading import HistoryLoadingConfig
 from app.core.resource_uri import ResourceUriGrammarError
@@ -38,7 +39,10 @@ from app.gateway.federation.policy import (
     federation_capability_allowed,
     require_federation_capability,
 )
-from app.gateway.protocol.proxy import proxy_target_to_proto
+from app.gateway.protocol.proxy import (
+    is_realtime_subscription_path,
+    proxy_target_to_proto,
+)
 from app.gateway.proxy_upstream import (
     GATEWAY_PROXY_DROPPED_HEADERS,
     TARGET_GATEWAY_ID_HEADER,
@@ -117,12 +121,9 @@ def _http_client(request: Request, *, streaming: bool = False) -> httpx.AsyncCli
 
 
 def _is_streaming_workspace_path(path: str) -> bool:
-    """判断工作区 API 是否会返回长期占用连接的 SSE。"""
-    path = "/" + path.lstrip("/")
-    return path.endswith((
-        "/traces/stream", "/events/stream", "/files/events", "/message-stream",
-        "/snapshot/events", "/resources/events", "/persistent-tasks/events", "/questions/events",
-    ))
+    """判断工作区 API 是否会返回常驻事件或有限请求流。"""
+    path = "/api/v1/" + path.lstrip("/")
+    return any(is_realtime_subscription_path(method, path) for method in ("GET", "POST"))
 
 
 def _workspace_path_segments(path: str) -> list[str]:
@@ -231,6 +232,8 @@ async def _stream_proxy_response(
     on_close: Callable[[], None] | None = None,
     can_disclose: Callable[[], bool] | None = None,
 ) -> AsyncIterator[bytes]:
+    ndjson = response.headers.get("content-type", "").split(";", 1)[0] == EVENT_MEDIA_TYPE
+    remainder = b""
     iterator = response.aiter_bytes()
     next_chunk = asyncio.create_task(anext(iterator))
     route_changed = asyncio.create_task(route_lease.invalidated.wait())
@@ -242,18 +245,30 @@ async def _stream_proxy_response(
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if route_changed in completed:
-                yield b": gateway-route-invalidated\n\n"
+                if not ndjson:
+                    yield b": gateway-route-invalidated\n\n"
                 return
             try:
                 chunk = next_chunk.result()
             except StopAsyncIteration:
+                if remainder:
+                    raise ValueError("实时订阅源在未完成 JSON 行时结束") from None
                 return
             if can_disclose is not None and not can_disclose():
                 error = SseErrorDTO(message="目标 Gateway 已撤销 configuration_read")
-                # 上游 chunk 可能停在帧中间，先结束旧帧，保证 error 是独立 SSE 事件。
-                yield f"\n\nevent: error\ndata: {error.model_dump_json()}\n\n".encode()
+                if ndjson:
+                    yield encode_event("error", error).encode()
+                else:
+                    # 有限 SSE 请求流仍按原协议发送失败事件。
+                    yield f"\n\nevent: error\ndata: {error.model_dump_json()}\n\n".encode()
                 return
-            yield chunk
+            if ndjson and can_disclose is not None:
+                # 撤权时丢弃尚未披露的残行，不能把错误拼进半个 JSON 对象。
+                complete, separator, remainder = (remainder + chunk).rpartition(b"\n")
+                if separator:
+                    yield complete + separator
+            else:
+                yield chunk
             next_chunk = asyncio.create_task(anext(iterator))
     finally:
         for task in (next_chunk, route_changed):
@@ -620,7 +635,8 @@ async def _proxy_workspace_request(
                 detail=f"工作区 availability 请求未获得响应: {target_url}",
             )
         media_type = response.headers.get("content-type")
-        if configuration_request and not (media_type and "text/event-stream" in media_type):
+        event_stream = bool(media_type and media_type.split(";", 1)[0] in {"text/event-stream", "application/x-ndjson"})
+        if configuration_request and not event_stream:
             try:
                 body = await response.aread()
             finally:
@@ -637,7 +653,7 @@ async def _proxy_workspace_request(
                 await response.aclose()
             return Response(content=body, status_code=response.status_code,
                             headers=_response_headers(response), media_type=media_type)
-        if media_type and "text/event-stream" in media_type:
+        if event_stream:
             headers = _response_headers(response)
             # 路由 revision 是本机权威信息，上游的同名头部一律被这里覆盖。
             _set_authoritative_header(
@@ -648,7 +664,7 @@ async def _proxy_workspace_request(
             release_route_reference()
             route_lease = registry.acquire_route_reference(
                 route_workspace_id,
-                streaming=True,
+                streaming=True, gateway_connection_id=connection_id,
             )
             reference_streaming = True
             route_reference_released = False
@@ -678,7 +694,7 @@ async def _proxy_workspace_request(
                 media_type=media_type,
             )
         headers = _response_headers(response)
-        # 非 SSE 的流式响应体仍持有这份引用，直到 body 真正结束才由 on_close 归还。
+        # 非事件类的流式响应体仍持有这份引用，直到 body 真正结束才由 on_close 归还。
         route_reference_handed_off = True
         return ProxyStreamingResponse(
             UpstreamResponseBody(response, release_route_reference),

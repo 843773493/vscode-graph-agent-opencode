@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, get_args
 
+from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from .attachment import AttachmentDirectoryURI, AttachmentFileURI
@@ -158,6 +159,13 @@ class ToolExecutionSummaryDTO(BaseModel):
     status: ToolExecutionStatus
     outcome: ToolExecutionOutcome | None = None
 
+    @property
+    def activity_timing(self) -> ActivityTiming | None:
+        if self.started_at is None or self.execution_completed_at is None:
+            return None
+        elapsed = (self.execution_completed_at - self.started_at).total_seconds() * 1000
+        return ActivityTiming(elapsed_ms=int(elapsed)) if elapsed >= 0 else None
+
 
 class TurnResponseItemDTO(BaseModel):
     """历史和 live 共用的响应 Item语义模型。"""
@@ -184,6 +192,9 @@ class TurnResponseItemDTO(BaseModel):
     content: dict[str, JsonValue] | None = None
     tool_call_id: str | None = Field(default=None, max_length=256, description="保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 id。")
     tool_name: str | None = Field(default=None, max_length=256)
+    ui: ToolUi | None = None
+    activity_timing: ActivityTiming | None = None
+    started_at: datetime | None = None
     tool_execution: ToolExecutionSummaryDTO | None = None
     tool_outcome: Literal["success", "failure", "cancelled", "unknown"] | None = None
     arguments: str | None = Field(default=None, max_length=65536)
@@ -204,6 +215,13 @@ class TurnResponseItemDTO(BaseModel):
     context_anchor_ordinal: int | None = Field(default=None, ge=0)
     context_plan_ordinal: int | None = Field(default=None, ge=0)
     context_cursor: str | None = None
+
+    @model_validator(mode="after")
+    def project_tool_elapsed(self) -> TurnResponseItemDTO:
+        execution = self.tool_execution
+        if self.activity_timing is None and execution is not None:
+            self.activity_timing = execution.activity_timing
+        return self
 
     @model_validator(mode="after")
     def validate_source_identity(self) -> TurnResponseItemDTO:

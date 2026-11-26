@@ -181,8 +181,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
         history_content = "".join(f"NATIVE_HISTORY_LINE_{index:02d}\n" for index in range(1, 21))
         replies = [
             ({"tool_calls": [{"index": 0, "id": "native-write-history", "type": "function", "function": {
-                "name": "write_file", "arguments": json.dumps({"file_path": "native-history.txt", "content": history_content,
-                    "expected_version": "absent"}),
+                "name": "write_file", "arguments": json.dumps({"file_path": "native-history.txt", "content": history_content}),
             }}]}, "tool_calls"),
             ({"content": ANSWER}, "stop"),
         ]

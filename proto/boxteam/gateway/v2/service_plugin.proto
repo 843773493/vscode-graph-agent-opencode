@@ -3,6 +3,7 @@ syntax = "proto3";
 package boxteam.gateway.v2;
 
 import "google/protobuf/struct.proto";
+import "boxteam/common/v1/tool_ui.proto";
 
 // 插件声明、Gateway 绑定、实例回执及管理请求的跨语言公开合同。
 // 扩展点具体业务规则仍由对应 owner 校验。
@@ -15,6 +16,7 @@ message PluginServiceContribution {
   string service_id = 1;
   string service_type = 2;
   string protocol = 3;
+  optional boxteam.common.v1.PluginServiceUi ui = 4;
 }
 
 message PluginToolBinding {
@@ -261,6 +263,16 @@ message WorkspacePluginConfigurationDTO {
   string state = 2;
   optional string revision = 3;
   optional string error = 4;
+  repeated PluginBindingUi service_ui = 5;
+}
+
+message PluginBindingUi {
+  PluginBinding binding = 1;
+  map<string, boxteam.common.v1.PluginServiceUi> services = 2;
+}
+
+message WorkspacePluginRefreshRequest {
+  repeated PluginBinding bindings = 1;
 }
 
 message PluginUninstallResultDTO {

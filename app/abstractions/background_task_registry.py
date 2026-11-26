@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
@@ -42,6 +42,8 @@ class BackgroundTaskRegistryProtocol(Protocol):
     ) -> BackgroundTaskHandle: ...
 
     def derived_publication(self, handle: BackgroundTaskHandle) -> AbstractAsyncContextManager[None]: ...
+
+    def changes(self, session_id: str) -> AsyncIterator[None]: ...
 
     def list_handles(self, session_id: str) -> list[BackgroundTaskHandle]: ...
 

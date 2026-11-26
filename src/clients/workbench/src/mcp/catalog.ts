@@ -1,6 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import {
-  cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
+  watchMcpCatalog, cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
   type McpConnectionOperationDTO, type McpServerDTO,
 } from '../../../web/src/api/mcpConnections.js';
 import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
@@ -32,12 +32,30 @@ export class WorkspaceMcpCatalog {
   pluginRuntime?: { snapshot?: PluginRuntimeStatusDTO; error?: unknown };
   private generation = 0;
   private busy = false;
+  private observation?: AbortController;
   private reading?: { promise: Promise<void>; refresh: boolean };
   private readonly controller = new AbortController();
 
   constructor(target: McpWorkspaceRequestTarget, readonly label: string, private readonly changed: () => void) {
     this.target = Object.freeze({ ...target });
     this.key = mcpCatalogKey(this.target);
+  }
+
+  observe(enabled: boolean): void {
+    if (!enabled) { this.observation?.abort(); this.observation = undefined; return; }
+    if (this.observation || this.controller.signal.aborted) return;
+    const controller = this.observation = new AbortController();
+    void watchMcpCatalog(0, this.target, controller.signal, catalog => {
+      if (controller.signal.aborted) return;
+      ++this.generation;
+      this.snapshot = { ...this.snapshot, catalog, error: undefined }; this.changed();
+    }, operations => {
+      if (controller.signal.aborted) return;
+      ++this.generation;
+      this.snapshot = { ...this.snapshot, operations: operations.data, error: undefined }; this.changed();
+    }).catch(error => {
+      if (!controller.signal.aborted) { this.snapshot = { ...this.snapshot, error }; this.changed(); }
+    });
   }
 
   server(serverId: string): McpServerDTO | undefined { return this.snapshot.catalog?.data.find(server => server.server_id === serverId); }
@@ -121,7 +139,7 @@ export class WorkspaceMcpCatalog {
 
   dispose(): void {
     if (this.controller.signal.aborted) return;
-    ++this.generation; this.controller.abort();
+    ++this.generation; this.controller.abort(); this.observation?.abort();
     this.snapshot = { ...this.snapshot, error: t('workbench.mcp.workspaceRemoved') }; this.changed();
   }
 }

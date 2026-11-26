@@ -4,7 +4,7 @@ import { HttpRequestError } from "../../api/http";
 import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+import { REALTIME_IDLE_TIMEOUT_MS } from "../../api/stream/realtimeIdleTimeout";
 import { useSessionMessageStream } from "./useSessionMessageStream";
 import * as messageStreamApi from "../../api/stream/sessionMessageStream";
 import * as api from "../../api";
@@ -73,6 +73,38 @@ function streamOf(mirror: Mirror): MessageStreamState | undefined {
   return [...(mirror.current().messageStreamsByTurnStream ?? new Map()).values()][0];
 }
 
+test("当前 Item 的接收时刻只来自开始样本，正文增量不重新校准旧耗时", async () => {
+  installZeroDelayWindow();
+  const sessionId = "ses_activity_clock";
+  const turnId = "turn_activity_clock";
+  const initialState = minimalState();
+  initialState.sessionsByWorkspace.set(WORKSPACE_KEY, [{ session_id: sessionId } as NonNullable<AppState["currentSession"]>]);
+  const mirror = createAppStateMirror(initialState);
+  let receive!: (event: MessageStreamEvent) => void;
+  spyOn(messageStreamApi, "streamSessionMessageEvents").mockImplementation(async (_port, _session, _turn, options) => {
+    receive = options!.onEvent!;
+    await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), {once:true}));
+  });
+  const Harness = createSessionMessageStreamHarness({apiPort:49_762, sessionId, turnId,
+    threadId:"thr_00000000400070008000000000000002", workspaceId:WORKSPACE_KEY,
+    sessionCacheKey:sessionScopeKey(WORKSPACE_KEY, sessionId)}, mirror.setState);
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness />); await Promise.resolve(); });
+    await act(async () => { receive(streamEvent("clock", sessionId, turnId, 1, "block.started", {
+      block_id:"thinking", carrier_type:"thinking", activity_timing:{elapsed_ms:1000},
+    })); });
+    expect(streamOf(mirror)?.lastEventReceivedAt).toBeNumber();
+    await act(async () => { receive(streamEvent("clock", sessionId, turnId, 2, "block.delta", {
+      block_id:"thinking", operation:"append", text:"继续思考",
+    })); });
+    expect(streamOf(mirror)?.blocks[0]?.activity_timing).toEqual({elapsed_ms:1000});
+    expect(streamOf(mirror)?.lastEventReceivedAt).toBeUndefined();
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+  }
+});
+
 /**
  * 把 window.setTimeout 压成 0 延迟，避免真实退避把有界重连用例拖到分钟级。
  * 由 afterEach(restoreGatewayTestEnvironment) 还原。
@@ -107,21 +139,21 @@ function streamEvent(
   } as MessageStreamEvent;
 }
 
-/** SSE 线格式的事件块。 */
-function sseBlock(event: MessageStreamEvent): string {
-  return `id: ${event.event_seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+/** NDJSON 线格式的事件块。 */
+function eventBlock(event: MessageStreamEvent): string {
+  return JSON.stringify({ type: "event", event: event.type, id: String(event.event_seq), data: event }) + "\n";
 }
 
-/** 由事件序列拼出完整的 text/event-stream 响应。 */
-function sseResponse(events: MessageStreamEvent[]): Response {
-  return new Response(events.map(sseBlock).join(""), {
+/** 由事件序列拼出完整的 application/x-ndjson 响应。 */
+function eventResponse(events: MessageStreamEvent[]): Response {
+  return new Response(events.map(eventBlock).join(""), {
     status: 200,
-    headers: { "content-type": "text/event-stream", "X-Message-Stream-ID": events[0]!.turn_stream_id },
+    headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": events[0]!.turn_stream_id },
   });
 }
 
-/** 保持连接打开的 SSE 响应（用于「终态后服务端不关流」「半死连接」等场景）。 */
-function sseStreamResponse(chunks: string[]): Response {
+/** 保持连接打开的 NDJSON 响应（用于「终态后服务端不关流」「半死连接」等场景）。 */
+function eventStreamResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -130,7 +162,7 @@ function sseStreamResponse(chunks: string[]): Response {
   });
   return new Response(body, {
     status: 200,
-    headers: { "content-type": "text/event-stream", "X-Message-Stream-ID": JSON.parse(chunks[0]!.split("data: ")[1]!).turn_stream_id },
+    headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": JSON.parse(chunks[0]!).data.turn_stream_id },
   });
 }
 
@@ -140,7 +172,7 @@ function terminalStreamResponse(
   sessionId: string,
   turnId: string,
 ): Response {
-  return sseResponse([
+  return eventResponse([
     streamEvent(streamId, sessionId, turnId, 1, "stream.opened", { status: "open" }),
     streamEvent(streamId, sessionId, turnId, 2, "stream.completed", {}),
   ]);
@@ -148,7 +180,7 @@ function terminalStreamResponse(
 
 /** 只含前缀四种事件的非终态流，用于验收增量游标与正文。 */
 function partialStreamResponse(): Response {
-  return sseResponse([
+  return eventResponse([
     streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 1, "stream.opened", { status: "open" }),
     streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 2, "model.started", { model_call_id: "call_async", attempt: 1 }),
     streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 3, "block.started", { block_id: "block_async", block_index: 0, carrier_type: "text" }),
@@ -156,17 +188,17 @@ function partialStreamResponse(): Response {
   ]);
 }
 
-/** 终态后服务端仍保持 SSE 连接：客户端不等待流关闭就必须收口。 */
+/** 终态后服务端仍保持事件连接：客户端不等待流关闭就必须收口。 */
 function openAfterTerminalStreamResponse(): Response {
-  return sseStreamResponse([
-    sseBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 1, "stream.opened", { status: "open" })),
-    sseBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 2, "stream.completed", {})),
+  return eventStreamResponse([
+    eventBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 1, "stream.opened", { status: "open" })),
+    eventBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 2, "stream.completed", {})),
   ]);
 }
 
 /** 终态 failure 用例的 stream.snapshot 快照流。 */
 function snapshotStreamResponse(failureJson: string): Response {
-  return sseResponse([
+  return eventResponse([
     streamEvent("failure_norm", "ses_failure_norm", "turn_failure_norm", 1, "stream.snapshot", {
       snapshot_seq: 1,
       stream_status: "failed",
@@ -186,7 +218,7 @@ function snapshotStreamResponse(failureJson: string): Response {
 
 /** 终态 failure 用例的 stream.failed 事件流。 */
 function failedStreamResponse(payload: Record<string, unknown>): Response {
-  return sseResponse([
+  return eventResponse([
     streamEvent("failure_norm", "ses_failure_norm", "turn_failure_norm", 1, "stream.failed", payload),
   ]);
 }
@@ -707,7 +739,7 @@ describe("useSessionMessageStream 首次连接", () => {
     unmount();
   });
 
-  test("收到终态事件后不等待 SSE 关闭就清理前端运行态", async () => {
+  test("收到终态事件后不等待 事件流关闭就清理前端运行态", async () => {
     const port = 49_412;
     installGatewayTestWindow(port);
     installGatewayFetch(
@@ -837,7 +869,7 @@ describe("useSessionMessageStream 首次连接", () => {
       streamRequests += 1;
       return streamRequests === 1
         ? partialStreamResponse()
-        : sseResponse([
+        : eventResponse([
             streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 5, "stream.completed", {}),
           ]);
     }, { token: "stream-async-token" });
@@ -962,10 +994,9 @@ describe("useSessionMessageStream 连接与终态语义", () => {
         expectOwnerHeaders(init);
         return new Response(
           // 信封缺失 event_id / turn_stream_id：非法事件，重复取同一字节永远失败。
-          "id: 1\n"
-          + "event: block.delta\n"
-          + 'data: {"session_id":"ses_protocol","turn_id":"turn_protocol","event_seq":1,"type":"block.delta","payload":{}}\n\n',
-          { status: 200, headers: { "content-type": "text/event-stream", "X-Message-Stream-ID": "strm_test" } },
+          JSON.stringify({ type: "event", event: "block.delta", id: "1", data:
+            { session_id: "ses_protocol", turn_id: "turn_protocol", event_seq: 1, type: "block.delta", payload: {} } }) + "\n",
+          { status: 200, headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "strm_test" } },
         );
       },
       { token: "ms-protocol-token" },
@@ -1027,7 +1058,7 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     installGatewayTestWindow(port);
     installGatewayFetch(({ init }) => {
       expectOwnerHeaders(init);
-      return sseResponse([
+      return eventResponse([
         streamEvent("cancel", "ses_cancel", "turn_cancel", 1, "stream.interrupted", { interrupt_request_id: "ir_1", status: "interrupted" }),
       ]);
     }, { token: "ms-guard-cancel-token" });
@@ -1079,7 +1110,7 @@ describe("useSessionMessageStream 连接与终态语义", () => {
         // 建立连接后一个字节都不再发送：进程被 SIGSTOP / TCP 半开 / 网络黑洞。
         return new Response(
           new ReadableStream<Uint8Array>({ start() {} }),
-          { status: 200, headers: { "content-type": "text/event-stream", "X-Message-Stream-ID": "strm_test" } },
+          { status: 200, headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "strm_test" } },
         );
       }
       return undefined;
@@ -1102,8 +1133,8 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     expect(streamOf(mirror)?.connectionStatus).toBe("connected");
 
     await act(async () => {
-      // 越过全仓唯一的 SSE 空闲阈值：无字节连接必须响亮失败并留下可见诊断。
-      jest.advanceTimersByTime(SSE_IDLE_TIMEOUT_MS);
+      // 越过全仓唯一的 实时空闲阈值：无字节连接必须响亮失败并留下可见诊断。
+      jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS);
       for (let round = 0; round < 60; round += 1) await Promise.resolve();
     });
 
@@ -1164,20 +1195,20 @@ describe("useSessionMessageStream 连接与终态语义", () => {
       return new Response(new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(encoder.encode([
-            sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 1, "stream.opened", { status: "open" })),
-            sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 2, "model.started", { model_call_id: "call_gap", attempt: 1 })),
-            sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 5, "block.delta", { block_id: "block_gap", operation: "append", text: "缺口后" })),
+            eventBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 1, "stream.opened", { status: "open" })),
+            eventBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 2, "model.started", { model_call_id: "call_gap", attempt: 1 })),
+            eventBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 5, "block.delta", { block_id: "block_gap", operation: "append", text: "缺口后" })),
           ].join("")));
           // 该乱序帧在兜底快照（seq 5）落地、兜底锁存之后才到达：同一缺口内的
           // 第二次乱序不得再次触发兜底请求。
           globalThis.setTimeout(() => {
             controller.enqueue(encoder.encode(
-              sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 8, "block.delta", { block_id: "block_gap", operation: "append", text: "仍在缺口" })),
+              eventBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 8, "block.delta", { block_id: "block_gap", operation: "append", text: "仍在缺口" })),
             ));
           }, 150);
           // 之后保持连接不关闭。
         },
-      }), { status: 200, headers: { "content-type": "text/event-stream", "X-Message-Stream-ID": "strm_gap_rescue" } });
+      }), { status: 200, headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "strm_gap_rescue" } });
     }, { token: "ms-gap-rescue-token" });
 
     let snapshotRequests = 0;

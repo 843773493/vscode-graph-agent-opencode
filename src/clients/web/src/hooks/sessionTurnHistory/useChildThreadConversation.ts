@@ -1,3 +1,4 @@
+import { observeThreadHistory } from "../../api/session/sessions";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { loadSessionHistory } from "../../api/session/sessionTurnHistory";
@@ -157,7 +158,7 @@ export function useChildThreadConversation({
         throw new Error(t("child.historyOwnerMismatch"));
       }
       if (checkRevision) {
-        // revision 绑定整个 Thread 的历史快照；轮询不重读尚未变化的正文。
+        // revision 绑定整个 Thread 的历史快照；提交通知不重读尚未变化的正文。
         if (sameHistoryRevision(previous.history, page)) return;
         page = await loadSessionHistory(apiPort, sessionId, {
           direction: "tail", turns: 10, include: [...INCLUDE],
@@ -215,16 +216,23 @@ export function useChildThreadConversation({
   }, [apiPort, enabled, key, read, sessionId, threadId, update, workspaceId]);
 
   useEffect(() => {
-    if (!enabled || !threadId) return;
-    let polling = false;
-    const timer = globalThis.setInterval(() => {
-      if (polling || latestRef.current.loading || latestRef.current.paged || latestRef.current.view !== "history"
-        || (typeof document !== "undefined" && document.visibilityState !== "visible")) return;
-      polling = true;
-      void read("history", false, true).finally(() => { polling = false; });
-    }, 2500);
-    return () => globalThis.clearInterval(timer);
-  }, [enabled, read, threadId]);
+    if (!enabled || !sessionId || !threadId || !key) return;
+    const controller = new AbortController();
+    let scheduled: ReturnType<typeof setTimeout> | undefined, reading = false, dirty = false;
+    const refresh = async () => {
+      if (reading) { dirty = true; return; }
+      if (latestRef.current.loading || latestRef.current.paged || latestRef.current.view !== "history") return;
+      reading = true;
+      try {
+        do { dirty = false; await read("history", false, true); } while (dirty && !controller.signal.aborted);
+      } finally { reading = false; }
+    };
+    void observeThreadHistory(apiPort, workspaceId, sessionId, threadId, controller.signal, () => {
+      if (scheduled !== undefined) return;
+      scheduled = setTimeout(() => { scheduled = undefined; void refresh(); }, 120);
+    }).catch(error => { if (!controller.signal.aborted) update(key, prior => ({ ...prior, error: errorMessage(error) })); });
+    return () => { controller.abort(); clearTimeout(scheduled); };
+  }, [apiPort, enabled, key, read, sessionId, threadId, update, workspaceId]);
 
   const bodyController = useMemo(() => new AbortController(), [apiPort, key, selectionToken, snapshot.view]);
   useEffect(() => () => bodyController.abort(), [bodyController]);

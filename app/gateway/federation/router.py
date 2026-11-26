@@ -63,7 +63,8 @@ async def federation_channel(websocket: WebSocket) -> None:
             gateway_root=websocket.app.state.federation_gateway_root,
             credential_store=_credential_store(websocket),
             handler=service.request_handler(),
-            local_role=service.local_role,
+            # 接受入口拨号时，本连接是目标侧；本进程也管理其它远端不改变该方向。
+            local_role="spoke",
             on_channel_ready=service.register_channel,
             on_channel_closed=service.unregister_channel,
         ),

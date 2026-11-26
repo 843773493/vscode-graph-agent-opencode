@@ -115,7 +115,9 @@ async def test_parent_switch_updates_sources_without_business_revision(source_se
     restored = load_gateway_config(**args, state_store=store, startup=True)
     assert restored.graph.source_documents == service.config.graph.source_documents
     assert root / "gateway.jsonc" not in restored.source_paths
-    assert not service.list_events()
+    events = service.list_events()
+    assert len(events) == 1 and events[0].result == "unchanged"
+    assert events[0].active_revision == initial.active_revision
 
 
 @pytest.mark.asyncio

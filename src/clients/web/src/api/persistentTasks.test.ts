@@ -11,7 +11,7 @@ const snapshot = { items: [], active_runs: [], runtime: { state: "running", reco
 const restores: Array<() => void> = [];
 async function stream(value: unknown, options: Parameters<typeof realtime.consumeRealtimeSubscription>[2]) {
   const handler = options.events.snapshot;
-  if (handler && typeof handler !== "function") { const frame = { event: "snapshot", data: JSON.stringify(value), id: null };
+  if (handler && typeof handler !== "function") { const frame = { event: "snapshot", type: "event" as const, data: value, id: null };
     await handler.handle(handler.decode(frame.data, frame), frame); }
 }
 beforeEach(() => { installGatewayTestWindow(8111); });

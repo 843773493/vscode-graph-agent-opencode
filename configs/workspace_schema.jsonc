@@ -1377,6 +1377,7 @@
                     "maxItems": 20,
                     "default": []
                   },
+                  "ui": {"type": "object", "additionalProperties": false, "properties": {"activity": {"type": "object", "additionalProperties": false, "properties": {"running": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}}}}},
                   "description": {
                     "type": "string",
                     "minLength": 1,
@@ -1416,6 +1417,7 @@
                     "maxItems": 20,
                     "default": []
                   },
+                  "ui": {"type": "object", "additionalProperties": false, "properties": {"activity": {"type": "object", "additionalProperties": false, "properties": {"running": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}}}}},
                   "description": {
                     "type": "string",
                     "minLength": 1,

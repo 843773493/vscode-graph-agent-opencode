@@ -5,6 +5,7 @@ from contextlib import closing
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from ssl import SSLContext
 
 import httpx
 import pytest
@@ -69,8 +70,8 @@ def remote_peers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Remot
 
     original_client = httpx.AsyncClient
 
-    def client(*, timeout: float) -> httpx.AsyncClient:
-        return original_client(timeout=timeout, transport=httpx.MockTransport(response))
+    def client(*, timeout: float, trust_env: bool, verify: SSLContext) -> httpx.AsyncClient:
+        return original_client(timeout=timeout, trust_env=trust_env, verify=verify, transport=httpx.MockTransport(response))
 
     monkeypatch.setattr(remote_gateway, "obtain_pairing_credential_over_ssh", pairing)
     monkeypatch.setattr(remote_gateway, "start_remote_gateway_tunnel", tunnel)

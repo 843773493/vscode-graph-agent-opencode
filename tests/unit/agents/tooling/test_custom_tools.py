@@ -33,7 +33,7 @@ def _context() -> CustomToolFactoryContext:
         session_context_query_service=MagicMock(),
         workspace_session_context_client=MagicMock(),
         session_orchestrator=MagicMock(),
-        config_service=MagicMock(),
+        config_service=MagicMock(get_plugin_tool_ui=MagicMock(return_value=None)),
         terminal_resource_owner=MagicMock(),
         browser_resource_owner=MagicMock(),
         invocation_context=ToolInvocationContext(),
@@ -135,3 +135,24 @@ def test_build_custom_tools_rejects_hidden_runtime_injection(
         match="必须由 CustomToolFactoryContext 容器注入",
     ):
         build_custom_tools(parse_custom_tool_specs([TEST_TOOL_SPEC]), context=_context())
+
+
+def test_declared_activity_ui_reaches_catalog_without_changing_execution_contract() -> None:
+    from app.agents.policy.tool_capability import metadata_for_tool
+    from app.services.infrastructure.mcp.tool_definitions import definition_from_tool
+    from app.services.mapping.tool_catalog import tools_to_catalog_definitions
+
+    plain, = build_custom_tools(parse_custom_tool_specs([TEST_TOOL_SPEC]), context=_context())
+    spec, = parse_custom_tool_specs([{**TEST_TOOL_SPEC, "ui": {
+        "activity": {"running": {"zh-cn": "正在读取文件", "en": "Reading files"}},
+    }}])
+    described, = build_custom_tools([spec], context=_context())
+    original = definition_from_tool(plain, metadata_for_tool(plain, origin="custom"))
+    current = definition_from_tool(described, metadata_for_tool(described, origin="custom"))
+    assert current.ui.activity.running["zh-cn"] == "正在读取文件"
+    assert (current.resource_payload, current.contract_payload, current.schema_hash) == (
+        original.resource_payload, original.contract_payload, original.schema_hash,
+    )
+    catalog, = tools_to_catalog_definitions([described], custom_specs=[spec])
+    assert catalog["ui"] == spec.ui.model_dump(mode="json", exclude_none=True)
+    assert plain.invoke({}) == described.invoke({}) == "4568"

@@ -8,14 +8,17 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Protocol
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessageChunk, ToolMessage
 
 
 class ModelDeltaSink(Protocol):
     def register_tool_start(
-        self, model_call_id: str, tool_call_id: str, callback_run_id: str,
+        self, model_call_id: str, tool_call_id: str, callback_run_id: str, ui: ToolUi | None = None,
     ) -> None: ...
+
+    async def bind_tool_ui(self, model_call_id: str, tool_call_id: str, ui: ToolUi | None) -> None: ...
 
     def observe_tool_completion(self, callback_run_id: str) -> None: ...
 
@@ -165,6 +168,7 @@ class AgentToolExecutionCallbackHandler(BaseCallbackHandler):
             raise RuntimeError("LangChain tool start 回调缺少 run_id")
         self._sink.register_tool_start(
             invocation.model_call_id, invocation.tool_call_id, callback_run_id=str(run_id),
+            ui=ToolUi.model_validate(kwargs["metadata"]["ui"]) if (kwargs.get("metadata") or {}).get("ui") is not None else None,
         )
 
     def on_tool_end(self, *_args: object, **kwargs: object) -> None:

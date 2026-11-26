@@ -343,6 +343,8 @@ async def runtime_case(
                 )
                 await runner_case.container.team_fanout_service.stop()
                 await runner_case.container.agent_execution_service.shutdown()
+                await runner_case.container.trace_event_recorder.stop()
+                await runner_case.container.trace_event_store.close()
                 await runner_case.container.resource_platform.close()
                 await runner_case.container.mcp_catalog_owner.shutdown()
                 runner_case.container.workspace_source_owner.close()

@@ -203,13 +203,13 @@ class PortForwardManager:
             self._save()
 
     async def disconnect_host(self, host_id: str) -> None:
-        """删除连接只回收使用它的隧道；保留规则供用户编辑。"""
+        """停用或删除连接时回收其隧道；保留规则供用户编辑。"""
         async with self._lock:
             for definition in self._definitions.values():
                 if host_id in {definition.listener.host_id, definition.destination.host_id}:
                     await self._stop(definition.forward_id)
                     self._runtimes[definition.forward_id].status = "error"
-                    self._runtimes[definition.forward_id].error = "Host 连接已移除，请编辑规则"
+                    self._runtimes[definition.forward_id].error = "Host 连接不可用，请检查连接设置或编辑规则"
 
     async def close(self) -> None:
         async with self._lock:

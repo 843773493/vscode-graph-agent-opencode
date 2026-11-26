@@ -1,11 +1,9 @@
 import { isTransientNetworkError } from "../../api/http";
-import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
 import { hasSessionOwner } from "../../state/session/sessions";
 import { updateAttachmentSummariesFromTraces } from "../../state/attachments";
 import {
   appendTraceEventsToPendingConversations,
-  writePendingSnapshot,
   writeDispatchActiveJob,
 } from "../../state/conversations";
 import {
@@ -146,35 +144,6 @@ export function flushSessionStreamEventBatch(
       context.signal,
     ).catch((error: unknown) => {
       setRefreshError(context, "刷新会话标题失败", error);
-    });
-  }
-  const pendingQueueChanged = events.some(
-    (event, index) =>
-      event.type === "status_change"
-      && typeof rawTracePayload(traceEvents[index]).queue_snapshot_version === "number",
-  );
-  if (pendingQueueChanged) {
-    void listThreadPendingRequests(
-      context.apiPort,
-      context.sessionId,
-      context.workspaceId,
-      context.signal,
-      context.threadId,
-    ).then((snapshot) => {
-      context.setState((latest) => {
-        if (context.signal?.aborted || !hasSessionOwner(latest, context.sessionId, context.workspaceId)) return latest;
-        const next = cloneMaps(latest);
-        writePendingSnapshot(
-          next.pendingConversations,
-          next.activeJobIdsBySession,
-          snapshot,
-          context.sessionCacheKey,
-          next.pendingQueueVersions,
-        );
-        return next;
-      });
-    }).catch((error: unknown) => {
-      setRefreshError(context, "刷新待处理消息失败", error);
     });
   }
 }

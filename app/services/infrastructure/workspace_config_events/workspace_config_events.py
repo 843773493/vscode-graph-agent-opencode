@@ -24,9 +24,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import TYPE_CHECKING, cast
 
 from app.core.sqlite_state import utc_now_text
+from app.services.infrastructure.config.event_cursor import ConfigEventNotifications
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventCursorGoneError,
@@ -73,6 +75,11 @@ FROM config_events AS e
 """
 
 class WorkspaceConfigEventMixin:
+    @cached_property
+    def config_event_notifications(self) -> ConfigEventNotifications:
+        return ConfigEventNotifications()
+
+
     if TYPE_CHECKING:
         _database: SQLiteStateDatabase
 
@@ -249,6 +256,7 @@ class WorkspaceConfigEventMixin:
             connection.execute("BEGIN IMMEDIATE")
             record = self._insert_config_event(connection, event)
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
             return record
         except Exception:
             connection.rollback()

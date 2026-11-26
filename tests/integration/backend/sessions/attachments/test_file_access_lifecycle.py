@@ -419,10 +419,10 @@ async def test_replaying_original_file_operation_event_does_not_reopen_released_
             pytest.fail("原文件 operation 未提交回放事件")
         assert result.effect == "complete"
         expected = next(value for value in owner.store.events(cursor) if value["operation_id"] == receipt.operation_id)
-        content = await service.get_file_content(path=file_uri_child(derived, "result.txt"))
+        await service.get_file_content(path=file_uri_child(derived, "result.txt"))
         deleted = await container.text_mutations.execute_async(PatchText(
             target=derived, input="*** Begin Patch\n*** Delete File: result.txt\n*** End Patch",
-            expected_versions={"result.txt": "sha256:" + content.revision}, explanation="显式恢复初始基线后回放原文件事件",
+            explanation="显式恢复初始基线后回放原文件事件",
         ))
         assert deleted["status"] == "success"
         await case.tracker.close(session_id=session)

@@ -1,7 +1,7 @@
 import type { APIResponse, SessionGoalSnapshotDTO } from "../types/backend";
 import type { PersistentTaskChangedDTO, PersistentTaskConfigurationDTO, PersistentTaskDTO, PersistentTaskListDTO, PersistentTaskRunDTO, PersistentTaskRunSummaryDTO, PersistentTaskRunListDTO, PersistentTaskRunDetailDTO, TaskRuntimeStatusDTO, TaskThreadTargetDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { validatePersistentTaskChangedDTO, validatePersistentTaskListDTO } from "../../../../shared/sseRuntimeValidators.js";
-import { decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
+import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { parseSessionGoalSnapshot } from "../protocol/sessionGoal";
 import { validateSseError } from "../sse/sseRuntimeSchemas";
@@ -17,10 +17,10 @@ export type TaskControl = "pause" | "resume" | "terminate";
 const root = "/api/v1/persistent-tasks";
 
 function snapshot(value: unknown, sessionId?: string): PersistentTaskSnapshot {
-  if (!validatePersistentTaskListDTO(value)) throw new SseProtocolError(`持久任务快照无效：${JSON.stringify(validatePersistentTaskListDTO.errors)}`);
+  if (!validatePersistentTaskListDTO(value)) throw new RealtimeProtocolError(`持久任务快照无效：${JSON.stringify(validatePersistentTaskListDTO.errors)}`);
   const result = value as PersistentTaskSnapshot;
   if (sessionId) {
-    if (!result.session_goal) throw new SseProtocolError("会话持久任务快照缺少 Goal 槽位及清空版本");
+    if (!result.session_goal) throw new RealtimeProtocolError("会话持久任务快照缺少 Goal 槽位及清空版本");
     parseSessionGoalSnapshot(result.session_goal, sessionId);
   }
   return result;
@@ -40,13 +40,13 @@ export async function listPersistentTasks(port: number, target: GatewayWorkspace
 
 async function streamPersistentTasks(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal, onSnapshot: (value: PersistentTaskSnapshot) => void, onChanged: (value: PersistentTaskChangedDTO) => void, sessionId?: string) {
   await consumeRealtimeSubscription(port, () => ({ path: root + '/events' + (sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''), headers: gatewayWorkspaceRequestHeaders(target) }), { signal, events: {
-    snapshot: defineSseEvent((data, frame) => snapshot(decodeJsonSseData(data, frame), sessionId), onSnapshot),
-    changed: defineSseEvent((data, frame) => {
-      const value: unknown = decodeJsonSseData(data, frame);
-      if (!validatePersistentTaskChangedDTO(value)) throw new SseProtocolError(`持久任务更新无效：${JSON.stringify(validatePersistentTaskChangedDTO.errors)}`);
+    snapshot: defineRealtimeEvent((data, frame) => snapshot(data, sessionId), onSnapshot),
+    changed: defineRealtimeEvent((data, frame) => {
+      const value: unknown = data;
+      if (!validatePersistentTaskChangedDTO(value)) throw new RealtimeProtocolError(`持久任务更新无效：${JSON.stringify(validatePersistentTaskChangedDTO.errors)}`);
       return value as PersistentTaskChangedDTO;
     }, onChanged),
-    error: defineSseEvent((data, frame) => validateSseError(decodeJsonSseData(data, frame)), (error) => { throw new SseProtocolError(error.message); }),
+    error: defineRealtimeEvent((data, frame) => validateSseError(data), (error) => { throw new RealtimeProtocolError(error.message); }),
   } });
   if (!signal.aborted) throw new TaskStreamConnectionError("持久任务状态连接已关闭");
 }

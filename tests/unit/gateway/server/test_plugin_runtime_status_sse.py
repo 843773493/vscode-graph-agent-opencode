@@ -76,8 +76,8 @@ async def test_runtime_status_events_send_complete_workspace_snapshot_and_wake_o
         initial = await asyncio.wait_for(outgoing.get(), 3)
         assert initial["type"] == "http.response.body"
         first_frame = initial["body"].decode()
-        assert first_frame.startswith("event: snapshot\ndata: ")
-        first = json.loads(first_frame.removeprefix("event: snapshot\ndata: ").strip())
+        assert json.loads(first_frame)["event"] == "snapshot"
+        first = json.loads(first_frame)["data"]
         assert first["configured_bindings"] == [binding.model_dump(mode="json")]
         assert first["workspace_configurations"] == [{
             "workspace_id": workspace_id, "state": "waiting", "revision": None, "error": None,
@@ -90,8 +90,8 @@ async def test_runtime_status_events_send_complete_workspace_snapshot_and_wake_o
         updated = await asyncio.wait_for(outgoing.get(), 3)
         assert updated["type"] == "http.response.body"
         second_frame = updated["body"].decode()
-        assert second_frame.startswith("event: snapshot\ndata: ")
-        second = json.loads(second_frame.removeprefix("event: snapshot\ndata: ").strip())
+        assert json.loads(second_frame)["event"] == "snapshot"
+        second = json.loads(second_frame)["data"]
         assert second["workspace_configurations"] == [{
             "workspace_id": workspace_id, "state": "ready", "revision": "workspace-revision", "error": None,
         }]

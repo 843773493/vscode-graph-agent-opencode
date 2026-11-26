@@ -65,7 +65,6 @@ export function useNodeDebugController({
     setError,
     refresh,
     refreshAfterMutationFailure,
-    publishStateChange,
     syncMutationFlags,
   } = useNodeDebugStateSync({
     apiPort,
@@ -118,7 +117,6 @@ export function useNodeDebugController({
         return null;
       }
       setState(nextState);
-      publishStateChange();
       onStatusChange(t("debug.controller.action", command.action));
       return nextState;
     } catch (cause: unknown) {
@@ -132,7 +130,7 @@ export function useNodeDebugController({
     } finally {
       releaseMutation(mutation);
     }
-  }, [apiPort, enabled, onStatusChange, ownerKey, publishStateChange, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
+  }, [apiPort, enabled, onStatusChange, ownerKey, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
 
   const start = useCallback(async ({
     path,
@@ -163,7 +161,6 @@ export function useNodeDebugController({
         return null;
       }
       setState(nextState);
-      publishStateChange();
       onStatusChange(t("debug.controller.started", path));
       return nextState;
     } catch (cause: unknown) {
@@ -177,7 +174,7 @@ export function useNodeDebugController({
     } finally {
       releaseMutation(mutation);
     }
-  }, [apiPort, onStatusChange, ownerKey, publishStateChange, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
+  }, [apiPort, onStatusChange, ownerKey, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
 
   const createConfiguration = useCallback(async (input: {
     name: string;
@@ -209,7 +206,6 @@ export function useNodeDebugController({
         return null;
       }
       setState(nextState);
-      publishStateChange();
       onStatusChange(t("debug.controller.created", input.name));
       return nextState;
     } catch (cause: unknown) {
@@ -223,7 +219,7 @@ export function useNodeDebugController({
     } finally {
       releaseMutation(mutation);
     }
-  }, [apiPort, onStatusChange, ownerKey, publishStateChange, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
+  }, [apiPort, onStatusChange, ownerKey, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
 
   const activateConfiguration = useCallback(async (configurationId: string) => {
     if (!sessionId) return null;
@@ -241,7 +237,6 @@ export function useNodeDebugController({
         return null;
       }
       setState(nextState);
-      publishStateChange();
       onStatusChange(t("debug.controller.activated", nextState.active_configuration_name ?? configurationId));
       return nextState;
     } catch (cause: unknown) {
@@ -255,7 +250,7 @@ export function useNodeDebugController({
     } finally {
       releaseMutation(mutation);
     }
-  }, [apiPort, onStatusChange, ownerKey, publishStateChange, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
+  }, [apiPort, onStatusChange, ownerKey, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
 
   const updateConfiguration = useCallback(async (input: {
     configurationId: string;
@@ -297,7 +292,6 @@ export function useNodeDebugController({
         return null;
       }
       setState(nextState);
-      publishStateChange();
       onStatusChange(t("debug.controller.saved", input.name));
       return nextState;
     } catch (cause: unknown) {
@@ -311,7 +305,7 @@ export function useNodeDebugController({
     } finally {
       releaseMutation(mutation);
     }
-  }, [apiPort, onStatusChange, ownerKey, publishStateChange, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
+  }, [apiPort, onStatusChange, ownerKey, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
 
   const deleteConfiguration = useCallback(async (configurationId: string) => {
     if (!sessionId) return null;
@@ -330,7 +324,6 @@ export function useNodeDebugController({
         return null;
       }
       setState(nextState);
-      publishStateChange();
       onStatusChange(t("debug.controller.deleted"));
       return nextState;
     } catch (cause: unknown) {
@@ -344,7 +337,7 @@ export function useNodeDebugController({
     } finally {
       releaseMutation(mutation);
     }
-  }, [apiPort, onStatusChange, ownerKey, publishStateChange, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
+  }, [apiPort, onStatusChange, ownerKey, refreshAfterMutationFailure, sessionId, threadId, workspaceId]);
 
   return {
     state,

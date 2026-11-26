@@ -465,6 +465,7 @@ class WorkspaceStateStoreSnapshotMixin:
                         "Workspace active promotion 的 apply journal CAS 失败"
                     )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         result = self.get_active_config_snapshot(config_domain)
         if result is None:
             raise RuntimeError(f"active snapshot promotion 后无法读取: {config_domain}")

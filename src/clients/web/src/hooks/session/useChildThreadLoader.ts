@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listChildThreads } from "../../api";
+import { listChildThreads, observeChildThreads } from "../../api/session/sessions";
 import type { ChildThreadList, ChildThreadSummary } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 import { sessionScopeKey } from "../../state/session/sessionScope";
@@ -38,7 +38,7 @@ export function useChildThreadLoader({
   apiPort: number;
   workspaceId: string | null;
   sessionId: string | null;
-  /** 会话的 Thread 标签可见时才加载；隐藏后停止轮询。 */
+  /** 会话的 Thread 标签可见时才加载；隐藏后释放订阅。 */
   enabled: boolean;
 }): ChildThreadSnapshot & {
   refresh: (options?: { silent?: boolean }) => Promise<void>;
@@ -101,35 +101,24 @@ export function useChildThreadLoader({
       setSnapshot(EMPTY_SNAPSHOT);
       return;
     }
-    void refresh();
   }, [enabled, refresh]);
 
-  // 列表轮询属于加载器生命周期；页面不可见时跳过，且不允许请求重叠。
   useEffect(() => {
-    if (!enabled || !sessionId) return undefined;
-    let disposed = false;
-    let pollInFlight = false;
-    const poll = async () => {
-      if (
-        disposed
-        || pollInFlight
-        || document.visibilityState !== "visible"
-      ) {
-        return;
-      }
-      pollInFlight = true;
+    if (!enabled || !sessionId) return;
+    const controller = new AbortController();
+    let reading = false, dirty = false;
+    const changed = async () => {
+      if (reading) { dirty = true; return; }
+      reading = true;
       try {
-        await refresh({ silent: true });
-      } finally {
-        pollInFlight = false;
-      }
+        do { dirty = false; await refresh({ silent: true }); } while (dirty && !controller.signal.aborted);
+      } finally { reading = false; }
     };
-    const timerId = window.setInterval(() => void poll(), 5000);
-    return () => {
-      disposed = true;
-      window.clearInterval(timerId);
-    };
-  }, [enabled, refresh, sessionId]);
+    void observeChildThreads(apiPort, workspaceId, sessionId, controller.signal, () => void changed()).catch(error => {
+      if (!controller.signal.aborted) setSnapshot(previous => ({ ...previous, error: errorMessage(error) }));
+    });
+    return () => { controller.abort(); requestIdRef.current++; };
+  }, [enabled, refresh, sessionId, workspaceId, apiPort]);
 
   return {
     ...(enabled && snapshot.ownerKey === ownerKey ? snapshot : EMPTY_SNAPSHOT),

@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-import re
-import struct
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -18,18 +17,13 @@ from starlette.types import Message
 
 from app.core.failures import report_failure
 from app.gateway.auth import verify_gateway_token
+from app.gateway.protocol.proxy import is_realtime_subscription_path
 from app.schemas.gateway.realtime import RealtimeRequest
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-# 只登记订阅入口，禁止把普通写操作或任意网络地址送进此通道。
-_STREAM_PATHS = {
-    "GET": re.compile(r"/api/v1/(?:workspaces/[^/]+/)?(?:session-catalog/(?:events/stream|snapshot/events)|resources/events|persistent-tasks/events|sessions/[^/]+/(?:traces/stream|threads/[^/]+/questions/events|turns/[^/]+/message-stream))"),
-    "POST": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?workspace/files/events|/api/gateway/service-plugins/(?:status|commands|configuration-schemas)/events)"),
-}
 _ROUTING_HEADERS = {"x-boxteam-target-gateway-id", "x-boxteam-workspace-id", "x-boxteam-gateway-connection-id", "last-event-id"}
 _WINDOW_BYTES = 1024 * 1024
-_CHUNK_BYTES = 64 * 1024
 
 
 @dataclass
@@ -39,7 +33,7 @@ class _Subscription:
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def reserve(self, size: int) -> None:
-        while self.available < size:
+        while self.available < min(size, _WINDOW_BYTES):
             self.changed.clear()
             await self.changed.wait()
         self.available -= size
@@ -54,12 +48,12 @@ class _Subscription:
 def _request_scope(websocket: WebSocket, command: RealtimeRequest, token: str) -> dict:
     target = urlsplit(command.path or "")
     method = command.method or "GET"
-    if target.scheme or target.netloc or target.fragment or not _STREAM_PATHS[method].fullmatch(target.path):
+    if target.scheme or target.netloc or target.fragment or not is_realtime_subscription_path(method, target.path):
         raise ValueError("未登记的实时订阅入口")
     headers = {key.lower(): value for key, value in command.headers.items()}
     if not headers.keys() <= _ROUTING_HEADERS:
         raise ValueError("实时订阅只接受目标路由与游标请求头")
-    headers.update({"x-local-token": token, "accept": "text/event-stream", "content-type": "application/json"})
+    headers.update({"x-local-token": token, "accept": "application/x-ndjson", "content-type": "application/json"})
     # 每个逻辑请求重新经过原 TraceMiddleware，由它生成唯一请求身份。
     return {**websocket.scope, "type": "http", "method": method, "scheme": "https" if websocket.url.scheme == "wss" else "http",
             "path": target.path, "raw_path": target.path.encode(), "query_string": target.query.encode(),
@@ -95,22 +89,49 @@ async def realtime(websocket: WebSocket) -> None:
                 await asyncio.Future()
                 raise AssertionError("不可达")
 
+            response_headers: dict = {}
+            status = 0
+            remainder = b""
+            error_body = bytearray()
+
             async def forward(message: Message) -> None:
-                nonlocal request_id
+                nonlocal request_id, response_headers, status, remainder
                 if message["type"] == "http.response.start":
                     headers = {key.decode(): value.decode("latin-1") for key, value in message.get("headers", [])}
                     request_id = headers.get("x-request-id")
-                    await send({"type": "headers", "subscription_id": identity, "status": message["status"], "headers": headers})
+                    status = message["status"]
+                    response_headers = {"type": "headers", "subscription_id": identity, "status": status, "headers": headers}
+                    if 200 <= status < 300:
+                        if headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson":
+                            raise ValueError("实时订阅源必须返回 application/x-ndjson")
+                        await send(response_headers)
                 elif message["type"] == "http.response.body":
                     body = message.get("body", b"")
-                    for offset in range(0, len(body), _CHUNK_BYTES):
-                        chunk = body[offset:offset + _CHUNK_BYTES]
-                        await state.reserve(len(chunk))
+                    if not 200 <= status < 300:
+                        error_body.extend(body)
+                        return
+                    lines = (remainder + body).split(b"\n")
+                    remainder = lines.pop()
+                    for line in lines:
+                        frame = json.loads(line)
+                        if not isinstance(frame, dict) or frame.get("type") not in {"event", "heartbeat"}:
+                            raise ValueError("实时订阅源返回了无效的事件信封")
+                        if frame["type"] == "event" and (not isinstance(frame.get("event"), str) or "data" not in frame
+                            or (frame.get("id") is not None and not isinstance(frame["id"], str))):
+                            raise ValueError("实时事件的 event、id 或 data 无效")
+                        frame["subscription_id"] = identity
+                        text = json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
+                        # 单个大快照可独占窗口；确认前阻止下一帧，不把事件切回字节协议。
+                        await state.reserve(len(text.encode("utf-8")))
                         async with send_lock:
-                            await websocket.send_bytes(struct.pack("!I", identity) + chunk)
+                            await websocket.send_text(text)
                         await asyncio.sleep(0)
 
             await websocket.app(scope, receive, forward)
+            if remainder:
+                raise ValueError("实时订阅源在未完成 JSON 行时结束")
+            if not 200 <= status < 300:
+                await send({**response_headers, "error_body": error_body.decode("utf-8")})
             await send({"type": "end", "subscription_id": identity})
         except Exception as error:  # noqa: BLE001 — 原订阅异常交付后结束本流，不中断兄弟订阅。
             detail = public_error(error, stage="realtime-subscription", secrets=(token,))

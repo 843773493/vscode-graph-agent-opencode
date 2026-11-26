@@ -451,7 +451,7 @@ def mutation_body():
     return {
         "source_gateway_id": "gateway_source", "source_workspace_id": WORKSPACE_ID,
         "mutation_target": {"gateway_id": gateway, "uri": uri, "mutation_kind": "text"},
-        "mutation": {"create": {"target": uri, "content": "/ordinary/file-content", "expected_version": "absent"}},
+        "mutation": {"create": {"target": uri, "content": "/ordinary/file-content"}},
     }
 
 
@@ -460,7 +460,7 @@ def mutation_response(mutation_body):
     uri = mutation_body["mutation_target"]["uri"]
     return {
         "receipt": {"status": "success", "effect": "completed", "target": uri, "retryable": False, "explanation": "",
-                    "files": [{"path": uri, "state": "published", "expected_version": "absent"}]},
+                    "files": [{"path": uri, "state": "published"}]},
         "snapshots": [{"uri": uri, "before_exists": False, "before_content": "",
                        "after_exists": True, "after_content": "/ordinary/file-content"}],
     }

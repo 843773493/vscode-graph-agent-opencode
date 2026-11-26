@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from typing import Annotated
-from uuid import uuid4
 
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -15,6 +14,12 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.api.sse_heartbeat import (
     SSE_HEARTBEAT_INTERVAL_SECONDS,
     SSE_NO_CACHE_HEADERS,
@@ -56,7 +61,7 @@ from app.schemas.internal_v2.llm_probe import (
     LlmTestStartDTO,
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
-from app.schemas.internal_v2.sse import SseErrorDTO, sse_responses
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses, sse_responses
 from app.services.infrastructure.config.llm_catalog import (
     list_catalog_models,
     list_catalog_providers,
@@ -579,7 +584,7 @@ async def get_config_events(
     "/events/stream",
     response_class=StreamingResponse,
     summary="订阅配置变化事件",
-    responses=sse_responses("工作区配置事件与明确读取拒绝", {"config": ConfigEventDTO, "error": SseErrorDTO}),
+    responses=event_responses("工作区配置事件与明确读取拒绝", {"config": ConfigEventDTO, "error": SseErrorDTO}),
 )
 async def stream_config_events(
     request: Request,
@@ -612,61 +617,38 @@ async def stream_config_events(
         ) from error
 
     async def event_generator():
-        cursor = after
-        consumer_id = f"workspace-config-sse:{uuid4().hex}"
-        while not await request.is_disconnected():
-            # 空闲时不进 claim 写事务：先用只读探测确认确有待消费事件，再 claim。
-            # 否则无事的连接也会每秒 BEGIN IMMEDIATE + sweep，白白占用写事务。
-            # 若游标已被裁剪，探测会抛 CursorGone，此时按原有续读语义交给 claim 处理。
-            try:
-                has_pending = bool(
-                    config_service.list_config_events(after=cursor, limit=1)
+        async with aclosing(stream_events_with_heartbeat(
+            config_service.stream_config_events(after=after),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as events:
+            async for event in events:
+                if isinstance(event, str):
+                    yield event
+                    continue
+                dto = ConfigEventDTO(
+                    event_seq=event.event_seq,
+                    event_id=event.event_id,
+                    config_domain=event.config_domain,
+                    candidate_id=event.candidate_id,
+                    attempt_id=event.attempt_id,
+                    apply_id=event.apply_id,
+                    idempotency_key=event.idempotency_key,
+                    commit_revision=event.commit_revision,
+                    active_revision=event.active_revision,
+                    pending_revision=event.pending_revision,
+                    source=event.source,
+                    result=event.result,
+                    activation_scope=event.activation_scope,
+                    changed_paths=list(event.changed_paths),
+                    applied_paths=list(event.applied_paths),
+                    deferred_paths=list(event.deferred_paths),
+                    error=event.error,
+                    occurred_at=event.occurred_at.isoformat(),
                 )
-            except ConfigEventCursorGoneError:
-                has_pending = True
-            events = (
-                config_service.claim_config_events_for_consumer(
-                    after=cursor,
-                    consumer_id=consumer_id,
-                    limit=2000,
-                )
-                if has_pending
-                else ()
-            )
-            if events:
-                for event in events:
-                    cursor = event.event_seq
-                    dto = ConfigEventDTO(
-                        event_seq=event.event_seq,
-                        event_id=event.event_id,
-                        config_domain=event.config_domain,
-                        candidate_id=event.candidate_id,
-                        attempt_id=event.attempt_id,
-                        apply_id=event.apply_id,
-                        idempotency_key=event.idempotency_key,
-                        commit_revision=event.commit_revision,
-                        active_revision=event.active_revision,
-                        pending_revision=event.pending_revision,
-                        source=event.source,
-                        result=event.result,
-                        activation_scope=event.activation_scope,
-                        changed_paths=list(event.changed_paths),
-                        applied_paths=list(event.applied_paths),
-                        deferred_paths=list(event.deferred_paths),
-                        error=event.error,
-                        occurred_at=event.occurred_at.isoformat(),
-                    )
-                    yield f"id: {cursor}\nevent: config\ndata: {dto.model_dump_json()}\n\n"
-                    config_service.mark_config_event_delivered_for_consumer(
-                        event_id=event.event_id,
-                        consumer_id=consumer_id,
-                    )
-            else:
-                yield ": config-heartbeat\n\n"
-                await asyncio.sleep(1)
+                yield encode_event("config", dto, id=event.event_seq)
 
     return StreamingResponse(
         event_generator(),
-        media_type="text/event-stream",
-        headers=SSE_NO_CACHE_HEADERS,
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
     )

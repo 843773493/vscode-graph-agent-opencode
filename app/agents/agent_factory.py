@@ -12,7 +12,7 @@ from langchain.agents.middleware import InterruptOnConfig
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain.agents.structured_output import ResponseFormat
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from app.abstractions.communication import SessionCommunicationProtocol
@@ -447,6 +447,12 @@ def assemble_deep_agent(
             filesystem_permissions=permissions,
             text_mutations=text_mutations,
         )
+        # 默认工具中的终端出口由原 factory 确认，不能按全局同名工具借用文案。
+        for tool in visible_tools:
+            if isinstance(tool, StructuredTool) and tool.coroutine is not None and tool.coroutine.__module__ == "app.agents.tools.terminal":
+                ui = config_service.get_plugin_tool_ui(tool.name, plugin_id="terminal", service_id="http")
+                if ui is not None:
+                    tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
         declared_tools = [*visible_tools, *declared_custom_tools, *(mcp_tools or ())]
         custom_tools = []
         for tool in declared_custom_tools:

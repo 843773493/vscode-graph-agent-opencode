@@ -59,4 +59,7 @@ async def test_management_directory_serializes_zero_workspace_connections(
     assert manual["gateway_connection_id"] == "rgw_manual"
     assert config["connection_error"] == "stage=restore, error=RuntimeError"
     assert management_registry.targets() == ()
-    assert "/private/key" not in response.text and "token" not in response.text
+    # 管理页编辑原连接需要路径；只暴露引用，不返回私钥正文或联邦凭据。
+    assert manual["private_key_path"] == config["private_key_path"] == "/private/key"
+    assert "token" not in response.text
+    assert "BEGIN OPENSSH PRIVATE KEY" not in response.text

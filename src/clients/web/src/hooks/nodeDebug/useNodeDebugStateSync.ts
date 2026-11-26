@@ -1,3 +1,4 @@
+import { observeNodeDebugState } from "../../api/nodeDebug";
 import { t } from "../../../../shared/core/i18n/index.js";
 import {
   useCallback,
@@ -22,7 +23,6 @@ import {
   NodeDebugMutationGate,
   type NodeDebugMutation,
 } from "./nodeDebugMutationGate";
-import { createNodeDebugSyncChannel } from "./nodeDebugSync";
 import { trackInFlightRequest } from "../runtime/inFlightRequests";
 
 interface UseNodeDebugStateSyncOptions {
@@ -48,7 +48,6 @@ export interface NodeDebugStateSync {
     message: string,
     mutation: NodeDebugMutation,
   ) => Promise<void>;
-  publishStateChange: () => void;
   syncMutationFlags: () => void;
 }
 
@@ -66,8 +65,8 @@ export function useNodeDebugStateSync({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
-  const pollGenerationRef = useRef(0);
-  const syncChannelRef = useRef<ReturnType<typeof createNodeDebugSyncChannel> | null>(null);
+  const observationGenerationRef = useRef(0);
+  const stateRevisionRef = useRef(0);
   const stateRequestsRef = useRef<Map<string, Promise<NodeDebugState>>>(new Map());
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -111,42 +110,27 @@ export function useNodeDebugStateSync({
       return;
     }
     if (mutationGate.hasMutation(refreshOwnerKey)) return;
+    const stateRevision = stateRevisionRef.current;
     const nextState = await loadState(force);
-    if (mutationGate.isCurrentSnapshot(refreshSnapshot, true)) {
+    if (enabledRef.current && stateRevisionRef.current === stateRevision
+      && mutationGate.isCurrentSnapshot(refreshSnapshot, true)) {
       setState(nextState);
     }
   }, [loadState, mutationGate, ownerKey, sessionId]);
-
-  useEffect(() => {
-    const channel = createNodeDebugSyncChannel(
-      workspaceId,
-      sessionId,
-      threadId,
-      () => void refresh(),
-    );
-    syncChannelRef.current = channel;
-    return () => {
-      if (syncChannelRef.current === channel) syncChannelRef.current = null;
-      channel.close();
-    };
-  }, [refresh, sessionId, threadId, workspaceId]);
-
-  const publishStateChange = useCallback(() => {
-    syncChannelRef.current?.publish();
-  }, []);
 
   const refreshAfterMutationFailure = useCallback(async (
     message: string,
     mutation: NodeDebugMutation,
   ) => {
+    const stateRevision = stateRevisionRef.current;
     try {
       const authoritativeState = await loadState(true);
-      if (mutationGate.isCurrentMutation(mutation)) {
+      if (stateRevisionRef.current === stateRevision && mutationGate.isCurrentMutation(mutation)) {
         setState(authoritativeState);
       }
     } catch (refreshCause: unknown) {
       const refreshMessage = errorMessage(refreshCause);
-      if (mutationGate.isCurrentMutation(mutation)) {
+      if (stateRevisionRef.current === stateRevision && mutationGate.isCurrentMutation(mutation)) {
         setError(t("debug.sync.refreshFailed", message, refreshMessage));
       }
     }
@@ -154,7 +138,9 @@ export function useNodeDebugStateSync({
 
   useEffect(() => {
     const effectOwnerKey = ownerKey;
-    const pollGeneration = ++pollGenerationRef.current;
+    const observationGeneration = ++observationGenerationRef.current;
+    ++stateRevisionRef.current;
+    stateRequestsRef.current.clear();
     setError(null);
     setState(null);
     if (!enabled) {
@@ -165,61 +151,40 @@ export function useNodeDebugStateSync({
     syncMutationFlags();
     let disposed = false;
 
-    const poll = async () => {
-      const pollSnapshot = mutationGate.captureSnapshot(effectOwnerKey);
+    const loadCapabilities = async () => {
+      const capabilitiesSnapshot = mutationGate.captureSnapshot(effectOwnerKey);
       try {
-        const [nextState, nextCapabilities] = await Promise.all([
-          sessionId ? loadState() : Promise.resolve(null),
-          getNodeDebugCapabilities(apiPort, workspaceId),
-        ]);
+        const nextCapabilities = await getNodeDebugCapabilities(apiPort, workspaceId);
         if (
           !disposed
-          && pollGenerationRef.current === pollGeneration
-          && mutationGate.isCurrentSnapshot(pollSnapshot, true)
+          && observationGenerationRef.current === observationGeneration
+          && mutationGate.isCurrentSnapshot(capabilitiesSnapshot, true)
         ) {
-          setState(nextState);
           setCapabilities(nextCapabilities);
         }
       } catch (cause: unknown) {
         if (
           !disposed
-          && pollGenerationRef.current === pollGeneration
-          && mutationGate.isCurrentSnapshot(pollSnapshot, true)
+          && observationGenerationRef.current === observationGeneration
+          && mutationGate.isCurrentSnapshot(capabilitiesSnapshot, true)
         ) {
           setError(errorMessage(cause));
         }
       }
     };
 
-    void poll();
-    const intervalId = window.setInterval(() => {
-      if (!sessionId) return;
-      const pollSnapshot = mutationGate.captureSnapshot(effectOwnerKey);
-      void loadState()
-        .then((nextState) => {
-          if (
-            !disposed
-            && pollGenerationRef.current === pollGeneration
-            && mutationGate.isCurrentSnapshot(pollSnapshot, true)
-          ) {
-            setState(nextState);
-          }
-        })
-        .catch((cause: unknown) => {
-          if (
-            !disposed
-            && pollGenerationRef.current === pollGeneration
-            && mutationGate.isCurrentSnapshot(pollSnapshot, true)
-          ) {
-            setError(errorMessage(cause));
-          }
-        });
-    }, 800);
+    void loadCapabilities();
+    const controller = new AbortController();
+    if (sessionId) void observeNodeDebugState(apiPort, workspaceId, sessionId, threadId, controller.signal, nextState => {
+      if (!disposed) {
+        // 实时快照到达后，先前的 HTTP 补读失去发布权。
+        ++stateRevisionRef.current;
+        stateRequestsRef.current.clear();
+        setState(nextState);
+      }
+    }).catch(cause => { if (!disposed) setError(errorMessage(cause)); });
+    return () => { disposed = true; controller.abort(); };
 
-    return () => {
-      disposed = true;
-      window.clearInterval(intervalId);
-    };
   }, [apiPort, enabled, loadState, mutationGate, ownerKey, sessionId, threadId, syncMutationFlags, workspaceId]);
 
   return {
@@ -232,7 +197,6 @@ export function useNodeDebugStateSync({
     setError,
     refresh,
     refreshAfterMutationFailure,
-    publishStateChange,
     syncMutationFlags,
   };
 }

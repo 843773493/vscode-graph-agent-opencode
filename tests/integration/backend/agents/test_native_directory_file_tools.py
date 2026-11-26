@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -33,7 +32,6 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     external.mkdir(exist_ok=True)
     file = external / "中文 文件%.txt"
     file.write_text("native-directory-needle Ω\n", encoding="utf-8")
-    version = "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest()
     blocked = external / "blocked.txt"
     blocked.unlink(missing_ok=True)
     decoy = case.workspace / str(file).lstrip("/")
@@ -67,11 +65,10 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
             _tool("read_file", {"path": str(file)}, "call_native_absolute_read"),
             _tool("read_file", {"path": entry["uri"]}, "call_native_uri_read"),
             _tool("grep", {"path": root.display_uri, "pattern": "native-directory-needle", "output_mode": "content"}, "call_native_grep"),
-            _tool("edit_file", {"file_path": str(file), "old_string": "needle", "new_string": "changed", "expected_version": version}, "call_native_edit_denied"),
-            _tool("write_file", {"file_path": str(blocked), "content": "blocked", "expected_version": "absent"}, "call_native_write_denied"),
+            _tool("edit_file", {"file_path": str(file), "old_string": "needle", "new_string": "changed"}, "call_native_edit_denied"),
+            _tool("write_file", {"file_path": str(blocked), "content": "blocked"}, "call_native_write_denied"),
             _tool("apply_patch", {"target": str(external), "explanation": "核实工作区外写入能力拒绝",
-                "input": f"*** Begin Patch\n*** Update File: {file.name}\n@@\n-native-directory-needle Ω\n+changed\n*** End Patch",
-                "expected_versions": {file.name: version}}, "call_native_patch_denied"),
+                "input": f"*** Begin Patch\n*** Update File: {file.name}\n@@\n-native-directory-needle Ω\n+changed\n*** End Patch"}, "call_native_patch_denied"),
             {"content": "未注册目录文件工具验证完成"},
         ])
     finally:
@@ -82,7 +79,7 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     assert json.loads(tool_results[1]["content"])["entries"] == [entry]
     assert tool_results[2]["content"] == tool_results[3]["content"]
     assert "1\tnative-directory-needle Ω" in tool_results[3]["content"]
-    assert version in tool_results[3]["content"]
+    assert "sha256:" not in tool_results[3]["content"]
     assert entry["uri"] in tool_results[4]["content"] and "native-directory-needle Ω" in tool_results[4]["content"]
     for message in tool_results[5:]:
         denied = json.loads(message["content"])

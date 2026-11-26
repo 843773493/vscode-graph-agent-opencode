@@ -1,3 +1,6 @@
+import { consumeRealtimeSubscription } from "../stream/realtime";
+import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
+import { validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
 import type {
   APIResponse,
   ModelReference,
@@ -15,6 +18,7 @@ import type {
 } from "../../types/backend";
 import { parseChildThreadStatus } from "../../types/protocol";
 import {
+  HttpRequestError,
   gatewayWorkspaceRequestHeaders,
   normalizePageResult,
   requestJson,
@@ -25,6 +29,14 @@ import {
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
 export const DEFAULT_SESSION_TITLE = "新会话";
+
+/** 仅权威不存在或删除准入拒绝可收敛已打开会话，其它冲突仍须报告。 */
+export function isSessionUnavailableError(error: unknown): boolean {
+  if (!(error instanceof HttpRequestError)) return false;
+  return error.status === 404 || (error.status === 409
+    && error.detail !== null && typeof error.detail === "object"
+    && "code" in error.detail && error.detail.code === "session_deletion_pending");
+}
 
 function parseChildThreadList(value: unknown): ChildThreadList {
   if (!value || typeof value !== "object") {
@@ -272,4 +284,27 @@ export async function compactSessionContext(
       { method: "POST", headers: workspaceHeader(workspaceId) },
     ),
   );
+}
+
+/** 子 Thread 的观察只订阅控制库提交；清单继续沿原查询读取。 */
+export async function observeChildThreads(port: number, workspaceId: string | null, sessionId: string,
+  signal: AbortSignal, changed: () => void): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads/events`,
+    headers: workspaceHeader(workspaceId) }), { signal, events: {
+      children_changed: defineRealtimeEvent((data, frame) => {
+        const value = data;
+        if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('子 Thread 通知格式无效');
+      }, changed),
+    } });
+}
+
+export async function observeThreadHistory(port: number, workspaceId: string | null, sessionId: string, threadId: string,
+  signal: AbortSignal, changed: () => void): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/history/events`,
+    headers: workspaceHeader(workspaceId) }), { signal, events: {
+      history_changed: defineRealtimeEvent((data, frame) => {
+        const value = data;
+        if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('历史通知格式无效');
+      }, changed),
+    } });
 }

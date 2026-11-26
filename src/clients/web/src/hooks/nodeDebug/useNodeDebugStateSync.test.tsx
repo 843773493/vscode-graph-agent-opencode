@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as api from "../../api";
+import * as debugApi from "../../api/nodeDebug";
 import type {
   NodeDebugCapabilities,
   NodeDebugState,
@@ -56,7 +57,15 @@ let renderer: ReactTestRenderer | undefined;
 let restoreApi = () => {};
 let restoreNodeDebugGlobals = () => {};
 
+const observations: { signal: AbortSignal; emit: (state: NodeDebugState) => void }[] = [];
 function installApiSpies(pending: Deferred<NodeDebugState>[]): void {
+  observations.length = 0;
+  const observeSpy = spyOn(debugApi, "observeNodeDebugState").mockImplementation(
+    async (_port, _workspace, _session, _thread, signal, emit) => {
+      observations.push({ signal, emit });
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    },
+  );
   const stateSpy = spyOn(api, "getNodeDebugState").mockImplementation(
     async () => {
       const next = deferred<NodeDebugState>();
@@ -66,6 +75,7 @@ function installApiSpies(pending: Deferred<NodeDebugState>[]): void {
   );
   const capabilitiesSpy = spyOn(api, "getNodeDebugCapabilities").mockResolvedValue(capabilities);
   restoreApi = () => {
+    observeSpy.mockRestore();
     stateSpy.mockRestore();
     capabilitiesSpy.mockRestore();
   };
@@ -117,7 +127,7 @@ afterEach(() => {
 });
 
 describe("useNodeDebugStateSync", () => {
-  test("并发 refresh 与初始轮询共享同一个状态请求", async () => {
+  test("初始化仅订阅，并发显式 refresh 共享同一个状态请求", async () => {
     const pending: Deferred<NodeDebugState>[] = [];
     installApiSpies(pending);
     const gate = new NodeDebugMutationGate("owner-a");
@@ -130,7 +140,8 @@ describe("useNodeDebugStateSync", () => {
       renderer!.update(<Probe {...props(gate, { enabled: true })} />);
       await Promise.resolve();
     });
-    expect(pending).toHaveLength(1);
+    expect(pending).toHaveLength(0);
+    expect(observations).toHaveLength(1);
 
     let firstRefresh!: Promise<void>;
     let secondRefresh!: Promise<void>;
@@ -148,42 +159,56 @@ describe("useNodeDebugStateSync", () => {
     expect(latest.state?.thread_id).toBe("thread-a");
   });
 
-  test("owner 切换后迟到的旧轮询响应不能覆盖新 owner", async () => {
+  test("owner 切换释放旧订阅，旧事件不能覆盖新 owner", async () => {
     const pending: Deferred<NodeDebugState>[] = [];
     installApiSpies(pending);
     const gate = new NodeDebugMutationGate("owner-a");
-
+    await act(async () => { renderer = create(<Probe {...props(gate, { enabled: true })} />); });
+    expect(observations).toHaveLength(1);
     await act(async () => {
-      renderer = create(<Probe {...props(gate, { enabled: true })} />);
-      await Promise.resolve();
+      renderer!.update(<Probe {...props(gate, { enabled: true, ownerKey: "owner-b", threadId: "thread-b" })} />);
     });
-    expect(pending).toHaveLength(1);
-
-    await act(async () => {
-      renderer!.update(<Probe {...props(gate, {
-        enabled: true,
-        ownerKey: "owner-b",
-        threadId: "thread-b",
-      })} />);
-      await Promise.resolve();
-    });
-    expect(pending).toHaveLength(2);
-
-    pending[1].resolve(state("thread-b", "running"));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(latest.state?.thread_id).toBe("thread-b");
-
-    pending[0].resolve(state("thread-a", "failed"));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    expect(observations[0].signal.aborted).toBe(true);
+    expect(observations).toHaveLength(2);
+    await act(async () => { observations[1].emit(state("thread-b", "running")); });
+    await act(async () => { observations[0].emit(state("thread-a", "failed")); });
     expect(latest.state?.thread_id).toBe("thread-b");
     expect(latest.state?.status).toBe("running");
+    expect(pending).toHaveLength(0);
   });
+
+  for (const mode of ["refresh", "recovery"] as const) {
+    test(`${mode} 的迟到 HTTP 结果不能覆盖较新的实时快照`, async () => {
+      const pending: Deferred<NodeDebugState>[] = [];
+      installApiSpies(pending);
+      const gate = new NodeDebugMutationGate("owner-a");
+      await act(async () => { renderer = create(<Probe {...props(gate, { enabled: true })} />); });
+      let reading!: Promise<void>;
+      const mutation = mode === "recovery" ? gate.beginMutation("owner-a", "action") : null;
+      await act(async () => {
+        reading = mutation ? latest.refreshAfterMutationFailure("动作失败", mutation) : latest.refresh();
+      });
+      expect(pending).toHaveLength(1);
+      const current = state("thread-a", "paused");
+      await act(async () => { observations[0].emit(current); });
+      let nextReading: Promise<void> | undefined;
+      if (mode === "refresh") {
+        await act(async () => { nextReading = latest.refresh(); });
+        expect(pending).toHaveLength(2);
+      }
+      await act(async () => {
+        pending[0].resolve(state("thread-a", "running"));
+        await reading;
+      });
+      expect(latest.state).toEqual(current);
+      if (nextReading) {
+        const latestState = state("thread-a", "exited");
+        await act(async () => { pending[1].resolve(latestState); await nextReading; });
+        expect(latest.state).toEqual(latestState);
+      }
+      if (mutation) gate.releaseMutation(mutation);
+    });
+  }
 
   test("mutation 失败后强制读取后端权威状态", async () => {
     const pending: Deferred<NodeDebugState>[] = [];

@@ -1,6 +1,10 @@
 import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget } from "./api/workspaceIdentity";
+import { consumeRealtimeSubscription } from './api/stream/realtime';
+import { defineRealtimeEvent, type RealtimeFrame } from "../../../shared/realtime.js";
+import type { GatewayDiagnosticLog } from './types/backend';
+import { validateGatewayDiagnosticLogDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
-import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayManagementDirectoryDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
+import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
   AddRemoteGatewayConnectionRequest,
@@ -62,11 +66,69 @@ export async function listGatewayManagementTargets(port: number, signal?: AbortS
   ));
 }
 
+export async function watchGatewayManagementTargets(port: number, onSnapshot: (data: GatewayManagementDirectoryDTO) => void, signal: AbortSignal): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({ path: '/api/gateway/management/gateways/events' }), {
+    signal, events: { snapshot: defineRealtimeEvent(data => {
+      const value = data as GatewayManagementDirectoryDTO;
+      if (!validateGatewayManagementDirectoryDTO(value)) throw new Error(t('gateway.connections.invalidDirectory'));
+      return value;
+    }, onSnapshot) },
+  });
+}
+
+export async function updateRemoteGatewayConnection(port: number, id: string, payload: UpdateRemoteGatewayRequest): Promise<GatewayManagementDirectoryDTO> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
+    `/api/gateway/remote-gateways/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS }));
+}
+
+export async function testRemoteGatewayConnection(port: number, payload: RemoteGatewayTestRequest, signal: AbortSignal): Promise<RemoteGatewayTestResultDTO> {
+  return unwrapApiData(await requestJson<APIResponse<RemoteGatewayTestResultDTO>>(port,
+    '/api/gateway/remote-gateways/test', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 40_000, signal }));
+}
+
+export async function resolveGatewaySshAlias(port: number, alias: string, signal: AbortSignal): Promise<SshConnectionOptionDTO> {
+  return unwrapApiData(await requestJson<APIResponse<SshConnectionOptionDTO>>(port,
+    `/api/gateway/ssh-connections/resolve?${new URLSearchParams({ host: alias })}`, { signal }));
+}
+
 export type GatewayLogTarget = GatewayRequestTarget & {
   log_id?: string;
   request_id?: string;
   location?: GatewayDiagnosticLogLocateRequest;
 };
+
+function logRequest(target: GatewayLogTarget): { path: string; headers: Record<string, string> } {
+  const params = new URLSearchParams();
+  if (target.gateway_connection_id) params.set('gateway_connection_id', target.gateway_connection_id);
+  if (target.workspace_id) params.set('workspace_id', target.workspace_id);
+  if (target.log_id) params.set('log_id', target.log_id);
+  return { path: `/api/gateway/diagnostics/logs?${params}`, headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id } };
+}
+
+export async function listGatewayDiagnosticLogs(port: number, target: GatewayLogTarget, signal: AbortSignal): Promise<GatewayDiagnosticLog[]> {
+  const request = logRequest(target);
+  return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLog[]>>(port, request.path, { headers: request.headers, signal }));
+}
+
+export async function watchGatewayDiagnosticLog(port: number, target: GatewayLogTarget & { log_id: string },
+  onUpdate: (log: GatewayDiagnosticLog, append: boolean) => void, signal: AbortSignal): Promise<void> {
+  const request = logRequest(target);
+  const decode = (data: unknown, frame: RealtimeFrame): GatewayDiagnosticLog => {
+    const value = data;
+    if (!validateGatewayDiagnosticLogDTO(value)) throw new Error('日志事件不符合公开合同');
+    const log = value as GatewayDiagnosticLog;
+    if (log.log_id !== target.log_id || log.source === 'workspace' && log.workspace_id !== target.workspace_id)
+      throw new Error(t('plugins.logOwnerMismatch'));
+    return log;
+  };
+  await consumeRealtimeSubscription(port, () => ({ ...request, path: request.path.replace('/logs?', '/logs/stream?') }), {
+    signal, events: {
+      snapshot: defineRealtimeEvent(decode, log => onUpdate(log, false)),
+      append: defineRealtimeEvent(decode, log => onUpdate(log, true)),
+    },
+  });
+  if (!signal.aborted) throw new Error('日志观察流已结束');
+}
 
 export async function getGatewayDiagnostics(
   port: number,
@@ -142,9 +204,7 @@ export async function listGatewayWorkspaces(
   port: number,
   options: { checkHealth?: boolean } = {},
 ): Promise<GatewayWorkspaceList> {
-  const query = options.checkHealth === undefined
-    ? ""
-    : `?check_health=${String(options.checkHealth)}`;
+  const query = `?check_health=${String(options.checkHealth ?? false)}`;
   return unwrapApiData(
     await requestJson<APIResponse<GatewayWorkspaceList>>(
       port,
@@ -626,11 +686,13 @@ export async function browseGatewayLocalDirectories(
 
 export async function listGatewaySshConnections(
   port: number,
+  signal?: AbortSignal,
 ): Promise<SshConnectionOptionList> {
   return unwrapApiData(
     await requestJson<APIResponse<SshConnectionOptionList>>(
       port,
       "/api/gateway/ssh-connections",
+      { signal },
     ),
   );
 }

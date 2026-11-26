@@ -276,7 +276,7 @@ async def test_text_mutation_keeps_canonical_owner_and_command(
     command = {
         "target": resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="files",
                                        tail_segments=("root", "result.txt"), gateway_authority=owner),
-        "content": "保留目标机器上的修改正文\n", "expected_version": "absent",
+        "content": "保留目标机器上的修改正文\n",
     }
     before = state.registry._capture_registry_state()
     response = await state.client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/text-mutations", json={"create": command},
@@ -307,7 +307,7 @@ async def test_text_mutation_rejects_path_header_conflict_before_write_admission
     before = state.registry._capture_registry_state()
     response = await state.client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/text-mutations", json={"create": {
         "target": resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="files", tail_segments=("root", "result.txt")),
-        "content": "不能写入", "expected_version": "absent",
+        "content": "不能写入",
     }}, headers={"X-BoxTeam-Workspace-Id": "00000000-0000-4000-8000-000000000002", "X-Request-ID": "req_text_conflict"})
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "路径与请求头的工作区 UUID 不一致"

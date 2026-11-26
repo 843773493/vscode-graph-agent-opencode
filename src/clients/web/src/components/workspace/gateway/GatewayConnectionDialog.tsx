@@ -3,89 +3,15 @@ import { useCallback, useContext, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { OverlayRootContext } from "../../overlays/OverlayRootContext";
-import {
-  createGatewayDeviceConnection,
-  listGatewayDeviceAccessAddresses,
-  listGatewaySshConnections,
-} from "../../../gatewayApi";
-import type {
-  AddRemoteGatewayConnectionRequest,
-  CreatedGatewayDeviceConnection,
-  GatewayDeviceAccessAddress,
-  SshConnectionOption,
-} from "../../../types/backend";
+import { createGatewayDeviceConnection, listGatewayDeviceAccessAddresses } from "../../../gatewayApi";
+import type { CreatedGatewayDeviceConnection, GatewayDeviceAccessAddress } from "../../../types/backend";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import { errorMessage } from "../../../utils/errorMessage";
 import { formatLocalDateTime } from "../../../utils/format";
-import { parsePortLiteral } from "../portLiteral";
-
-type ConnectionPage = "ssh-select" | "ssh-manual" | "external-device" | "device-info";
-type ConnectionDialogMode = "ssh" | "external-device";
 
 interface GatewayConnectionDialogProps {
-  open: boolean;
-  mode: ConnectionDialogMode;
-  apiPort: number;
-  onClose: () => void;
-  onAddRemoteGatewayConnection: (payload: AddRemoteGatewayConnectionRequest) => Promise<void>;
-  onDeviceConnectionsChanged: () => void;
+  open: boolean; apiPort: number; onClose: () => void; onDeviceConnectionsChanged: () => void;
 }
-
-export interface ManualSshForm {
-  name: string;
-  host: string;
-  port: string;
-  username: string;
-  privateKeyPath: string;
-  remoteGatewayPort: string;
-}
-
-const INITIAL_MANUAL_SSH_FORM: ManualSshForm = {
-  name: "",
-  host: "",
-  port: "22",
-  username: "",
-  privateKeyPath: "~/.ssh/id_ed25519",
-  remoteGatewayPort: "8014",
-};
-
-export function buildSelectedSshConnectionRequest(
-  connection: SshConnectionOption,
-): AddRemoteGatewayConnectionRequest {
-  if (connection.source === "boxteam") {
-    return {
-      connection_id: connection.connection_id,
-      remote_gateway_port: 8014,
-    };
-  }
-  if (connection.source === "ssh_config" && connection.ssh_config_host) {
-    return {
-      ssh_config_host: connection.ssh_config_host,
-      remote_gateway_port: 8014,
-    };
-  }
-  throw new Error(t("gateway.connection.missingSshConfiguration", connection.label));
-}
-
-export function buildManualSshConnectionRequest(
-  form: ManualSshForm,
-): AddRemoteGatewayConnectionRequest {
-  const host = form.host.trim();
-  const username = form.username.trim();
-  const privateKeyPath = form.privateKeyPath.trim();
-  if (!host) throw new Error(t("gateway.connection.hostRequired"));
-  if (!username) throw new Error(t("gateway.connection.usernameRequired"));
-  if (!privateKeyPath) throw new Error(t("gateway.connection.privateKeyPathRequired"));
-  return {
-    name: form.name.trim() || null,
-    host,
-    port: parsePortLiteral(form.port, t("gateway.connection.sshPort")),
-    username,
-    private_key_path: privateKeyPath,
-    remote_gateway_port: parsePortLiteral(form.remoteGatewayPort, t("gateway.connection.remoteGatewayPort")),
-  };
-}
-
 function connectionInfoText(result: CreatedGatewayDeviceConnection): string {
   return JSON.stringify(
     {
@@ -101,21 +27,11 @@ function connectionInfoText(result: CreatedGatewayDeviceConnection): string {
   );
 }
 
-export default function GatewayConnectionDialog({
-  open,
-  mode,
-  apiPort,
-  onClose,
-  onAddRemoteGatewayConnection,
-  onDeviceConnectionsChanged,
-}: GatewayConnectionDialogProps) {
+export default function GatewayConnectionDialog({ open, apiPort, onClose, onDeviceConnectionsChanged }: GatewayConnectionDialogProps) {
   const overlayRoot = useContext(OverlayRootContext);
-  const [page, setPage] = useState<ConnectionPage>("ssh-select");
-  const [connections, setConnections] = useState<SshConnectionOption[]>([]);
-  const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
-  const [manualForm, setManualForm] = useState<ManualSshForm>(INITIAL_MANUAL_SSH_FORM);
-  const [deviceName, setDeviceName] = useState(() => t("gateway.connection.defaultDeviceName"));
-  const [gatewayUrl, setGatewayUrl] = useState("");
+  const [page, setPage] = useState<'external-device' | 'device-info'>('external-device');
+  const [deviceName, setDeviceName] = useState(() => t('gateway.connection.defaultDeviceName'));
+  const [gatewayUrl, setGatewayUrl] = useState('');
   const [accessAddresses, setAccessAddresses] = useState<GatewayDeviceAccessAddress[]>([]);
   const [manualAddress, setManualAddress] = useState(false);
   const [createdDevice, setCreatedDevice] = useState<CreatedGatewayDeviceConnection | null>(null);
@@ -123,27 +39,6 @@ export default function GatewayConnectionDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-
-  const loadSshConnections = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await listGatewaySshConnections(apiPort);
-      setConnections(result.items);
-      setSelectedConnectionId((current) =>
-        result.items.some((item) => item.connection_id === current) ? current : null,
-      );
-    } catch (loadError) {
-      setConnections([]);
-      setSelectedConnectionId(null);
-      setError(
-        t("gateway.connection.readSshConfigFailed", errorMessage(loadError)),
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [apiPort]);
-
   const loadDeviceAddresses = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -165,79 +60,9 @@ export default function GatewayConnectionDialog({
 
   useEffect(() => {
     if (!open) return;
-    const initialPage = mode === "ssh" ? "ssh-select" : "external-device";
-    setPage(initialPage);
-    setSelectedConnectionId(null);
-    setManualForm(INITIAL_MANUAL_SSH_FORM);
-    setDeviceName(t("gateway.connection.defaultDeviceName"));
-    setGatewayUrl("");
-    setAccessAddresses([]);
-    setManualAddress(false);
-    setCreatedDevice(null);
-    setError(null);
-    setCopied(false);
-    if (mode === "ssh") {
-      void loadSshConnections();
-    } else {
-      void loadDeviceAddresses();
-    }
-  }, [loadDeviceAddresses, loadSshConnections, mode, open]);
-
-  const closeOrBack = () => {
-    if (page === "ssh-manual") {
-      setPage("ssh-select");
-      setError(null);
-      return;
-    }
-    if (page === "device-info") {
-      setPage("external-device");
-      setCreatedDevice(null);
-      setError(null);
-      return;
-    }
-    onClose();
-  };
-
-  const addSelectedConnection = async () => {
-    const selected = connections.find(
-      (connection) => connection.connection_id === selectedConnectionId,
-    );
-    if (!selected) {
-      setError(t("gateway.connection.selectSshConnection"));
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      await onAddRemoteGatewayConnection(buildSelectedSshConnectionRequest(selected));
-      onClose();
-    } catch (connectError) {
-      setError(errorMessage(connectError));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const addManualConnection = async () => {
-    let payload: AddRemoteGatewayConnectionRequest;
-    try {
-      payload = buildManualSshConnectionRequest(manualForm);
-    } catch (validationError) {
-      setError(errorMessage(validationError));
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      await onAddRemoteGatewayConnection(payload);
-      onClose();
-    } catch (connectError) {
-      setError(errorMessage(connectError));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
+    setPage('external-device'); setCreatedDevice(null); setError(null); setCopied(false);
+    void loadDeviceAddresses();
+  }, [open, loadDeviceAddresses]);
   const createDevice = async () => {
     const normalizedName = deviceName.trim();
     if (!normalizedName) {
@@ -271,10 +96,6 @@ export default function GatewayConnectionDialog({
     }
   };
 
-  const updateManualForm = (field: keyof ManualSshForm, value: string) => {
-    setManualForm((current) => ({ ...current, [field]: value }));
-  };
-
   if (!open) return null;
 
   const isLoopbackAddress = /(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(
@@ -287,136 +108,13 @@ export default function GatewayConnectionDialog({
     })(),
   );
 
-  const title = page === "ssh-select"
-    ? t("gateway.connection.addSshTitle")
-    : page === "ssh-manual"
-      ? t("gateway.connection.manualSshTitle")
-      : page === "external-device"
-        ? t("gateway.connection.externalDeviceTitle")
-        : t("gateway.connection.deviceInfoTitle");
-
-  return createPortal(
-    <div className="gateway-connection-overlay" role="presentation">
-      <button
-        type="button"
-        className="gateway-connection-backdrop"
-        aria-label={t("gateway.connection.closeDialog", title)}
-        onClick={onClose}
-      />
-      <section
-        className="gateway-connection-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="gateway-connection-dialog-title"
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !submitting) {
-            event.preventDefault();
-            closeOrBack();
-          }
-        }}
-      >
-        <header>
-          {page === "ssh-manual" || page === "device-info" ? (
-            <button type="button" aria-label={t("gateway.connection.back")} onClick={closeOrBack} disabled={submitting}>
-              <span className="codicon codicon-arrow-left" aria-hidden="true" />
-            </button>
-          ) : (
-            <span className={`codicon codicon-${page === "ssh-select" ? "remote" : "device-mobile"}`} aria-hidden="true" />
-          )}
-          <div>
-            <h2 id="gateway-connection-dialog-title">{title}</h2>
-            <p>
-              {page === "ssh-select"
-                ? t("gateway.connection.sshSelectDescription")
-                : page === "ssh-manual"
-                  ? t("gateway.connection.sshManualDescription")
-                  : page === "external-device"
-                    ? t("gateway.connection.externalDeviceDescription")
-                    : t("gateway.connection.deviceInfoDescription")}
-            </p>
-          </div>
-          <button type="button" aria-label={t("gateway.connection.close")} onClick={onClose} disabled={submitting}>
-            <span className="codicon codicon-close" aria-hidden="true" />
-          </button>
-        </header>
-
-        {error ? <div className="gateway-connection-error failure-summary" role="alert">{failureSummary(error)}</div> : null}
-
-        <div className="gateway-connection-dialog-content" aria-busy={loading || submitting}>
-          {page === "ssh-select" ? (
-            <div className="gateway-ssh-picker">
-              <div className="gateway-ssh-host-list" role="radiogroup" aria-label={t("gateway.connection.sshConnections")}>
-
-                {!loading && connections.length === 0 ? (
-                  <div className="gateway-connection-state">
-                    <span className="codicon codicon-remote" aria-hidden="true" />
-                    <strong>{t("gateway.connection.noSshHosts")}</strong>
-                    <small>{t("gateway.connection.checkSshConfigOrAddManually")}</small>
-                  </div>
-                ) : null}
-                {connections.map((connection) => {
-                  const selected = connection.connection_id === selectedConnectionId;
-                  return (
-                    <button
-                      key={connection.connection_id}
-                      type="button"
-                      className={`gateway-connection-host-row${selected ? " selected" : ""}`}
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={submitting}
-                      onClick={() => {
-                        setSelectedConnectionId(connection.connection_id);
-                        setError(null);
-                      }}
-                    >
-                      <span className="codicon codicon-device-desktop" aria-hidden="true" />
-                      <span>
-                        <strong>{connection.label}</strong>
-                        <small>{connection.host}{connection.port === 22 ? "" : `:${connection.port}`}</small>
-                      </span>
-                      <span className={`codicon codicon-${selected ? "pass-filled" : "circle-large-outline"}`} aria-hidden="true" />
-                    </button>
-                  );
-                })}
-              </div>
-              <footer className="gateway-ssh-picker-footer">
-                <div>
-                  <button type="button" disabled={loading || submitting} onClick={() => void loadSshConnections()}>
-                    <span className={`codicon codicon-refresh${loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
-                    {t("gateway.connection.refresh")}
-                  </button>
-                  <button type="button" disabled={submitting} onClick={() => { setPage("ssh-manual"); setError(null); }}>
-                    <span className="codicon codicon-edit" aria-hidden="true" />
-                    {t("gateway.connection.addManually")}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={loading || submitting || selectedConnectionId === null}
-                  onClick={() => void addSelectedConnection()}
-                >
-                  {submitting ? t("gateway.connection.adding") : t("gateway.connection.add")}
-                </button>
-              </footer>
-            </div>
-          ) : null}
-
-          {page === "ssh-manual" ? (
-            <form className="gateway-manual-ssh-form" onSubmit={(event) => { event.preventDefault(); void addManualConnection(); }}>
-              <label className="wide"><span>{t("gateway.connection.connectionName")}</span><input autoFocus value={manualForm.name} onChange={(event) => updateManualForm("name", event.target.value)} placeholder={t("gateway.connection.optional")} disabled={submitting} /></label>
-              <label className="wide"><span>{t("gateway.connection.sshHost")}</span><input value={manualForm.host} onChange={(event) => updateManualForm("host", event.target.value)} placeholder={t("gateway.connection.hostExample")} disabled={submitting} /></label>
-              <label><span>{t("gateway.connection.sshPort")}</span><input value={manualForm.port} onChange={(event) => updateManualForm("port", event.target.value)} inputMode="numeric" disabled={submitting} /></label>
-              <label><span>{t("gateway.connection.username")}</span><input value={manualForm.username} onChange={(event) => updateManualForm("username", event.target.value)} autoComplete="username" disabled={submitting} /></label>
-              <label className="wide"><span>{t("gateway.connection.privateKeyPath")}</span><input value={manualForm.privateKeyPath} onChange={(event) => updateManualForm("privateKeyPath", event.target.value)} placeholder="~/.ssh/id_ed25519" disabled={submitting} /></label>
-              <label className="wide"><span>{t("gateway.connection.remoteGatewayPort")}</span><input value={manualForm.remoteGatewayPort} onChange={(event) => updateManualForm("remoteGatewayPort", event.target.value)} inputMode="numeric" disabled={submitting} /></label>
-              <footer>
-                <button type="button" onClick={closeOrBack} disabled={submitting}>{t("gateway.connection.cancel")}</button>
-                <button type="submit" className="primary" disabled={submitting}>{submitting ? t("gateway.connection.adding") : t("gateway.connection.add")}</button>
-              </footer>
-            </form>
-          ) : null}
-
+  return createPortal(<div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget && !submitting) onClose(); }}>
+    <section className="modal gateway-connection-dialog" role="dialog" aria-modal="true" aria-labelledby="gateway-device-dialog-title"
+      onKeyDown={event => { if (event.key === 'Escape' && !submitting) { event.stopPropagation(); onClose(); } }}>
+      <header className="modal-header"><h2 id="gateway-device-dialog-title">{t('gateway.inbound.addDevice')}</h2>
+        <button type="button" disabled={submitting} onClick={onClose} aria-label={t('gateway.connection.cancel')}><span className="codicon codicon-close" /></button></header>
+      <div className="modal-body">
+        {error ? <p role="alert" className="failure-summary">{failureSummary(error)}</p> : null}
           {page === "external-device" ? (
             <div className="gateway-device-form">
               <label>
@@ -462,9 +160,7 @@ export default function GatewayConnectionDialog({
               <button type="button" className="primary" onClick={() => void copyConnectionInfo()}><span className={`codicon codicon-${copied ? "pass" : "copy"}`} aria-hidden="true" />{copied ? t("gateway.connection.copied") : t("gateway.connection.copyConnectionInfo")}</button>
             </div>
           ) : null}
-        </div>
-      </section>
-    </div>,
-    overlayRoot ?? document.body,
-  );
+      </div>
+    </section>
+  </div>, overlayRoot ?? document.body);
 }

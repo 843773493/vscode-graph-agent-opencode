@@ -3,4 +3,4 @@ export * from "./types";
 export { createMessageStreamState, writeMessageStreamCache } from "./state";
 export { applyMessageStreamEvent } from "./eventReducer";
 export { applyMessageStreamSnapshot } from "./snapshotHydration";
-export { messageStreamToResponseItems } from "./responseProjection";
+export { messageStreamToResponseItems, messageStreamActivityItems } from "./responseProjection";

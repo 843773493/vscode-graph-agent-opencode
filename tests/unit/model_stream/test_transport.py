@@ -455,7 +455,7 @@ async def test_record_marks_incomplete_stream_without_promoting_cassette(
 
 
 @pytest.mark.asyncio
-async def test_record_rejects_unterminated_sse_frame_as_incomplete(
+async def test_record_rejects_unterminated_event_frame_as_incomplete(
     tmp_path: Path,
 ) -> None:
     live_transport = _FakeLiveTransport(
@@ -512,7 +512,7 @@ async def test_record_cancellation_writes_incomplete_diagnostic(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_record_rejects_invalid_utf8_sse_frame(tmp_path: Path) -> None:
+async def test_record_rejects_invalid_utf8_event_frame(tmp_path: Path) -> None:
     live_transport = _FakeLiveTransport(_FakeStream((b"data: \xff\n\n",)))
     scenario = load_scenario(FIXTURE_ROOT, "basic-text")
     transport = ModelStreamHTTPTransport(

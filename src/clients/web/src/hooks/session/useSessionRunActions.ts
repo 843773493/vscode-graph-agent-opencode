@@ -105,6 +105,7 @@ export function useSessionRunActions({
         return next;
       });
     };
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
     const confirm = async () => {
       if (!observing || document.visibilityState === "hidden") return;
       try {
@@ -124,6 +125,9 @@ export function useSessionRunActions({
           return reconcileMessageSubmissions(apiPort, owner, signal);
         });
         apply(results);
+        globalThis.clearTimeout(timer);
+        timer = results.some(({ record, accepted }) => !accepted && record.state !== "rejected")
+          ? globalThis.setTimeout(() => { timer = undefined; void confirm(); }, 30_000) : undefined;
       } catch (error) {
         if (error instanceof SnapshotReadSupersededError) return;
         if (canPublish()) setState(previous => canPublish() && isCurrentSessionOwner(previous, submissionSession, owner.workspaceKey)
@@ -131,13 +135,11 @@ export function useSessionRunActions({
       }
     };
     const refresh = () => { void confirm(); };
-    let timer: ReturnType<typeof globalThis.setInterval> | undefined;
     const visibilityChanged = () => {
       if (document.visibilityState === "hidden") {
-        globalThis.clearInterval(timer); timer = undefined;
+        globalThis.clearTimeout(timer); timer = undefined;
         reads.invalidate(storageKey);
       } else {
-        if (timer === undefined) timer = globalThis.setInterval(refresh, 30_000);
         refresh();
       }
     };
@@ -147,7 +149,7 @@ export function useSessionRunActions({
     document.addEventListener("visibilitychange", visibilityChanged);
     const unsubscribe = subscribeBrowserViews(key => { if (key === storageKey) refresh(); });
     return () => {
-      observing = false; reads.dispose(); globalThis.clearInterval(timer); unsubscribe();
+      observing = false; reads.dispose(); globalThis.clearTimeout(timer); unsubscribe();
       window.removeEventListener("focus", refresh); window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };

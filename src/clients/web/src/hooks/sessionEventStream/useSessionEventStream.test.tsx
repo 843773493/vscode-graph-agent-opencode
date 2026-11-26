@@ -77,9 +77,8 @@ test.each(["enqueued", "pending_policy_updated", "pending_order_updated", "bound
     }], { apiPort: 8111, sessionId, threadId, workspaceId: "workspace", sessionCacheKey: scope,
       setState: update => { current = typeof update === "function" ? update(current) : update; } });
     await flush();
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(read).toHaveBeenCalledWith(8111, sessionId, "workspace", undefined, threadId);
-    expect(current.pendingQueueVersions.get(scope)?.get(threadId)).toBe(12);
+    expect(read).not.toHaveBeenCalled();
+    expect(current.pendingQueueVersions.get(scope)?.get(threadId)).toBeUndefined();
   } finally { read.mockRestore(); }
 });
 
@@ -128,7 +127,6 @@ async function flush(): Promise<void> {
 
 async function mountSessionStream(
   state: { value: AppState },
-  confirmSessionState?: (afterSubscription: boolean) => Promise<void>,
 ): Promise<ReactTestRenderer> {
   function Probe(): React.ReactNode {
     useSessionEventStream({
@@ -137,11 +135,9 @@ async function mountSessionStream(
       workspaceId: workspaceKey("workspace-reconnect"),
       workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-reconnect")),
       sessionCacheKey: sessionScopeKey(workspaceKey("workspace-reconnect"), "session-reconnect"),
-      activeJobId: null,
       timelineReady: true,
       initialEventCursor: null,
       refreshTurnHistory: () => undefined,
-      confirmSessionState,
       loadTerminalJobTurn: async () => undefined,
       setState: (update) => {
         state.value = typeof update === "function"
@@ -209,7 +205,7 @@ for (const entry of ["session", "workspace"] as const) {
         apiPort: 49_908, sessionId: current.currentSession?.session_id ?? null,
         workspaceId, workspaceRequestTarget: targets.find((target) => gatewayWorkspaceKey(target) === workspaceId) ?? null,
         sessionCacheKey: current.currentSession ? sessionScopeKey(workspaceId, current.currentSession.session_id) : null,
-        activeJobId: null, timelineReady: true, initialEventCursor: null,
+        timelineReady: true, initialEventCursor: null,
         refreshTurnHistory, loadTerminalJobTurn, setState,
       });
       actions = useSessionLifecycleActions({
@@ -283,8 +279,7 @@ describe("useSessionEventStream readiness", () => {
         workspaceId: workspaceKey("workspace-partial"),
         workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-partial")),
         sessionCacheKey: sessionScopeKey(workspaceKey("workspace-partial"), "session-partial"),
-        activeJobId: null,
-        timelineReady: false,
+          timelineReady: false,
         initialEventCursor: null,
         refreshTurnHistory: () => undefined,
         loadTerminalJobTurn: async () => undefined,
@@ -324,19 +319,19 @@ describe("useSessionEventStream 有界重连", () => {
     } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); }
   });
 
-  test("每次订阅建立及游标失效均要求重新确认当前权威快照", async () => {
+  test("Trace 重连和游标失效不重复查询独立执行订阅的快照", async () => {
     installWindow();
-    const confirmations: boolean[] = [];
+    const read = spyOn(pendingApi, "listThreadPendingRequests");
     const streamSpy = spyOn(traceStream, "streamSessionEvents").mockImplementation(async (_port, _session, options) => {
       options?.onConnected?.("route-new");
       throw new TraceCursorGoneError("expired");
     });
     const state = { value: initialAppState() };
-    const renderer = await mountSessionStream(state, async (afterSubscription) => { confirmations.push(afterSubscription); });
+    const renderer = await mountSessionStream(state);
     try {
       await flush();
-      expect(confirmations).toEqual([true, true]);
-    } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); }
+      expect(read).not.toHaveBeenCalled();
+    } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); read.mockRestore(); }
   });
 
   test("连续建连失败到达上限后停止重连并给出可见终态", async () => {
@@ -405,8 +400,7 @@ describe("useSessionEventStream 有界游标失效恢复", () => {
         workspaceId: workspaceKey("workspace-cursor-gone"),
         workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-cursor-gone")),
         sessionCacheKey: sessionScopeKey(workspaceKey("workspace-cursor-gone"), "session-cursor-gone"),
-        activeJobId: null,
-        timelineReady,
+          timelineReady,
         initialEventCursor: "stale-cursor",
         refreshTurnHistory,
         loadTerminalJobTurn: async () => undefined,
@@ -461,8 +455,7 @@ describe("useSessionEventStream 有界游标失效恢复", () => {
         workspaceId: workspaceKey("workspace-cursor-gone-active"),
         workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-cursor-gone-active")),
         sessionCacheKey: sessionScopeKey(workspaceKey("workspace-cursor-gone-active"), "session-cursor-gone-active"),
-        activeJobId: null,
-        timelineReady,
+          timelineReady,
         initialEventCursor: "stale-cursor",
         refreshTurnHistory,
         loadTerminalJobTurn: async () => undefined,
@@ -509,7 +502,7 @@ test("同源端口 0 的两个 Thread 各自连接并在卸载时取消自身订
   function Thread({ id }: { id: string }) {
     useSessionEventStream({ apiPort: 0, sessionId: "ses_parallel", threadId: id,
       workspaceId: workspace, workspaceRequestTarget: workspaceRequestTarget(workspace), sessionCacheKey: `${sessionScopeKey(workspace, "ses_parallel")}::${id}`,
-      activeJobId: null, timelineReady: true, initialEventCursor: null,
+      timelineReady: true, initialEventCursor: null,
       refreshTurnHistory: refresh, loadTerminalJobTurn: load, setState });
     return null;
   }

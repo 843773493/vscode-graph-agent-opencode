@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
 import sqlite3
 from collections.abc import Mapping
@@ -145,7 +144,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         change_uri = parse_resource_uri(derived, local_gateway_id=gateway_id).display_uri
         frozen_text = "已冻结的派生输入 Ω\n"
         calls += plan(target, session, thread, [
-            tool("write_file", {"file_path": derived, "content": frozen_text, "expected_version": "absent"}, "write-derived"),
+            tool("write_file", {"file_path": derived, "content": frozen_text}, "write-derived"),
             tool("read_file", {"path": derived}, "read-derived"),
             tool("read_file", {"path": ref["file_id"]}, "read-original"),
             {"content": "原件和派生输入均已消费。"},
@@ -289,7 +288,6 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
             tool("apply_patch", {
                 "target": ref["directory_uri"],
                 "input": "*** Begin Patch\n*** Delete File: derived/result.txt\n*** End Patch",
-                "expected_versions": {"derived/result.txt": "sha256:" + hashlib.sha256(changed_text.encode()).hexdigest()},
                 "explanation": "显式删除处理结果，恢复附件初始基线",
             }, "remove-derived"),
             {"content": "副本在来源删除后继续，并显式清理处理结果。"},

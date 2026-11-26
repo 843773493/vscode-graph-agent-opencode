@@ -23,7 +23,7 @@ test("宿主仅接收所属 iframe 的订阅，按资源和页面代际转发，
   const child = { postMessage } as unknown as Window;
   const frame = { current: { contentWindow: child } as HTMLIFrameElement };
   const observations: Array<{ changed: (ids: string[] | null) => void; signal: AbortSignal }> = [];
-  const observe = spyOn(api, "observeTerminalResources").mockImplementation((_port, _scope, changed, signal) => {
+  const observe = spyOn(api, "observeWorkspaceResources").mockImplementation((_port, _scope, changed, signal) => {
     observations.push({ changed, signal });
     return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
   });

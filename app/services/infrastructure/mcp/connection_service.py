@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 import time
+from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -90,6 +91,28 @@ class McpConnectionService:
     def list_operations(self) -> list[McpConnectionOperationDTO]:
         return self._store.latest()
 
+    async def changes(self) -> AsyncIterator[None]:
+        """复用目录 publication 与操作通知；先监听再读快照，空闲时不查询。"""
+        catalog_changed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        unsubscribe = self._owner.subscribe_publication(
+            lambda _: loop.call_soon_threadsafe(catalog_changed.set),
+        )
+        try:
+            while True:
+                operation_changed = self._changed
+                catalog_changed.clear()
+                yield None
+                tasks = [asyncio.create_task(notification.wait()) for notification in (catalog_changed, operation_changed)]
+                try:
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            unsubscribe()
+
     def start(self) -> None:
         """只对账遗留操作；不恢复旧 socket，不自动重放授权交换。"""
         if self._started or self._scope.is_closed:
@@ -142,6 +165,8 @@ class McpConnectionService:
             action=request.action, configuration_ref=configuration_ref, deadline=time.time() + _OPERATION_TIMEOUT_SECONDS,
         )
         if created:
+            self._changed.set()
+            self._changed = asyncio.Event()
             task = self._scope.start_task(
                 partial(self._run, operation), label=operation.operation_id,
             )

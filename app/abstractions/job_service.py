@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol, TypeVar, runtime_checkable
 
@@ -8,7 +8,11 @@ from app.domain.itemized.execution_admission import (
     ExecutionBinding,
     UserExecutionIdentity,
 )
-from app.domain.itemized.execution_queue import ExecutionQueuePause, ExecutionQueueRecord
+from app.domain.itemized.execution_queue import (
+    ExecutionQueuePause,
+    ExecutionQueueRecord,
+)
+from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import (
     JobControlRequest,
     JobControlResponseDTO,
@@ -16,7 +20,6 @@ from app.schemas.internal_v2.job import (
     JobDTO,
     StepDTO,
 )
-from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 
 T = TypeVar("T")
 from app.schemas.internal_v2.message import AttachmentRef
@@ -31,6 +34,8 @@ from app.schemas.internal_v2.pending_request import (
 @runtime_checkable
 class JobServiceProtocol(Protocol):
     def advancement_paused(self, session_id: str, thread_id: str) -> bool: ...
+
+    def stream_thread_control(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadExecutionControlDTO]: ...
 
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO: ...
 

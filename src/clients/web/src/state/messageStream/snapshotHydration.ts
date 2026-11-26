@@ -15,6 +15,7 @@ import {
   failureFromValue,
   isTerminalStatus,
   optionalTextValue,
+  toolUiFromValue,
   sortActivities,
   sortBlocks,
   sortToolExecutions,
@@ -124,6 +125,7 @@ export function applySnapshotState(
 
 function lifecycleFromSnapshot(value: MessageStreamLifecycle): MessageStreamLifecycle {
   return {
+    activity_timing: value.activity_timing,
     started_seq: value.started_seq,
     last_event_seq: value.last_event_seq,
     completed_seq: value.completed_seq,
@@ -172,6 +174,7 @@ function blockCompletionReason(value: SnapshotBlock): string | undefined {
 
 function toolFromSnapshot(value: SnapshotToolExecution): MessageStreamToolExecution {
   return {
+    ui: toolUiFromValue(value.ui),
     tool_execution_id: value.tool_execution_id,
     tool_call_id: value.tool_call_id,
     tool_invocation_id: optionalTextValue(value.tool_invocation_id),

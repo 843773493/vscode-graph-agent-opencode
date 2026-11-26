@@ -4,7 +4,7 @@
 
 # 可修改内容
 
-原命令／剪贴板设置操作、会话标签页资源栏中的 Thread 索引导航、Quick Input 的真实滚轮操作、真实请求及联邦回执断言；`realtime.mjs` 直接观察产品 WebSocket 的订阅、响应头和原字节，不能把它们伪装为 HTTP 网络请求。
+原命令／剪贴板设置操作、会话标签页资源栏中的 Thread 索引导航、Quick Input 的真实滚轮操作、真实请求及联邦回执断言；`realtime.mjs` 直接观察产品 WebSocket 的订阅、响应头和结构化 JSON 文本事件，不能把它们伪装为 HTTP 网络请求。
 
 # 不可修改内容
 

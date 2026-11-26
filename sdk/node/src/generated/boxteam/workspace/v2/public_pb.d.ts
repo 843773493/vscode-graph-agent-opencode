@@ -8,6 +8,7 @@ import type { ListValue, Timestamp, Value } from "@bufbuild/protobuf/wkt";
 import type { ConfigNodeInspectionDTO } from "../../common/v1/config_pb.js";
 import type { AttachmentRef } from "./message_pb.js";
 import type { PluginServiceReference } from "../../gateway/v2/service_plugin_pb.js";
+import type { ActivityTiming, ToolUi } from "../../common/v1/tool_ui_pb.js";
 import type { Error } from "../../common/v1/error_pb.js";
 
 /**
@@ -6447,6 +6448,11 @@ export declare type PendingRequestDTO = Message<"boxteam.workspace.v2.PendingReq
    * @generated from field: bool reorderable = 22;
    */
   reorderable: boolean;
+
+  /**
+   * @generated from field: optional string request_id = 23;
+   */
+  requestId?: string | undefined;
 };
 
 /**
@@ -10855,13 +10861,6 @@ export declare type ResourceNavigationResultDTO = Message<"boxteam.workspace.v2.
   matches: ResourceNavigationMatchDTO[];
 
   /**
-   * 完整原始文件字节的 sha256；字节窗口未读全时缺省，不是展示片段的版本。
-   *
-   * @generated from field: optional string content_hash = 13;
-   */
-  contentHash?: string | undefined;
-
-  /**
    * 与命中来自同一次读取；每页按资源及行号去重，不计入匹配条数。
    *
    * @generated from field: repeated boxteam.workspace.v2.ResourceNavigationContextDTO contexts = 14;
@@ -11973,6 +11972,11 @@ export declare type ToolDTO = Message<"boxteam.workspace.v2.ToolDTO"> & {
    * @generated from field: optional string availability_detail = 16;
    */
   availabilityDetail?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 17;
+   */
+  ui?: ToolUi | undefined;
 };
 
 /**
@@ -13976,6 +13980,21 @@ export declare type TurnResponseItemDTO = Message<"boxteam.workspace.v2.TurnResp
    * @generated from field: optional google.protobuf.Struct content = 32;
    */
   content?: JsonObject | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 33;
+   */
+  ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 34;
+   */
+  activityTiming?: ActivityTiming | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Timestamp started_at = 35;
+   */
+  startedAt?: Timestamp | undefined;
 };
 
 /**
@@ -15290,11 +15309,6 @@ export declare type CreateText = Message<"boxteam.workspace.v2.CreateText"> & {
    * @generated from field: string content = 2;
    */
   content: string;
-
-  /**
-   * @generated from field: string expected_version = 3;
-   */
-  expectedVersion: string;
 };
 
 /**
@@ -15323,11 +15337,6 @@ export declare type EditText = Message<"boxteam.workspace.v2.EditText"> & {
   newString: string;
 
   /**
-   * @generated from field: string expected_version = 4;
-   */
-  expectedVersion: string;
-
-  /**
    * @generated from field: bool replace_all = 5;
    */
   replaceAll: boolean;
@@ -15352,11 +15361,6 @@ export declare type PatchText = Message<"boxteam.workspace.v2.PatchText"> & {
    * @generated from field: string input = 2;
    */
   input: string;
-
-  /**
-   * @generated from field: map<string, string> expected_versions = 3;
-   */
-  expectedVersions: { [key: string]: string };
 
   /**
    * @generated from field: string explanation = 4;
@@ -15463,11 +15467,6 @@ export declare type TextMutationFileDTO = Message<"boxteam.workspace.v2.TextMuta
    * @generated from field: string state = 3;
    */
   state: string;
-
-  /**
-   * @generated from field: string expected_version = 4;
-   */
-  expectedVersion: string;
 
   /**
    * @generated from field: optional string intended_version = 5;

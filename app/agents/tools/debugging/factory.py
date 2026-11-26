@@ -766,7 +766,11 @@ def create_debugging_tool(context: CustomToolFactoryContext) -> BaseTool:
         node_debug_service=node_debug_service,
         invocation_context=context.invocation_context,
     )
-    return factory.build_tool(raw_tool_name)
+    tool = factory.build_tool(raw_tool_name)
+    ui = context.config_service.get_plugin_tool_ui(tool.name, plugin_id="debugging", service_id="dap")
+    if ui is not None:
+        tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
+    return tool
 
 
 __all__ = [

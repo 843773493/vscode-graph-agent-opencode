@@ -6,6 +6,8 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
+
 from app.agents.custom_tools import load_custom_tool_factory
 from app.agents.policy import (
     ResolvedToolPolicy,
@@ -16,14 +18,36 @@ from app.agents.policy import (
     resolve_tool_policy,
     resolve_tool_selectors,
 )
+from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
 from app.schemas.internal_v2.config import McpCleanupDTO
 from configs.runtime import merge_json_objects
 
 
 class ConfigAgentToolsMixin:
     if TYPE_CHECKING:
+        _plugin_service_ui: tuple[PluginBindingUi, ...]
         _mcp_cleanup_provider: Callable[[], tuple[McpCleanupDTO, ...]] | None
         _mcp_configuration_guard: Callable[[object, object], AbstractContextManager[None]]
+
+    def set_plugin_service_ui(self, declarations: list[PluginBindingUi]) -> None:
+        """原绑定交接的临时展示值，不参与配置与执行版本。"""
+        self._plugin_service_ui = tuple(declarations)
+
+    def get_plugin_tool_ui(self, tool_id: str, *, binding: PluginBinding | None = None,
+                           service_id: str, plugin_id: str | None = None) -> ToolUi | None:
+        active, _ = self.get_workspace_plugin_binding_snapshot()
+        for declaration in self._plugin_service_ui:
+            if declaration.binding not in active or not declaration.binding.enabled:
+                continue
+            if binding is not None:
+                if declaration.binding != binding:
+                    continue
+            elif (declaration.binding.package_id, declaration.binding.plugin_id) != ("boxteam.developer-tools", plugin_id):
+                continue
+            service = declaration.services.get(service_id)
+            if service is not None:
+                return service.tools.get(tool_id)
+        return None
 
     def set_mcp_configuration_guard(self, guard: Callable[[object, object], AbstractContextManager[None]]) -> None:
         """来源 writer 复用原 MCP owner 的版本切换准入，不持有第二份连接状态。"""

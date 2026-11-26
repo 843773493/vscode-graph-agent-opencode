@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import ToolMessage
 
-from app.core.hashing import sha256_hex
 from app.core.path_utils import (
     get_session_creation_service,
     get_session_path_resolver,
@@ -55,7 +54,6 @@ async def test_partial_patch_keeps_published_file_in_changeset(text_mutations_fa
 
     monkeypatch.setattr(text_publication, "rename_entry_exclusive", fail_second)
     patch = "*** Begin Patch\n*** Add File: src/patch-first.txt\n+first\n*** Add File: src/patch-second.txt\n+second\n*** Add File: src/patch-third.txt\n+third\n*** End Patch"
-    versions = {f"src/patch-{name}.txt": "absent" for name in ("first", "second", "third")}
     receipt = None
 
     class PatchAgent:
@@ -63,8 +61,8 @@ async def test_partial_patch_keeps_published_file_in_changeset(text_mutations_fa
             nonlocal receipt
             metadata = kwargs["config"]["metadata"]
             yield {"event": "on_tool_start", "run_id": "run_partial_patch", "name": "apply_patch",
-                   "data": {"input": {"input": patch, "explanation": "部分发布", "expected_versions": versions}}, "metadata": metadata}
-            receipt = text_mutations.execute(PatchText(input=patch, explanation="部分发布", expected_versions=versions, target="."))
+                   "data": {"input": {"input": patch, "explanation": "部分发布"}}, "metadata": metadata}
+            receipt = text_mutations.execute(PatchText(input=patch, explanation="部分发布", target="."))
             yield {"event": "on_tool_end", "run_id": "run_partial_patch", "name": "apply_patch",
                    "data": {"output": ToolMessage(content=json.dumps(receipt), name="apply_patch", tool_call_id="call_partial_patch")}, "metadata": metadata}
 
@@ -96,8 +94,8 @@ async def test_changeset_uses_owner_postimage_when_later_writer_precedes_tool_ev
     root, sessions, changes = patch_changes_case
     text_mutations = text_mutations_factory(root)
     session = await sessions.create(SessionCreateRequest(title="发布后件归属"))
-    receipt = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Add File: src/observed.txt\n+first\n*** End Patch", explanation="第一个调用", expected_versions={"src/observed.txt": "absent"}, target="."))
-    later = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Update File: src/observed.txt\n@@\n-first\n+later\n*** End Patch", explanation="稍后的writer", expected_versions={"src/observed.txt": "sha256:" + sha256_hex(b"first")}, target="."))
+    receipt = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Add File: src/observed.txt\n+first\n*** End Patch", explanation="第一个调用", target="."))
+    later = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Update File: src/observed.txt\n@@\n-first\n+later\n*** End Patch", explanation="稍后的writer", target="."))
     assert receipt["status"] == later["status"] == "success"
 
     class DelayedToolEvent:
@@ -133,7 +131,7 @@ async def test_unknown_non_utf8_postimage_is_visible_without_fabricated_changese
         return result
 
     monkeypatch.setattr(text_mutation, "publish_file_content", external_writer)
-    receipt = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Add File: unknown.txt\n+intended\n*** End Patch", explanation="观察非文本后件", expected_versions={"unknown.txt": "absent"}, target="."))
+    receipt = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Add File: unknown.txt\n+intended\n*** End Patch", explanation="观察非文本后件", target="."))
     assert receipt["effect"] == "unknown" and receipt["status"] == "error" and receipt["retryable"] is False
     assert receipt["files"][0]["state"] == "unknown"
     assert receipt["files"][0]["content_observation_error"] == "invalid_encoding"

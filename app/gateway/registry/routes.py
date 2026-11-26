@@ -43,7 +43,7 @@ class RegistryRoutesMixin:
         runtime = registry._remote_gateway_runtimes.get(connection_id)
         if runtime is None:
             raise LookupError("远端 Gateway 管理隧道尚未连接")
-        return connection, runtime
+        return connection.enabled, runtime
 
     @contextmanager
     def backend_management_routes(self, *, backend_id: str | None = None,
@@ -139,7 +139,7 @@ class RegistryRoutesMixin:
                 raise ValueError("Backend 安装域身份与原登记不匹配")
             route.target.backend_id = confirmed_id
 
-    def acquire_remote_gateway_reference(self, connection_id: str) -> str:
+    def acquire_remote_gateway_reference(self, connection_id: str, *, streaming: bool = False) -> str:
         """冻结管理请求的当前隧道，换代后仍持有原运行时直到请求结束。"""
         registry = cast("GatewayWorkspaceRegistry", self)
         connection = registry.remote_gateway_connection(connection_id)
@@ -147,19 +147,20 @@ class RegistryRoutesMixin:
             raise LookupError(f"远程 Gateway 连接不可用: {connection_id}")
         gateway_url = registry.remote_gateway_url(connection_id)
         registry._remote_gateway_runtimes[connection_id].assert_healthy()
-        registry._remote_gateway_reference_counts[connection_id] = (
-            registry._remote_gateway_reference_counts.get(connection_id, 0) + 1
-        )
+        requests, streams = registry._remote_gateway_reference_counts.get(connection_id, (0, 0))
+        registry._remote_gateway_reference_counts[connection_id] = (requests + (not streaming), streams + streaming)
         return gateway_url
 
-    def release_remote_gateway_reference(self, connection_id: str) -> None:
+    def release_remote_gateway_reference(self, connection_id: str, *, streaming: bool = False) -> None:
         """只收尾本请求引用及 retired 隧道，保留无工作区的合法连接。"""
         registry = cast("GatewayWorkspaceRegistry", self)
-        count = registry._remote_gateway_reference_counts.get(connection_id, 0)
+        requests, streams = registry._remote_gateway_reference_counts.get(connection_id, (0, 0))
+        count = streams if streaming else requests
         if count == 0:
             raise RuntimeError(f"Gateway 远程管理引用重复释放: {connection_id}")
-        if count > 1:
-            registry._remote_gateway_reference_counts[connection_id] = count - 1
+        remaining = (requests - (not streaming), streams - streaming)
+        if any(remaining):
+            registry._remote_gateway_reference_counts[connection_id] = remaining
         else:
             registry._remote_gateway_reference_counts.pop(connection_id)
             registry._close_retired_remote_gateway_runtimes(connection_id)

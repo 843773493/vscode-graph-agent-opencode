@@ -45,7 +45,7 @@ Linux 源码开发完整启动由 worktree 专属的 transient user-systemd unit
         └── 远程工作区 B
 ```
 
-本地 Gateway 从远程 Gateway 发现其直接管理的工作区，并把业务请求、SSE、辅助服务请求和后端重启请求委托给远程 Gateway。首个协议版本不导出远程 Gateway 从第三个 Gateway 导入的工作区，避免递归、循环和不清晰的进程所有权。
+本地 Gateway 从远程 Gateway 发现其直接管理的工作区，并把业务请求、事件流、辅助服务请求和后端重启请求委托给远程 Gateway。首个协议版本不导出远程 Gateway 从第三个 Gateway 导入的工作区，避免递归、循环和不清晰的进程所有权。
 
 Gateway-to-Gateway 凭据与浏览器本地凭据分离，只存放在 `${BOXTEAM_HOME}/state/gateway/` 控制面目录，不进入工作区 `.boxteam/`、前端 DTO 或日志。
 
@@ -55,20 +55,20 @@ Gateway-to-Gateway 凭据与浏览器本地凭据分离，只存放在 `${BOXTEA
 
 ```text
 业务 API／Hook
-  → api/stream/realtime.ts：凭据、逻辑订阅消费、有界重连
-  → src/shared/realtime.js：页面共享 WS、订阅 ID、取消和字节额度
+  → api/stream/realtime.ts：凭据、逻辑订阅消费和领域错误
+  → src/shared/realtime.js：页面共享 WS、订阅 ID、取消、字节额度和有界重连
   → 入口 Gateway /api/gateway/realtime
   → 原 ASGI HTTP 路由／目标代理
-  → 原领域 SSE owner：授权、快照、事件、游标和心跳
+  → 原领域事件 owner：授权、快照、事件、游标和心跳
 ```
 
-Gateway 只复用传输，不合并领域事件、不读写工作区业务数据，也不创建第二事件总线。工作区活动、导航快照、消息、Trace、文件、持续任务、留言和插件状态／命令／配置声明均走该入口。后端原 SSE API 继续服务透明代理及非页面消费者；有限搜索和模型配置测试仍是原请求的 HTTP 流，不自动重放。
+Gateway 只复用传输，不合并领域事件、不读写工作区业务数据，也不创建第二事件总线。工作区活动、导航快照、消息、Trace、文件、持续任务、留言和插件状态／命令／配置声明均走该入口。领域 HTTP 事件端点统一返回 `application/x-ndjson`（每行一个 `{type:"event",event,id,data}` 或 `{type:"heartbeat"}`），继续服务透明代理及非页面消费者；不再生成或解析常驻业务 SSE。有限搜索和模型配置测试仍是原请求的 HTTP 流，不自动重放。
 
 - 客户端复用 `http.ts` 的凭据获取／失效机制，凭据放认证首帧，不放 URL。同一旧连接的并发认证失败只按原凭据身份发起一次刷新，不让迟到的旧 401 撤销新连接。认证完成后以 `subscribe`／`unsubscribe` 管理逻辑请求；`ack` 只确认已消费字节，不代表业务执行成功或推进领域游标。
 - 逻辑请求保留原路径、方法、请求体、目标身份和游标；Gateway 仅允许已登记的事件入口及路由／游标头，并使它重新经过原 HTTP 鉴权和 Trace。每条逻辑请求有自己的 `request_id`，响应头和错误仍属于原 owner；握手身份不替代逻辑请求身份。
-- 控制响应为 `ready`／`headers`／`end`／`error` JSON；数据帧为四字节大端订阅 ID 加原 SSE 字节，不重新序列化业务正文。合同见 `proto/boxteam/gateway/v2/realtime.proto`，实现入口见 `app/gateway/server/realtime.py`。
-- 每订阅最多有 1 MiB 未确认正文，按最多 64 KiB 分帧；慢订阅独立反压。响应头期限、空闲判断和取消也按逻辑订阅执行，其他订阅的心跳不能掩盖某个 source 停滞。
-- 断线由统一客户端入口有界重试，请求工厂重新取得各 owner 已消费的游标。游标失效仍由对应业务按原快照恢复；不借共享连接重放写操作，不在业务 Hook 再叠加传输重试。单个订阅失败只结清该订阅；认证、协议或物理连接失败影响该连接的全部订阅。
+- 所有 WS 帧均为可读 JSON 文本：`ready`／`headers`／`event`／`heartbeat`／`end`／`error`；事件帧携带 `subscription_id`、`event`、`id`、结构化 `data`，不包裹 SSE 或 JSON 字符串。HTTP 拒绝在 headers 帧保留 status、原响应头及 error_body；订阅异常保留 request_id、path 与安全 detail。合同见 `proto/boxteam/gateway/v2/realtime.proto`，实现入口见 `app/gateway/server/realtime.py`。
+- 每订阅有 1 MiB 未确认文本窗口，按完整 WS 文本帧的 UTF-8 字节计数。单条超过窗口的大事件可独占窗口，确认前不再发送下一条；不拆业务事件为字节碎片。慢订阅独立反压。响应头期限、空闲判断和取消也按逻辑订阅执行，其他订阅的心跳不能掩盖某个 source 停滞。
+- 断线与常驻源 EOF 由共享客户端有界重试，请求工厂重新取得各 owner 已消费的游标。最多退避重试六次；稳定观察至少两个默认心跳周期才重置预算，不能每收到一帧就清零。有限消息流显式允许 EOF；永久拒绝、游标失效和协议错误直接交付，游标恢复仍由对应业务按原快照处理。不借共享连接重放写操作，不在业务 Hook 再叠加传输重试。可归属某订阅的协议错误只取消该订阅；无法定位订阅的非法帧、认证失败或物理连接失败才影响整个连接。独立终端页面复用同一预算，停止重试后可由用户刷新重新观察。
 - 取消单个订阅须关闭其原迭代器、上游和租约；清理任务保持登记直至完成，不在控制帧循环中等待它阻塞其他订阅，连接关闭时统一等待未结清任务。迟到的已取消数据不再交付。已取消的调用不创建连接，最后订阅释放后关闭共享连接。隐藏视图按原观察生命周期释放，不能因此停止 Agent、任务或 PTY。
 
 终端 PTY 字节、DAP、浏览器画面／输入保留专用协议连接。嵌入终端的资源通知复用宿主逻辑订阅，独立 attach 页面使用相同共享连接实现；后台 Backend 对插件的事件订阅仍属于 Backend，自身不是浏览器页面连接。

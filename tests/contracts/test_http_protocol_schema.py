@@ -126,11 +126,11 @@ def test_http_schema_requires_registered_root_in_real_openapi(http_openapi: Json
     ("ResourceNavigationNodeDTO", "operations", {"type": "object"}),
     ("ResourceNavigationMatchDTO", "line", {"type": "string"}),
     ("AgentDTO", "tools", {"type": "object"}),
-    ("AgentDTO", "providers", {"type": "object"}),
-    ("AgentProviderDTO", "available", {"type": "string"}),
-    ("AgentProviderDTO", "configuration_error", {"type": "integer"}),
+    ("AgentDTO", "models", {"type": "object"}),
+    ("AgentModelDTO", "available", {"type": "string"}),
+    ("AgentModelDTO", "configuration_error", {"type": "integer"}),
     ("WorkspaceDefaultAgentUpdateRequest", "agent_id", {"type": "integer"}),
-    ("WorkspaceDefaultProviderUpdateRequest", "provider_id", {"type": "integer"}),
+    ("WorkspaceDefaultModelUpdateRequest", "model", {"type": "integer"}),
 ])
 def test_http_schema_recursively_rejects_real_component_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -150,7 +150,7 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
         (prefix, "get", None),
         (prefix + "/{agent_id}", "get", None),
         (prefix + "/workspace-default", "put", "WorkspaceDefaultAgentUpdateRequest"),
-        (prefix + "/{agent_id}/workspace-default-provider", "put", "WorkspaceDefaultProviderUpdateRequest"),
+        (prefix + "/{agent_id}/workspace-default-model", "put", "WorkspaceDefaultModelUpdateRequest"),
     ):
         operation = http_openapi["paths"][path][method]
         if request_model is not None:
@@ -163,7 +163,7 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
         assert (data if path.endswith("/{agent_id}") else data["items"])["$ref"].endswith("/AgentDTO")
         pending.append(response)
     roots = _public_roots(http_openapi, pending)
-    assert roots == {"AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultProviderUpdateRequest"}
+    assert roots == {"AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelUpdateRequest"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"Agent 入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
     assert http_openapi == original
@@ -602,7 +602,7 @@ def test_text_mutation_http_route_checks_actual_command_and_transfer_roots(http_
     ("TextMutationRequest", "timeout_ms", {"type": "string"}),
     ("CreateText", "content", {"type": "integer"}),
     ("EditText", "replace_all", {"type": "string"}),
-    ("PatchText", "expected_versions", {"type": "object", "additionalProperties": {"type": "integer"}}),
+    ("PatchText", "input", {"type": "integer"}),
     ("TextMutationTransferDTO", "snapshots", {"type": "object"}),
     ("TextMutationReceiptDTO", "retryable", {"type": "integer"}),
     ("TextMutationFileDTO", "exists", {"type": "string"}),
@@ -617,27 +617,25 @@ def test_text_mutation_http_schema_rejects_command_map_receipt_and_snapshot_drif
     assert f"/{field}" in str(error.value)
 
 
-def test_text_mutation_structure_checks_preserve_command_uri_version_and_postcondition_rules(
+def test_text_mutation_structure_checks_preserve_command_uri_and_postcondition_rules(
     http_openapi: JsonSchemaValue,
 ) -> None:
     original = deepcopy(http_openapi)
     assert_public_http_schemas(http_openapi)
     assert http_openapi == original
     uri = "boxteam://workspace/ws-1/resources/files/root/result.txt"
-    command = CreateText(target=uri, content="/etc/hosts", expected_version="absent")
+    command = CreateText(target=uri, content="/etc/hosts")
     assert TextMutationRequest(create=command).command == command
     with pytest.raises(ValidationError, match="恰好提供"):
         TextMutationRequest()
     with pytest.raises(ValidationError, match="恰好提供"):
         TextMutationRequest.model_validate({"create": command.model_dump(), "patch": {
-            "target": uri, "input": "patch", "expected_versions": {}, "explanation": "修改",
+            "target": uri, "input": "patch", "explanation": "修改",
         }})
     # 普通工具接受原生目标；传输封套仍要求目标owner已解析的固定URI。
-    native = CreateText(target="/etc/hosts", content="正文", expected_version="absent")
+    native = CreateText(target="/etc/hosts", content="正文")
     with pytest.raises(ValidationError, match="URI"):
         TextMutationRequest(create=native)
-    with pytest.raises(ValidationError, match="expected_version"):
-        CreateText(target=uri, content="正文", expected_version="latest")
     with pytest.raises(ValidationError, match="timeout_ms"):
         TextMutationRequest(create=command, timeout_ms=30001)
     with pytest.raises(ValidationError, match="URI"):
@@ -752,7 +750,7 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO", "TextMutationSnapshotDTO",
     "SessionContextReadRequest", "SessionContextResourceDTO", "SessionContextProvenanceRefDTO",
     "SessionContextSearchMatchDTO", "SessionSkillUntrackResultDTO",
-    "AgentDTO", "AgentProviderDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultProviderUpdateRequest",
+    "AgentDTO", "AgentModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelUpdateRequest",
 ])
 def test_export_rejects_fresh_http_proto_drift_without_overwriting_snapshots(
     tmp_path: Path, http_descriptor_bundle: FileDescriptorSet, message_name: str,

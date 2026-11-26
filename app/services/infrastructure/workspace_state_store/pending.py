@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
+from app.core.config_sources import config_revision
 from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
@@ -230,6 +231,7 @@ class WorkspaceStateStorePendingMixin:
                 if event is not None:
                     self._insert_config_event(connection, event)
                 connection.execute("COMMIT")
+                self.config_event_notifications.notify()
             else:
                 pending_revision = self._next_config_revision(
                     connection,
@@ -282,6 +284,7 @@ class WorkspaceStateStorePendingMixin:
                         ),
                     )
                 connection.execute("COMMIT")
+                self.config_event_notifications.notify()
         result = self.get_pending_config_candidate(
             config_domain=config_domain,
             candidate_id=candidate_id,
@@ -358,6 +361,7 @@ class WorkspaceStateStorePendingMixin:
                     ),
                 )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise
@@ -378,7 +382,7 @@ class WorkspaceStateStorePendingMixin:
         layer_revisions: dict[str, int], layer_digests: dict[str, str | None],
         payload: dict[str, object],
     ) -> None:
-        """有效值不变时原子刷新来源及幂等记录，不提升 active 或产生配置事件。"""
+        """有效值不变时原子刷新来源并通知读者，不提升 active revision。"""
         connection = cast("WorkspaceStateStore", self)._database.connection()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -419,7 +423,14 @@ class WorkspaceStateStorePendingMixin:
                 (dump_json(payload), dump_json(build_snapshot_secret_binding_summary(payload, source_baseline)),
                  dump_json(source_baseline), source_generation, dump_json(layer_revisions), dump_json(layer_digests), config_domain),
             )
+            cast("WorkspaceStateStore", self)._insert_config_event(connection, ConfigEventInput(
+                event_id=f"config:sources:{config_revision(source_baseline)}", config_domain=config_domain,
+                candidate_id=candidate_id, attempt_id=None, apply_id=None, idempotency_key=None,
+                commit_revision=None, active_revision=expected_active_revision, pending_revision=None,
+                source="config-sources", result="unchanged", activation_scope="current",
+            ))
             connection.commit()
+            cast("WorkspaceStateStore", self).config_event_notifications.notify()
         finally:
             connection.close()
 

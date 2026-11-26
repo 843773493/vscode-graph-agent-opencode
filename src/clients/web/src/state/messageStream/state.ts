@@ -99,6 +99,10 @@ export function findBlock(state: MessageStreamState, blockId: string | null): Me
 export function lifecycleFromValue(value: unknown): MessageStreamLifecycle {
   if (!isRecord(value)) return {};
   const lifecycle: MessageStreamLifecycle = {};
+  if (isRecord(value.activity_timing) && typeof value.activity_timing.elapsed_ms === "number"
+    && Number.isFinite(value.activity_timing.elapsed_ms) && value.activity_timing.elapsed_ms >= 0) {
+    lifecycle.activity_timing = {elapsed_ms: value.activity_timing.elapsed_ms};
+  }
   const startedSeq = lifecycleSequence(value, "started_seq");
   const lastEventSeq = lifecycleSequence(value, "last_event_seq");
   const completedSeq = lifecycleSequence(value, "completed_seq");
@@ -277,4 +281,12 @@ export function numberValue(value: unknown): number | null {
 
 export function booleanValue(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
+}
+
+/** 可选展示值只接受语言到纯文本的映射，不解释参数或目录身份。 */
+export function toolUiFromValue(value: unknown): import("../../types/backend").TurnResponseItem["ui"] {
+  if (!isRecord(value) || !isRecord(value.activity) || !isRecord(value.activity.running)) return undefined;
+  const running = Object.fromEntries(Object.entries(value.activity.running)
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1].trim())));
+  return {activity: {running}};
 }

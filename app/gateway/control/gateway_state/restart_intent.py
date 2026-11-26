@@ -341,6 +341,7 @@ class GatewayRestartIntentMixin:
             intent_state = str(intent[8])
             if intent_state == "discarded":
                 connection.execute("COMMIT")
+                self.config_event_notifications.notify()
                 result = self.get_gateway_restart_intent(candidate_ref=candidate_ref)
                 if result is None:
                     raise RuntimeError("Gateway discarded intent 读取后消失")
@@ -489,6 +490,7 @@ class GatewayRestartIntentMixin:
                     ),
                 )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise

@@ -255,6 +255,14 @@ def create_extension_tool_invoker_tool(
                 # 权限撤销在执行点拒绝，并按 envelope 合同返回真实 paired result。
                 raise ToolException(f"扩展工具 {resolved_tool_name!r} 已被策略禁用")
 
+            from boxteam_plugin_sdk.tool_ui import ToolUi
+
+            from app.core.model_delta_context import get_current_model_delta_sink
+            sink = get_current_model_delta_sink()
+            if sink is not None and invocation_context is not None:
+                raw_ui = (target_tool.metadata or {}).get("ui")
+                await sink.bind_tool_ui(invocation_context.require_model_call_id(), tool_call_id,
+                                        None if raw_ui is None else ToolUi.model_validate(raw_ui))
             call_arguments = _validate_target_arguments(target_tool, arguments)
             binding_token = (
                 invocation_context.set_extension_catalog_binding(binding_ref)

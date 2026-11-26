@@ -141,7 +141,10 @@ async def test_pending_read_maps_deleting_and_preserves_real_owner_failure(
             )
     except HTTPException as error:
         assert error.status_code == 409
-        assert error.detail == "session_deletion_pending: 原 catalog 正在删除"
+        assert error.detail == {
+            "code": "session_deletion_pending",
+            "message": "session_deletion_pending: 原 catalog 正在删除",
+        }
     except RuntimeError as error:
         assert type(error) is RuntimeError
         assert str(error) == "原 pending owner 完整性故障"
@@ -192,6 +195,7 @@ async def test_message_api_forwards_delivery_policy() -> None:
     orchestrator = _SessionMessageOrchestrator()
     payload = MessageRunRequest.model_validate(
         {
+            "operation_id": "op_test_delivery_policy",
             "message": {"content": "按工具结果投递"},
             "run": {
                 "mode": "single_agent",
@@ -218,6 +222,7 @@ def test_old_dispatch_fields_are_rejected_explicitly() -> None:
     with pytest.raises(ValidationError):
         MessageRunRequest.model_validate(
             {
+                "operation_id": "op_test_old_dispatch_fields",
                 "message": {"content": "旧字段不能静默兼容"},
                 "run": {
                     "mode": "single_agent",

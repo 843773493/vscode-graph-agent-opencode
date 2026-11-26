@@ -1,5 +1,7 @@
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
+import LiveActivityLabel from "./LiveActivityLabel";
+import { activityItemsForConversation, activityItemForGroup, type LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
 import type { ConversationView } from "../../../types/frontend";
 import { TERMINAL_TURN_STATUSES } from "../../../state/conversations/conversationMerge";
 import type { RenderGroup, WorkItem } from "../../../state/timeline/chatResponseGroups";
@@ -110,8 +112,9 @@ function activityGroupNode(group: Extract<RenderGroup, {kind: "work"}>): Transcr
     : itemNode(group.items[0], "group");
 }
 
-function ActivityGroup({ group, parent, showRawDetails, load, onForkItem }: {
+function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus }: {
   group: Extract<RenderGroup, {kind: "work"}>; parent: TranscriptNodeKey; showRawDetails: boolean;
+  activeItem?: LiveActivityItem; itemRunning: boolean; itemStatus?: string;
   load?: (item: WorkItem) => Promise<void>; onForkItem?: (id: string) => void;
 }) {
   const key = activityGroupNode(group);
@@ -128,6 +131,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem }: {
     <button ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(item => item.responseSources?.flatMap(responseNodeMembers) ?? [itemNode(item)]))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
       <span className="codicon codicon-list-tree" aria-hidden="true" />
       <span className="chat-activity-summary">{t("chat.process.group", formatNumber(thinking), formatNumber(tools))}</span>
+      <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} />
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
     {open ? <div className="chat-thinking-body"><ActivityDetails items={group.items} parent={key} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} /></div> : null}
@@ -135,12 +139,13 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem }: {
 }
 
 /** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
-export function ProcessActivity({ process, groups, settled, stats, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated }: {
+export function ProcessActivity({ process, groups, settled, stats, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, activityItems = [], itemRunning = false, itemStatus }: {
   process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean; stats?: ConversationView["activityStats"];
   usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
   binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
   onForkItem?: (id: string) => void; segment?: string;
   outline?: {beforeCursor: string | null};
+  activityItems?: LiveActivityItem[]; itemRunning?: boolean; itemStatus?: string;
   truncated?: boolean;
 }): React.ReactNode {
   const header = nodeKey(process, segment ? `header:${segment}` : "header");
@@ -223,7 +228,7 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
       </button>
       {statusDetail ? <div role={status?.role ?? "status"} className="chat-working-detail" {...statusMenu} {...nodeAttributes(nodeKey(process, "status"), header)}>{statusDetail}</div> : null}
       {open && hasContents ? <div className="chat-thinking-body">
-        {processGroups.map(group => group.kind === "work" ? <ActivityGroup key={group.id} group={group} parent={header} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />
+        {processGroups.map(group => group.kind === "work" ? <ActivityGroup key={group.id} group={group} activeItem={settled ? undefined : activityItemForGroup(group, groups, activityItems)} itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />
           : <ResponsePart key={group.id} item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />)}
       </div> : null}
     </section> : null}
@@ -237,6 +242,13 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
 }): React.ReactNode {
   const settled = TERMINAL_TURN_STATUSES.has(conversation.turnStatus ?? "");
   return <ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
+    activityItems={activityItemsForConversation(conversation)}
+    itemRunning={conversation.messageStream?.connectionStatus === "connected"
+      && conversation.messageStream.streamStatus === "open"
+      && !conversation.messageStream.recovery}
+    itemStatus={conversation.messageStream?.connectionStatus !== "connected" ? t("chat.activity.connectionUnconfirmed")
+      : conversation.messageStream.streamStatus === "interrupting" ? t("chat.activity.stopping")
+      : conversation.messageStream.recovery ? t("chat.activity.connectionUnconfirmed") : undefined}
     groups={groups} stats={conversation.activityStats} status={historicalBoundaryStatus(conversation)} usage={usage}
     outline={conversation.activityOutline}
     truncated={conversation.historyTruncated}

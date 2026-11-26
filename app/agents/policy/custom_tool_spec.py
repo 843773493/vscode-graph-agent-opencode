@@ -4,6 +4,8 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
+
 from app.agents.builtin_tool_registry import resolve_builtin_tool_factory
 from app.services.business.resource_derivations.skill_frontmatter import (
     SKILL_NAME_PATTERN,
@@ -15,7 +17,7 @@ _FACTORY_PATH_PATTERN = re.compile(
     r"[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$"
 )
 _SUPPORTED_FIELDS = frozenset(
-    {"tool_id", "name", "factory", "options", "description", "skills"}
+    {"tool_id", "name", "factory", "options", "description", "skills", "ui"}
 )
 
 
@@ -29,6 +31,7 @@ class ParsedCustomToolSpec:
     skills: tuple[str, ...] = ()
     description: str | None = None
     tool_id: str | None = None
+    ui: ToolUi | None = None
 
     def to_config(self) -> dict[str, object]:
         result: dict[str, object]
@@ -42,6 +45,8 @@ class ParsedCustomToolSpec:
             result["skills"] = list(self.skills)
         if self.description is not None:
             result["description"] = self.description
+        if self.ui is not None:
+            result["ui"] = self.ui.model_dump(mode="json", exclude_none=True)
         return result
 
 
@@ -132,6 +137,7 @@ def parse_custom_tool_spec(
         skills=skills,
         description=description,
         tool_id=tool_id,
+        ui=None if raw_spec.get("ui") is None else ToolUi.model_validate(raw_spec["ui"]),
     )
 
 

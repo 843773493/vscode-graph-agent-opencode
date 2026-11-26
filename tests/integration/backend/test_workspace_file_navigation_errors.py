@@ -96,7 +96,7 @@ async def test_patch_resolution_failure_preserves_receipt_and_allows_explicit_re
     payload = {"patch": {
         "target": case.listing["path"],
         "input": "*** Begin Patch\n*** Add File: loop/new.txt\n+created\n+\n*** End Patch",
-        "expected_versions": {"loop/new.txt": "absent"}, "explanation": "验证原目标恢复",
+        "explanation": "验证原目标恢复",
     }}
     failed = await case.client.post("/api/v1/resources/text-mutations", json=payload,
                                    headers={"X-Request-ID": "req-patch-loop"})
@@ -421,7 +421,7 @@ async def test_text_preflight_uses_shared_error_and_creates_nothing_until_retry(
         original.filename2 = str(target)
     resolve = Path.resolve
     before = file_rows(case)
-    payload = {"create": {"target": uri, "content": "text payload\n", "expected_version": "absent"}}
+    payload = {"create": {"target": uri, "content": "text payload\n"}}
 
     def fail(path, *args, **kwargs):
         if path == target:
@@ -631,7 +631,7 @@ async def test_file_access_log_failure_preserves_original_result_and_retry(
         endpoint = "/api/v1/workspace/files/download"
     elif stage == "text":
         method, endpoint = "POST", "/api/v1/resources/text-mutations"
-        payload = {"create": {"target": uri, "content": "created\n", "expected_version": "absent"}}
+        payload = {"create": {"target": uri, "content": "created\n"}}
 
     async def request():
         return await case.client.request(method, endpoint, params={"path": uri}, json=payload,

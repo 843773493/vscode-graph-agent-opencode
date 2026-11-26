@@ -74,16 +74,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
       this.clearPluginRuntimes();
       this.scopes.clear(); this.selected.clear(); this.publish(); this.resets.fire();
     })));
-    const timer = window.setInterval(() => {
-      for (const { catalog } of this.scopes.values()) {
-        if (!catalog.isBusy && ((this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog) || catalog.pending || catalog === this.authorizationCatalog)) {
-          void catalog.refresh().then(async () => {
-            if (catalog === this.authorizationCatalog) await this.openAuthorizationCatalog(catalog);
-          }).catch(error => this.report(catalog, error));
-        }
-      }
-    }, 2000);
-    this._register(toDisposable(() => { window.clearInterval(timer); this.authorizationController.abort(); this.clearPluginRuntimes(); for (const { catalog } of this.scopes.values()) catalog.dispose(); }));
+    this._register(toDisposable(() => { this.authorizationController.abort(); this.clearPluginRuntimes(); for (const { catalog } of this.scopes.values()) catalog.dispose(); }));
     this.synchronizeTargets();
     const authorizationWorkspace = new URLSearchParams(location.search).get('mcp_workspace');
     if (authorizationWorkspace) void this.openAuthorizationTarget(authorizationWorkspace).catch(error => this.notifications.error(error));
@@ -174,7 +165,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
       this.selected = selected;
       this.publish();
       this.resets.fire();
-      if (this.visibleLists > 0) for (const catalog of selected) void catalog.refresh().catch(error => this.report(catalog, error));
+
     }
     this.publish();
   }
@@ -238,6 +229,9 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   }
 
   private publish(): void {
+    for (const { catalog } of this.scopes.values()) catalog.observe(
+      (this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog) || catalog.pending || catalog === this.authorizationCatalog,
+    );
     this.synchronizePluginRuntimes();
     const models: WorkspaceMcpServer[] = [];
     const changed: WorkspaceMcpServer[] = [];
@@ -314,14 +308,14 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   observe(catalog?: WorkspaceMcpCatalog): IDisposable {
     if (catalog) this.visibleDetails.set(catalog, (this.visibleDetails.get(catalog) ?? 0) + 1);
     else ++this.visibleLists;
-    this.synchronizePluginRuntimes();
+    this.publish();
     return toDisposable(() => {
       if (!catalog) --this.visibleLists;
       else {
         const count = this.visibleDetails.get(catalog)! - 1;
         if (count) this.visibleDetails.set(catalog, count); else this.visibleDetails.delete(catalog);
       }
-      this.synchronizePluginRuntimes();
+      this.publish();
     });
   }
 
