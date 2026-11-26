@@ -47,43 +47,5 @@ CREATE TRIGGER IF NOT EXISTS execution_queue_update_revision AFTER UPDATE ON exe
 BEGIN
     UPDATE execution_queue_revision SET revision=revision+1 WHERE singleton_id=1;
 END;
-CREATE TABLE execution_steers (
-    checkpoint_ns TEXT NOT NULL,
-    operation_id TEXT NOT NULL,
-    execution_id TEXT NOT NULL REFERENCES executions(execution_id),
-    item_id TEXT NOT NULL UNIQUE REFERENCES item_catalog(item_id),
-    message_id TEXT NOT NULL UNIQUE,
-    submission_hash TEXT NOT NULL,
-    accepted_commit_id INTEGER NOT NULL REFERENCES storage_commits(commit_id),
-    status TEXT NOT NULL CHECK(status IN ('pending','applied','not_applied')),
-    revision INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    reason TEXT,
-    assembly_id TEXT REFERENCES context_assemblies(assembly_id),
-    model_call_id TEXT,
-    PRIMARY KEY(checkpoint_ns,execution_id,operation_id),
-    CHECK((status='pending' AND reason IS NULL AND assembly_id IS NULL AND model_call_id IS NULL)
-       OR (status='applied' AND reason IS NULL AND assembly_id IS NOT NULL AND model_call_id IS NOT NULL)
-       OR (status='not_applied' AND reason IS NOT NULL AND assembly_id IS NULL AND model_call_id IS NULL))
-);
-CREATE INDEX execution_steers_execution ON execution_steers(execution_id,accepted_commit_id);
 CREATE INDEX execution_queue_scheduling ON execution_queue(checkpoint_ns,priority,queue_position) WHERE phase='queued';
 CREATE INDEX execution_queue_dispatch_order ON execution_queue(dispatch_order);
-CREATE TABLE user_questions (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    question_id TEXT NOT NULL UNIQUE,
-    markdown TEXT NOT NULL,
-    turn_id TEXT,
-    model_call_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    deleted_at TEXT
-);
-CREATE INDEX user_questions_visible ON user_questions(deleted_at,sequence);
-CREATE TABLE user_question_state (singleton_id INTEGER PRIMARY KEY CHECK(singleton_id=1),revision INTEGER NOT NULL);
-INSERT INTO user_question_state VALUES(1,0);
-CREATE TRIGGER user_question_insert AFTER INSERT ON user_questions BEGIN
-    UPDATE user_question_state SET revision=revision+1 WHERE singleton_id=1;
-END;
-CREATE TRIGGER user_question_update AFTER UPDATE ON user_questions BEGIN
-    UPDATE user_question_state SET revision=revision+1 WHERE singleton_id=1;
-END;

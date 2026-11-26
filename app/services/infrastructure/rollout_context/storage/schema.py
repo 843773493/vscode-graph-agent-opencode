@@ -114,6 +114,8 @@ def initialize_rollout_schema(
         + ASSEMBLY_CONTENT_SCHEMA_SQL
         + VIEW_MEMBERSHIP_SCHEMA_SQL
         + load_sql(__package__, "migrations/execution/execution_queue_current.sql")
+        + load_sql(__package__, "migrations/execution/execution_steers.sql")
+        + load_sql(__package__, "migrations/execution/user_questions.sql")
         + EXECUTION_PAUSE_SCHEMA_SQL
         + COMPACTION_CANDIDATES_SCHEMA_SQL
     )

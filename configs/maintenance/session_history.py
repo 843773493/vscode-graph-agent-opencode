@@ -24,10 +24,18 @@ from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
     upgrade_control_v18,
     validate_control_v18,
 )
+from app.core.session_control_store.migrations.v20_sqlite_to_v21_sqlite import (
+    upgrade_control_v20,
+    validate_control_v20,
+)
 from app.core.sqlite_state import sqlite_file_uri
 from app.services.infrastructure.rollout_context.storage.migrations.v26_sqlite_to_v28_sqlite import (
     upgrade_rollout_v26,
     validate_rollout_v26,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.v34_sqlite_to_v35_sqlite import (
+    upgrade_rollout_v34,
+    validate_rollout_v34,
 )
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
@@ -50,6 +58,7 @@ class SessionHistoryPlan:
     workspace: Path
     databases: tuple[tuple[Path, Callable[[sqlite3.Connection], None]], ...]
     traces: tuple[tuple[Path, str, str], ...]
+    source_commit: str = "bf0f2e1d9d037efcb0210c458fa157fb4d54a27a"
 
 
 class SessionHistoryJournal(MigrationJournal):
@@ -116,6 +125,42 @@ def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
     return SessionHistoryPlan(workspace, tuple(databases), tuple(traces))
 
 
+def preview_queue_dispatch(workspace: Path) -> SessionHistoryPlan | None:
+    """显式授权的 dev v20/v34 来源；只沿权威 catalog 定位，不自动扩展支持范围。"""
+    root = workspace / ".boxteam"
+    with closing(_readonly(root / "navigation/session-catalog.sqlite")) as connection:
+        if connection.execute("PRAGMA user_version").fetchone()[0] != 12:
+            raise ValueError("队列语义转换要求当前会话 catalog v12")
+        sessions = connection.execute("SELECT * FROM nodes WHERE kind='session'").fetchall()
+    databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
+    for session in sessions:
+        session_id, thread_id = session["node_id"], session["main_thread_id"]
+        locator = session["storage_relative_locator"]
+        validate_session_storage_identity(session_id, datetime.fromisoformat(session["created_at"]), locator)
+        node = root / locator
+        if node.is_symlink() or not node.is_dir() or node.resolve() != node:
+            raise ValueError(f"catalog 定位的会话目录缺失或被替换，保留原件: {node}")
+        control = node / "session-control.sqlite"
+        with closing(_readonly(control)) as connection:
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version != 21:
+                validate_control_v20(connection)
+                databases.append((control, upgrade_control_v20))
+            threads = connection.execute("SELECT thread_id,kind FROM thread_catalog").fetchall()
+            if [tuple(row) for row in threads] != [(thread_id, "main")]:
+                raise ValueError("本次授权的队列转换来源只包含 main Thread，保留原件")
+        rollout = node / "threads" / thread_id / "rollout/index.sqlite"
+        if rollout.exists():
+            jsonl = rollout.with_name("rollout.jsonl")
+            with closing(_readonly(rollout)) as connection:
+                version = connection.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()[0]
+                if version == 35:
+                    continue
+                validate_rollout_v34(connection, jsonl, session_id=session_id, thread_id=thread_id)
+            databases.append((rollout, partial(upgrade_rollout_v34, jsonl_path=jsonl, session_id=session_id, thread_id=thread_id)))
+    return SessionHistoryPlan(workspace, tuple(databases), (), "cecd06d38778a28d7ec0de4eef66a3446fa2eb17") if databases else None
+
+
 def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
     root = plan.workspace / ".boxteam"
     backup_root = root / "session-history-migrations" / uuid4().hex
@@ -148,15 +193,15 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
             if path.exists():
                 asset(path, backup_root / f"trace-{index}.{name}.before", backup_root / "absent", retire=True)
     return {"format_version": 1, "action": "session-history", "state": "prepared", "workspaces": [str(plan.workspace)],
-            "source_commit": "bf0f2e1d9d037efcb0210c458fa157fb4d54a27a", "discarded_trace_events": discarded,
+            "source_commit": plan.source_commit, "discarded_trace_events": discarded,
             "assets": assets, "backup_root": str(backup_root), "settings": None,
             "guards": [str(root / "state/workspace.sqlite"), str(root / "workspace.jsonc")],
             "databases": [], "format_notice": "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。"}
 
 
-def migrate_session_history(workspace: Path, *, restore: bool = False) -> dict[str, object] | None:
+def migrate_session_history(workspace: Path, *, restore: bool = False, queue_dispatch: bool = False) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
-    journal_path = workspace / ".boxteam/.session-history-migration.json"
+    journal_path = workspace / ".boxteam" / (".session-queue-dispatch-migration.json" if queue_dispatch else ".session-history-migration.json")
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
         _lock_databases([workspace / ".boxteam/state/workspace.sqlite"], stack)
@@ -170,7 +215,7 @@ def migrate_session_history(workspace: Path, *, restore: bool = False) -> dict[s
         if journal is None:
             if restore:
                 raise ValueError("没有可恢复的会话历史迁移原件")
-            plan = preview_session_history(workspace)
+            plan = preview_queue_dispatch(workspace) if queue_dispatch else preview_session_history(workspace)
             if plan is None:
                 return None
             journal = _prepare(plan)
@@ -193,5 +238,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--restore", action="store_true")
+    parser.add_argument("--queue-dispatch", action="store_true", help="显式转换已授权的 dev 控制库 v20／历史索引 v34")
     args = parser.parse_args()
-    print(json.dumps(migrate_session_history(args.workspace, restore=args.restore), ensure_ascii=False))
+    print(json.dumps(migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch), ensure_ascii=False))
