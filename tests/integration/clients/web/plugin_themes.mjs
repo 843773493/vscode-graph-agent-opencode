@@ -135,8 +135,10 @@ try {
   await expect(sidebarSlot).toHaveCSS('background-image', 'none');
   const material = page.locator('.boxteam-theme-corner-material.primary');
   await expect(material).toHaveCSS('backdrop-filter', 'blur(16px) saturate(1.1)');
-  await expect(material).toHaveCSS('mask-image', /linear-gradient.*linear-gradient/);
-  await expect(material).toHaveCSS('mask-size', '100% 42%, 100% 42%');
+  await expect(material).toHaveCSS('mask-image', /data:image\/svg\+xml/);
+  await expect(material).toHaveCSS('mask-size', '100% 100%');
+  await expect(material).toHaveCSS('mask-mode', 'luminance');
+  const appliedMask = await material.evaluate(node => getComputedStyle(node).mask);
   await expect(material).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(page.locator('.part.sidebar')).toHaveCSS('backdrop-filter', 'none');
   await expect(page.locator('.part.sidebar')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -314,6 +316,12 @@ try {
   result.idleObservationMs = 1000;
   assert(result.responses.every(response => response.status === 200 && response.requestId));
   assert.deepEqual(result.pageErrors, []);
+  // 从真实材质层读取已发布的蒙版，再单独栅格化，核对归一化强度及半区接缝。
+  const maskPage = await browser.newPage({ viewport: { width: 250, height: 731 }, deviceScaleFactor: 1 });
+  await maskPage.setContent('<style>html,body{margin:0;width:100%;height:100%;background:#000}div{width:100%;height:100%;background:#fff}</style><div></div>');
+  await maskPage.locator('div').evaluate((node, mask) => { node.style.mask = mask; }, appliedMask);
+  await maskPage.screenshot({ path: path.join(input.artifacts, 'sidebar-applied-mask.png') });
+  await maskPage.close();
   result.phase = 'complete';
 } catch (error) {
   result.error = String(error.stack ?? error);

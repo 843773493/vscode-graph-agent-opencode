@@ -86,7 +86,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": result.returncode}))
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
-        # 从真实设置入口分别关闭模糊和全部材质，独立验证角落模糊与中间透明。
+        # 从真实设置入口分别关闭模糊和全部材质，独立验证角落与外侧中点的实际材质。
         evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
         with Image.open(context.artifacts_dir / "alpine-lake-workbench.png") as rendered, Image.open(
             context.artifacts_dir / "corner-material-transparent.png"
@@ -95,9 +95,9 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
             bounds = evidence["cornerMaterialBounds"]
             differences, blur_differences = {}, {}
             rendered_rgb, clear_rgb, sharp_rgb = (image.convert("RGB") for image in (rendered, clear, sharp))
-            for name, horizontal, vertical in (("middle", .55, .5), ("inner", .93, .22),
+            for name, horizontal, vertical in (("middle", .55, .5), ("outer_middle", .12, .5), ("inner", .93, .22),
                                                 ("top_corner", .22, .18), ("bottom_corner", .22, .82),
-                                                ("diagonal_clear_top", .65, .20), ("diagonal_clear_bottom", .65, .80)):
+                                                ("diagonal_middle_top", .65, .20), ("diagonal_middle_bottom", .65, .80)):
                 x = (bounds["x"] + bounds["width"] * horizontal) * scale
                 y = (bounds["y"] + bounds["height"] * vertical) * scale
                 for target, reference, radius in ((differences, clear_rgb, 4), (blur_differences, sharp_rgb, 16)):
@@ -107,11 +107,19 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                     target[name] = sum(ImageStat.Stat(difference).mean) / 3
         (context.artifacts_dir / "corner-material-pixels.json").write_text(json.dumps(differences))
         (context.artifacts_dir / "corner-blur-pixels.json").write_text(json.dumps(blur_differences))
-        assert blur_differences["middle"] <= 1, blur_differences
+        assert blur_differences["outer_middle"] > 3, blur_differences
         assert blur_differences["top_corner"] > 3 and blur_differences["bottom_corner"] > 3, blur_differences
-        assert differences["diagonal_clear_top"] <= 1 and differences["diagonal_clear_bottom"] <= 1, differences
-        assert differences["middle"] <= 1 and differences["inner"] <= 2, differences
         assert differences["top_corner"] > 3 and differences["bottom_corner"] > 3, differences
+        with Image.open(context.artifacts_dir / "sidebar-applied-mask.png") as applied:
+            mask = applied.convert("L")
+            values = []
+            for y in (0, mask.height // 4, mask.height // 2 - 1, mask.height // 2,
+                      mask.height // 2 + 1, 3 * mask.height // 4, mask.height - 1):
+                for x in (0, mask.width // 4, mask.width // 2, 3 * mask.width // 4, mask.width - 1):
+                    expected = 255 * (1 - (x + .5) / mask.width + abs(2 * (y + .5) / mask.height - 1)) / 2
+                    values.append({"x": x, "y": y, "expected": expected, "actual": mask.getpixel((x, y))})
+        (context.artifacts_dir / "mask-strength-pixels.json").write_text(json.dumps(values))
+        assert max(abs(sample["actual"] - sample["expected"]) for sample in values) <= 2, values
     finally:
         close_gateway_process(server)
 

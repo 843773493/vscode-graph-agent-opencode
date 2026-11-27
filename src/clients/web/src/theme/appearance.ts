@@ -90,10 +90,13 @@ export function resolveSurfaceMaterial(surface: PluginThemeSurface): Record<stri
   if (surface.tint) material.tint = `linear-gradient(180deg, ${surface.tint.top ?? '#00000000'} 0%, ${surface.tint.middle ?? '#00000000'} 50%, ${surface.tint.bottom ?? '#00000000'} 100%)`;
   if (surface.fade === 'outer-corners') {
     for (const [key, edge] of [['mask', 'left'], ['mask_right', 'right']] as const) {
-      // 两块归一化矩形内的线性遮罩：同一斜线上的材质强度相同。
-      const toward = edge === 'left' ? 'right' : 'left';
-      material[key] = [['top', 'bottom'], ['bottom', 'top']].map(([corner, direction]) =>
-        `linear-gradient(to ${direction} ${toward}, #000000 20%, #00000000 50%) ${edge} ${corner} / 100% 42% no-repeat`).join(', ');
+      // m=(1-x+|2y-1|)/2：外角为 1，外侧中点为 0.5，内侧中点为 0。
+      // 单张矢量蒙版保持上下半区连续，避免分块 CSS 图像在半像素边界留缝。
+      const start = edge === 'left' ? 0 : 1;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 2" preserveAspectRatio="none" shape-rendering="crispEdges">`
+        + `<defs><linearGradient id="g" x1="${start}" y1="0" x2="${1 - start}" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient></defs>`
+        + `<g fill="url(#g)"><rect width="1" height="1"/><rect width="1" height="1" transform="translate(0 2) scale(1 -1)"/></g></svg>`;
+      material[key] = `url("data:image/svg+xml,${encodeURIComponent(svg)}") luminance no-repeat 0 0 / 100% 100%`;
     }
   }
   return material;

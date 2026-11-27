@@ -15,9 +15,9 @@ describe('单一外观设置', () => {
   });
   test('角落遮罩只作用于材质，用户可明确关闭', () => {
     const masked = resolveSurfaceMaterial({ fade: 'outer-corners' });
-    expect(masked.mask).toContain('to bottom right');
-    expect(masked.mask).toContain('to top right');
-    expect(masked.mask_right).toContain('to bottom left');
+    expect(masked.mask).toContain('luminance');
+    expect(masked.mask).toContain(encodeURIComponent('x1="0" y1="0" x2="1" y2="1"'));
+    expect(masked.mask_right).toContain(encodeURIComponent('x1="1" y1="0" x2="0" y2="1"'));
     const merged = mergeAppearanceSurfaces({ sidebar: { blur: 3, fade: 'outer-corners' } }, { sidebar: { fade: 'none' } });
     expect(resolveSurfaceMaterial(merged.sidebar!)).toEqual({ filter: 'blur(3px)' });
   });
