@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="70" viewBox="0 0 160 70" fill="none">
+  <defs><linearGradient id="mountain" x2=".2" y2="1"><stop stop-color="#cceaf4"/><stop offset="1" stop-color="#518fa8"/></linearGradient><linearGradient id="reflection" x2="0" y2="1"><stop stop-color="#619fb5" stop-opacity=".45"/><stop offset="1" stop-color="#a7dce8" stop-opacity="0"/></linearGradient></defs>
+  <path d="m8 47 32-31 19 16L86 3l34 35 15-12 19 21Z" fill="url(#mountain)" stroke="#dff7ff" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="m40 16 11 10-9-3-6 7-6-3Zm46-13 16 17-11-4-8 10-7-7-11 6Zm49 23 10 11-10-4-7 5Z" fill="#f4fdff"/>
+  <path d="m86 3-3 23 9 21h28L102 20ZM40 16l2 7 17 24H38l-8-20Zm95 10v7l9 14h10Z" fill="#356f8c" opacity=".44"/>
+  <path d="M8 48h146" stroke="#f0ffff" stroke-width="1.5"/>
+  <path d="m19 51 32 13 13-7 22 12 30-14 18 7 12-11Z" fill="url(#reflection)"/>
+  <path d="M25 55h41m32 0h38M46 60h29m15 0h24M65 65h31" stroke="#efffff" stroke-opacity=".65" stroke-width="1.1" stroke-linecap="round"/>
+</svg>
