@@ -165,6 +165,7 @@ try {
   // 只在隔离实例中拖动原生分隔线取景，主题自身不改用户布局。
   const sidebar = await page.locator('.part.sidebar').boundingBox();
   assert(sidebar);
+  let resizedSash;
   for (const sash of await page.locator('.monaco-sash.vertical:visible').all()) {
     const bounds = await sash.boundingBox();
     if (!bounds || bounds.height < 200 || Math.abs(bounds.x + bounds.width / 2 - sidebar.x - sidebar.width) > 8) continue;
@@ -172,8 +173,19 @@ try {
     await page.mouse.down();
     await page.mouse.move(252, bounds.y + bounds.height / 2, { steps: 8 });
     await page.mouse.up();
+    resizedSash = sash;
     break;
   }
+  assert(resizedSash, '必须通过原生分隔条调整侧栏');
+  const sashHighlight = () => resizedSash.evaluate(node => getComputedStyle(node, '::before').backgroundColor);
+  await expect.poll(sashHighlight).not.toBe('rgba(0, 0, 0, 0)');
+  result.sashAfterDrag = await sashHighlight();
+  await page.screenshot({ path: path.join(input.artifacts, 'sidebar-sash-hover.png') });
+  // 截取正常外观前移开鼠标，保留原生拖拽高亮，并等待其渐隐完成。
+  await page.mouse.move(page.viewportSize().width - 20, page.viewportSize().height / 2);
+  await expect(resizedSash).not.toHaveClass(/\b(?:hover|active)\b/);
+  await expect.poll(sashHighlight).toBe('rgba(0, 0, 0, 0)');
+  result.sashAtRest = await sashHighlight();
   const resizedSidebar = await page.locator('.part.sidebar').boundingBox();
   assert(resizedSidebar && resizedSidebar.width !== sidebar.width, JSON.stringify({ sidebar, resizedSidebar }));
   const materialBounds = result.cornerMaterialBounds = await material.boundingBox();
