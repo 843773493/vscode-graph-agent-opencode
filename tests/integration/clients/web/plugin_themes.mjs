@@ -134,7 +134,7 @@ try {
   await expect(sidebarSlot).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(sidebarSlot).toHaveCSS('background-image', 'none');
   const material = page.locator('.boxteam-theme-corner-material.primary');
-  await expect(material).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.1)');
+  await expect(material).toHaveCSS('backdrop-filter', 'blur(16px) saturate(1.1)');
   await expect(material).toHaveCSS('mask-image', /radial-gradient.*radial-gradient/);
   await expect(material).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(page.locator('.part.sidebar')).toHaveCSS('backdrop-filter', 'none');
@@ -197,6 +197,10 @@ try {
   assert(composerBounds && threadBounds && composerBounds.width <= threadBounds.width);
   await page.screenshot({ path: path.join(input.artifacts, 'alpine-lake-narrow.png') });
   await page.setViewportSize({ width: 1268, height: 794 });
+  result.phase = 'corner-material-blur';
+  await saveAppearance(current => ({ ...current, overrides: { surfaces: { sidebar: { blur: 0 } } } }));
+  await expect(material).toHaveCSS('backdrop-filter', 'blur(0px) saturate(1.1)');
+  await page.screenshot({ path: path.join(input.artifacts, 'corner-material-no-blur.png') });
   result.phase = 'corner-material-transparency';
   const clearTint = { top: '#00000000', middle: '#00000000', bottom: '#00000000' };
   await saveAppearance(current => ({ ...current, overrides: { surfaces: {

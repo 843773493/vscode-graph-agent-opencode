@@ -86,22 +86,28 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": result.returncode}))
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
-        # 从真实设置入口关闭材质取得同位置基准，核对中间及内缘透明、外角仍保留材质。
+        # 从真实设置入口分别关闭模糊和全部材质，独立验证角落模糊与中间透明。
         evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
         with Image.open(context.artifacts_dir / "alpine-lake-workbench.png") as rendered, Image.open(
             context.artifacts_dir / "corner-material-transparent.png"
-        ) as clear:
+        ) as clear, Image.open(context.artifacts_dir / "corner-material-no-blur.png") as sharp:
             scale = rendered.width / evidence["screenshotViewport"]["width"]
             bounds = evidence["cornerMaterialBounds"]
-            differences = {}
+            differences, blur_differences = {}, {}
+            rendered_rgb, clear_rgb, sharp_rgb = (image.convert("RGB") for image in (rendered, clear, sharp))
             for name, horizontal, vertical in (("middle", .55, .5), ("inner", .93, .22),
                                                 ("top_corner", .22, .18), ("bottom_corner", .22, .82)):
                 x = (bounds["x"] + bounds["width"] * horizontal) * scale
                 y = (bounds["y"] + bounds["height"] * vertical) * scale
-                patch = tuple(round(value) for value in (x - 4 * scale, y - 4 * scale, x + 4 * scale, y + 4 * scale))
-                difference = ImageChops.difference(rendered.convert("RGB").crop(patch), clear.convert("RGB").crop(patch))
-                differences[name] = sum(ImageStat.Stat(difference).mean) / 3
+                for target, reference, radius in ((differences, clear_rgb, 4), (blur_differences, sharp_rgb, 16)):
+                    patch = tuple(round(value) for value in (x - radius * scale, y - radius * scale,
+                                                            x + radius * scale, y + radius * scale))
+                    difference = ImageChops.difference(rendered_rgb.crop(patch), reference.crop(patch))
+                    target[name] = sum(ImageStat.Stat(difference).mean) / 3
         (context.artifacts_dir / "corner-material-pixels.json").write_text(json.dumps(differences))
+        (context.artifacts_dir / "corner-blur-pixels.json").write_text(json.dumps(blur_differences))
+        assert blur_differences["middle"] <= 1, blur_differences
+        assert blur_differences["top_corner"] > 3 and blur_differences["bottom_corner"] > 3, blur_differences
         assert differences["middle"] <= 1 and differences["inner"] <= 2, differences
         assert differences["top_corner"] > 3 and differences["bottom_corner"] > 3, differences
     finally:
