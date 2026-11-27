@@ -28,6 +28,7 @@ import { downloadPinnedLinuxPython, downloadPinnedLinuxNode } from "./pinned-arc
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
 import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
 import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
+import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
 import {
   beginRuntimeBuild,
   publishRuntimeBuildResult,
@@ -138,6 +139,7 @@ function installChromium(applicationRoot, chromiumRoot, nodeExecutable) {
 
 function writeRuntimeMetadata({ chromiumExecutable }) {
   const plugin = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/developer-tools/plugin.jsonc"), "utf8"));
+  const theme = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/alpine-lake/plugin.jsonc"), "utf8"));
   const manifest = {
     schema_version: 1,
     distribution: "npm",
@@ -153,7 +155,8 @@ function writeRuntimeMetadata({ chromiumExecutable }) {
     },
     skill_resources: "application/resources/skills",
     bundled_plugins: [{ package_id: plugin.package_id, package_version: plugin.version,
-      archive: "application/resources/plugins/developer-tools.zip" }],
+      archive: "application/resources/plugins/developer-tools.zip" },
+    { package_id: theme.package_id, package_version: theme.version, archive: "application/resources/plugins/alpine-lake.zip" }],
     web_assets: "web",
     chromium_executable: path.relative(runtimePackageRoot, chromiumExecutable),
     node: {
@@ -270,6 +273,7 @@ async function main() {
   };
   await packDeveloperTools({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/developer-tools.zip") });
   await packMcpStdio({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/mcp-stdio.zip") });
+  await packAlpineLake({ projectRoot, output: path.join(applicationRoot, "resources/plugins/alpine-lake.zip") });
 
   run("bun", ["run", "build"], {
     cwd: path.join(projectRoot, "src", "clients", "workbench"),

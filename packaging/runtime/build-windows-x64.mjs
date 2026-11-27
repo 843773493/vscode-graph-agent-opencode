@@ -36,6 +36,7 @@ import {
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
 import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
 import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
+import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
 import {
   beginRuntimeBuild,
   publishRuntimeBuildResult,
@@ -217,6 +218,7 @@ function writeRuntimeMetadata({
   distribution = "npm",
 }) {
   const plugin = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/developer-tools/plugin.jsonc"), "utf8"));
+  const theme = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/alpine-lake/plugin.jsonc"), "utf8"));
   const manifest = {
     schema_version: 1,
     distribution,
@@ -232,7 +234,8 @@ function writeRuntimeMetadata({
     },
     skill_resources: "application/resources/skills",
     bundled_plugins: [{ package_id: plugin.package_id, package_version: plugin.version,
-      archive: "application/resources/plugins/developer-tools.zip" }],
+      archive: "application/resources/plugins/developer-tools.zip" },
+    { package_id: theme.package_id, package_version: theme.version, archive: "application/resources/plugins/alpine-lake.zip" }],
     web_assets: "web",
     chromium_executable:
       chromiumExecutableRelative ?? path.relative(runtimeRoot, chromiumExecutable),
@@ -483,6 +486,7 @@ async function main() {
   };
   await packDeveloperTools({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/developer-tools.zip") });
   await packMcpStdio({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/mcp-stdio.zip") });
+  await packAlpineLake({ projectRoot, output: path.join(applicationRoot, "resources/plugins/alpine-lake.zip") });
 
   run("bun", ["run", "build"], {
     cwd: path.join(projectRoot, "src", "clients", "workbench"),

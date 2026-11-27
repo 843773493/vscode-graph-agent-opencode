@@ -12,6 +12,7 @@
 
 - `themes` 声明包含稳定 ID、名称、颜色 token 到十六进制色值的映射、背景包内路径和具名表面参数。Gateway scope 的纯声明包即可提供；不启动进程。
 - 安装阶段由原包 owner 验证路径、图片格式和大小；普通读取不重复哈希。原安装器管理更新和卸载。
+- 雪山湖泊主题随 Linux／Windows runtime（含桌面版）交付，登记在原 runtime manifest 的 bundled_plugins，由原安装器离线安装；开发启动沿同一目录构建器准备并按内容区分开发版本。包只含声明和背景，不准备运行依赖。安装不选择主题、不改写 Workbench 外观设置，用户从原选择器启用；已有选择和覆盖继续保留。
 - 当前入口 Gateway 的原 inventory 提供可选项，图片沿鉴权内容入口读取；不将背景复制到另一资源账本。
 - Workbench profile 只新增一个 `boxteam.appearance` 对象，`theme` 存精确 Gateway、包版本、插件和主题身份，`overrides` 按 colors/background/surfaces 保存用户覆盖。原生配色和 DEFAULT_BACKGROUND 为产品层，其后应用主题，最后逐字段合并用户覆盖；每次应用从库存解析，不持久复制正文。选择原生 Quick Pick，原 ColorThemeOverlay 发布 token，唯一背景 owner 负责预载与撤销。
 - 关闭主题撤销主题层，保留用户外观覆盖及当前原生配色，不覆盖用户 colorCustomizations 或保存备用配置。切换中丢弃迟到图片。缺包、身份改变或读取失败明确提示并撤销本主题效果，用户覆盖继续独立生效；重选时重新读取。

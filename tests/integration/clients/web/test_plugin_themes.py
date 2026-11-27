@@ -1,4 +1,4 @@
-"""真实 Gateway 安装主题，原 Workbench 选择、撤销和刷新恢复。"""
+"""原安装器安装随包主题，真实 Workbench 选择、撤销和刷新恢复。"""
 from __future__ import annotations
 
 import asyncio
@@ -8,12 +8,13 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZipFile
 
 import httpx
 import pytest
 from PIL import Image, ImageChops, ImageStat
 
+from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -53,18 +54,28 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
     workspace, backend_url, replay = theme_preview_backend
     version = json.loads((Path.cwd() / "resources/plugins/alpine-lake/plugin.jsonc").read_text())["version"]
     archive_path = context.artifacts_dir / f"boxteam.alpine-lake-{version}.zip"
-    with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
-        for name in ("plugin.jsonc", "alpine-lake.webp"):
-            archive.write(Path.cwd() / "resources/plugins/alpine-lake" / name, name)
+    command = ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(archive_path)]
+    packed = await asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), check=False,
+        capture_output=True, text=True, timeout=60)
+    (context.artifacts_dir / "theme-package.stdout.raw").write_text(packed.stdout)
+    (context.artifacts_dir / "theme-package.stderr.raw").write_text(packed.stderr)
+    (context.artifacts_dir / "theme-package-process.json").write_text(json.dumps({"command": command, "exit_code": packed.returncode}))
+    assert packed.returncode == 0, f"{packed.stderr}\n{context.artifacts_dir}"
+    with ZipFile(archive_path) as archive:
+        assert sorted(archive.namelist()) == ["alpine-lake.webp", "plugin.jsonc"]
+        for name in archive.namelist():
+            assert archive.read(name) == (Path.cwd() / "resources/plugins/alpine-lake" / name).read_bytes()
+    home = context.boxteam_home_for_node(request.node.nodeid)
+    packages = [{"package_id": "boxteam.alpine-lake", "package_version": version, "archive": str(archive_path)}]
+    assert install_bundled_plugins(boxteam_home=home, packages=packages) == [f"boxteam.alpine-lake@{version}"]
+    assert install_bundled_plugins(boxteam_home=home, packages=packages) == []
     server = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url, port=port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        boxteam_home=home, artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(theme_workbench_assets)})
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
             health = client.get("/api/gateway/health").raise_for_status().json()["data"]
             gateway_id = health["gateway_id"]
-            operation = install_plugin(lambda path, data: client.post(path, json=data), gateway_id=gateway_id, path=str(archive_path))
-            assert operation.status == "succeeded"
             image_path = f"/api/gateway/theme-packages/{gateway_id}/boxteam.alpine-lake/{version}/alpine-lake/alpine-lake/background"
             image = client.get(image_path).raise_for_status()
             assert image.content == (Path.cwd() / "resources/plugins/alpine-lake/alpine-lake.webp").read_bytes()
@@ -86,6 +97,10 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": result.returncode}))
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
+        # 页面全程只用预装包；结束后再核普通安装入口可幂等安装同一份包。
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
+            operation = install_plugin(lambda path, data: client.post(path, json=data), gateway_id=gateway_id, path=str(archive_path))
+            assert operation.status == "succeeded"
         # 从真实设置入口分别关闭模糊和全部材质，独立验证角落与外侧中点的实际材质。
         evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
         with Image.open(context.artifacts_dir / "alpine-lake-workbench.png") as rendered, Image.open(

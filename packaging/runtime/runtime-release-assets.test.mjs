@@ -159,7 +159,7 @@ describe("两平台共用发布体积报告", () => {
 });
 
 
-async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot) {
+async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot, themeSource) {
   const { default: assert } = await import("node:assert/strict");
   const fs = await import("node:fs");
   const { default: path } = await import("node:path");
@@ -205,12 +205,16 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const stopBeforePack = new Error("fixture在第一次npm pack前结束");
   const packCalls = [];
   const pluginPackCalls = [];
+  const themePackCalls = [];
   const buildEvents = [];
   const frontendBuilds = [];
   const downloadCalls = [];
   let buildStarts = 0;
   for (const name of ["developer-tools", "mcp-stdio"]) {
     write(`resources/plugins/${name}/plugin.jsonc`, JSON.stringify({ package_id: `boxteam.${name}`, version: "0.1.0" }));
+  }
+  for (const file of ["plugin.jsonc", "alpine-lake.webp"]) {
+    write(`resources/plugins/alpine-lake/${file}`, fs.readFileSync(path.join(themeSource, file)));
   }
   // 两份不同的旧产物用于识别构建、复制目录错配，不能由装具替构建入口选中来源。
   for (const client of ["web", "workbench"]) write(`src/clients/${client}/dist/index.html`, `stale-${client}`);
@@ -274,6 +278,13 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         buildEvents.push("mcp-stdio.zip");
         assert.deepEqual(JSON.parse(JSON.stringify(options.target)), expectedTarget);
         write(path.relative(fixtureRoot, options.output), `ZIP fixture\n${JSON.stringify(options.target)}\n`);
+      },
+    };
+    else if (specifier === "../../scripts/plugins/pack-alpine-lake.mjs") exports = {
+      async packAlpineLake(options) {
+        themePackCalls.push(JSON.parse(JSON.stringify(options)));
+        const { packAlpineLake } = await import(new URL(specifier, builderUrl).href);
+        await packAlpineLake(options);
       },
     };
     else if (specifier === "./application-sources.mjs") exports = { copyApplicationSources() {}, writeApplicationNodeManifest() {} };
@@ -382,6 +393,14 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     name: `@boxteam/runtime-${target}`, version: fixtureVersion,
   });
   const runtimeManifest = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"));
+  const themeManifest = JSON.parse(fs.readFileSync(path.join(themeSource, "plugin.jsonc"), "utf8"));
+  const themeArchive = "application/resources/plugins/alpine-lake.zip";
+  assert.deepEqual(runtimeManifest.bundled_plugins, [
+    { package_id: "boxteam.developer-tools", package_version: "0.1.0", archive: "application/resources/plugins/developer-tools.zip" },
+    { package_id: themeManifest.package_id, package_version: themeManifest.version, archive: themeArchive },
+  ]);
+  assert.deepEqual(themePackCalls, [{ projectRoot: fixtureRoot, output: path.join(runtimePackageRoot, themeArchive) }]);
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, themeArchive)).subarray(0, 4).toString('hex'), '504b0304');
   assert.deepEqual(runtimeManifest.node, { source: "bundled", executable: mode === "linux" ? "node/bin/node" : "node/node.exe" });
   assert.equal(fs.readFileSync(nodeExecutable, "utf8"), "fixture-node");
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "node/LICENSE"), "utf8"), "fixture-license");
@@ -432,7 +451,8 @@ describe("两平台构建入口共用Launcher发布内容", () => {
       const directories = createScenarioDirectories(`package-staging-${mode}`);
       const builderUrl = new URL(mode === "linux" ? "./build-linux-x64.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
       const inputPath = path.join(directories.artifacts, "input.json");
-      writeFileSync(inputPath, `${JSON.stringify([builderUrl, mode, path.join(projectRoot, "packages/launcher")])}\n`, { flag: "wx" });
+      writeFileSync(inputPath, `${JSON.stringify([builderUrl, mode, path.join(projectRoot, "packages/launcher"),
+        path.join(projectRoot, "resources/plugins/alpine-lake")])}\n`, { flag: "wx" });
       const args = ["--experimental-vm-modules", stagingObserverPath, inputPath, directories.artifacts];
       const result = spawnSync("node", args, { cwd: directories.workspace, timeout: 10000 });
       writeFileSync(path.join(directories.artifacts, "stdout.raw"), result.stdout ?? "", { flag: "wx" });

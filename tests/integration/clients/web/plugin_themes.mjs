@@ -77,6 +77,8 @@ try {
   await expect(page.locator('.new-chat-input-area')).toBeVisible();
   // 完整页面初始化完成后取得原配色，避免将启动占位色当作恢复基准。
   const initial = result.initial = await state();
+  await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
+  assert.equal(initial.materialLayerCount, 0, '内置主题在用户选择前不应生效');
   const saveAppearance = async update => {
     await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.openSettingsJson'); });
     const editor = page.locator('.editor-group-container.active .monaco-editor:visible').last();
