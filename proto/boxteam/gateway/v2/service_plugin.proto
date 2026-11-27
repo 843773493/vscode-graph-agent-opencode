@@ -84,6 +84,7 @@ message PluginThemeBackground {
   string image = 1;
   optional string position = 2;
   optional string size = 3;
+  optional string overlay = 4;
 }
 
 message PluginThemeSurface {

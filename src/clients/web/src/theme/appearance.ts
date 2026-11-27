@@ -10,7 +10,7 @@ export interface PluginThemeSelection {
   theme_id: string;
 }
 export const themeSelectionKeys = ['gateway_id', 'package_id', 'package_version', 'plugin_id', 'theme_id'] as const;
-export const surfaceRoles = ['dialog', 'chatBubble', 'composer', 'sidebar'] as const;
+export const surfaceRoles = ['dialog', 'chatBubble', 'composer', 'sidebar', 'chrome'] as const;
 export type SurfaceRole = typeof surfaceRoles[number];
 export type AppearanceSurfaces = Partial<Record<SurfaceRole, PluginThemeSurface>>;
 export interface AppearanceOverrides {

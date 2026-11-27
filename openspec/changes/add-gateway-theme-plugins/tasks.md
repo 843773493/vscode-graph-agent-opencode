@@ -17,3 +17,11 @@
 验收：`test_plugin_themes.py` 的 `run-74ee3cc68b6e` 完成真实安装和页面场景；20 次完整切换 p95 774ms、max 1038ms，47 次库存暖读 p95 45ms、max 76ms。主题定向 Python 7 项、客户端 15 项通过，最新 Web 构建、Workbench 类型检查、Ruff、Pyright、协议生成一致性及基于 HEAD 的 breaking 检查通过。临时检查原件位于 `out/tests/temp/2026/11/27/gateway_theme_plugin/artifacts/`。
 
 范围外遗留：扩展运行整个 `tests/unit/gateway/theme/` 得到 104 failed / 11 passed；失败用例要求原生路径脱敏及旧错误摘要，与本次未改动的 `failure_detail` 链不一致。保留 `gateway-theme-tests-01.log`，没有放宽这些断言或扩展修改错误处理。
+
+## 4. 参考效果收口
+
+- [x] 4.1 补齐原生 chrome 表面与背景遮罩配置，迁齐协议、三层外观解析及关闭撤销。
+- [x] 4.2 调整雪山主题的现代布局 token、透明度、边框及输入区材质，不改写用户布局和缩放设置。
+- [x] 4.3 通过原 Composer 和 model_stream 生成多轮真实消息，核对气泡文字、普通及窄布局截图，复验原热切换边界。
+
+本轮验收：`run-c8d12ec66687` 通过真实安装、三轮聊天、气泡深色正文、原生透明标签栏及选中配色、普通／窄窗口和关闭恢复；20 次切换 p95 826ms、max 861ms，47 次库存暖读 p95 17ms、max 43ms，无页面错误。完整 Web 构建、含 220 份实际转换源码的类型检查及协议一致性／breaking 检查通过；主题定向 Python 8 项、客户端 15 项通过。最小充分复审保留同一 overlay／背景链路，现代标签栏补齐原显式配色读取，不新增 DOM 监听、布局写入或配色副本。证据沿原临时任务目录保留，既有 8027 服务未安装或重启，未进行原生 Electron 验收。

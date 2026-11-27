@@ -702,6 +702,12 @@
   white-space: pre-wrap;
 }
 
+/* 气泡正文使用所属表面的前景色，避免通用 Markdown 将浅色气泡文字改回白色。 */
+.chat-markdown:is(.chat-user-bubble, .chat-response-bubble),
+:is(.chat-user-bubble, .chat-response-bubble) .chat-markdown {
+  color: var(--bt-chat-request-foreground);
+}
+
 .chat-markdown-bounded {
   max-height: 22rem;
   overflow: hidden;

@@ -149,6 +149,7 @@ class PluginThemeBackground(_PluginValue):
     image: str = Field(min_length=1)
     position: Literal["center", "top", "bottom", "left", "right"] | None = None
     size: Literal["cover", "contain"] | None = None
+    overlay: str | None = Field(default=None, pattern=r"^(?:none|#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8}))$")
 
 
 class PluginThemeSurface(_PluginValue):
@@ -166,7 +167,7 @@ class PluginThemeContribution(_PluginValue):
     name: str = Field(min_length=1)
     colors: dict[str, str] = Field(default_factory=dict)
     background: PluginThemeBackground | None = None
-    surfaces: dict[Literal["dialog", "chatBubble", "composer", "sidebar"], PluginThemeSurface] = Field(default_factory=dict)
+    surfaces: dict[Literal["dialog", "chatBubble", "composer", "sidebar", "chrome"], PluginThemeSurface] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def valid_colors(self) -> PluginThemeContribution:

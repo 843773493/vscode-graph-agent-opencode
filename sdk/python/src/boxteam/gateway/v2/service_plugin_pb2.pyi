@@ -137,14 +137,16 @@ class PluginChannelContribution(_message.Message):
     def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class PluginThemeBackground(_message.Message):
-    __slots__ = ("image", "position", "size")
+    __slots__ = ("image", "position", "size", "overlay")
     IMAGE_FIELD_NUMBER: _ClassVar[int]
     POSITION_FIELD_NUMBER: _ClassVar[int]
     SIZE_FIELD_NUMBER: _ClassVar[int]
+    OVERLAY_FIELD_NUMBER: _ClassVar[int]
     image: str
     position: str
     size: str
-    def __init__(self, image: _Optional[str] = ..., position: _Optional[str] = ..., size: _Optional[str] = ...) -> None: ...
+    overlay: str
+    def __init__(self, image: _Optional[str] = ..., position: _Optional[str] = ..., size: _Optional[str] = ..., overlay: _Optional[str] = ...) -> None: ...
 
 class PluginThemeSurface(_message.Message):
     __slots__ = ("radius", "blur", "border_width", "border_color", "shadow")

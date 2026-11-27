@@ -120,6 +120,10 @@ registerAction2(class extends Action2 {
 /** 原生 JSON 编辑与设置页共用的配置值校验。 */
 export function readWorkbenchBackground(value: unknown) {
   const background = readAppearanceBackground(value);
+  // 纯色遮罩与既有渐变共用同一背景链路，插件只声明颜色，不提供选择器。
+  if (/^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$/.test(background.overlay)) {
+    background.overlay = `linear-gradient(${background.overlay}, ${background.overlay})`;
+  }
   for (const [key, property] of [['position', 'background-position'], ['size', 'background-size'], ['repeat', 'background-repeat'], ['overlay', 'background-image']] as const) {
     if (!CSS.supports(property, background[key])) throw new Error(t('appearance.invalidCss', APPEARANCE_SETTING, key, background[key]));
   }
@@ -182,7 +186,8 @@ class AppearanceContribution extends Disposable {
       return null;
     }) : null;
     if (theme?.background && selection) background = { ...background, image: pluginThemeBackgroundUrl(selection),
-      position: theme.background.position ?? background.position, size: theme.background.size ?? background.size };
+      position: theme.background.position ?? background.position, size: theme.background.size ?? background.size,
+      overlay: theme.background.overlay ?? background.overlay };
     background = readWorkbenchBackground({ ...background, ...settings.overrides.background });
     const result = await loadAndApplyBackground(background, { root: this.layout.mainContainer, signal });
     signal.throwIfAborted();

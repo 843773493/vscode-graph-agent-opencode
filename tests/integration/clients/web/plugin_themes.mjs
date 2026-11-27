@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
+import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_THEME_UI_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], samples: [], responses: [], settingsEdits: [] };
@@ -22,9 +23,11 @@ const choose = async enabled => {
 };
 const state = () => root.evaluate(node => ({ background: getComputedStyle(node).backgroundImage,
   sidebar: getComputedStyle(node).getPropertyValue('--vscode-sideBar-background'),
-  chat: getComputedStyle(node).getPropertyValue('--vscode-boxteam-chat-requestForeground') }));
+  chat: getComputedStyle(node).getPropertyValue('--vscode-boxteam-chat-requestForeground'),
+  tabBackground: getComputedStyle(node.querySelector('.part.editor .tab.active > .tab-fill')).backgroundColor,
+  chromeBlur: getComputedStyle(node.querySelector('.part.titlebar')).backdropFilter }));
 try {
-  page = await browser.newPage({ viewport: { width: 1585, height: 992 } });
+  page = await browser.newPage({ viewport: { width: 1268, height: 794 }, deviceScaleFactor: 1.25 });
   root = page.locator('.monaco-workbench');
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => result.pageErrors.push(error.message));
@@ -104,7 +107,49 @@ try {
   assert.notEqual(active.sidebar, initial.sidebar);
   assert(active.chat.includes('102a39') || active.chat.includes('16, 42, 57'));
   await expect(root.locator(':scope > .monaco-grid-view')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  result.phase = 'real-message-surfaces';
+  const thread = page.locator(`section.boxteam-thread[data-session-id="${result.sessionId}"]`);
+  const replies = ['你好，雪山湖泊主题已准备好。', '输入区与消息分别使用独立表面，背景保持连续。', '好的，保留通透感，同时保证文字清晰。'];
+  await testControl({ action: 'plan_chat', session_id: result.sessionId, thread_id: await thread.getAttribute('data-thread-id'),
+    model: 'theme-preview', url: input.modelUrl, responses: replies.map((text, index) => ({ response_id: `theme-preview-${index}`,
+      deltas: [{ role: 'assistant', content: text }], finish_reason: 'stop' })) });
+  for (const [index, text] of ['你好，看看这套主题。', '输入区和消息要清楚。', '保留通透感。'].entries()) {
+    await thread.getByTestId('composer-input').fill(text);
+    await thread.getByTestId('composer-send').click();
+    await expect(thread.locator('.chat-response-bubble').filter({ hasText: replies[index] })).toBeVisible({ timeout: 60000 });
+    await expect(thread.locator('#interruptButton')).toBeHidden({ timeout: 60000 });
+  }
+  await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('border-radius', '20px');
+  await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
+  await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'blur(8px)');
+  await expect(page.locator('.part.editor .editor-group-container > .title > .tabs-and-actions-container')).toHaveCSS('background-color', 'rgba(16, 54, 73, 0.13)');
+  await expect(page.locator('.part.editor .tab.active > .tab-fill')).toHaveCSS('background-color', 'rgba(199, 234, 255, 0.53)');
+  result.surfaces = await page.locator('.part.sidebar, .part.titlebar, .new-chat-input-area').evaluateAll(nodes => nodes.map(node => ({
+    className: node.className, background: getComputedStyle(node).backgroundColor, blur: getComputedStyle(node).backdropFilter,
+  })));
+  result.sidebarLayers = await page.locator('.part.sidebar').evaluate(node => [node, ...node.querySelectorAll('*')].filter(element => {
+    const box = element.getBoundingClientRect(); return box.width > 80 && box.height > 30 && getComputedStyle(element).backgroundColor !== 'rgba(0, 0, 0, 0)';
+  }).map(element => ({ className: element.className, background: getComputedStyle(element).backgroundColor })));
+  // 只在隔离实例中拖动原生分隔线取景，主题自身不改用户布局。
+  const sidebar = await page.locator('.part.sidebar').boundingBox();
+  assert(sidebar);
+  for (const sash of await page.locator('.monaco-sash.vertical:visible').all()) {
+    const bounds = await sash.boundingBox();
+    if (!bounds || bounds.height < 200 || Math.abs(bounds.x + bounds.width / 2 - sidebar.x - sidebar.width) > 8) continue;
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(252, bounds.y + bounds.height / 2, { steps: 8 });
+    await page.mouse.up();
+    break;
+  }
   await page.screenshot({ path: path.join(input.artifacts, 'alpine-lake-workbench.png') });
+  await page.setViewportSize({ width: 820, height: 650 });
+  await expect(thread.getByTestId('composer-send')).toBeVisible();
+  const composerBounds = await thread.locator('.new-chat-input-area').boundingBox();
+  const threadBounds = await thread.boundingBox();
+  assert(composerBounds && threadBounds && composerBounds.width <= threadBounds.width);
+  await page.screenshot({ path: path.join(input.artifacts, 'alpine-lake-narrow.png') });
+  await page.setViewportSize({ width: 1268, height: 794 });
   result.phase = 'user-overrides';
   await saveAppearance(current => ({ ...current, overrides: { colors: { 'sideBar.background': '#003344e0' },
     surfaces: { composer: { radius: 4 } } } }));

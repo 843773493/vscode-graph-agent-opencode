@@ -362,6 +362,11 @@ export declare type PluginThemeBackground = Message<"boxteam.gateway.v2.PluginTh
    * @generated from field: optional string size = 3;
    */
   size?: string | undefined;
+
+  /**
+   * @generated from field: optional string overlay = 4;
+   */
+  overlay?: string | undefined;
 };
 
 /**

@@ -9,6 +9,18 @@
 .monaco-workbench.boxteam-plugin-theme.floating-panels > .monaco-grid-view {
   background-color: transparent;
 }
+/* 原标题栏为文字抗锯齿合成为实色；外观覆盖沿原生 token 保留其 alpha。 */
+.monaco-workbench.boxteam-plugin-theme .part.titlebar {
+  background-color: var(--vscode-titleBar-activeBackground) !important;
+}
+.monaco-workbench.boxteam-plugin-theme .part.titlebar.inactive {
+  background-color: var(--vscode-titleBar-inactiveBackground) !important;
+}
+.monaco-workbench.boxteam-theme-chrome-radius :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-radius: var(--boxteam-theme-chrome-radius); }
+.monaco-workbench.boxteam-theme-chrome-blur :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { backdrop-filter: var(--boxteam-theme-chrome-blur); }
+.monaco-workbench.boxteam-theme-chrome-border_width :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-width: var(--boxteam-theme-chrome-border-width) !important; }
+.monaco-workbench.boxteam-theme-chrome-border_color :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-color: var(--boxteam-theme-chrome-border-color) !important; }
+.monaco-workbench.boxteam-theme-chrome-shadow :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { box-shadow: var(--boxteam-theme-chrome-shadow); }
 .monaco-workbench.boxteam-theme-sidebar-radius :is(.part.sidebar, .part.auxiliarybar) { border-radius: var(--boxteam-theme-sidebar-radius); }
 .monaco-workbench.boxteam-theme-sidebar-blur :is(.part.sidebar, .part.auxiliarybar) { backdrop-filter: var(--boxteam-theme-sidebar-blur); }
 .monaco-workbench.boxteam-theme-sidebar-border_width :is(.part.sidebar, .part.auxiliarybar) { border-width: var(--boxteam-theme-sidebar-border-width) !important; }

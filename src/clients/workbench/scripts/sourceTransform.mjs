@@ -33,6 +33,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/platform/files/common/fileService.ts',
   'src/vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler.ts',
   'src/vs/workbench/services/themes/browser/workbenchThemeService.ts',
+  'src/vs/workbench/services/themes/common/colorThemeData.ts',
   'src/vs/workbench/contrib/themes/browser/themes.contribution.ts',
   'src/vs/workbench/browser/web.main.ts',
   'src/vs/workbench/browser/layout.ts',
@@ -1072,6 +1073,12 @@ try {
         'onUnexpectedError(err);\n\t\t\t\t\t\tthis.setTheme(currentTheme, undefined);',
         'this.notificationService.error(failureMessage(err));\n\t\t\t\t\t\tthis.setTheme(currentTheme, undefined);');
       contents = `import { failureMessage } from '@boxteam/plugin-sdk/failures';\n` + contents;
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/themes/common/colorThemeData.ts')) {
+      // 现代标签栏按显式覆盖识别配色，运行态 overlay 与原自定义颜色使用同一优先级。
+      contents = replaceOnce(contents,
+        'public getColorCustomization(colorId: ColorIdentifier): Color | undefined {\n\t\tconst customColor = this.customColorMap[colorId];',
+        'public getColorCustomization(colorId: ColorIdentifier): Color | undefined {\n\t\tconst customColor = this.transientColorMap?.[colorId] ?? this.customColorMap[colorId];');
     }
     if (path === join(upstream, 'src/vs/workbench/services/themes/browser/workbenchThemeService.ts')) {
       // 保留原生预览／默认恢复，只修复加载失败的原因交付。

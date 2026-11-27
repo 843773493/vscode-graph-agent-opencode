@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -16,6 +17,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin
 from tests.support.ports import integration_ports_for_file
@@ -23,6 +25,10 @@ from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
+)
+from tests.support.processes.workspace import (
+    close_backend_process,
+    start_backend_process,
 )
 from tests.support.workspaces import (
     clear_test_provider_api_keys,
@@ -39,26 +45,17 @@ def theme_workbench_assets(request: pytest.FixtureRequest) -> Path:
 
 @pytest.mark.asyncio
 async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureRequest,
-    integration_workspace_config_path: str, theme_workbench_assets: Path,
+    theme_preview_backend: tuple[Path, str, ModelStreamReplay], theme_workbench_assets: Path,
 ) -> None:
-    import commentjson
-
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port = integration_ports_for_file(Path(request.node.path)).port(20)
-    workspace = prepare_default_test_workspace(workspace_root=context.workspace_root / "theme-ui",
-        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        shared_skill_root=Path.cwd() / "resources/skills", fresh_identity=True)
-    configuration_path = install_test_workspace_config(workspace_root=workspace,
-        config_path=Path(integration_workspace_config_path), schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
-    configuration = commentjson.loads(configuration_path.read_text())
-    clear_test_provider_api_keys(configuration)
-    configuration["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{port}"
-    configuration_path.write_text(json.dumps(configuration) + "\n")
-    archive_path = context.artifacts_dir / "boxteam.alpine-lake-1.0.0.zip"
+    workspace, backend_url, replay = theme_preview_backend
+    version = json.loads((Path.cwd() / "resources/plugins/alpine-lake/plugin.jsonc").read_text())["version"]
+    archive_path = context.artifacts_dir / f"boxteam.alpine-lake-{version}.zip"
     with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
         for name in ("plugin.jsonc", "alpine-lake.webp"):
             archive.write(Path.cwd() / "resources/plugins/alpine-lake" / name, name)
-    server = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
+    server = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url, port=port,
         boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(theme_workbench_assets)})
     try:
@@ -67,7 +64,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
             gateway_id = health["gateway_id"]
             operation = install_plugin(lambda path, data: client.post(path, json=data), gateway_id=gateway_id, path=str(archive_path))
             assert operation.status == "succeeded"
-            image_path = f"/api/gateway/theme-packages/{gateway_id}/boxteam.alpine-lake/1.0.0/alpine-lake/alpine-lake/background"
+            image_path = f"/api/gateway/theme-packages/{gateway_id}/boxteam.alpine-lake/{version}/alpine-lake/alpine-lake/background"
             image = client.get(image_path).raise_for_status()
             assert image.content == (Path.cwd() / "resources/plugins/alpine-lake/alpine-lake.webp").read_bytes()
             assert image.headers["content-type"] == "image/webp"
@@ -79,13 +76,53 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         driver = ["bun", "tests/integration/clients/web/plugin_themes.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
             result = await asyncio.to_thread(subprocess.run, driver, cwd=Path.cwd(), check=False,
-                capture_output=True, text=True, timeout=120, env={**os.environ, **temporary,
+                capture_output=True, text=True, timeout=180, env={**os.environ, **temporary, **replay.environment,
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                 "BOXTEAM_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
-                    "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir)})})
+                    "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir),
+                    "modelUrl": f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions"})})
         (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": result.returncode}))
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
     finally:
         close_gateway_process(server)
+
+
+@pytest.fixture
+def theme_preview_backend(request: pytest.FixtureRequest, integration_workspace_config_path: str,
+) -> Iterator[tuple[Path, str, ModelStreamReplay]]:
+    import commentjson
+
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    ports = integration_ports_for_file(Path(request.node.path))
+    backend_port, model_port, gateway_port = (ports.port(offset) for offset in (0, 10, 20))
+    workspace = prepare_default_test_workspace(workspace_root=context.workspace_root / "theme-ui",
+        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
+        shared_skill_root=Path.cwd() / "resources/skills", fresh_identity=True)
+    configuration_path = install_test_workspace_config(workspace_root=workspace,
+        config_path=Path(integration_workspace_config_path), schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
+    configuration = commentjson.loads(configuration_path.read_text())
+    clear_test_provider_api_keys(configuration)
+    configuration["profiles"]["provider.primary"]["settings"]["model_options"].update({
+        "endpoint": f"http://127.0.0.1:{model_port}/v1", "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+        "custom_llm_provider": "openai",
+    })
+    settings = configuration["settings"]["workspace"]
+    settings["llm"]["providers"]["primary"]["models"]["default"]["model"] = "theme-preview"
+    for agent in settings["agents"].values():
+        agent["model"]["fallbacks"] = []
+        agent["tools"]["custom"] = []
+    settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
+    configuration_path.write_text(json.dumps(configuration) + "\n")
+    with model_stream_replay(context.artifacts_dir, runtime_root=context.runtime_root_for_node("model"),
+        business_assertion="theme-real-composer-and-message-surfaces") as replay:
+        backend = start_backend_process(workspace_root=str(workspace), port=backend_port,
+            log_name="theme-preview-backend", asgi_app="tests.support.e2e_control.backend_app:app",
+            boxteam_home=context.boxteam_home_for_node(request.node.nodeid), env_overrides={**replay.environment,
+            "BOXTEAM_TEST_MODEL_API_KEY": "theme-isolated-model-key", "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
+            "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"]})
+        try:
+            yield workspace, f"http://127.0.0.1:{backend.port}", replay
+        finally:
+            close_backend_process(backend)

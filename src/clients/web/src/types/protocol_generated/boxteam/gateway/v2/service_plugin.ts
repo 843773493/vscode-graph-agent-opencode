@@ -90,6 +90,7 @@ export interface PluginThemeBackground {
   image: string;
   position?: string | undefined;
   size?: string | undefined;
+  overlay?: string | undefined;
 }
 
 export interface PluginThemeSurface {
@@ -890,7 +891,7 @@ export const PluginChannelContribution: MessageFns<PluginChannelContribution> = 
 };
 
 function createBasePluginThemeBackground(): PluginThemeBackground {
-  return { image: "", position: undefined, size: undefined };
+  return { image: "", position: undefined, size: undefined, overlay: undefined };
 }
 
 export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
@@ -899,6 +900,7 @@ export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
       image: isSet(object.image) ? globalThis.String(object.image) : "",
       position: isSet(object.position) ? globalThis.String(object.position) : undefined,
       size: isSet(object.size) ? globalThis.String(object.size) : undefined,
+      overlay: isSet(object.overlay) ? globalThis.String(object.overlay) : undefined,
     };
   },
 
@@ -913,6 +915,9 @@ export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
     if (message.size !== undefined) {
       obj.size = message.size;
     }
+    if (message.overlay !== undefined) {
+      obj.overlay = message.overlay;
+    }
     return obj;
   },
 
@@ -924,6 +929,7 @@ export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
     message.image = object.image ?? "";
     message.position = object.position ?? undefined;
     message.size = object.size ?? undefined;
+    message.overlay = object.overlay ?? undefined;
     return message;
   },
 };
