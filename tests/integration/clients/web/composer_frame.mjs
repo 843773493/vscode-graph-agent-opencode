@@ -63,6 +63,8 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     assert(geometry.input.top >= geometry.frame.top + 35, '输入文字必须避开蕾丝与蝴蝶结');
     const [left, right] = geometry.ribbons;
     assert.equal(geometry.ribbons.length, 2);
+    assert(Math.abs((right.bounds.right - left.bounds.left) / geometry.frame.width - .8) < .001,
+      '丝带两端之间的总跨度应保持为边框宽度的 80%');
     assert(Math.abs(left.bounds.width - right.bounds.width) < .1, '左右丝带应对称');
     assert(Math.abs((left.bounds.right + right.bounds.left) / 2 - (geometry.frame.left + geometry.frame.width / 2)) < .1);
     assert(right.bounds.left > left.bounds.right, '中央必须保留蝴蝶结宝石的透空区域');

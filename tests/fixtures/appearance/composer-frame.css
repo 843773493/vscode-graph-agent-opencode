@@ -13,7 +13,7 @@ footer.composer:has(.composer-frame-preview) { padding-top: 26px; }
 .new-chat-input-area.composer-frame-preview > .sessions-chat-toolbar { padding: 8px 15px 14px; }
 .composer-frame-preview > :not(.composer-ornament) { position: relative; z-index: 2; }
 .composer-frame-preview > .composer-ornament {
-  --ribbon-inset: 32px;
+  --ribbon-inset: 10%;
   --ribbon-cap-width: 70px;
   --ribbon-height: 16px;
   --ribbon-half-gap: 16px;
@@ -75,7 +75,6 @@ footer.composer:has(.composer-frame-preview) { padding-top: 26px; }
 }
 @container composer (width < 400px) {
   .composer-frame-preview > .composer-ornament {
-    --ribbon-inset: 28px;
     --ribbon-cap-width: 52.5px;
     --ribbon-height: 12px;
     --ribbon-half-gap: 10px;
