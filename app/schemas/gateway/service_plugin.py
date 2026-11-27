@@ -152,12 +152,22 @@ class PluginThemeBackground(_PluginValue):
     overlay: str | None = Field(default=None, pattern=r"^(?:none|#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8}))$")
 
 
+class PluginThemeTint(_PluginValue):
+    """表面纵向三段底色；未声明的色点透明，用户覆盖逐色点合并。"""
+
+    top: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+    middle: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+    bottom: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+
+
 class PluginThemeSurface(_PluginValue):
     radius: int | None = Field(default=None, ge=0, le=32)
     blur: int | None = Field(default=None, ge=0, le=24)
     border_width: int | None = Field(default=None, ge=0, le=4)
     border_color: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
     shadow: Literal["none", "subtle", "elevated"] | None = None
+    tint: PluginThemeTint | None = None
+    saturation: int | None = Field(default=None, ge=0, le=200)
 
 
 class PluginThemeContribution(_PluginValue):
@@ -433,6 +443,7 @@ __all__ = [
     "PluginThemeBackground",
     "PluginThemeContribution",
     "PluginThemeSurface",
+    "PluginThemeTint",
     "PluginToolBinding",
     "PluginUninstallResultDTO",
     "PluginVersionRequest",

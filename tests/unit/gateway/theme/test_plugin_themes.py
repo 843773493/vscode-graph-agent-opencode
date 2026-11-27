@@ -26,13 +26,16 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     package = store.install_zip(archive_path)
     plugin = package.manifest.plugins[0]
     assert plugin.runtime is None and plugin.entrypoint is None
-    assert plugin.contributes.themes[0].colors["sideBar.background"] == "#08252d40"
+    surface = plugin.contributes.themes[0].surfaces["sidebar"]
+    assert surface.tint is not None
+    assert surface.tint.top == "#08252d66" and surface.tint.middle == "#08252d20"
+    assert surface.saturation == 110
     assert (package.root / plugin.contributes.themes[0].background.image).read_bytes() == image
     store.uninstall(package.manifest.package_id, package.manifest.version, references=[])
     assert store.inventory() == []
 
 
-@pytest.mark.parametrize("case", ["escape", "missing", "fake-image", "wrong-extension", "color", "overlay", "workspace"])
+@pytest.mark.parametrize("case", ["escape", "missing", "fake-image", "wrong-extension", "color", "overlay", "tint", "saturation", "workspace"])
 def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None:
     store, manifest, image, archive_path = theme_package
     plugin = manifest["plugins"][0]
@@ -49,6 +52,10 @@ def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None
         theme["colors"]["editor.background"] = "url(https://invalid.example/payload)"
     elif case == "overlay":
         theme["background"]["overlay"] = "url(https://invalid.example/payload)"
+    elif case == "tint":
+        theme["surfaces"]["sidebar"]["tint"]["top"] = "url(https://invalid.example/payload)"
+    elif case == "saturation":
+        theme["surfaces"]["sidebar"]["saturation"] = 201
     else:
         plugin["instance_scope"] = "workspace"
     with ZipFile(archive_path, "w") as archive:

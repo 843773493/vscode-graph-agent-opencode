@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package boxteam.gateway.v2;
 
-import "google/protobuf/struct.proto";
 import "boxteam/common/v1/tool_ui.proto";
+import "google/protobuf/struct.proto";
 
 // 插件声明、Gateway 绑定、实例回执及管理请求的跨语言公开合同。
 // 扩展点具体业务规则仍由对应 owner 校验。
@@ -87,12 +87,20 @@ message PluginThemeBackground {
   optional string overlay = 4;
 }
 
+message PluginThemeTint {
+  optional string top = 1;
+  optional string middle = 2;
+  optional string bottom = 3;
+}
+
 message PluginThemeSurface {
   optional int32 radius = 1;
   optional int32 blur = 2;
   optional int32 border_width = 3;
   optional string border_color = 4;
   optional string shadow = 5;
+  optional PluginThemeTint tint = 6;
+  optional int32 saturation = 7;
 }
 
 message PluginThemeContribution {

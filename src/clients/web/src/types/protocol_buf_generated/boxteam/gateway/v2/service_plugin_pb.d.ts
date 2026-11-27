@@ -376,6 +376,32 @@ export declare type PluginThemeBackground = Message<"boxteam.gateway.v2.PluginTh
 export declare const PluginThemeBackgroundSchema: GenMessage<PluginThemeBackground>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PluginThemeTint
+ */
+export declare type PluginThemeTint = Message<"boxteam.gateway.v2.PluginThemeTint"> & {
+  /**
+   * @generated from field: optional string top = 1;
+   */
+  top?: string | undefined;
+
+  /**
+   * @generated from field: optional string middle = 2;
+   */
+  middle?: string | undefined;
+
+  /**
+   * @generated from field: optional string bottom = 3;
+   */
+  bottom?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeTint.
+ * Use `create(PluginThemeTintSchema)` to create a new message.
+ */
+export declare const PluginThemeTintSchema: GenMessage<PluginThemeTint>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginThemeSurface
  */
 export declare type PluginThemeSurface = Message<"boxteam.gateway.v2.PluginThemeSurface"> & {
@@ -403,6 +429,16 @@ export declare type PluginThemeSurface = Message<"boxteam.gateway.v2.PluginTheme
    * @generated from field: optional string shadow = 5;
    */
   shadow?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeTint tint = 6;
+   */
+  tint?: PluginThemeTint | undefined;
+
+  /**
+   * @generated from field: optional int32 saturation = 7;
+   */
+  saturation?: number | undefined;
 };
 
 /**

@@ -1,5 +1,5 @@
-from google.protobuf import struct_pb2 as _struct_pb2
 from boxteam.common.v1 import tool_ui_pb2 as _tool_ui_pb2
+from google.protobuf import struct_pb2 as _struct_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf import descriptor as _descriptor
 from google.protobuf import message as _message
@@ -148,19 +148,33 @@ class PluginThemeBackground(_message.Message):
     overlay: str
     def __init__(self, image: _Optional[str] = ..., position: _Optional[str] = ..., size: _Optional[str] = ..., overlay: _Optional[str] = ...) -> None: ...
 
+class PluginThemeTint(_message.Message):
+    __slots__ = ("top", "middle", "bottom")
+    TOP_FIELD_NUMBER: _ClassVar[int]
+    MIDDLE_FIELD_NUMBER: _ClassVar[int]
+    BOTTOM_FIELD_NUMBER: _ClassVar[int]
+    top: str
+    middle: str
+    bottom: str
+    def __init__(self, top: _Optional[str] = ..., middle: _Optional[str] = ..., bottom: _Optional[str] = ...) -> None: ...
+
 class PluginThemeSurface(_message.Message):
-    __slots__ = ("radius", "blur", "border_width", "border_color", "shadow")
+    __slots__ = ("radius", "blur", "border_width", "border_color", "shadow", "tint", "saturation")
     RADIUS_FIELD_NUMBER: _ClassVar[int]
     BLUR_FIELD_NUMBER: _ClassVar[int]
     BORDER_WIDTH_FIELD_NUMBER: _ClassVar[int]
     BORDER_COLOR_FIELD_NUMBER: _ClassVar[int]
     SHADOW_FIELD_NUMBER: _ClassVar[int]
+    TINT_FIELD_NUMBER: _ClassVar[int]
+    SATURATION_FIELD_NUMBER: _ClassVar[int]
     radius: int
     blur: int
     border_width: int
     border_color: str
     shadow: str
-    def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ...) -> None: ...
+    tint: PluginThemeTint
+    saturation: int
+    def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ..., tint: _Optional[_Union[PluginThemeTint, _Mapping]] = ..., saturation: _Optional[int] = ...) -> None: ...
 
 class PluginThemeContribution(_message.Message):
     __slots__ = ("id", "name", "colors", "background", "surfaces")

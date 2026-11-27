@@ -16,6 +16,7 @@
 - Workbench profile 只新增一个 `boxteam.appearance` 对象，`theme` 存精确 Gateway、包版本、插件和主题身份，`overrides` 按 colors/background/surfaces 保存用户覆盖。原生配色和 DEFAULT_BACKGROUND 为产品层，其后应用主题，最后逐字段合并用户覆盖；每次应用从库存解析，不持久复制正文。选择原生 Quick Pick，原 ColorThemeOverlay 发布 token，唯一背景 owner 负责预载与撤销。
 - 关闭主题撤销主题层，保留用户外观覆盖及当前原生配色，不覆盖用户 colorCustomizations 或保存备用配置。切换中丢弃迟到图片。缺包、身份改变或读取失败明确提示并撤销本主题效果，用户覆盖继续独立生效；重选时重新读取。
 - 背景覆盖整个工作台；透明层使用原主题 token，少量固定宿主 CSS 只提供毛玻璃结构。插件不能声明选择器。
+- 表面可声明 `tint.{top,middle,bottom}` 三个十六进制色点（固定纵向 0%／50%／100%）和整数 `saturation`（0–200%，100 为原色）。`tint` 替代所属表面的纯色底，未声明色点透明；没有 tint 时沿原颜色 token。用户按色点合并，透明色可明确撤销单个色点；模糊、饱和度、底色、圆角与阴影由同一 `resolveSurfaceMaterial` 配方生成 CSS 变量。各区域由浏览器结合实际背景合成，不采样图片，不新增帧循环或监听。
 - 壁纸加载成功时，现代浮动布局的侧栏和活动栏材质由原 Grid 槽位承载，覆盖留白且取消栏内重复叠色与模糊；编辑器外沿留白使用原 active/inactive shell token 着色。保留原生 margin、Grid、Sash 和用户布局，关闭或图片失效沿同一外观 owner 撤销，不增加 DOM 测量或监听。
 - 亮背景上的聊天活动辅助文字可通过 `boxteam.chat.textShadow` 配色 token 声明轻微阴影，默认透明；宿主固定阴影几何，关闭后沿原配色 overlay 撤销，不影响气泡正文。
 - 原生顶栏、活动栏、状态栏和编辑器标签标题共用具名 `chrome` 表面；标题栏用原 active/inactive token 保留 alpha，避免原文字抗锯齿的实色合成遮住背景。现代布局沿其 `surface`、`modernEditorTab`、`modernActivityBar` 原生 token 配色，不以宿主硬编码代替主题值。

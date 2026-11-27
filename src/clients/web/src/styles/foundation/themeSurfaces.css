@@ -64,12 +64,13 @@ body {
 .warm-confirm-dialog,
 .session-name-dialog,
 .gateway-connection-dialog {
-  backdrop-filter: var(--boxteam-theme-dialog-blur, var(--bt-surface-backdrop-filter));
+  background: var(--boxteam-theme-dialog-tint, var(--bt-floating-surface));
+  backdrop-filter: var(--boxteam-theme-dialog-filter, var(--bt-surface-backdrop-filter));
 }
 
 .new-chat-input-area {
   border-radius: var(--boxteam-theme-composer-radius, var(--bt-radius-large));
-  backdrop-filter: var(--boxteam-theme-composer-blur, none);
+  backdrop-filter: var(--boxteam-theme-composer-filter, none);
   border-width: var(--boxteam-theme-composer-border-width, 1px);
   border-color: var(--boxteam-theme-composer-border-color, var(--bt-chat-input-border));
   box-shadow: var(--boxteam-theme-composer-shadow, none);

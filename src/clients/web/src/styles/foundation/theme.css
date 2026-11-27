@@ -92,7 +92,7 @@
   --bt-menu-background: var(--vscode-menu-background);
   --bt-menu-foreground: var(--vscode-menu-foreground);
   --bt-code-background: var(--vscode-textCodeBlock-background);
-  --bt-chat-input-background: var(--vscode-boxteam-chat-inputBackground);
+  --bt-chat-input-background: var(--boxteam-theme-composer-tint, var(--vscode-boxteam-chat-inputBackground));
 
   /* 文字与图标 */
   --bt-text-primary: var(--vscode-editor-foreground);

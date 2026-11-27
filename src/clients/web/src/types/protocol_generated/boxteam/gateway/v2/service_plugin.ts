@@ -93,12 +93,20 @@ export interface PluginThemeBackground {
   overlay?: string | undefined;
 }
 
+export interface PluginThemeTint {
+  top?: string | undefined;
+  middle?: string | undefined;
+  bottom?: string | undefined;
+}
+
 export interface PluginThemeSurface {
   radius?: number | undefined;
   blur?: number | undefined;
   border_width?: number | undefined;
   border_color?: string | undefined;
   shadow?: string | undefined;
+  tint?: PluginThemeTint | undefined;
+  saturation?: number | undefined;
 }
 
 export interface PluginThemeContribution {
@@ -934,8 +942,55 @@ export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
   },
 };
 
+function createBasePluginThemeTint(): PluginThemeTint {
+  return { top: undefined, middle: undefined, bottom: undefined };
+}
+
+export const PluginThemeTint: MessageFns<PluginThemeTint> = {
+  fromJSON(object: any): PluginThemeTint {
+    return {
+      top: isSet(object.top) ? globalThis.String(object.top) : undefined,
+      middle: isSet(object.middle) ? globalThis.String(object.middle) : undefined,
+      bottom: isSet(object.bottom) ? globalThis.String(object.bottom) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeTint): unknown {
+    const obj: any = {};
+    if (message.top !== undefined) {
+      obj.top = message.top;
+    }
+    if (message.middle !== undefined) {
+      obj.middle = message.middle;
+    }
+    if (message.bottom !== undefined) {
+      obj.bottom = message.bottom;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeTint>, I>>(base?: I): PluginThemeTint {
+    return PluginThemeTint.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeTint>, I>>(object: I): PluginThemeTint {
+    const message = createBasePluginThemeTint();
+    message.top = object.top ?? undefined;
+    message.middle = object.middle ?? undefined;
+    message.bottom = object.bottom ?? undefined;
+    return message;
+  },
+};
+
 function createBasePluginThemeSurface(): PluginThemeSurface {
-  return { radius: undefined, blur: undefined, border_width: undefined, border_color: undefined, shadow: undefined };
+  return {
+    radius: undefined,
+    blur: undefined,
+    border_width: undefined,
+    border_color: undefined,
+    shadow: undefined,
+    tint: undefined,
+    saturation: undefined,
+  };
 }
 
 export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
@@ -946,6 +1001,8 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
       border_width: isSet(object.border_width) ? globalThis.Number(object.border_width) : undefined,
       border_color: isSet(object.border_color) ? globalThis.String(object.border_color) : undefined,
       shadow: isSet(object.shadow) ? globalThis.String(object.shadow) : undefined,
+      tint: isSet(object.tint) ? PluginThemeTint.fromJSON(object.tint) : undefined,
+      saturation: isSet(object.saturation) ? globalThis.Number(object.saturation) : undefined,
     };
   },
 
@@ -966,6 +1023,12 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
     if (message.shadow !== undefined) {
       obj.shadow = message.shadow;
     }
+    if (message.tint !== undefined) {
+      obj.tint = PluginThemeTint.toJSON(message.tint);
+    }
+    if (message.saturation !== undefined) {
+      obj.saturation = Math.round(message.saturation);
+    }
     return obj;
   },
 
@@ -979,6 +1042,10 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
     message.border_width = object.border_width ?? undefined;
     message.border_color = object.border_color ?? undefined;
     message.shadow = object.shadow ?? undefined;
+    message.tint = (object.tint !== undefined && object.tint !== null)
+      ? PluginThemeTint.fromPartial(object.tint)
+      : undefined;
+    message.saturation = object.saturation ?? undefined;
     return message;
   },
 };

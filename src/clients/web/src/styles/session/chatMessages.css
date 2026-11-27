@@ -257,8 +257,8 @@
   padding: 6px 12px;
   border: var(--boxteam-theme-chatBubble-border-width, 1px) solid var(--boxteam-theme-chatBubble-border-color, var(--bt-chat-request-border));
   border-radius: var(--boxteam-theme-chatBubble-radius, 12px);
-  backdrop-filter: var(--boxteam-theme-chatBubble-blur, none);
-  background: var(--bt-chat-request-background);
+  backdrop-filter: var(--boxteam-theme-chatBubble-filter, none);
+  background: var(--boxteam-theme-chatBubble-tint, var(--bt-chat-request-background));
   color: var(--bt-chat-request-foreground);
   box-shadow: var(--boxteam-theme-chatBubble-shadow, 0 1px 1px color-mix(in srgb, var(--bt-text-primary) 3%, transparent));
 }

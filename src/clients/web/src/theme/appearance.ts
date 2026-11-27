@@ -29,7 +29,7 @@ function object(value: unknown, path: string, allowed?: readonly string[]): Reco
   return fields;
 }
 const hexColor = /^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$/;
-const numericLimits: Record<string, number | undefined> = { radius: 32, blur: 24, border_width: 4 };
+const numericLimits: Record<string, number | undefined> = { radius: 32, blur: 24, border_width: 4, saturation: 200 };
 export function readAppearanceSettings(value: unknown): AppearanceSettings {
   const fields = object(value ?? DEFAULT_APPEARANCE, APPEARANCE_SETTING, ['theme', 'overrides']);
   let theme: PluginThemeSelection | null = null;
@@ -47,7 +47,13 @@ export function readAppearanceSettings(value: unknown): AppearanceSettings {
   if (overrides.background !== undefined) readAppearanceBackground(overrides.background);
   if (overrides.surfaces !== undefined) {
     for (const [role, raw] of Object.entries(object(overrides.surfaces, 'overrides.surfaces', surfaceRoles))) {
-      for (const [key, field] of Object.entries(object(raw, `surfaces.${role}`, ['radius', 'blur', 'border_width', 'border_color', 'shadow']))) {
+      for (const [key, field] of Object.entries(object(raw, `surfaces.${role}`, ['radius', 'blur', 'border_width', 'border_color', 'shadow', 'tint', 'saturation']))) {
+        if (key === 'tint') {
+          for (const color of Object.values(object(field, `surfaces.${role}.tint`, ['top', 'middle', 'bottom']))) {
+            if (typeof color !== 'string' || !hexColor.test(color)) throw new Error(`surfaces.${role}.tint: 色点必须为十六进制色值`);
+          }
+          continue;
+        }
         const limit = numericLimits[key];
         const valid = limit !== undefined ? typeof field === 'number' && Number.isInteger(field) && field >= 0 && field <= limit
           : key === 'border_color' ? typeof field === 'string' && hexColor.test(field)
@@ -61,5 +67,22 @@ export function readAppearanceSettings(value: unknown): AppearanceSettings {
 
 /** 三层逐字段合并；空角色不抹掉主题其它参数，用户可用 0 或 none 明确撤销。 */
 export function mergeAppearanceSurfaces(theme: AppearanceSurfaces = {}, overrides: AppearanceSurfaces = {}): AppearanceSurfaces {
-  return Object.fromEntries(surfaceRoles.map(role => [role, { ...theme[role], ...overrides[role] }]));
+  return Object.fromEntries(surfaceRoles.map(role => [role, {
+    ...theme[role], ...overrides[role],
+    ...(theme[role]?.tint || overrides[role]?.tint ? { tint: { ...theme[role]?.tint, ...overrides[role]?.tint } } : {}),
+  }]));
+}
+
+/** 唯一材质配方：宿主生成有限 CSS 参数，浏览器按各处真实背景合成。 */
+export function resolveSurfaceMaterial(surface: PluginThemeSurface): Record<string, string> {
+  const material: Record<string, string> = {};
+  for (const key of ['radius', 'border_width'] as const) {
+    if (surface[key] != null) material[key] = `${surface[key]}px`;
+  }
+  if (surface.border_color != null) material.border_color = surface.border_color;
+  if (surface.shadow != null) material.shadow = ({ none: 'none', subtle: '0 2px 8px #00000024', elevated: '0 12px 36px #00000040' })[surface.shadow as 'none' | 'subtle' | 'elevated'];
+  const filter = [surface.blur != null ? `blur(${surface.blur}px)` : '', surface.saturation != null ? `saturate(${surface.saturation}%)` : ''].filter(Boolean);
+  if (filter.length) material.filter = filter.join(' ');
+  if (surface.tint) material.tint = `linear-gradient(180deg, ${surface.tint.top ?? '#00000000'} 0%, ${surface.tint.middle ?? '#00000000'} 50%, ${surface.tint.bottom ?? '#00000000'} 100%)`;
+  return material;
 }

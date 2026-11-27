@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "package_id": "boxteam.alpine-lake",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "name": "雪山湖泊 · Alpine Lake",
   "description": "雪山湖泊背景、半透明深色侧栏与毛玻璃聊天工作台。",
   "extension_contract_version": 1,
@@ -136,24 +136,47 @@
               },
               "chatBubble": {
                 "radius": 20,
-                "blur": 2
+                "blur": 2,
+                "tint": {
+                  "top": "#e2f5ffe6",
+                  "middle": "#daf1ffde",
+                  "bottom": "#cbe9ffd9"
+                }
               },
               "composer": {
                 "radius": 16,
                 "blur": 12,
                 "border_width": 1,
                 "border_color": "#edf8ff55",
-                "shadow": "subtle"
+                "shadow": "subtle",
+                "saturation": 110,
+                "tint": {
+                  "top": "#c6e8eb33",
+                  "middle": "#b7dce54d",
+                  "bottom": "#9bc6c640"
+                }
               },
               "sidebar": {
                 "radius": 10,
-                "blur": 4,
+                "blur": 3,
                 "border_width": 1,
-                "border_color": "#d3ebfa25"
+                "border_color": "#d3ebfa25",
+                "saturation": 110,
+                "tint": {
+                  "top": "#08252d66",
+                  "middle": "#08252d20",
+                  "bottom": "#08252d80"
+                }
               },
               "chrome": {
                 "blur": 3,
-                "border_color": "#d3ebfa25"
+                "border_color": "#d3ebfa25",
+                "saturation": 110,
+                "tint": {
+                  "top": "#08252d66",
+                  "middle": "#08252d24",
+                  "bottom": "#08252d66"
+                }
               }
             }
           }

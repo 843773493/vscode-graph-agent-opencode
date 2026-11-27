@@ -10,7 +10,7 @@ import { resolvePluginTheme, pluginThemeBackgroundUrl } from './extensions/plugi
 import { workspaceContext } from './workspaceContext.js';
 import { onGatewayTokenInvalidated } from '../../web/src/api/http.js';
 import './pluginTheme.css';
-import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, surfaceRoles } from '../../web/src/theme/appearance.js';
+import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, resolveSurfaceMaterial, surfaceRoles } from '../../web/src/theme/appearance.js';
 import { Registry } from '../upstream/src/vs/platform/registry/common/platform.js';
 import { ConfigurationScope, Extensions, type IConfigurationRegistry } from '../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
 import { IConfigurationService } from '../upstream/src/vs/platform/configuration/common/configuration.js';
@@ -95,6 +95,10 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
                   border_width: { type: 'integer', minimum: 0, maximum: 4 },
                   border_color: { type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$' },
                   shadow: { type: 'string', enum: ['none', 'subtle', 'elevated'] },
+                  saturation: { type: 'integer', minimum: 0, maximum: 200 },
+                  tint: { type: 'object', additionalProperties: false, properties: Object.fromEntries(['top', 'middle', 'bottom'].map(key => [key, {
+                    type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$',
+                  }])) },
                 },
               }])),
             },
@@ -203,11 +207,7 @@ class AppearanceContribution extends Disposable {
       for (const [id, value] of Object.entries({ ...theme?.colors, ...settings.overrides.colors })) colors[id] = Color.fromHex(value);
       this.overlay.value = this.themes.registerColorThemeOverlay(() => colors);
       for (const [role, surface] of Object.entries(mergeAppearanceSurfaces(theme?.surfaces, settings.overrides.surfaces))) {
-        for (const [key, value] of Object.entries(surface ?? {})) {
-          if (value === undefined || value === null) continue;
-          const css = key === 'blur' ? `blur(${value}px)` : key === 'shadow'
-            ? ({ none: 'none', subtle: '0 2px 8px #00000024', elevated: '0 12px 36px #00000040' } as const)[value as 'none' | 'subtle' | 'elevated']
-            : typeof value === 'number' ? `${value}px` : value;
+        for (const [key, css] of Object.entries(resolveSurfaceMaterial(surface ?? {}))) {
           this.layout.mainContainer.style.setProperty(`--boxteam-theme-${role}-${key.replaceAll('_', '-')}`, css);
           this.layout.mainContainer.classList.add(`boxteam-theme-${role}-${key}`);
         }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeAppearanceSurfaces, readAppearanceSettings } from './appearance';
+import { mergeAppearanceSurfaces, readAppearanceSettings, resolveSurfaceMaterial } from './appearance';
 
 const selection = { gateway_id: 'gateway', package_id: 'theme', package_version: '1.0.0', plugin_id: 'lake', theme_id: 'lake' };
 describe('单一外观设置', () => {
@@ -13,12 +13,26 @@ describe('单一外观设置', () => {
     const appearance = readAppearanceSettings({ overrides: { background: { image: 'https://example.com/lake.webp' } } });
     expect(appearance.overrides.background).toEqual({ image: 'https://example.com/lake.webp' });
   });
+  test('用户按色点覆盖渐变，合成同时保留主题模糊与饱和度', () => {
+    const settings = readAppearanceSettings({ overrides: { surfaces: { sidebar: { tint: { middle: '#00000000' }, saturation: 0 } } } });
+    const surface = mergeAppearanceSurfaces({ sidebar: { blur: 3, saturation: 110, tint: { top: '#08252d66', middle: '#08252d20', bottom: '#08252d80' } } }, settings.overrides.surfaces).sidebar!;
+    expect(resolveSurfaceMaterial(surface)).toEqual({
+      filter: 'blur(3px) saturate(0%)',
+      tint: 'linear-gradient(180deg, #08252d66 0%, #00000000 50%, #08252d80 100%)',
+    });
+    expect(resolveSurfaceMaterial({})).toEqual({});
+    expect(resolveSurfaceMaterial({ tint: { top: '#08252d66' } }).tint)
+      .toBe('linear-gradient(180deg, #08252d66 0%, #00000000 50%, #00000000 100%)');
+  });
   test.each([
     { css: 'body { display: none }' },
     { surfaces: { unknown: { radius: 8 } } },
     { surfaces: { composer: { blur: 25 } } },
     { surfaces: { composer: { radius: -1 } } },
     { surfaces: { dialog: { shadow: 'url(https://example.com)' } } },
+    { surfaces: { sidebar: { tint: { top: 'url(https://example.com)' } } } },
+    { surfaces: { sidebar: { tint: { angle: 45 } } } },
+    { surfaces: { sidebar: { saturation: 201 } } },
     { colors: { 'editor.background': 'url(https://example.com)' } },
   ])('拒绝未开放字段和可执行样式 %j', overrides => {
     expect(() => readAppearanceSettings({ overrides })).toThrow();

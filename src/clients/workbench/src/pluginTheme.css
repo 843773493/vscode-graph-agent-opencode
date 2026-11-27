@@ -11,22 +11,22 @@
 }
 /* 壁纸材质覆盖原生 Grid 槽位及其浮动留白，避免栏内模糊、栏外露出锐利亮带。 */
 .monaco-workbench.boxteam-theme-background.floating-panels .split-view-view:has(> .part.sidebar) {
-  background-color: var(--vscode-surface-background);
-  backdrop-filter: var(--boxteam-theme-sidebar-blur, none);
+  background: var(--boxteam-theme-sidebar-tint, var(--vscode-surface-background));
+  backdrop-filter: var(--boxteam-theme-sidebar-filter, none);
 }
 .monaco-workbench.boxteam-theme-background.floating-panels .split-view-view:has(> .part.auxiliarybar) {
-  background-color: var(--vscode-sideBar-background);
-  backdrop-filter: var(--boxteam-theme-sidebar-blur, none);
+  background: var(--boxteam-theme-sidebar-tint, var(--vscode-sideBar-background));
+  backdrop-filter: var(--boxteam-theme-sidebar-filter, none);
 }
 .monaco-workbench.boxteam-theme-background.floating-panels .split-view-view:has(> .part.activitybar) {
-  background-color: var(--vscode-modernActivityBar-background);
-  backdrop-filter: var(--boxteam-theme-chrome-blur, none);
+  background: var(--boxteam-theme-chrome-tint, var(--vscode-modernActivityBar-background));
+  backdrop-filter: var(--boxteam-theme-chrome-filter, none);
 }
 .monaco-workbench.boxteam-theme-background.floating-panels:has(.part.titlebar.inactive) .split-view-view:has(> .part.activitybar) {
-  background-color: var(--vscode-modernActivityBar-inactiveBackground);
+  background: var(--boxteam-theme-chrome-tint, var(--vscode-modernActivityBar-inactiveBackground));
 }
-.monaco-workbench.boxteam-theme-background.floating-panels .part:is(.sidebar, .auxiliarybar, .activitybar) {
-  background-color: transparent !important;
+.monaco-workbench.boxteam-plugin-theme.boxteam-theme-background.floating-panels .part:is(.sidebar, .auxiliarybar, .activitybar) {
+  background: transparent !important;
   backdrop-filter: none;
 }
 /* 编辑器内容保留锐利壁纸；只沿原浮动间距为外侧间隙着色，不改变 Grid 或 Sash 的尺寸。 */
@@ -44,17 +44,22 @@
   background-color: var(--vscode-titleBar-inactiveBackground) !important;
 }
 .monaco-workbench.boxteam-theme-chrome-radius :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-radius: var(--boxteam-theme-chrome-radius); }
-.monaco-workbench.boxteam-theme-chrome-blur :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { backdrop-filter: var(--boxteam-theme-chrome-blur); }
+.monaco-workbench.boxteam-theme-chrome-filter :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { backdrop-filter: var(--boxteam-theme-chrome-filter); }
+.monaco-workbench.boxteam-plugin-theme.boxteam-theme-chrome-tint :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { background: var(--boxteam-theme-chrome-tint) !important; }
 .monaco-workbench.boxteam-theme-chrome-border_width :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-width: var(--boxteam-theme-chrome-border-width) !important; }
 .monaco-workbench.boxteam-theme-chrome-border_color :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-color: var(--boxteam-theme-chrome-border-color) !important; }
 .monaco-workbench.boxteam-theme-chrome-shadow :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { box-shadow: var(--boxteam-theme-chrome-shadow); }
 .monaco-workbench.boxteam-theme-sidebar-radius :is(.part.sidebar, .part.auxiliarybar) { border-radius: var(--boxteam-theme-sidebar-radius); }
-.monaco-workbench.boxteam-theme-sidebar-blur :is(.part.sidebar, .part.auxiliarybar) { backdrop-filter: var(--boxteam-theme-sidebar-blur); }
+.monaco-workbench.boxteam-theme-sidebar-filter :is(.part.sidebar, .part.auxiliarybar) { backdrop-filter: var(--boxteam-theme-sidebar-filter); }
+.monaco-workbench.boxteam-plugin-theme.boxteam-theme-sidebar-tint :is(.part.sidebar, .part.auxiliarybar) { background: var(--boxteam-theme-sidebar-tint) !important; }
+/* 原生视图的内容底色不能盖住宿主已声明的整区材质。 */
+.monaco-workbench.boxteam-theme-sidebar-tint :is(.part.sidebar, .part.auxiliarybar) :is(.composite.title, .pane) { background-color: transparent !important; }
 .monaco-workbench.boxteam-theme-sidebar-border_width :is(.part.sidebar, .part.auxiliarybar) { border-width: var(--boxteam-theme-sidebar-border-width) !important; }
 .monaco-workbench.boxteam-theme-sidebar-border_color :is(.part.sidebar, .part.auxiliarybar) { border-color: var(--boxteam-theme-sidebar-border-color) !important; }
 .monaco-workbench.boxteam-theme-sidebar-shadow :is(.part.sidebar, .part.auxiliarybar) { box-shadow: var(--boxteam-theme-sidebar-shadow); }
 .monaco-workbench.boxteam-theme-dialog-radius .monaco-dialog-box { border-radius: var(--boxteam-theme-dialog-radius); }
-.monaco-workbench.boxteam-theme-dialog-blur .monaco-dialog-box { backdrop-filter: var(--boxteam-theme-dialog-blur); }
+.monaco-workbench.boxteam-theme-dialog-filter .monaco-dialog-box { backdrop-filter: var(--boxteam-theme-dialog-filter); }
+.monaco-workbench.boxteam-theme-dialog-tint .monaco-dialog-box { background: var(--boxteam-theme-dialog-tint); }
 .monaco-workbench.boxteam-theme-dialog-border_width .monaco-dialog-box { border-width: var(--boxteam-theme-dialog-border-width) !important; }
 .monaco-workbench.boxteam-theme-dialog-border_color .monaco-dialog-box { border-color: var(--boxteam-theme-dialog-border-color) !important; }
 .monaco-workbench.boxteam-theme-dialog-shadow .monaco-dialog-box { box-shadow: var(--boxteam-theme-dialog-shadow); }
