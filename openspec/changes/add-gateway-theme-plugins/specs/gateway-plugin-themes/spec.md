@@ -40,6 +40,14 @@
 
 系统 SHALL 在当前 Workbench profile 保存精确主题身份，支持无需服务重启的选择、切换和关闭；以一个分组外观对象保存 theme 和 overrides，按产品默认值 → 所选主题 → 用户覆盖逐字段生效；关闭后撤销主题层并保留用户覆盖，不修改 gateway.jsonc。
 
+#### Scenario: 五组 Composer 图片装饰
+- **WHEN** 主题声明 composer 的 center／cap／body／corner／edging 五组装饰图片
+- **THEN** 原安装器校验完整图片组及包内路径，原外观 owner 预载后按真实比例发布，带身宽度保持输入框的 80%；窄屏、增高和分屏跟随所属输入框，装饰不阻挡输入或发送，不执行主题脚本或任意 CSS
+
+#### Scenario: 用户关闭装饰
+- **WHEN** 用户将 composer.ornament 覆盖为空对象或关闭所选主题
+- **THEN** 沿原外观 owner 撤销该图片组，保留其它有效用户覆盖；迟到图片不得重新显示装饰
+
 #### Scenario: 切换与关闭
 - **WHEN** 用户选中雪山主题后关闭主题
 - **THEN** 工作台先显示指定背景和透明表面，随后撤销全部主题投影，原配色与用户覆盖没有被覆写

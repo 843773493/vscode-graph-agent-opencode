@@ -102,6 +102,8 @@ message PluginThemeSurface {
   optional PluginThemeTint tint = 6;
   optional int32 saturation = 7;
   optional string fade = 8;
+  // Composer 的五组包内图片；空对象撤销装饰，非空时整组替换。
+  map<string, string> ornament = 9;
 }
 
 message PluginThemeContribution {

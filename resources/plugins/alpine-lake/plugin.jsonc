@@ -1,9 +1,9 @@
 {
   "manifest_version": 1,
   "package_id": "boxteam.alpine-lake",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "name": "雪山湖泊 · Alpine Lake",
-  "description": "雪山湖泊背景、半透明深色侧栏与毛玻璃聊天工作台。",
+  "description": "雪山湖泊背景、局部毛玻璃与五组绿植输入框装饰。",
   "extension_contract_version": 1,
   "plugins": [
     {
@@ -123,7 +123,9 @@
               "activityBar.activeBackground": "#75c7ff30",
               "activityBar.activeBorder": "#00000000",
               "modernActivityBar.border": "#d3ebfa25",
-              "modernPanel.border": "#d3ebfa25"
+              "modernPanel.border": "#d3ebfa25",
+              "boxteam.chat.inputForeground": "#163c4c",
+              "boxteam.chat.inputPlaceholderForeground": "#4d7383"
             },
             "background": {
               "image": "alpine-lake.webp",
@@ -144,16 +146,23 @@
                 }
               },
               "composer": {
-                "radius": 16,
+                "radius": 25,
                 "blur": 12,
-                "border_width": 1,
-                "border_color": "#edf8ff55",
+                "border_width": 2,
+                "border_color": "#c9dfb7",
                 "shadow": "subtle",
                 "saturation": 110,
                 "tint": {
-                  "top": "#c6e8eb33",
-                  "middle": "#b7dce54d",
-                  "bottom": "#9bc6c640"
+                  "top": "#e7f3e7dc",
+                  "middle": "#d0e8decc",
+                  "bottom": "#b9ddd5cc"
+                },
+                "ornament": {
+                  "center": "foliage-center.png",
+                  "cap": "foliage-vine-cap.png",
+                  "body": "foliage-vine-body.png",
+                  "corner": "foliage-corner.png",
+                  "edging": "foliage-edging.png"
                 }
               },
               "sidebar": {

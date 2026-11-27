@@ -62,7 +62,9 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
     (context.artifacts_dir / "theme-package-process.json").write_text(json.dumps({"command": command, "exit_code": packed.returncode}))
     assert packed.returncode == 0, f"{packed.stderr}\n{context.artifacts_dir}"
     with ZipFile(archive_path) as archive:
-        assert sorted(archive.namelist()) == ["alpine-lake.webp", "plugin.jsonc"]
+        expected_files = ["alpine-lake.webp", "plugin.jsonc", "foliage-center.png", "foliage-vine-cap.png",
+                          "foliage-vine-body.png", "foliage-corner.png", "foliage-edging.png"]
+        assert sorted(archive.namelist()) == sorted(expected_files)
         for name in archive.namelist():
             assert archive.read(name) == (Path.cwd() / "resources/plugins/alpine-lake" / name).read_bytes()
     home = context.boxteam_home_for_node(request.node.nodeid)
@@ -81,6 +83,15 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
             assert image.content == (Path.cwd() / "resources/plugins/alpine-lake/alpine-lake.webp").read_bytes()
             assert image.headers["content-type"] == "image/webp"
             assert client.get(image_path.replace(gateway_id, "other-gateway")).status_code == 409
+            for role, asset in json.loads((Path.cwd() / "resources/plugins/alpine-lake/plugin.jsonc").read_text())["plugins"][0]["contributes"]["themes"][0]["surfaces"]["composer"]["ornament"].items():
+                url = image_path.removesuffix("/background") + "/ornament/" + role
+                response = client.get(url).raise_for_status()
+                assert response.content == (Path.cwd() / "resources/plugins/alpine-lake" / asset).read_bytes()
+                assert response.headers["content-type"] == "image/png"
+                assert client.get(url.replace(gateway_id, "other-gateway")).status_code == 409
+                with httpx.Client(base_url=client.base_url) as unauthenticated:
+                    assert unauthenticated.get(url).status_code == 403
+            assert client.get(image_path.removesuffix("/background") + "/ornament/unknown").status_code == 404
             with httpx.Client(base_url=client.base_url) as unauthenticated:
                 assert unauthenticated.get(image_path).status_code == 403
         chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")

@@ -10,7 +10,7 @@ import { resolvePluginTheme, pluginThemeBackgroundUrl } from './extensions/plugi
 import { workspaceContext } from './workspaceContext.js';
 import { onGatewayTokenInvalidated } from '../../web/src/api/http.js';
 import './pluginTheme.css';
-import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, resolveSurfaceMaterial, surfaceRoles } from '../../web/src/theme/appearance.js';
+import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, resolveSurfaceMaterial, surfaceRoles, ornamentRoles, loadComposerOrnament } from '../../web/src/theme/appearance.js';
 import { Registry } from '../upstream/src/vs/platform/registry/common/platform.js';
 import { ConfigurationScope, Extensions, type IConfigurationRegistry } from '../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
 import { IConfigurationService } from '../upstream/src/vs/platform/configuration/common/configuration.js';
@@ -53,6 +53,8 @@ export function getTerminalTheme(theme: IColorTheme): ITheme {
 // 聊天专属颜色仍由原主题扩展和 workbench.colorCustomizations 提供。
 registerColor('boxteam.chat.background', 'editor.background', t('appearance.chatBackground'));
 registerColor('boxteam.chat.inputBackground', 'input.background', t('appearance.inputBackground'));
+registerColor('boxteam.chat.inputForeground', 'input.foreground', t('appearance.inputForeground'));
+registerColor('boxteam.chat.inputPlaceholderForeground', 'input.placeholderForeground', t('appearance.inputPlaceholderForeground'));
 registerColor('boxteam.chat.requestBackground', 'chat.requestBackground', t('appearance.requestBackground'));
 registerColor('boxteam.chat.requestForeground', 'editor.foreground', t('appearance.requestForeground'));
 registerColor('boxteam.chat.textShadow', Color.transparent, t('appearance.textShadow'));
@@ -96,6 +98,11 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
                   border_color: { type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$' },
                   shadow: { type: 'string', enum: ['none', 'subtle', 'elevated'] },
                   saturation: { type: 'integer', minimum: 0, maximum: 200 },
+                  ...(role === 'composer' ? { ornament: {
+                    type: 'object', additionalProperties: false,
+                    anyOf: [{ maxProperties: 0 }, { required: [...ornamentRoles] }],
+                    properties: Object.fromEntries(ornamentRoles.map(key => [key, { type: 'string', pattern: '^https?://.+' }])),
+                  } } : {}),
                   ...(role === 'sidebar' ? { fade: { type: 'string', enum: ['none', 'outer-corners'] } } : {}),
                   tint: { type: 'object', additionalProperties: false, properties: Object.fromEntries(['top', 'middle', 'bottom'].map(key => [key, {
                     type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$',
@@ -199,6 +206,14 @@ class AppearanceContribution extends Disposable {
     background = readWorkbenchBackground({ ...background, ...settings.overrides.background });
     const result = await loadAndApplyBackground(background, { root: this.layout.mainContainer, signal });
     signal.throwIfAborted();
+    const themeSurfaces = { ...theme?.surfaces };
+    if (selection && themeSurfaces.composer?.ornament) {
+      themeSurfaces.composer = { ...themeSurfaces.composer,
+        ornament: Object.fromEntries(Object.keys(themeSurfaces.composer.ornament).map(role => [role, pluginThemeBackgroundUrl(selection, role)])) };
+    }
+    const surfaces = mergeAppearanceSurfaces(result.backgroundWarning ? {} : themeSurfaces, settings.overrides.surfaces);
+    const ornament = await loadComposerOrnament(surfaces.composer?.ornament ?? {}, signal);
+    signal.throwIfAborted();
     this.clearPluginTheme();
     if (result.backgroundWarning) {
       this.log.warn(errorMessage(result.backgroundWarning)); this.notifications.warn(failureSummary(result.backgroundWarning));
@@ -209,11 +224,15 @@ class AppearanceContribution extends Disposable {
       const colors: IColorMap = {};
       for (const [id, value] of Object.entries({ ...theme?.colors, ...settings.overrides.colors })) colors[id] = Color.fromHex(value);
       this.overlay.value = this.themes.registerColorThemeOverlay(() => colors);
-      for (const [role, surface] of Object.entries(mergeAppearanceSurfaces(theme?.surfaces, settings.overrides.surfaces))) {
+      for (const [role, surface] of Object.entries(surfaces)) {
         for (const [key, css] of Object.entries(resolveSurfaceMaterial(surface ?? {}))) {
           this.layout.mainContainer.style.setProperty(`--boxteam-theme-${role}-${key.replaceAll('_', '-')}`, css);
           this.layout.mainContainer.classList.add(`boxteam-theme-${role}-${key}`);
         }
+      }
+      if (Object.keys(ornament).length) this.layout.mainContainer.classList.add('boxteam-theme-composer-ornament');
+      for (const [key, value] of Object.entries(ornament)) {
+        this.layout.mainContainer.style.setProperty(`--boxteam-theme-composer-ornament-${key}`, value);
       }
       this.layout.mainContainer.style.setProperty('--bt-surface-background-images', 'none');
       this.layout.mainContainer.classList.add('boxteam-plugin-theme');

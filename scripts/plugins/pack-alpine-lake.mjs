@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { parse } from 'jsonc-parser';
 import { archivePluginDirectory, pluginDirectoryDigest } from './artifact-directory.mjs';
 
-export const ALPINE_LAKE_FILES = ['plugin.jsonc', 'alpine-lake.webp'];
+export const ALPINE_LAKE_FILES = ['plugin.jsonc', 'alpine-lake.webp', 'foliage-center.png', 'foliage-vine-cap.png', 'foliage-vine-body.png', 'foliage-corner.png', 'foliage-edging.png'];
 
 /** 纯声明主题不准备依赖，开发与发行共用同一文件清单。 */
 export function buildAlpineLakeDirectory({ projectRoot, output, development = false }) {

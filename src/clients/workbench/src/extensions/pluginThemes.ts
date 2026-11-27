@@ -11,8 +11,8 @@ import { workspaceContext } from '../workspaceContext.js';
 import { APPEARANCE_SETTING } from '../../../web/src/theme/theme.js';
 import { readAppearanceSettings, themeSelectionKeys, type PluginThemeSelection } from '../../../web/src/theme/appearance.js';
 
-export function pluginThemeBackgroundUrl(selection: PluginThemeSelection): string {
-  return new URL('/api/gateway/theme-packages/' + themeSelectionKeys.map(key => encodeURIComponent(selection[key])).join('/') + '/background', location.href).href;
+export function pluginThemeBackgroundUrl(selection: PluginThemeSelection, ornament?: string): string {
+  return new URL('/api/gateway/theme-packages/' + themeSelectionKeys.map(key => encodeURIComponent(selection[key])).join('/') + (ornament ? '/ornament/' + encodeURIComponent(ornament) : '/background'), location.href).href;
 }
 
 /** 每次应用解析原安装库存，不复制主题正文到 profile 或另建主题目录。 */

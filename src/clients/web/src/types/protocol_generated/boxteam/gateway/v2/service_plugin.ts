@@ -107,7 +107,16 @@ export interface PluginThemeSurface {
   shadow?: string | undefined;
   tint?: PluginThemeTint | undefined;
   saturation?: number | undefined;
-  fade?: string | undefined;
+  fade?:
+    | string
+    | undefined;
+  /** Composer 的五组包内图片；空对象撤销装饰，非空时整组替换。 */
+  ornament: { [key: string]: string };
+}
+
+export interface PluginThemeSurface_OrnamentEntry {
+  key: string;
+  value: string;
 }
 
 export interface PluginThemeContribution {
@@ -992,6 +1001,7 @@ function createBasePluginThemeSurface(): PluginThemeSurface {
     tint: undefined,
     saturation: undefined,
     fade: undefined,
+    ornament: {},
   };
 }
 
@@ -1006,6 +1016,20 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
       tint: isSet(object.tint) ? PluginThemeTint.fromJSON(object.tint) : undefined,
       saturation: isSet(object.saturation) ? globalThis.Number(object.saturation) : undefined,
       fade: isSet(object.fade) ? globalThis.String(object.fade) : undefined,
+      ornament: isObject(object.ornament)
+        ? (globalThis.Object.entries(object.ornament) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
     };
   },
 
@@ -1035,6 +1059,15 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
     if (message.fade !== undefined) {
       obj.fade = message.fade;
     }
+    if (message.ornament) {
+      const entries = globalThis.Object.entries(message.ornament) as [string, string][];
+      if (entries.length > 0) {
+        obj.ornament = {};
+        entries.forEach(([k, v]) => {
+          obj.ornament[k] = v;
+        });
+      }
+    }
     return obj;
   },
 
@@ -1053,6 +1086,53 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
       : undefined;
     message.saturation = object.saturation ?? undefined;
     message.fade = object.fade ?? undefined;
+    message.ornament = (globalThis.Object.entries(object.ornament ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePluginThemeSurface_OrnamentEntry(): PluginThemeSurface_OrnamentEntry {
+  return { key: "", value: "" };
+}
+
+export const PluginThemeSurface_OrnamentEntry: MessageFns<PluginThemeSurface_OrnamentEntry> = {
+  fromJSON(object: any): PluginThemeSurface_OrnamentEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: PluginThemeSurface_OrnamentEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeSurface_OrnamentEntry>, I>>(
+    base?: I,
+  ): PluginThemeSurface_OrnamentEntry {
+    return PluginThemeSurface_OrnamentEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeSurface_OrnamentEntry>, I>>(
+    object: I,
+  ): PluginThemeSurface_OrnamentEntry {
+    const message = createBasePluginThemeSurface_OrnamentEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };

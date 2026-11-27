@@ -430,14 +430,14 @@ def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str
     for plugin in manifest.plugins:
         _validate_contribution_schemas(plugin)
         for theme in plugin.contributes.themes:
-            if theme.background is None:
-                continue
-            image = theme.background.image
-            if _declared_file(image, available, f"主题背景: {theme.id}") is None:
-                raise ValueError(f"主题背景文件不存在: {theme.id}")
-            image_format, _, _ = validate_ui_image(read_file(image))
-            if PurePosixPath(image).suffix.lower() not in SUPPORTED_EXTENSIONS[image_format]:
-                raise ValueError(f"主题背景扩展名与图片格式不符: {theme.id}")
+            images = ([theme.background.image] if theme.background else [])
+            images += [image for surface in theme.surfaces.values() for image in surface.ornament.values()]
+            for image in images:
+                if _declared_file(image, available, f"主题图片: {theme.id}") is None:
+                    raise ValueError(f"主题图片文件不存在: {theme.id}: {image}")
+                image_format, _, _ = validate_ui_image(read_file(image))
+                if PurePosixPath(image).suffix.lower() not in SUPPORTED_EXTENSIONS[image_format]:
+                    raise ValueError(f"主题图片扩展名与图片格式不符: {theme.id}")
         if plugin.runtime is not None:
             entrypoint = plugin.entrypoint
             if entrypoint is None or _declared_file(entrypoint[0], available, f"插件入口: {plugin.id}") is None:

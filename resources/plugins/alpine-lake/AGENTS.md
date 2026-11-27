@@ -4,7 +4,7 @@
 
 # 可修改内容
 
-plugin.jsonc 的原生颜色 token、主题参数与 alpine-lake.webp 背景。
+plugin.jsonc 的原生颜色 token、主题参数、alpine-lake.webp 背景与五组绿植 PNG 素材。
 
 # 不可修改内容
 

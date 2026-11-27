@@ -159,7 +159,14 @@ class PluginThemeTint(_message.Message):
     def __init__(self, top: _Optional[str] = ..., middle: _Optional[str] = ..., bottom: _Optional[str] = ...) -> None: ...
 
 class PluginThemeSurface(_message.Message):
-    __slots__ = ("radius", "blur", "border_width", "border_color", "shadow", "tint", "saturation", "fade")
+    __slots__ = ("radius", "blur", "border_width", "border_color", "shadow", "tint", "saturation", "fade", "ornament")
+    class OrnamentEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     RADIUS_FIELD_NUMBER: _ClassVar[int]
     BLUR_FIELD_NUMBER: _ClassVar[int]
     BORDER_WIDTH_FIELD_NUMBER: _ClassVar[int]
@@ -168,6 +175,7 @@ class PluginThemeSurface(_message.Message):
     TINT_FIELD_NUMBER: _ClassVar[int]
     SATURATION_FIELD_NUMBER: _ClassVar[int]
     FADE_FIELD_NUMBER: _ClassVar[int]
+    ORNAMENT_FIELD_NUMBER: _ClassVar[int]
     radius: int
     blur: int
     border_width: int
@@ -176,7 +184,8 @@ class PluginThemeSurface(_message.Message):
     tint: PluginThemeTint
     saturation: int
     fade: str
-    def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ..., tint: _Optional[_Union[PluginThemeTint, _Mapping]] = ..., saturation: _Optional[int] = ..., fade: _Optional[str] = ...) -> None: ...
+    ornament: _containers.ScalarMap[str, str]
+    def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ..., tint: _Optional[_Union[PluginThemeTint, _Mapping]] = ..., saturation: _Optional[int] = ..., fade: _Optional[str] = ..., ornament: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class PluginThemeContribution(_message.Message):
     __slots__ = ("id", "name", "colors", "background", "surfaces")

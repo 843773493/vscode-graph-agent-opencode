@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeAppearanceSurfaces, readAppearanceSettings, resolveSurfaceMaterial } from './appearance';
+import { mergeAppearanceSurfaces, readAppearanceSettings, resolveSurfaceMaterial, loadComposerOrnament, ornamentRoles } from './appearance';
 
 const selection = { gateway_id: 'gateway', package_id: 'theme', package_version: '1.0.0', plugin_id: 'lake', theme_id: 'lake' };
 describe('单一外观设置', () => {
@@ -47,5 +47,53 @@ describe('单一外观设置', () => {
     { colors: { 'editor.background': 'url(https://example.com)' } },
   ])('拒绝未开放字段和可执行样式 %j', overrides => {
     expect(() => readAppearanceSettings({ overrides })).toThrow();
+  });
+});
+
+
+describe('Composer 五组装饰', () => {
+  const images = Object.fromEntries(ornamentRoles.map(role => [role, `https://example.com/${role}.png`]));
+  test('空对象撤销整组图片，保留同角色的其它表面设置', () => {
+    const overrides = readAppearanceSettings({ overrides: { surfaces: { composer: { ornament: {} } } } });
+    const surface = mergeAppearanceSurfaces({ composer: { radius: 25, ornament: images } }, overrides.overrides.surfaces).composer;
+    expect(surface).toEqual({ radius: 25, ornament: {} });
+  });
+  test('尺寸从真实预载结果计算，取消后不能发布旧装饰', async () => {
+    const pending: HTMLImageElement[] = [];
+    const controller = new AbortController();
+    const load = loadComposerOrnament(images, controller.signal, () => {
+      const image = { naturalWidth: 180, naturalHeight: 81 } as HTMLImageElement;
+      pending.push(image); return image;
+    });
+    controller.abort(new Error('主题已切换'));
+    for (const image of pending) image.onload?.(new Event('load'));
+    await expect(load).rejects.toThrow('主题已切换');
+    const loaded: HTMLImageElement[] = [];
+    const current = loadComposerOrnament(images, new AbortController().signal, () => {
+      const image = { naturalWidth: 180, naturalHeight: 81 } as HTMLImageElement;
+      loaded.push(image); return image;
+    });
+    for (const image of loaded) image.onload?.(new Event('load'));
+    const material = await current;
+    expect(Number(material['band-ratio'])).toBeCloseTo(540 / 81);
+    expect(parseFloat(material['cap-width'])).toBeCloseTo(100 / 3);
+    expect(material.center).toBe('url("https://example.com/center.png")');
+  });
+  test('没有装饰时不请求资源；坏图显式失败', async () => {
+    expect(await loadComposerOrnament({}, new AbortController().signal, () => { throw new Error('不应创建图片'); })).toEqual({});
+    const pending: HTMLImageElement[] = [];
+    const load = loadComposerOrnament(images, new AbortController().signal, () => {
+      const image = {} as HTMLImageElement; pending.push(image); return image;
+    });
+    for (const image of pending) image.onerror?.(new Event('error'));
+    await expect(load).rejects.toThrow('https://example.com/');
+  });
+  test.each([
+    { composer: { ornament: { center: 'https://example.com/image.png' } } },
+    { sidebar: { ornament: images } },
+    { composer: { ornament: { ...images, center: 'file:///tmp/leaf.png' } } },
+    { composer: { ornament: { ...images, css: 'body{display:none}' } } },
+  ])('拒绝不完整、错角色或非 HTTP 装饰 %j', surfaces => {
+    expect(() => readAppearanceSettings({ overrides: { surfaces } })).toThrow();
   });
 });

@@ -169,6 +169,13 @@ class PluginThemeSurface(_PluginValue):
     tint: PluginThemeTint | None = None
     saturation: int | None = Field(default=None, ge=0, le=200)
     fade: Literal["none", "outer-corners"] | None = None
+    ornament: dict[Literal["center", "cap", "body", "corner", "edging"], str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def complete_ornament(self) -> PluginThemeSurface:
+        if self.ornament and set(self.ornament) != {"center", "cap", "body", "corner", "edging"}:
+            raise ValueError("Composer 装饰必须完整声明 center、cap、body、corner、edging")
+        return self
 
 
 class PluginThemeContribution(_PluginValue):
@@ -186,6 +193,8 @@ class PluginThemeContribution(_PluginValue):
 
         if any(role != "sidebar" and surface.fade is not None for role, surface in self.surfaces.items()):
             raise ValueError("角落渐隐只适用于 sidebar 及其相连活动栏材质")
+        if any(role != "composer" and surface.ornament for role, surface in self.surfaces.items()):
+            raise ValueError("五组图片装饰只适用于 composer")
         for token, value in self.colors.items():
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9.]*", token) or not re.fullmatch(
                 r"#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})", value

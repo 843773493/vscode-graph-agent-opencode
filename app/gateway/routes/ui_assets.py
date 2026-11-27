@@ -42,24 +42,32 @@ router = APIRouter()
 
 @router.get("/api/gateway/theme-packages/{gateway_id}/{package_id}/{version}/{plugin_id}/{theme_id}/background",
             response_class=FileResponse)
-async def get_plugin_theme_background(
+@router.get("/api/gateway/theme-packages/{gateway_id}/{package_id}/{version}/{plugin_id}/{theme_id}/ornament/{asset}",
+            response_class=FileResponse)
+async def get_plugin_theme_image(
     gateway_id: str, package_id: str, version: str, plugin_id: str, theme_id: str,
     request: Request, auth: Annotated[GatewayAuthContext, Depends(verify_gateway_content_access)],
+    asset: str = "background",
 ):
     if auth.kind != "local":
-        raise HTTPException(403, "插件主题背景只允许入口 Gateway 本机凭据访问")
+        raise HTTPException(403, "插件主题图片只允许入口 Gateway 本机凭据访问")
     owner = request.app.state.service_plugins
     if gateway_id != owner.gateway_id:
-        raise HTTPException(409, "主题背景不属于当前 Gateway")
+        raise HTTPException(409, "主题图片不属于当前 Gateway")
     try:
         package = owner.packages.get(package_id, version)
         theme = next((theme for plugin in package.manifest.plugins if plugin.id == plugin_id
                       for theme in plugin.contributes.themes if theme.id == theme_id), None)
-        if theme is None or theme.background is None:
-            raise HTTPException(404, "已安装包中不存在该主题背景")
-        path = package.root / theme.background.image
+        if theme is None:
+            raise HTTPException(404, "已安装包中不存在该主题")
+        image = (theme.background.image if theme.background else None) if asset == "background" else (
+            theme.surfaces["composer"].ornament.get(asset) if "composer" in theme.surfaces else None
+        )
+        if image is None:
+            raise HTTPException(404, "已安装主题中不存在该图片")
+        path = package.root / image
         if not path.is_file():
-            raise HTTPException(409, "已安装主题背景文件缺失")
+            raise HTTPException(409, "已安装主题图片文件缺失")
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:

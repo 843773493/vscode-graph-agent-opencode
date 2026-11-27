@@ -158,8 +158,8 @@
   --bt-chat-text-shadow: var(--vscode-boxteam-chat-textShadow, transparent);
 
   /* 控件细节 */
-  --bt-chat-input-foreground: var(--vscode-input-foreground);
-  --bt-chat-input-placeholder: var(--vscode-input-placeholderForeground);
+  --bt-chat-input-foreground: var(--vscode-boxteam-chat-inputForeground, var(--vscode-input-foreground));
+  --bt-chat-input-placeholder: var(--vscode-boxteam-chat-inputPlaceholderForeground, var(--vscode-input-placeholderForeground));
   --bt-scrollbar-background: var(--vscode-scrollbarSlider-background);
   --bt-scrollbar-hover-background: var(--vscode-scrollbarSlider-hoverBackground);
   --bt-terminal-background: var(--vscode-terminal-background, var(--vscode-editor-background));

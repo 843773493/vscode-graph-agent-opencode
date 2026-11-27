@@ -57,8 +57,11 @@ try {
     })());
   });
   await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(root).toBeVisible();
+  // 冷启动先等待已有还原标记，再检查壳可见；不把通用 locator 的 5s 默认值当启动性能预算。
+  const startupStarted = performance.now();
   await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+  await expect(root).toBeVisible();
+  result.startupMs = performance.now() - startupStarted;
   await page.waitForFunction(() => !!globalThis.workbench?.commands);
   const created = await page.evaluate(async () => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
@@ -246,7 +249,7 @@ try {
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '4px');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(12px) saturate(0)');
   await expect.poll(() => root.evaluate(node => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-tint')))
-    .toBe('linear-gradient(180deg, #c6e8eb33 0%, #ffffff00 50%, #9bc6c640 100%)');
+    .toBe('linear-gradient(180deg, #e7f3e7dc 0%, #ffffff00 50%, #b9ddd5cc 100%)');
   await saveAppearance(current => ({ ...current, overrides: { ...current.overrides, surfaces: { composer: { radius: 4 } } } }));
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(12px) saturate(1.1)');
   await saveAppearance(current => ({ ...current, overrides: { ...current.overrides, background: { image: '' } } }));
@@ -290,6 +293,7 @@ try {
   }
   await choose(false);
   await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
+  await expect(page.locator('.composer-ornament').first()).toBeHidden();
   const restored = result.restored = await state();
   assert.deepEqual(restored, initial);
   await page.screenshot({ path: path.join(input.artifacts, 'native-theme-restored.png') });
@@ -351,6 +355,7 @@ try {
   await choose(true);
   result.composerFrame = await previewComposerFrame({ page, artifacts: input.artifacts, sessionId: result.sessionId, modelUrl: input.modelUrl });
   await choose(false);
+  await expect(page.locator('.composer-ornament').first()).toBeHidden();
   assert.deepEqual(result.pageErrors, []);
   result.phase = 'complete';
 } catch (error) {

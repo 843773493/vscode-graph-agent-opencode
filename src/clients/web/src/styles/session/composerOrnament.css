@@ -1,0 +1,66 @@
+/* 五组素材由同一外观 owner 发布；图片按真实比例缩放，装饰始终不接收输入。 */
+.composer-ornament {
+  display: var(--boxteam-theme-composer-ornament-display, none);
+  position: absolute;
+  inset: -3px;
+  pointer-events: none;
+}
+.composer-ornament::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 8px);
+  width: clamp(104px, 24cqi, 180px);
+  aspect-ratio: var(--boxteam-theme-composer-ornament-center-ratio);
+  transform: translateX(-50%);
+  background: var(--boxteam-theme-composer-ornament-center) no-repeat center / contain;
+}
+.composer-ornament-band {
+  position: absolute;
+  left: 10%;
+  top: 0;
+  width: 80%;
+  aspect-ratio: var(--boxteam-theme-composer-ornament-band-ratio);
+  transform: translateY(-50%);
+  display: flex;
+}
+.composer-ornament-cap {
+  flex: 0 0 var(--boxteam-theme-composer-ornament-cap-width);
+  height: 100%;
+  background: var(--boxteam-theme-composer-ornament-cap) no-repeat left center / auto 100%;
+}
+.composer-ornament-cap.right { transform: scaleX(-1); }
+.composer-ornament-body {
+  flex: 1;
+  height: 100%;
+  background: var(--boxteam-theme-composer-ornament-body) repeat-x left center / auto 100%;
+}
+.composer-ornament-corner {
+  position: absolute;
+  width: 56px;
+  aspect-ratio: var(--boxteam-theme-composer-ornament-corner-ratio);
+  background: var(--boxteam-theme-composer-ornament-corner) no-repeat center / contain;
+}
+.composer-ornament-corner.top-left { top: -4px; left: -4px; }
+.composer-ornament-corner.top-right { top: -4px; right: -4px; transform: scaleX(-1); }
+.composer-ornament-corner.bottom-left { bottom: -4px; left: -4px; transform: scaleY(-1); }
+.composer-ornament-corner.bottom-right { bottom: -4px; right: -4px; transform: scale(-1); }
+.composer-ornament-edging {
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  height: 8px;
+  opacity: .85;
+  background: var(--boxteam-theme-composer-ornament-edging) repeat-x left center / auto 100%;
+}
+.composer-ornament-edging.top { top: 8px; }
+.composer-ornament-edging.bottom { bottom: 7px; transform: scaleY(-1); }
+:host-context(.boxteam-theme-composer-ornament) .new-chat-input-area {
+  --bt-text-muted: var(--bt-chat-input-foreground);
+  --bt-icon-foreground: var(--bt-chat-input-foreground);
+  --bt-text-primary: var(--bt-chat-input-foreground);
+}
+@container composer (width < 400px) {
+  .composer-ornament-corner { width: 44px; }
+  .composer-ornament-edging { left: 34px; right: 34px; height: 6px; }
+}

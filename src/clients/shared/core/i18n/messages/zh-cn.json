@@ -180,6 +180,8 @@
   "appearance.imageLoadFailed": "背景图片加载失败: {0}",
   "appearance.imageWarning": "背景图加载失败，已清除展示图片，配置仍保留：{0}",
   "appearance.inputBackground": "BoxTeam 对话输入框的背景颜色。",
+  "appearance.inputForeground": "BoxTeam 对话输入框的文字颜色。",
+  "appearance.inputPlaceholderForeground": "BoxTeam 对话输入框的占位文字颜色。",
   "appearance.invalidCss": "{0}.{1} 的 CSS 值无效：{2}",
   "appearance.objectRequired": "{0} 必须是对象",
   "appearance.overlayDescription": "图片上的 CSS 渐变遮罩；none 表示不加遮罩。",

@@ -180,6 +180,8 @@
   "appearance.imageLoadFailed": "Failed to load the background image: {0}",
   "appearance.imageWarning": "The background image failed to load and was cleared from the display; the configuration is retained: {0}",
   "appearance.inputBackground": "Background color of the BoxTeam conversation input.",
+  "appearance.inputForeground": "Text color of the BoxTeam conversation input.",
+  "appearance.inputPlaceholderForeground": "Placeholder text color of the BoxTeam conversation input.",
   "appearance.invalidCss": "Invalid CSS value for {0}.{1}: {2}",
   "appearance.objectRequired": "{0} must be an object",
   "appearance.overlayDescription": "CSS gradient overlay on the image; none disables the overlay.",

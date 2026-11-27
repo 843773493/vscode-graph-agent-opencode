@@ -802,6 +802,12 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
             syncError={state.sessionExecutionSyncError} submission={submission} />} />
         <div className="composer-surface new-chat-input-container">
           <div className="new-chat-input-area">
+            <span className="composer-ornament" aria-hidden="true">
+              <span className="composer-ornament-band"><span className="composer-ornament-cap" /><span className="composer-ornament-body" /><span className="composer-ornament-cap right" /></span>
+              <span className="composer-ornament-corner top-left" /><span className="composer-ornament-corner top-right" />
+              <span className="composer-ornament-corner bottom-left" /><span className="composer-ornament-corner bottom-right" />
+              <span className="composer-ornament-edging top" /><span className="composer-ornament-edging bottom" />
+            </span>
             <div className="composer-copy sessions-chat-editor">
               <ComposerSlashCommandMenu
                 query={slashQuery}

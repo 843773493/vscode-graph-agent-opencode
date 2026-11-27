@@ -1,6 +1,6 @@
 import type { PluginThemeSurface } from '../types/protocol_generated/boxteam/gateway/v2/service_plugin';
 import { t } from '../../../shared/core/i18n/index.js';
-import { APPEARANCE_SETTING, readAppearanceBackground, type AppearanceBackground } from './theme';
+import { APPEARANCE_SETTING, readAppearanceBackground, type AppearanceBackground, preloadThemeBackground } from './theme';
 
 export interface PluginThemeSelection {
   gateway_id: string;
@@ -12,7 +12,7 @@ export interface PluginThemeSelection {
 export const themeSelectionKeys = ['gateway_id', 'package_id', 'package_version', 'plugin_id', 'theme_id'] as const;
 export const surfaceRoles = ['dialog', 'chatBubble', 'composer', 'sidebar', 'chrome'] as const;
 export type SurfaceRole = typeof surfaceRoles[number];
-export type AppearanceSurfaces = Partial<Record<SurfaceRole, PluginThemeSurface>>;
+export type AppearanceSurfaces = Partial<Record<SurfaceRole, Partial<PluginThemeSurface>>>;
 export interface AppearanceOverrides {
   colors?: Record<string, string>;
   background?: Partial<AppearanceBackground>;
@@ -29,6 +29,7 @@ function object(value: unknown, path: string, allowed?: readonly string[]): Reco
   return fields;
 }
 const hexColor = /^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$/;
+export const ornamentRoles = ['center', 'cap', 'body', 'corner', 'edging'] as const;
 const numericLimits: Record<string, number | undefined> = { radius: 32, blur: 24, border_width: 4, saturation: 200 };
 export function readAppearanceSettings(value: unknown): AppearanceSettings {
   const fields = object(value ?? DEFAULT_APPEARANCE, APPEARANCE_SETTING, ['theme', 'overrides']);
@@ -47,7 +48,15 @@ export function readAppearanceSettings(value: unknown): AppearanceSettings {
   if (overrides.background !== undefined) readAppearanceBackground(overrides.background);
   if (overrides.surfaces !== undefined) {
     for (const [role, raw] of Object.entries(object(overrides.surfaces, 'overrides.surfaces', surfaceRoles))) {
-      for (const [key, field] of Object.entries(object(raw, `surfaces.${role}`, ['radius', 'blur', 'border_width', 'border_color', 'shadow', 'tint', 'saturation', 'fade']))) {
+      for (const [key, field] of Object.entries(object(raw, `surfaces.${role}`, ['radius', 'blur', 'border_width', 'border_color', 'shadow', 'tint', 'saturation', 'fade', 'ornament']))) {
+        if (key === 'ornament') {
+          const images = object(field, 'composer.ornament', ornamentRoles);
+          if (role !== 'composer' || (Object.keys(images).length && Object.keys(images).length !== ornamentRoles.length)) throw new Error('composer.ornament: 需要完整的五组图片，空对象关闭装饰');
+          for (const image of Object.values(images)) {
+            if (typeof image !== 'string' || !['https:', 'http:'].includes(new URL(image).protocol)) throw new Error('composer.ornament: 图片必须为 HTTP URL');
+          }
+          continue;
+        }
         if (key === 'fade') {
           if (role !== 'sidebar' || typeof field !== 'string' || !['none', 'outer-corners'].includes(field)) throw new Error(`surfaces.${role}.fade: 只支持 sidebar 的 none 或 outer-corners`);
           continue;
@@ -78,7 +87,7 @@ export function mergeAppearanceSurfaces(theme: AppearanceSurfaces = {}, override
 }
 
 /** 唯一材质配方：宿主生成有限 CSS 参数，浏览器按各处真实背景合成。 */
-export function resolveSurfaceMaterial(surface: PluginThemeSurface): Record<string, string> {
+export function resolveSurfaceMaterial(surface: Partial<PluginThemeSurface>): Record<string, string> {
   const material: Record<string, string> = {};
   for (const key of ['radius', 'border_width'] as const) {
     if (surface[key] != null) material[key] = `${surface[key]}px`;
@@ -100,4 +109,30 @@ export function resolveSurfaceMaterial(surface: PluginThemeSurface): Record<stri
     }
   }
   return material;
+}
+
+
+/** 装饰跟随同一次外观发布；图片尺寸来自真实资源，不维护另一份布局元数据。 */
+export async function loadComposerOrnament(
+  images: Record<string, string>, signal: AbortSignal, createImage: () => HTMLImageElement = () => new Image(),
+): Promise<Record<string, string>> {
+  signal.throwIfAborted();
+  if (!Object.keys(images).length) return {};
+  const loaded = await Promise.all(ornamentRoles.map(async role => {
+    const image = createImage();
+    await preloadThemeBackground(images[role], () => image);
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error('主题装饰图片尺寸无效: ' + images[role]);
+    return [role, image] as const;
+  }));
+  signal.throwIfAborted();
+  const sizes = Object.fromEntries(loaded);
+  const capRatio = sizes.cap.naturalWidth / sizes.cap.naturalHeight;
+  const bandRatio = 2 * capRatio + sizes.body.naturalWidth / sizes.body.naturalHeight;
+  return {
+    ...Object.fromEntries(ornamentRoles.map(role => [role, `url(${JSON.stringify(images[role])})`])),
+    display: 'block', clearance: '44px', 'input-padding': '36px 18px 0', 'toolbar-padding': '8px 15px 14px',
+    'band-ratio': String(bandRatio), 'cap-width': `${100 * capRatio / bandRatio}%`,
+    'center-ratio': `${sizes.center.naturalWidth} / ${sizes.center.naturalHeight}`,
+    'corner-ratio': `${sizes.corner.naturalWidth} / ${sizes.corner.naturalHeight}`,
+  };
 }

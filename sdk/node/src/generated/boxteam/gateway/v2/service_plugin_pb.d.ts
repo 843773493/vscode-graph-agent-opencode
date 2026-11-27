@@ -444,6 +444,13 @@ export declare type PluginThemeSurface = Message<"boxteam.gateway.v2.PluginTheme
    * @generated from field: optional string fade = 8;
    */
   fade?: string | undefined;
+
+  /**
+   * Composer 的五组包内图片；空对象撤销装饰，非空时整组替换。
+   *
+   * @generated from field: map<string, string> ornament = 9;
+   */
+  ornament: { [key: string]: string };
 };
 
 /**

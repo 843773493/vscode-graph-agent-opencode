@@ -1,43 +1,25 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect } from 'playwright/test';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 
-/** 在真实 Composer 上试验装饰，不把测试 CSS 或选择写入产品配置。 */
+/** 在真实 Composer 上验证主题包声明的真实装饰、输入与发送，不注入测试样式。 */
 export async function previewComposerFrame({ page, artifacts, sessionId, modelUrl }) {
-  const fixture = path.resolve('tests/fixtures/appearance');
-  let css = await readFile(path.join(fixture, 'composer-frame.css'), 'utf8');
-  for (const [key, file] of [['FRAME', 'composer-frame.svg'], ['LEAVES', 'composer-leaves.svg'],
-    ['VINE_TIP', 'composer-vine-tip.svg'], ['VINE_TILE', 'composer-vine-tile.svg']]) {
-    css = css.replace(`__${key}__`, `data:image/svg+xml,${encodeURIComponent(await readFile(path.join(fixture, file), 'utf8'))}`);
-  }
   const threads = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]`);
   const result = { layouts: [], devicePixelRatio: await page.evaluate(() => devicePixelRatio) };
   const errors = [];
-  const attach = async thread => thread.locator('.new-chat-input-area').evaluate((composer, css) => {
-    const root = composer.getRootNode();
-    if (!root.querySelector('style[data-composer-frame-preview]')) {
-      const style = document.createElement('style');
-      style.dataset.composerFramePreview = '';
-      style.textContent = css;
-      root.append(style);
-    }
-    composer.classList.add('composer-frame-preview');
-    const decoration = document.createElement('span');
-    decoration.className = 'composer-ornament';
-    decoration.setAttribute('aria-hidden', 'true');
-    for (const side of ['left', 'right']) {
-      const vine = document.createElement('span');
-      vine.className = `composer-vine composer-vine-${side}`;
-      decoration.append(vine);
-    }
-    composer.append(decoration);
-  }, css);
   const inspect = async (name, thread) => {
     result.phase = name;
     const composer = thread.locator('.new-chat-input-area');
     await expect(composer.locator('.composer-ornament')).toHaveCSS('pointer-events', 'none');
+    await expect(composer.locator('.composer-ornament')).toBeVisible();
+    assert.equal(await composer.locator('.composer-ornament-corner').count(), 4);
+    assert.equal(await composer.locator('.composer-ornament-edging').count(), 2);
+    for (const role of ['center', 'cap', 'body', 'corner', 'edging']) {
+      assert((await composer.evaluate((node, role) => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-ornament-' + role), role))
+        .includes('/ornament/' + role), '必须由主题包资源入口提供装饰 ' + role);
+    }
     await thread.getByTestId('composer-input').click();
     await expect(thread.getByTestId('composer-input')).toBeFocused();
     await thread.getByTestId('composer-send').click({ trial: true });
@@ -46,45 +28,26 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
       const leaves = getComputedStyle(frame, '::after');
       return { composer: node.getBoundingClientRect().toJSON(), frame: frame.getBoundingClientRect().toJSON(),
         input: node.querySelector('[data-testid="composer-input"]').getBoundingClientRect().toJSON(),
-        corners: getComputedStyle(frame).borderImageWidth,
         leavesWidth: parseFloat(leaves.width), leavesHeight: parseFloat(leaves.height), leavesCenter: parseFloat(leaves.left),
-        leavesTop: parseFloat(leaves.top),
-        vines: [...frame.querySelectorAll('.composer-vine')].map(vine => ({
-          bounds: vine.getBoundingClientRect().toJSON(),
-          capWidth: parseFloat(getComputedStyle(vine, '::before').width),
-          fillLeft: parseFloat(getComputedStyle(vine, '::after').left),
-          fillWidth: parseFloat(getComputedStyle(vine, '::after').width),
-          fillRepeat: getComputedStyle(vine, '::after').backgroundRepeat,
-        })) };
+        band: frame.querySelector('.composer-ornament-band').getBoundingClientRect().toJSON(),
+        cap: frame.querySelector('.composer-ornament-cap').getBoundingClientRect().toJSON(),
+        repeat: getComputedStyle(frame.querySelector('.composer-ornament-body')).backgroundRepeat,
+      };
     });
-    assert.equal(geometry.corners, '32px');
-    assert(Math.abs(geometry.leavesWidth / geometry.leavesHeight - 160 / 70) < .01);
+    assert(Math.abs(geometry.leavesWidth / geometry.leavesHeight - 772 / 275) < .01);
     assert(Math.abs(geometry.leavesCenter - geometry.frame.width / 2) < 1);
-    assert(Math.abs(geometry.frame.width - geometry.composer.width - 4) < 1);
-    assert(geometry.input.top >= geometry.frame.top + 35, '输入文字必须避开中央叶簇');
-    const [left, right] = geometry.vines;
-    assert.equal(geometry.vines.length, 2);
-    assert(Math.abs((right.bounds.right - left.bounds.left) / geometry.frame.width - .8) < .001,
-      '枝叶两端之间的总跨度应保持为边框宽度的 80%');
-    assert(Math.abs(left.bounds.width - right.bounds.width) < .1, '左右枝叶应对称');
-    assert(Math.abs((left.bounds.right + right.bounds.left) / 2 - (geometry.frame.left + geometry.frame.width / 2)) < .1);
-    assert(right.bounds.left > left.bounds.right, '中央必须保留叶簇的留白');
-    assert(Math.abs(geometry.frame.top + geometry.leavesTop + geometry.leavesWidth * .3
-      - left.bounds.top - left.bounds.height / 2) < .1, '叶簇根部应与藤蔓衔接');
-    for (const vine of geometry.vines) {
-      assert.equal(vine.fillRepeat, 'repeat-x', '叶片应平铺而非横向拉伸');
-      assert(Math.abs(vine.capWidth / vine.bounds.height - 70 / 32) < .01, '枝叶端部应保持原比例');
-      assert.equal(vine.capWidth - vine.fillLeft, 1, '枝叶端部与平铺枝叶中段应重叠 1px');
-      assert(vine.fillWidth > 0, '当前布局应保留可伸缩平铺枝叶中段');
-      assert(Math.abs(vine.fillLeft + vine.fillWidth - vine.bounds.width) < .1);
-    }
+    assert(geometry.input.top >= geometry.frame.top + 35, '输入文字必须避开绿植');
+    assert(Math.abs(geometry.band.width / geometry.frame.width - .8) < .001);
+    assert(Math.abs(geometry.cap.width / geometry.cap.height - 180 / 81) < .01);
+    // 布局尺寸按 1/64 CSS 像素取整；直接核对高度误差，避免窄图放大比例误差。
+    assert(Math.abs(geometry.band.height - geometry.band.width * 81 / 1228) < 1 / 32);
+    assert.equal(geometry.repeat, 'repeat-x');
     await page.screenshot({ path: path.join(artifacts, `composer-frame-${name}.png`) });
     await thread.locator('footer.composer').screenshot({ path: path.join(artifacts, `composer-frame-${name}-detail.png`) });
     result.layouts.push({ name, viewport: page.viewportSize(), ...geometry });
   };
   try {
     await page.setViewportSize({ width: 1480, height: 900 });
-    await attach(threads.first());
     await threads.first().getByTestId('composer-input').fill('枝叶映着湖面，让输入框融入这片风景。');
     await inspect('desktop', threads.first());
     await testControl({ action: 'plan_chat', session_id: sessionId,
@@ -105,7 +68,6 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await page.setViewportSize({ width: 1480, height: 900 });
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.splitEditorRight'));
     await expect(threads).toHaveCount(2);
-    await attach(threads.nth(1));
     await threads.nth(1).getByTestId('composer-input').fill('右侧分屏。');
     await inspect('split', threads.nth(1));
     const split = result.layouts.at(-1).composer;
@@ -120,16 +82,10 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     errors.push(error);
   } finally {
     try {
-      for (const composer of (await page.locator('.composer-frame-preview').all()).reverse()) {
+      for (const composer of await threads.locator('.new-chat-input-area').all()) {
         await composer.getByTestId('composer-input').fill('');
-        await composer.evaluate(node => {
-          node.classList.remove('composer-frame-preview');
-          node.querySelector('.composer-ornament')?.remove();
-          node.getRootNode().querySelector('style[data-composer-frame-preview]')?.remove();
-        });
       }
       await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.joinAllGroups'));
-      await expect(page.locator('.composer-frame-preview')).toHaveCount(0);
     } catch (error) {
       errors.push(error);
     }

@@ -19,8 +19,9 @@ import channels from '../../../web/src/styles/workspace/gatewayChannels.css?text
 import gateway from '../../../web/src/styles/workspace/gatewayConsole.css?text';
 import debug from '../../../web/src/styles/inspection/debugPanel.css?text';
 import contextInspection from '../../../web/src/styles/inspection/contextInspection.css?text';
+import composerOrnament from '../../../web/src/styles/session/composerOrnament.css?text';
 import surfaces from '../../../web/src/styles/foundation/themeSurfaces.css?text';
 
 /** 原 Web 的完整产品样式，统一限制在各个 React ShadowRoot 内。 */
 export const productStyles = [product, panel, agentState, eventQueue, requestLog, resources, tasks, childThread,
-  workspace, sessions, explorer, layout, tools, threadStatus, chat, diagnostics, connections, channels, gateway, debug, surfaces, contextInspection];
+  workspace, sessions, explorer, layout, tools, threadStatus, chat, diagnostics, connections, channels, gateway, debug, surfaces, composerOrnament, contextInspection];
