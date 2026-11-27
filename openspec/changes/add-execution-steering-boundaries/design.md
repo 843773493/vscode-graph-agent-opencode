@@ -56,6 +56,8 @@
 | `tool_result_available` 及相关回退／等待文案 | 连同失效分支删除，不改成另一个布尔补丁 |
 | `deliveryPolicyPresentation.ts`／`nextDeliveryPolicy`／`DELIVERY_POLICY_LABELS`／`DELIVERY_POLICIES` | `queueDispatchPolicyPresentation.ts`／`nextQueueDispatchPolicy`／`QUEUE_DISPATCH_POLICY_LABELS`／`QUEUE_DISPATCH_POLICIES`；两项策略轮换，不保留第三个空选项 |
 
+用户明确授权迁移既有浏览器偏好：`boxteam-browser-views` v1→v2 由原 IndexedDB versionchange owner 调用 `uiSettings/migrations/v1_indexeddb_to_v2_indexeddb.ts`，仅转换具名 Gateway settings 行的 layout 字段。`after_turn`→`after_execution`、`after_interrupt`→`after_execution_interrupt`，null／未设置保留原语义；备份原设置、删除旧字段、目标校验及更新同事务提交。原设置备份保存在同一 views store 的独立 settings-backup key，草稿、历史及其它设置不变；当前版本重开不重复转换。旧 `after_tool_result`、未知值和新旧策略冲突需要用户决定，升级原子回滚并保留 v1；普通归一化仍拒绝旧字段，不保留运行时别名。这是用户指定的开发来源支持，不推定为 release 基线，也不升级 JSONC 或后端 SQLite 版本。
+
 `execution_interrupted` 必须是整个执行的打断完成；steer 造成的 model call interrupted 不发该队列边界。`after_execution` 允许正常／失败／取消等原终态，执行打断也满足它；`after_execution_interrupt` 在执行自然结束时保持等待，在显式执行打断完成或真正的空闲首项准入时派发。Thread 当前没有活动槽，不足以把已在等待的队首重解释为空闲新准入。不把暂停或单个工具完成当执行终态。
 
 当前执行不得继承其启动时的 idle／前序执行边界作为自身结束边界。输入准入事务在原队列记录冻结 `idle_eligible`：仅当当时没有活动执行、等待项和暂停门时为真，作为调度事实而非用户 payload 的一部分。启动恢复及队列变更不重新计算或授予资格；空闲接收后、领取前崩溃仍保留原资格。不新增边界账本或靠进程内“已加载”标记推测。

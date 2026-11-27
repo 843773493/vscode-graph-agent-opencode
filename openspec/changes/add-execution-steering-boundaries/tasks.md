@@ -42,3 +42,6 @@
 验证证据保存在 `out/tests/temp/2026/11/26/execution-steering-implementation/artifacts/`，包含命令、源码指纹、原始输出及退出码。集中复审修复了未发送 assembly 误更新不存在的 ModelCall，以及 rewind 重新选入被截断正文的问题；真实 transport／Graph、重启回执、附件退出、双客户端 Workbench、队列／终端回归、前端类型检查和构建已完成。最终 fork 选集补验及相关 ruff 检查通过；本变更及活跃规范交叉检查未发现剩余 P2 冲突。
 
 扩大回归发现的独立旧分支问题，已按用户随后授权修复：rewind 后补回旧 Turn 时，派生 view 按实际 root membership 分配 Turn 坐标，保留可沿用的稀疏编号，不更改父 view、canonical 字节或 item 偏移。复用原 pruning 用例补验历史顺序、冷读取和旧检查点冻结；检查点语义／坐标24项、checkpoint／steer12项、fork选集1项及三种fork模式的首次Provider准备6项均通过，ruff和差异检查通过。新增证据在 `out/tests/temp/2026/11/26/rewind-turn-order/artifacts/`；原失败和归因证据仍保留。未动态组合验证 fork 目标完整 Backend 启动，不把 owner／Provider准备核验等同于该验收。缺少可核验 release 基线，未操作运行中的 dev／release 数据，也未宣称全仓测试通过。
+- [x] 4.9 按用户授权迁移浏览器 views v1→v2 的旧默认策略：原 owner 单事务备份、精确转换和目标校验，验证回滚、重复打开、作用域与其它记录保留，并通过真实工作台确认插件列表及主题选择恢复。
+
+浏览器偏好迁移验收：`out/tests/temp/2026/11/27/ui_queue_policy_migration/artifacts/` 保留原件。6 项迁移测试、17 项偏好／存储回归、5 项数据库生命周期回归和实际 Workbench 类型检查通过。真实 8027 页面从已核实的 v1 记录启动后自动升为 v2，核原值备份、两个 Gateway 的策略映射、其它偏好及草稿保留，Gateway 插件列表可见并能选择 1.0.9 主题，无页面异常。首次构建遇到并发插件页面语法中间态，第二次默认输出遇到语言检测分块不匹配；最终改用本任务独立输出的完整 Web 构建通过，未修改相关业务或构建代码。最小充分复审保持原 versionchange 事务及当前版本单读，不新增迁移调度器、运行时旧字段 fallback 或第二偏好存储。
