@@ -80,6 +80,28 @@ message PluginChannelContribution {
   repeated string capabilities = 6;
 }
 
+message PluginThemeBackground {
+  string image = 1;
+  optional string position = 2;
+  optional string size = 3;
+}
+
+message PluginThemeSurface {
+  optional int32 radius = 1;
+  optional int32 blur = 2;
+  optional int32 border_width = 3;
+  optional string border_color = 4;
+  optional string shadow = 5;
+}
+
+message PluginThemeContribution {
+  string id = 1;
+  string name = 2;
+  map<string, string> colors = 3;
+  optional PluginThemeBackground background = 4;
+  map<string, PluginThemeSurface> surfaces = 5;
+}
+
 message PluginContributions {
   repeated PluginCommandContribution commands = 1;
   repeated PluginMenuContribution menus = 2;
@@ -89,6 +111,7 @@ message PluginContributions {
   repeated PluginDebuggerContribution debuggers = 6;
   repeated PluginSkillContribution skills = 7;
   repeated PluginChannelContribution channels = 8;
+  repeated PluginThemeContribution themes = 9;
 }
 
 message ServicePluginManifest {

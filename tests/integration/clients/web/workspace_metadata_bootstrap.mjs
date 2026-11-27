@@ -70,7 +70,7 @@ async function verifyThemeBackgroundWarning() {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.keyboard.press('ControlOrMeta+C');
   const original = await page.evaluate(() => navigator.clipboard.readText());
-  const edited = applyEdits(original, modify(original, ['boxteam.appearance.background'], { image: missingUrl }, {}));
+  const edited = applyEdits(original, modify(original, ['boxteam.appearance', 'overrides', 'background'], { image: missingUrl }, {}));
   await page.evaluate(value => navigator.clipboard.writeText(value), edited);
   await page.keyboard.press('ControlOrMeta+V');
   const missingReady = page.waitForResponse(response => response.url() === missingUrl && response.request().method() === "GET");

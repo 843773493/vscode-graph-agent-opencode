@@ -26,6 +26,7 @@ from app.gateway.plugins.dependencies import (
     validate_prebuilt_dependencies,
     validate_runtime_target,
 )
+from app.gateway.theme.assets import SUPPORTED_EXTENSIONS, validate_ui_image
 from app.schemas.gateway.service_plugin import (
     PluginPackageManifest,
     ServicePluginManifest,
@@ -428,6 +429,15 @@ def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str
     available = set(names)
     for plugin in manifest.plugins:
         _validate_contribution_schemas(plugin)
+        for theme in plugin.contributes.themes:
+            if theme.background is None:
+                continue
+            image = theme.background.image
+            if _declared_file(image, available, f"主题背景: {theme.id}") is None:
+                raise ValueError(f"主题背景文件不存在: {theme.id}")
+            image_format, _, _ = validate_ui_image(read_file(image))
+            if PurePosixPath(image).suffix.lower() not in SUPPORTED_EXTENSIONS[image_format]:
+                raise ValueError(f"主题背景扩展名与图片格式不符: {theme.id}")
         if plugin.runtime is not None:
             entrypoint = plugin.entrypoint
             if entrypoint is None or _declared_file(entrypoint[0], available, f"插件入口: {plugin.id}") is None:

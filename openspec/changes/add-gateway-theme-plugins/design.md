@@ -1,0 +1,29 @@
+## Context
+
+配色已有原 Workbench `registerColorThemeOverlay`，背景由 `AppearanceContribution` 唯一监听与预载。Gateway 已有不可变自有包、纯声明插件和鉴权图片入口。
+
+## Goals / Non-Goals
+
+**Goals:** 用声明式主题扩展原链路，支持不重启地启用、切换、关闭和重开恢复。
+
+**Non-Goals:** 任意 CSS/脚本、VSIX 兼容、主题市场、跨 Gateway 配色同步或第二外观账本。
+
+## Decisions
+
+- `themes` 声明包含稳定 ID、名称、颜色 token 到十六进制色值的映射、背景包内路径和具名表面参数。Gateway scope 的纯声明包即可提供；不启动进程。
+- 安装阶段由原包 owner 验证路径、图片格式和大小；普通读取不重复哈希。原安装器管理更新和卸载。
+- 当前入口 Gateway 的原 inventory 提供可选项，图片沿鉴权内容入口读取；不将背景复制到另一资源账本。
+- Workbench profile 只新增一个 `boxteam.appearance` 对象，`theme` 存精确 Gateway、包版本、插件和主题身份，`overrides` 按 colors/background/surfaces 保存用户覆盖。原生配色和 DEFAULT_BACKGROUND 为产品层，其后应用主题，最后逐字段合并用户覆盖；每次应用从库存解析，不持久复制正文。选择原生 Quick Pick，原 ColorThemeOverlay 发布 token，唯一背景 owner 负责预载与撤销。
+- 关闭主题撤销主题层，保留用户外观覆盖及当前原生配色，不覆盖用户 colorCustomizations 或保存备用配置。切换中丢弃迟到图片。缺包、身份改变或读取失败明确提示并撤销本主题效果，用户覆盖继续独立生效；重选时重新读取。
+- 背景覆盖整个工作台；透明层使用原主题 token，少量固定宿主 CSS 只提供毛玻璃结构。插件不能声明选择器。
+- 更新由安装新不可变版本并重新选择完成；卸载后已显示图片可留在浏览器解码缓存，下一次应用/启动必须重新核库存。不增加常驻轮询。
+
+## Risks / Trade-offs
+
+- 背景各处明暗不同 → 侧栏深色半透明、聊天文字加对比背景，浮层保持实色。
+- 更换 Gateway 后同名包不可冒用 → 选择绑定完整 Gateway ID，并清除失效的运行投影。
+- 首次大图加载 → 随包提供压缩 WebP；统计完整操作到可见应用，不以响应头或占位符计完成。
+
+## Migration Plan
+
+发布登记当前为空，开发源码中的旧 `boxteam.appearance.background` 不构成已验收迁移来源。背景管理与消费者直接迁齐 `boxteam.appearance.overrides.background`，不保留旧键双读或开发数据自动迁移。没有数据库或 Gateway 配置迁移；关闭主题只撤销主题层，用户覆盖继续生效，已失效选择保留身份并明确报告。

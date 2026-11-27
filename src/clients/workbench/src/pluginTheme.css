@@ -1,0 +1,21 @@
+/* 宿主固定角色和属性；只有明确覆盖的属性才参与层叠，不改变其它原生样式。 */
+.monaco-workbench.boxteam-plugin-theme {
+  background-image: var(--bt-background-overlay), var(--bt-background-image);
+  background-position: center, var(--bt-background-position);
+  background-size: cover, var(--bt-background-size);
+  background-repeat: no-repeat, var(--bt-background-repeat);
+}
+/* 原现代布局将 shell 颜色转为实色；有全局背景时让 Grid 透出宿主背景。 */
+.monaco-workbench.boxteam-plugin-theme.floating-panels > .monaco-grid-view {
+  background-color: transparent;
+}
+.monaco-workbench.boxteam-theme-sidebar-radius :is(.part.sidebar, .part.auxiliarybar) { border-radius: var(--boxteam-theme-sidebar-radius); }
+.monaco-workbench.boxteam-theme-sidebar-blur :is(.part.sidebar, .part.auxiliarybar) { backdrop-filter: var(--boxteam-theme-sidebar-blur); }
+.monaco-workbench.boxteam-theme-sidebar-border_width :is(.part.sidebar, .part.auxiliarybar) { border-width: var(--boxteam-theme-sidebar-border-width) !important; }
+.monaco-workbench.boxteam-theme-sidebar-border_color :is(.part.sidebar, .part.auxiliarybar) { border-color: var(--boxteam-theme-sidebar-border-color) !important; }
+.monaco-workbench.boxteam-theme-sidebar-shadow :is(.part.sidebar, .part.auxiliarybar) { box-shadow: var(--boxteam-theme-sidebar-shadow); }
+.monaco-workbench.boxteam-theme-dialog-radius .monaco-dialog-box { border-radius: var(--boxteam-theme-dialog-radius); }
+.monaco-workbench.boxteam-theme-dialog-blur .monaco-dialog-box { backdrop-filter: var(--boxteam-theme-dialog-blur); }
+.monaco-workbench.boxteam-theme-dialog-border_width .monaco-dialog-box { border-width: var(--boxteam-theme-dialog-border-width) !important; }
+.monaco-workbench.boxteam-theme-dialog-border_color .monaco-dialog-box { border-color: var(--boxteam-theme-dialog-border-color) !important; }
+.monaco-workbench.boxteam-theme-dialog-shadow .monaco-dialog-box { box-shadow: var(--boxteam-theme-dialog-shadow); }

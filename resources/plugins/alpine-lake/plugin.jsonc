@@ -1,0 +1,129 @@
+{
+  "manifest_version": 1,
+  "package_id": "boxteam.alpine-lake",
+  "version": "1.0.0",
+  "name": "雪山湖泊 · Alpine Lake",
+  "description": "雪山湖泊背景、半透明深色侧栏与毛玻璃聊天工作台。",
+  "extension_contract_version": 1,
+  "plugins": [
+    {
+      "id": "alpine-lake",
+      "name": "雪山湖泊",
+      "instance_scope": "gateway",
+      "requires": [
+        {
+          "extension_point": "themes",
+          "version": 1
+        }
+      ],
+      "contributes": {
+        "themes": [
+          {
+            "id": "alpine-lake",
+            "name": "雪山湖泊 · Alpine Lake",
+            "colors": {
+              "foreground": "#f2f8fc",
+              "descriptionForeground": "#dcecf5",
+              "disabledForeground": "#a2b9c6",
+              "icon.foreground": "#ecf6fc",
+              "focusBorder": "#a4d9ff",
+              "contrastBorder": "#ffffff22",
+              "widget.border": "#d3ebfa44",
+              "editor.background": "#10364918",
+              "editor.foreground": "#f2f8fc",
+              "editor.lineHighlightBackground": "#edf8ff18",
+              "editorGroup.emptyBackground": "#10364918",
+              "editorGroupHeader.tabsBackground": "#10364938",
+              "editorGroupHeader.noTabsBackground": "#10364938",
+              "editorGroup.border": "#d3ebfa55",
+              "tab.activeBackground": "#d6efffb8",
+              "tab.activeForeground": "#102a39",
+              "tab.inactiveBackground": "#10364948",
+              "tab.inactiveForeground": "#ecf6fc",
+              "tab.border": "#d3ebfa33",
+              "sideBar.background": "#082f3d9c",
+              "sideBar.foreground": "#f2f8fc",
+              "sideBarTitle.foreground": "#ffffff",
+              "sideBarSectionHeader.background": "#082f3d52",
+              "sideBarSectionHeader.foreground": "#ffffff",
+              "sideBar.border": "#d3ebfa44",
+              "activityBar.background": "#082f3db0",
+              "activityBar.foreground": "#ffffff",
+              "activityBar.inactiveForeground": "#d7e9f3",
+              "titleBar.activeBackground": "#15547062",
+              "titleBar.activeForeground": "#ffffff",
+              "titleBar.inactiveBackground": "#15547062",
+              "titleBar.inactiveForeground": "#dcecf5",
+              "statusBar.background": "#082f3dba",
+              "statusBar.foreground": "#f2f8fc",
+              "statusBar.noFolderBackground": "#082f3dba",
+              "panel.background": "#082f3db0",
+              "panel.border": "#d3ebfa44",
+              "panelTitle.activeForeground": "#ffffff",
+              "panelTitle.inactiveForeground": "#cadfe9",
+              "list.activeSelectionBackground": "#5bafff66",
+              "list.activeSelectionForeground": "#ffffff",
+              "list.inactiveSelectionBackground": "#5bafff38",
+              "list.inactiveSelectionForeground": "#ffffff",
+              "list.hoverBackground": "#d7efff24",
+              "input.background": "#164a5fb8",
+              "input.foreground": "#ffffff",
+              "input.placeholderForeground": "#dfedf5",
+              "input.border": "#d3ebfa66",
+              "button.background": "#78aaf4",
+              "button.foreground": "#102a39",
+              "button.hoverBackground": "#a3ccff",
+              "editorWidget.background": "#123747",
+              "editorWidget.foreground": "#f2f8fc",
+              "quickInput.background": "#123747",
+              "quickInput.foreground": "#f2f8fc",
+              "dropdown.background": "#123747",
+              "dropdown.foreground": "#f2f8fc",
+              "menu.background": "#123747",
+              "menu.foreground": "#f2f8fc",
+              "menu.selectionBackground": "#2c627b",
+              "notificationCenterHeader.background": "#123747",
+              "notifications.background": "#123747",
+              "notifications.foreground": "#f2f8fc",
+              "textCodeBlock.background": "#123747ee",
+              "textLink.foreground": "#b2e4ff",
+              "terminal.background": "#082f3de8",
+              "terminal.foreground": "#f2f8fc",
+              "boxteam.chat.background": "#00000000",
+              "boxteam.chat.inputBackground": "#164a5f94",
+              "boxteam.chat.requestBackground": "#d6efffe6",
+              "chat.requestBackground": "#d6efffe6",
+              "chat.requestBorder": "#ffffff55",
+              "boxteam.chat.requestForeground": "#102a39"
+            },
+            "background": {
+              "image": "alpine-lake.webp"
+            },
+            "surfaces": {
+              "dialog": {
+                "radius": 12,
+                "shadow": "elevated"
+              },
+              "chatBubble": {
+                "radius": 20,
+                "blur": 2
+              },
+              "composer": {
+                "radius": 16,
+                "blur": 12,
+                "border_width": 1,
+                "border_color": "#d3ebfa66"
+              },
+              "sidebar": {
+                "radius": 10,
+                "blur": 16,
+                "border_width": 1,
+                "border_color": "#d3ebfa44"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

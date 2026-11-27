@@ -345,6 +345,104 @@ export declare type PluginChannelContribution = Message<"boxteam.gateway.v2.Plug
 export declare const PluginChannelContributionSchema: GenMessage<PluginChannelContribution>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PluginThemeBackground
+ */
+export declare type PluginThemeBackground = Message<"boxteam.gateway.v2.PluginThemeBackground"> & {
+  /**
+   * @generated from field: string image = 1;
+   */
+  image: string;
+
+  /**
+   * @generated from field: optional string position = 2;
+   */
+  position?: string | undefined;
+
+  /**
+   * @generated from field: optional string size = 3;
+   */
+  size?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeBackground.
+ * Use `create(PluginThemeBackgroundSchema)` to create a new message.
+ */
+export declare const PluginThemeBackgroundSchema: GenMessage<PluginThemeBackground>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeSurface
+ */
+export declare type PluginThemeSurface = Message<"boxteam.gateway.v2.PluginThemeSurface"> & {
+  /**
+   * @generated from field: optional int32 radius = 1;
+   */
+  radius?: number | undefined;
+
+  /**
+   * @generated from field: optional int32 blur = 2;
+   */
+  blur?: number | undefined;
+
+  /**
+   * @generated from field: optional int32 border_width = 3;
+   */
+  borderWidth?: number | undefined;
+
+  /**
+   * @generated from field: optional string border_color = 4;
+   */
+  borderColor?: string | undefined;
+
+  /**
+   * @generated from field: optional string shadow = 5;
+   */
+  shadow?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeSurface.
+ * Use `create(PluginThemeSurfaceSchema)` to create a new message.
+ */
+export declare const PluginThemeSurfaceSchema: GenMessage<PluginThemeSurface>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeContribution
+ */
+export declare type PluginThemeContribution = Message<"boxteam.gateway.v2.PluginThemeContribution"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: map<string, string> colors = 3;
+   */
+  colors: { [key: string]: string };
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeBackground background = 4;
+   */
+  background?: PluginThemeBackground | undefined;
+
+  /**
+   * @generated from field: map<string, boxteam.gateway.v2.PluginThemeSurface> surfaces = 5;
+   */
+  surfaces: { [key: string]: PluginThemeSurface };
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeContribution.
+ * Use `create(PluginThemeContributionSchema)` to create a new message.
+ */
+export declare const PluginThemeContributionSchema: GenMessage<PluginThemeContribution>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginContributions
  */
 export declare type PluginContributions = Message<"boxteam.gateway.v2.PluginContributions"> & {
@@ -387,6 +485,11 @@ export declare type PluginContributions = Message<"boxteam.gateway.v2.PluginCont
    * @generated from field: repeated boxteam.gateway.v2.PluginChannelContribution channels = 8;
    */
   channels: PluginChannelContribution[];
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginThemeContribution themes = 9;
+   */
+  themes: PluginThemeContribution[];
 };
 
 /**

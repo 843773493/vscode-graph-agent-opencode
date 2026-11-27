@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from app.schemas.canonical_params import CanonicalWorkspaceId
 
 ExtensionPoint = Literal[
-    "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels",
+    "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes",
 ]
 PluginRuntime = Literal["python", "node"]
 PluginScope = Literal["gateway", "workspace"]
@@ -145,6 +145,41 @@ class PluginChannelContribution(_PluginValue):
         return self
 
 
+class PluginThemeBackground(_PluginValue):
+    image: str = Field(min_length=1)
+    position: Literal["center", "top", "bottom", "left", "right"] | None = None
+    size: Literal["cover", "contain"] | None = None
+
+
+class PluginThemeSurface(_PluginValue):
+    radius: int | None = Field(default=None, ge=0, le=32)
+    blur: int | None = Field(default=None, ge=0, le=24)
+    border_width: int | None = Field(default=None, ge=0, le=4)
+    border_color: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+    shadow: Literal["none", "subtle", "elevated"] | None = None
+
+
+class PluginThemeContribution(_PluginValue):
+    """纯配置主题；颜色交原 Workbench，图片只引用包内资产。"""
+
+    id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    name: str = Field(min_length=1)
+    colors: dict[str, str] = Field(default_factory=dict)
+    background: PluginThemeBackground | None = None
+    surfaces: dict[Literal["dialog", "chatBubble", "composer", "sidebar"], PluginThemeSurface] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid_colors(self) -> PluginThemeContribution:
+        import re
+
+        for token, value in self.colors.items():
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9.]*", token) or not re.fullmatch(
+                r"#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})", value
+            ):
+                raise ValueError(f"主题颜色必须是具名 Workbench token 和十六进制色值: {token}")
+        return self
+
+
 class PluginContributions(_PluginValue):
     """首批开放贡献；具体扩展点数据由对应业务 owner 继续校验。"""
 
@@ -156,18 +191,19 @@ class PluginContributions(_PluginValue):
     debuggers: list[PluginDebuggerContribution] = Field(default_factory=list)
     skills: list[PluginSkillContribution] = Field(default_factory=list)
     channels: list[PluginChannelContribution] = Field(default_factory=list)
+    themes: list[PluginThemeContribution] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def at_least_one_contribution(self) -> PluginContributions:
         if not any((self.commands, self.menus, self.keybindings, self.configuration is not None,
-                    self.services, self.debuggers, self.skills, self.channels)):
+                    self.services, self.debuggers, self.skills, self.channels, self.themes)):
             raise ValueError("插件必须声明至少一种已开放贡献")
         return self
 
     @model_validator(mode="after")
     def contribution_ids_are_unique(self) -> PluginContributions:
         for point, field in (("commands", "id"), ("menus", "id"), ("keybindings", "id"),
-                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id"), ("channels", "id")):
+                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id"), ("channels", "id"), ("themes", "id")):
             ids = [getattr(item, field) for item in getattr(self, point)]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{point} 中贡献标识不得重复")
@@ -208,6 +244,8 @@ class ServicePluginManifest(_PluginValue):
         if unknown := sorted(set(references) - command_ids):
             raise ValueError("菜单和快捷键只能引用本插件命令: " + ", ".join(unknown))
         service_ids = {item.service_id for item in self.contributes.services}
+        if self.contributes.themes and self.instance_scope != "gateway":
+            raise ValueError("主题贡献必须属于 Gateway 安装域")
         debugger_services = {item.service_id for item in self.contributes.debuggers}
         if unknown_services := sorted(debugger_services - service_ids):
             raise ValueError("调试器必须引用本插件导出的服务: " + ", ".join(unknown_services))
@@ -391,6 +429,9 @@ __all__ = [
     "PluginSlotStatusDTO",
     "PluginState",
     "PluginTarget",
+    "PluginThemeBackground",
+    "PluginThemeContribution",
+    "PluginThemeSurface",
     "PluginToolBinding",
     "PluginUninstallResultDTO",
     "PluginVersionRequest",

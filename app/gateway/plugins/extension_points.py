@@ -31,6 +31,10 @@ class ExtensionPointSupport:
 
 
 EXTENSION_POINTS: dict[str, ExtensionPointSupport] = {
+    "themes": ExtensionPointSupport(
+        "themes", 1, "present", "connected", "open", "pending",
+        "Workbench ColorThemeOverlay / AppearanceContribution",
+    ),
     "commands": ExtensionPointSupport(
         "commands", 1, "present", "connected", "open", "pending",
         "Workbench Commands / Action2",

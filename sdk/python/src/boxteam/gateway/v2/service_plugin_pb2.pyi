@@ -136,8 +136,60 @@ class PluginChannelContribution(_message.Message):
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class PluginThemeBackground(_message.Message):
+    __slots__ = ("image", "position", "size")
+    IMAGE_FIELD_NUMBER: _ClassVar[int]
+    POSITION_FIELD_NUMBER: _ClassVar[int]
+    SIZE_FIELD_NUMBER: _ClassVar[int]
+    image: str
+    position: str
+    size: str
+    def __init__(self, image: _Optional[str] = ..., position: _Optional[str] = ..., size: _Optional[str] = ...) -> None: ...
+
+class PluginThemeSurface(_message.Message):
+    __slots__ = ("radius", "blur", "border_width", "border_color", "shadow")
+    RADIUS_FIELD_NUMBER: _ClassVar[int]
+    BLUR_FIELD_NUMBER: _ClassVar[int]
+    BORDER_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    BORDER_COLOR_FIELD_NUMBER: _ClassVar[int]
+    SHADOW_FIELD_NUMBER: _ClassVar[int]
+    radius: int
+    blur: int
+    border_width: int
+    border_color: str
+    shadow: str
+    def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ...) -> None: ...
+
+class PluginThemeContribution(_message.Message):
+    __slots__ = ("id", "name", "colors", "background", "surfaces")
+    class ColorsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    class SurfacesEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: PluginThemeSurface
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[PluginThemeSurface, _Mapping]] = ...) -> None: ...
+    ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    COLORS_FIELD_NUMBER: _ClassVar[int]
+    BACKGROUND_FIELD_NUMBER: _ClassVar[int]
+    SURFACES_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    name: str
+    colors: _containers.ScalarMap[str, str]
+    background: PluginThemeBackground
+    surfaces: _containers.MessageMap[str, PluginThemeSurface]
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., colors: _Optional[_Mapping[str, str]] = ..., background: _Optional[_Union[PluginThemeBackground, _Mapping]] = ..., surfaces: _Optional[_Mapping[str, PluginThemeSurface]] = ...) -> None: ...
+
 class PluginContributions(_message.Message):
-    __slots__ = ("commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels")
+    __slots__ = ("commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes")
     COMMANDS_FIELD_NUMBER: _ClassVar[int]
     MENUS_FIELD_NUMBER: _ClassVar[int]
     KEYBINDINGS_FIELD_NUMBER: _ClassVar[int]
@@ -146,6 +198,7 @@ class PluginContributions(_message.Message):
     DEBUGGERS_FIELD_NUMBER: _ClassVar[int]
     SKILLS_FIELD_NUMBER: _ClassVar[int]
     CHANNELS_FIELD_NUMBER: _ClassVar[int]
+    THEMES_FIELD_NUMBER: _ClassVar[int]
     commands: _containers.RepeatedCompositeFieldContainer[PluginCommandContribution]
     menus: _containers.RepeatedCompositeFieldContainer[PluginMenuContribution]
     keybindings: _containers.RepeatedCompositeFieldContainer[PluginKeybindingContribution]
@@ -154,7 +207,8 @@ class PluginContributions(_message.Message):
     debuggers: _containers.RepeatedCompositeFieldContainer[PluginDebuggerContribution]
     skills: _containers.RepeatedCompositeFieldContainer[PluginSkillContribution]
     channels: _containers.RepeatedCompositeFieldContainer[PluginChannelContribution]
-    def __init__(self, commands: _Optional[_Iterable[_Union[PluginCommandContribution, _Mapping]]] = ..., menus: _Optional[_Iterable[_Union[PluginMenuContribution, _Mapping]]] = ..., keybindings: _Optional[_Iterable[_Union[PluginKeybindingContribution, _Mapping]]] = ..., configuration: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ..., debuggers: _Optional[_Iterable[_Union[PluginDebuggerContribution, _Mapping]]] = ..., skills: _Optional[_Iterable[_Union[PluginSkillContribution, _Mapping]]] = ..., channels: _Optional[_Iterable[_Union[PluginChannelContribution, _Mapping]]] = ...) -> None: ...
+    themes: _containers.RepeatedCompositeFieldContainer[PluginThemeContribution]
+    def __init__(self, commands: _Optional[_Iterable[_Union[PluginCommandContribution, _Mapping]]] = ..., menus: _Optional[_Iterable[_Union[PluginMenuContribution, _Mapping]]] = ..., keybindings: _Optional[_Iterable[_Union[PluginKeybindingContribution, _Mapping]]] = ..., configuration: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ..., debuggers: _Optional[_Iterable[_Union[PluginDebuggerContribution, _Mapping]]] = ..., skills: _Optional[_Iterable[_Union[PluginSkillContribution, _Mapping]]] = ..., channels: _Optional[_Iterable[_Union[PluginChannelContribution, _Mapping]]] = ..., themes: _Optional[_Iterable[_Union[PluginThemeContribution, _Mapping]]] = ...) -> None: ...
 
 class ServicePluginManifest(_message.Message):
     __slots__ = ("id", "name", "instance_scope", "requires", "contributes", "runtime", "entrypoint", "management_protocol_version")

@@ -3,7 +3,14 @@ import { isDark } from '../upstream/src/vs/platform/theme/common/theme.js';
 import { registerColor } from '../upstream/src/vs/platform/theme/common/colorRegistry.js';
 import { registerThemingParticipant } from '../upstream/src/vs/platform/theme/common/themeService.js';
 
-import { Disposable } from '../upstream/src/vs/base/common/lifecycle.js';
+import { Disposable, MutableDisposable, toDisposable } from '../upstream/src/vs/base/common/lifecycle.js';
+import { Color } from '../upstream/src/vs/base/common/color.js';
+import { IWorkbenchThemeService, type IColorMap } from '../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
+import { resolvePluginTheme, pluginThemeBackgroundUrl } from './extensions/pluginThemes.js';
+import { workspaceContext } from './workspaceContext.js';
+import { onGatewayTokenInvalidated } from '../../web/src/api/http.js';
+import './pluginTheme.css';
+import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, surfaceRoles } from '../../web/src/theme/appearance.js';
 import { Registry } from '../upstream/src/vs/platform/registry/common/platform.js';
 import { ConfigurationScope, Extensions, type IConfigurationRegistry } from '../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
 import { IConfigurationService } from '../upstream/src/vs/platform/configuration/common/configuration.js';
@@ -13,7 +20,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../upstream/src/
 import { Action2, MenuId, registerAction2 } from '../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { ICommandService } from '../upstream/src/vs/platform/commands/common/commands.js';
-import { BACKGROUND_SETTING, DEFAULT_BACKGROUND, readAppearanceBackground, loadAndApplyBackground, applyBackground } from '../../web/src/theme/theme.js';
+import { APPEARANCE_SETTING, DEFAULT_BACKGROUND, readAppearanceBackground, loadAndApplyBackground, applyBackground } from '../../web/src/theme/theme.js';
 import { errorMessage } from '../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../shared/core/failurePresentation.js';
 import { ILogService } from '../upstream/src/vs/platform/log/common/log.js';
@@ -47,6 +54,7 @@ export function getTerminalTheme(theme: IColorTheme): ITheme {
 registerColor('boxteam.chat.background', 'editor.background', t('appearance.chatBackground'));
 registerColor('boxteam.chat.inputBackground', 'input.background', t('appearance.inputBackground'));
 registerColor('boxteam.chat.requestBackground', 'chat.requestBackground', t('appearance.requestBackground'));
+registerColor('boxteam.chat.requestForeground', 'editor.foreground', t('appearance.requestForeground'));
 
 registerThemingParticipant((theme, collector) => {
   collector.addRule(`.monaco-workbench { --boxteam-color-scheme: ${isDark(theme.type) ? 'dark' : 'light'}; }`);
@@ -55,16 +63,42 @@ registerThemingParticipant((theme, collector) => {
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
   id: 'boxteam.appearance', title: t('appearance.title'),
   properties: {
-    [BACKGROUND_SETTING]: {
-      type: 'object', scope: ConfigurationScope.MACHINE, default: DEFAULT_BACKGROUND,
-      description: t('appearance.description'),
-      additionalProperties: false,
+    [APPEARANCE_SETTING]: {
+      type: 'object', scope: ConfigurationScope.MACHINE, default: DEFAULT_APPEARANCE,
+      description: t('appearance.pluginThemeDescription'), additionalProperties: false,
       properties: {
-        image: { type: 'string', default: '', pattern: '^(https?://.+)?$', description: t('appearance.imageDescription') },
-        position: { type: 'string', default: DEFAULT_BACKGROUND.position, description: t('appearance.positionDescription') },
-        size: { type: 'string', default: DEFAULT_BACKGROUND.size, description: t('appearance.sizeDescription') },
-        repeat: { type: 'string', enum: ['no-repeat', 'repeat', 'repeat-x', 'repeat-y', 'space', 'round'], default: DEFAULT_BACKGROUND.repeat },
-        overlay: { type: 'string', default: DEFAULT_BACKGROUND.overlay, description: t('appearance.overlayDescription') },
+        theme: {
+          type: ['object', 'null'], default: null, additionalProperties: false,
+          required: ['gateway_id', 'package_id', 'package_version', 'plugin_id', 'theme_id'],
+          properties: Object.fromEntries(['gateway_id', 'package_id', 'package_version', 'plugin_id', 'theme_id'].map(key => [key, { type: 'string', minLength: 1 }])),
+        },
+        overrides: {
+          type: 'object', default: {}, additionalProperties: false,
+          properties: {
+            colors: { type: 'object', additionalProperties: { type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$' } },
+            background: {
+              type: 'object', additionalProperties: false,
+              properties: {
+                image: { type: 'string', pattern: '^(https?://.+)?$', description: t('appearance.imageDescription') },
+                position: { type: 'string', description: t('appearance.positionDescription') },
+                size: { type: 'string', description: t('appearance.sizeDescription') },
+                repeat: { type: 'string', enum: ['no-repeat', 'repeat', 'repeat-x', 'repeat-y', 'space', 'round'] },
+                overlay: { type: 'string', description: t('appearance.overlayDescription') },
+              },
+            },
+            surfaces: {
+              type: 'object', additionalProperties: false,
+              properties: Object.fromEntries(surfaceRoles.map(role => [role, {
+                type: 'object', additionalProperties: false, properties: {
+                  radius: { type: 'integer', minimum: 0, maximum: 32 }, blur: { type: 'integer', minimum: 0, maximum: 24 },
+                  border_width: { type: 'integer', minimum: 0, maximum: 4 },
+                  border_color: { type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$' },
+                  shadow: { type: 'string', enum: ['none', 'subtle', 'elevated'] },
+                },
+              }])),
+            },
+          },
+        },
       },
     },
   },
@@ -79,7 +113,7 @@ registerAction2(class extends Action2 {
       ] });
   }
   run(accessor: ServicesAccessor): Promise<void> {
-    return accessor.get(ICommandService).executeCommand('workbench.action.openSettings', '@id:boxteam.appearance.background');
+    return accessor.get(ICommandService).executeCommand('workbench.action.openSettings', '@id:boxteam.appearance');
   }
 });
 
@@ -87,7 +121,7 @@ registerAction2(class extends Action2 {
 export function readWorkbenchBackground(value: unknown) {
   const background = readAppearanceBackground(value);
   for (const [key, property] of [['position', 'background-position'], ['size', 'background-size'], ['repeat', 'background-repeat'], ['overlay', 'background-image']] as const) {
-    if (!CSS.supports(property, background[key])) throw new Error(t('appearance.invalidCss', BACKGROUND_SETTING, key, background[key]));
+    if (!CSS.supports(property, background[key])) throw new Error(t('appearance.invalidCss', APPEARANCE_SETTING, key, background[key]));
   }
   return background;
 }
@@ -95,29 +129,87 @@ export function readWorkbenchBackground(value: unknown) {
 /** 唯一背景监听与预载；新建的 React ShadowRoot 直接继承 Workbench 变量。 */
 class AppearanceContribution extends Disposable {
   private load?: AbortController;
+  private readonly overlay = this._register(new MutableDisposable());
+  private gatewayId: string | null = null;
   constructor(
     @IConfigurationService private readonly configuration: IConfigurationService,
     @IWorkbenchLayoutService private readonly layout: IWorkbenchLayoutService,
     @INotificationService private readonly notifications: INotificationService,
     @ILogService private readonly log: ILogService,
+    @IWorkbenchThemeService private readonly themes: IWorkbenchThemeService,
   ) {
     super();
-    this._register(configuration.onDidChangeConfiguration(event => { if (event.affectsConfiguration(BACKGROUND_SETTING)) this.apply(); }));
+    this._register(configuration.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration(APPEARANCE_SETTING)) this.apply();
+    }));
+    this._register(toDisposable(workspaceContext.subscribe(() => {
+      const gatewayId = workspaceContext.getSnapshot().gatewayId;
+      if (this.gatewayId !== gatewayId) { this.gatewayId = gatewayId; this.apply(); }
+    })));
+    this._register(toDisposable(onGatewayTokenInvalidated(0, () => this.apply())));
     this.apply();
   }
   private apply(): void {
     this.load?.abort();
     const load = this.load = new AbortController();
-    try {
-      const background = readWorkbenchBackground(this.configuration.getValue(BACKGROUND_SETTING));
-      void loadAndApplyBackground(background, { root: this.layout.mainContainer, signal: load.signal }).then(result => {
-        if (result.backgroundWarning) { this.log.warn(errorMessage(result.backgroundWarning)); this.notifications.warn(failureSummary(result.backgroundWarning)); }
-      }, cause => { if (!load.signal.aborted) this.notifications.error(cause instanceof Error ? cause : errorMessage(cause)); });
-    } catch (cause) {
+    void this.applyCurrent(load.signal).catch(cause => {
+      if (load.signal.aborted) return;
+      this.clearPluginTheme();
       applyBackground(DEFAULT_BACKGROUND, this.layout.mainContainer);
       this.notifications.error(cause instanceof Error ? cause : errorMessage(cause));
+    });
+  }
+  private clearPluginTheme(): void {
+    this.overlay.clear();
+    this.layout.mainContainer.classList.remove('boxteam-plugin-theme');
+    for (const name of Array.from(this.layout.mainContainer.classList)) {
+      if (name.startsWith('boxteam-theme-')) this.layout.mainContainer.classList.remove(name);
+    }
+    for (const property of Array.from(this.layout.mainContainer.style)) {
+      if (property.startsWith('--boxteam-theme-')) this.layout.mainContainer.style.removeProperty(property);
+    }
+    this.layout.mainContainer.style.removeProperty('--bt-surface-background-images');
+  }
+  private async applyCurrent(signal: AbortSignal): Promise<void> {
+    const settings = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));
+    let background = DEFAULT_BACKGROUND;
+    const selection = settings.theme;
+    // 初始化尚未取得入口身份时，等原 workspaceContext 发布，不额外发发现请求。
+    if (selection && !workspaceContext.getSnapshot().gatewayId) return;
+    let theme = selection ? await resolvePluginTheme(selection, signal).catch(error => {
+      signal.throwIfAborted();
+      this.notifications.error(error instanceof Error ? error : errorMessage(error));
+      return null;
+    }) : null;
+    if (theme?.background && selection) background = { ...background, image: pluginThemeBackgroundUrl(selection),
+      position: theme.background.position ?? background.position, size: theme.background.size ?? background.size };
+    background = readWorkbenchBackground({ ...background, ...settings.overrides.background });
+    const result = await loadAndApplyBackground(background, { root: this.layout.mainContainer, signal });
+    signal.throwIfAborted();
+    this.clearPluginTheme();
+    if (result.backgroundWarning) {
+      this.log.warn(errorMessage(result.backgroundWarning)); this.notifications.warn(failureSummary(result.backgroundWarning));
+      // 背景失败撤销主题层，仍按同一链路保留用户外观覆盖。
+      theme = null;
+    }
+    if (theme || Object.keys(settings.overrides).length) {
+      const colors: IColorMap = {};
+      for (const [id, value] of Object.entries({ ...theme?.colors, ...settings.overrides.colors })) colors[id] = Color.fromHex(value);
+      this.overlay.value = this.themes.registerColorThemeOverlay(() => colors);
+      for (const [role, surface] of Object.entries(mergeAppearanceSurfaces(theme?.surfaces, settings.overrides.surfaces))) {
+        for (const [key, value] of Object.entries(surface ?? {})) {
+          if (value === undefined || value === null) continue;
+          const css = key === 'blur' ? `blur(${value}px)` : key === 'shadow'
+            ? ({ none: 'none', subtle: '0 2px 8px #00000024', elevated: '0 12px 36px #00000040' } as const)[value as 'none' | 'subtle' | 'elevated']
+            : typeof value === 'number' ? `${value}px` : value;
+          this.layout.mainContainer.style.setProperty(`--boxteam-theme-${role}-${key.replaceAll('_', '-')}`, css);
+          this.layout.mainContainer.classList.add(`boxteam-theme-${role}-${key}`);
+        }
+      }
+      this.layout.mainContainer.style.setProperty('--bt-surface-background-images', 'none');
+      this.layout.mainContainer.classList.add('boxteam-plugin-theme');
     }
   }
-  override dispose(): void { this.load?.abort(); super.dispose(); }
+  override dispose(): void { this.load?.abort(); this.clearPluginTheme(); super.dispose(); }
 }
 registerWorkbenchContribution2('boxteam.appearance', AppearanceContribution, WorkbenchPhase.BlockRestore);

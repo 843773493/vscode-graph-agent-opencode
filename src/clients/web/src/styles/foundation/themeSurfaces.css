@@ -59,6 +59,22 @@ body {
   backdrop-filter: var(--bt-surface-backdrop-filter);
 }
 
+/* 表面角色由宿主固定映射；主题只填写参数，未填写的继续使用原样式。 */
+.workspace-dialog,
+.warm-confirm-dialog,
+.session-name-dialog,
+.gateway-connection-dialog {
+  backdrop-filter: var(--boxteam-theme-dialog-blur, var(--bt-surface-backdrop-filter));
+}
+
+.new-chat-input-area {
+  border-radius: var(--boxteam-theme-composer-radius, var(--bt-radius-large));
+  backdrop-filter: var(--boxteam-theme-composer-blur, none);
+  border-width: var(--boxteam-theme-composer-border-width, 1px);
+  border-color: var(--boxteam-theme-composer-border-color, var(--bt-chat-input-border));
+  box-shadow: var(--boxteam-theme-composer-shadow, none);
+}
+
 .workspace-preview-code-scroll,
 .workspace-preview-text-editor-shell,
 .workspace-markdown-preview,

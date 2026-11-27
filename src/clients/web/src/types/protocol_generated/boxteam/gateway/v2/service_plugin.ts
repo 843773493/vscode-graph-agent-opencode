@@ -86,6 +86,38 @@ export interface PluginChannelContribution {
   capabilities: string[];
 }
 
+export interface PluginThemeBackground {
+  image: string;
+  position?: string | undefined;
+  size?: string | undefined;
+}
+
+export interface PluginThemeSurface {
+  radius?: number | undefined;
+  blur?: number | undefined;
+  border_width?: number | undefined;
+  border_color?: string | undefined;
+  shadow?: string | undefined;
+}
+
+export interface PluginThemeContribution {
+  id: string;
+  name: string;
+  colors: { [key: string]: string };
+  background?: PluginThemeBackground | undefined;
+  surfaces: { [key: string]: PluginThemeSurface };
+}
+
+export interface PluginThemeContribution_ColorsEntry {
+  key: string;
+  value: string;
+}
+
+export interface PluginThemeContribution_SurfacesEntry {
+  key: string;
+  value: PluginThemeSurface | undefined;
+}
+
 export interface PluginContributions {
   commands: PluginCommandContribution[];
   menus: PluginMenuContribution[];
@@ -95,6 +127,7 @@ export interface PluginContributions {
   debuggers: PluginDebuggerContribution[];
   skills: PluginSkillContribution[];
   channels: PluginChannelContribution[];
+  themes: PluginThemeContribution[];
 }
 
 export interface ServicePluginManifest {
@@ -856,6 +889,277 @@ export const PluginChannelContribution: MessageFns<PluginChannelContribution> = 
   },
 };
 
+function createBasePluginThemeBackground(): PluginThemeBackground {
+  return { image: "", position: undefined, size: undefined };
+}
+
+export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
+  fromJSON(object: any): PluginThemeBackground {
+    return {
+      image: isSet(object.image) ? globalThis.String(object.image) : "",
+      position: isSet(object.position) ? globalThis.String(object.position) : undefined,
+      size: isSet(object.size) ? globalThis.String(object.size) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeBackground): unknown {
+    const obj: any = {};
+    if (message.image !== "") {
+      obj.image = message.image;
+    }
+    if (message.position !== undefined) {
+      obj.position = message.position;
+    }
+    if (message.size !== undefined) {
+      obj.size = message.size;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeBackground>, I>>(base?: I): PluginThemeBackground {
+    return PluginThemeBackground.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeBackground>, I>>(object: I): PluginThemeBackground {
+    const message = createBasePluginThemeBackground();
+    message.image = object.image ?? "";
+    message.position = object.position ?? undefined;
+    message.size = object.size ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeSurface(): PluginThemeSurface {
+  return { radius: undefined, blur: undefined, border_width: undefined, border_color: undefined, shadow: undefined };
+}
+
+export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
+  fromJSON(object: any): PluginThemeSurface {
+    return {
+      radius: isSet(object.radius) ? globalThis.Number(object.radius) : undefined,
+      blur: isSet(object.blur) ? globalThis.Number(object.blur) : undefined,
+      border_width: isSet(object.border_width) ? globalThis.Number(object.border_width) : undefined,
+      border_color: isSet(object.border_color) ? globalThis.String(object.border_color) : undefined,
+      shadow: isSet(object.shadow) ? globalThis.String(object.shadow) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeSurface): unknown {
+    const obj: any = {};
+    if (message.radius !== undefined) {
+      obj.radius = Math.round(message.radius);
+    }
+    if (message.blur !== undefined) {
+      obj.blur = Math.round(message.blur);
+    }
+    if (message.border_width !== undefined) {
+      obj.border_width = Math.round(message.border_width);
+    }
+    if (message.border_color !== undefined) {
+      obj.border_color = message.border_color;
+    }
+    if (message.shadow !== undefined) {
+      obj.shadow = message.shadow;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeSurface>, I>>(base?: I): PluginThemeSurface {
+    return PluginThemeSurface.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeSurface>, I>>(object: I): PluginThemeSurface {
+    const message = createBasePluginThemeSurface();
+    message.radius = object.radius ?? undefined;
+    message.blur = object.blur ?? undefined;
+    message.border_width = object.border_width ?? undefined;
+    message.border_color = object.border_color ?? undefined;
+    message.shadow = object.shadow ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeContribution(): PluginThemeContribution {
+  return { id: "", name: "", colors: {}, background: undefined, surfaces: {} };
+}
+
+export const PluginThemeContribution: MessageFns<PluginThemeContribution> = {
+  fromJSON(object: any): PluginThemeContribution {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      colors: isObject(object.colors)
+        ? (globalThis.Object.entries(object.colors) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      background: isSet(object.background) ? PluginThemeBackground.fromJSON(object.background) : undefined,
+      surfaces: isObject(object.surfaces)
+        ? (globalThis.Object.entries(object.surfaces) as [string, any][]).reduce(
+          (acc: { [key: string]: PluginThemeSurface }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: PluginThemeSurface.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PluginThemeContribution): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.colors) {
+      const entries = globalThis.Object.entries(message.colors) as [string, string][];
+      if (entries.length > 0) {
+        obj.colors = {};
+        entries.forEach(([k, v]) => {
+          obj.colors[k] = v;
+        });
+      }
+    }
+    if (message.background !== undefined) {
+      obj.background = PluginThemeBackground.toJSON(message.background);
+    }
+    if (message.surfaces) {
+      const entries = globalThis.Object.entries(message.surfaces) as [string, PluginThemeSurface][];
+      if (entries.length > 0) {
+        obj.surfaces = {};
+        entries.forEach(([k, v]) => {
+          obj.surfaces[k] = PluginThemeSurface.toJSON(v);
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeContribution>, I>>(base?: I): PluginThemeContribution {
+    return PluginThemeContribution.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeContribution>, I>>(object: I): PluginThemeContribution {
+    const message = createBasePluginThemeContribution();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.colors = (globalThis.Object.entries(object.colors ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.background = (object.background !== undefined && object.background !== null)
+      ? PluginThemeBackground.fromPartial(object.background)
+      : undefined;
+    message.surfaces = (globalThis.Object.entries(object.surfaces ?? {}) as [string, PluginThemeSurface][]).reduce(
+      (acc: { [key: string]: PluginThemeSurface }, [key, value]: [string, PluginThemeSurface]) => {
+        if (value !== undefined) {
+          acc[key] = PluginThemeSurface.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePluginThemeContribution_ColorsEntry(): PluginThemeContribution_ColorsEntry {
+  return { key: "", value: "" };
+}
+
+export const PluginThemeContribution_ColorsEntry: MessageFns<PluginThemeContribution_ColorsEntry> = {
+  fromJSON(object: any): PluginThemeContribution_ColorsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: PluginThemeContribution_ColorsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeContribution_ColorsEntry>, I>>(
+    base?: I,
+  ): PluginThemeContribution_ColorsEntry {
+    return PluginThemeContribution_ColorsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeContribution_ColorsEntry>, I>>(
+    object: I,
+  ): PluginThemeContribution_ColorsEntry {
+    const message = createBasePluginThemeContribution_ColorsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBasePluginThemeContribution_SurfacesEntry(): PluginThemeContribution_SurfacesEntry {
+  return { key: "", value: undefined };
+}
+
+export const PluginThemeContribution_SurfacesEntry: MessageFns<PluginThemeContribution_SurfacesEntry> = {
+  fromJSON(object: any): PluginThemeContribution_SurfacesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? PluginThemeSurface.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeContribution_SurfacesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = PluginThemeSurface.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeContribution_SurfacesEntry>, I>>(
+    base?: I,
+  ): PluginThemeContribution_SurfacesEntry {
+    return PluginThemeContribution_SurfacesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeContribution_SurfacesEntry>, I>>(
+    object: I,
+  ): PluginThemeContribution_SurfacesEntry {
+    const message = createBasePluginThemeContribution_SurfacesEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? PluginThemeSurface.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
 function createBasePluginContributions(): PluginContributions {
   return {
     commands: [],
@@ -866,6 +1170,7 @@ function createBasePluginContributions(): PluginContributions {
     debuggers: [],
     skills: [],
     channels: [],
+    themes: [],
   };
 }
 
@@ -893,6 +1198,9 @@ export const PluginContributions: MessageFns<PluginContributions> = {
         : [],
       channels: globalThis.Array.isArray(object?.channels)
         ? object.channels.map((e: any) => PluginChannelContribution.fromJSON(e))
+        : [],
+      themes: globalThis.Array.isArray(object?.themes)
+        ? object.themes.map((e: any) => PluginThemeContribution.fromJSON(e))
         : [],
     };
   },
@@ -923,6 +1231,9 @@ export const PluginContributions: MessageFns<PluginContributions> = {
     if (message.channels?.length) {
       obj.channels = message.channels.map((e) => PluginChannelContribution.toJSON(e));
     }
+    if (message.themes?.length) {
+      obj.themes = message.themes.map((e) => PluginThemeContribution.toJSON(e));
+    }
     return obj;
   },
 
@@ -939,6 +1250,7 @@ export const PluginContributions: MessageFns<PluginContributions> = {
     message.debuggers = object.debuggers?.map((e) => PluginDebuggerContribution.fromPartial(e)) || [];
     message.skills = object.skills?.map((e) => PluginSkillContribution.fromPartial(e)) || [];
     message.channels = object.channels?.map((e) => PluginChannelContribution.fromPartial(e)) || [];
+    message.themes = object.themes?.map((e) => PluginThemeContribution.fromPartial(e)) || [];
     return message;
   },
 };

@@ -171,7 +171,7 @@ try {
   const appearanceMenuItem = page.getByRole('menuitem', { name: 'BoxTeam 外观', exact: true });
   await expect(appearanceMenuItem).toBeVisible();
   await appearanceMenuItem.click();
-  await expect(page.locator('[data-key="boxteam.appearance.background"]')).toBeVisible();
+  await expect(page.locator('[data-key="boxteam.appearance"]')).toBeVisible();
   result.appearanceManagement = { menuEntry: 'BoxTeam 外观', categoryVisible: true };
   await command('workbench.action.closeActiveEditor');
   await page.keyboard.press('Escape');
@@ -185,7 +185,7 @@ try {
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"]')).toBeVisible();
   await expect(page.locator('.configuration-entities').getByRole('button', { name: '添加模型服务', exact: true })).toBeVisible();
   await command('boxteam.appearance.open');
-  await expect(page.locator('[data-key="boxteam.appearance.background"]')).toBeVisible();
+  await expect(page.locator('[data-key="boxteam.appearance"]')).toBeVisible();
   result.appearanceManagement = { ...result.appearanceManagement, command: 'boxteam.appearance.open' };
   await command('workbench.action.closeActiveEditor');
   await command('workbench.action.openGlobalKeybindings');
@@ -299,7 +299,7 @@ try {
   result.providerManagementEnglish = true;
   await command('workbench.action.closeActiveEditor');
   await command('boxteam.appearance.open');
-  await expect(page.locator('[data-key="boxteam.appearance.background"]')).toBeVisible();
+  await expect(page.locator('[data-key="boxteam.appearance"]')).toBeVisible();
   result.appearanceManagementEnglish = true;
   await command('workbench.action.closeActiveEditor');
   await page.evaluate(() => localStorage.setItem('vscode.nls.locale', 'zh-cn'));

@@ -17,7 +17,8 @@ import { ReactSurface } from '../react/surface.js';
 import { productStyles } from '../react/productStyles.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import GatewaySettingsContent, { type GatewaySettingsPage } from '../../../web/src/components/workspace/gateway/GatewaySettingsContent.js';
-import { BACKGROUND_SETTING } from '../../../web/src/theme/theme.js';
+import { APPEARANCE_SETTING } from '../../../web/src/theme/theme.js';
+import { readAppearanceSettings } from '../../../web/src/theme/appearance.js';
 import { readWorkbenchBackground } from '../theme.js';
 import { createManagementTargetLifecycle, listManagementTargets } from '../managementTarget.js';
 import { workspaceContext } from '../workspaceContext.js';
@@ -79,7 +80,7 @@ export class SettingsManagementView extends Disposable {
     }));
     this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message)));
     this._register({ dispose: workspaceContext.subscribe(() => { if (this.page) this.render(); }) });
-    this._register(configuration.onDidChangeConfiguration(event => { if (this.page === 'theme' && event.affectsConfiguration(BACKGROUND_SETTING)) this.render(); }));
+    this._register(configuration.onDidChangeConfiguration(event => { if (this.page === 'theme' && event.affectsConfiguration(APPEARANCE_SETTING)) this.render(); }));
     this.ready = workspaceContext.ensureReady().then(() => {
       if (this._store.isDisposed) return;
       this.lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
@@ -226,8 +227,11 @@ export class SettingsManagementView extends Disposable {
       onStop={id => this.commands.executeCommand(workspaceActionCommands.stop, workspaceOwnerFromKey(id))}
       onSafeRestart={(id, request) => this.commands.executeCommand(workspaceActionCommands.safeRestart, workspaceOwnerFromKey(id), request)}
       onForceRestart={(id, request) => this.commands.executeCommand(workspaceActionCommands.forceRestart, workspaceOwnerFromKey(id), request)}
-      background={readWorkbenchBackground(this.configuration.getValue(BACKGROUND_SETTING))}
-      onUpdateBackground={value => this.configuration.updateValue(BACKGROUND_SETTING, value, {}, ConfigurationTarget.USER)} />
+      background={readWorkbenchBackground(readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING)).overrides.background ?? {})}
+      onUpdateBackground={value => {
+        const current = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));
+        return this.configuration.updateValue(APPEARANCE_SETTING, { ...current, overrides: { ...current.overrides, background: value } }, {}, ConfigurationTarget.USER);
+      }} />
     </WarmConfirmProvider>);
   }
 }

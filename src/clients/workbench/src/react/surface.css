@@ -1,7 +1,7 @@
 :host {
   color: var(--vscode-foreground);
   background: var(--bt-canvas-background);
-  background-image: var(--bt-background-overlay, none), var(--bt-background-image, none);
+  background-image: var(--bt-surface-background-images, var(--bt-background-overlay, none), var(--bt-background-image, none));
   background-position: center, var(--bt-background-position, center);
   background-size: cover, var(--bt-background-size, cover);
   background-repeat: no-repeat, var(--bt-background-repeat, no-repeat);

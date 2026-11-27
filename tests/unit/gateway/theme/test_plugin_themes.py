@@ -1,0 +1,57 @@
+"""主题包沿真实安装校验发布，声明资产不能越界或伪装格式。"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+from app.gateway.plugins.packages import PluginPackageStore
+
+
+@pytest.fixture
+def theme_package(tmp_path: Path) -> tuple[PluginPackageStore, dict, bytes, Path]:
+    source = Path.cwd() / "resources/plugins/alpine-lake"
+    return (PluginPackageStore(tmp_path / "installed"),
+            json.loads((source / "plugin.jsonc").read_text()),
+            (source / "alpine-lake.webp").read_bytes(), tmp_path / "theme.zip")
+
+
+def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple) -> None:
+    store, manifest, image, archive_path = theme_package
+    with ZipFile(archive_path, "w") as archive:
+        archive.writestr("plugin.jsonc", json.dumps(manifest))
+        archive.writestr("alpine-lake.webp", image)
+    package = store.install_zip(archive_path)
+    plugin = package.manifest.plugins[0]
+    assert plugin.runtime is None and plugin.entrypoint is None
+    assert plugin.contributes.themes[0].colors["sideBar.background"] == "#082f3d9c"
+    assert (package.root / plugin.contributes.themes[0].background.image).read_bytes() == image
+    store.uninstall(package.manifest.package_id, package.manifest.version, references=[])
+    assert store.inventory() == []
+
+
+@pytest.mark.parametrize("case", ["escape", "missing", "fake-image", "wrong-extension", "color", "workspace"])
+def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None:
+    store, manifest, image, archive_path = theme_package
+    plugin = manifest["plugins"][0]
+    theme = plugin["contributes"]["themes"][0]
+    if case == "escape":
+        theme["background"]["image"] = "../alpine-lake.webp"
+    elif case == "missing":
+        theme["background"]["image"] = "missing.webp"
+    elif case == "fake-image":
+        image = b"not an image"
+    elif case == "wrong-extension":
+        theme["background"]["image"] = "alpine-lake.png"
+    elif case == "color":
+        theme["colors"]["editor.background"] = "url(https://invalid.example/payload)"
+    else:
+        plugin["instance_scope"] = "workspace"
+    with ZipFile(archive_path, "w") as archive:
+        archive.writestr("plugin.jsonc", json.dumps(manifest))
+        archive.writestr("alpine-lake.png" if case == "wrong-extension" else "alpine-lake.webp", image)
+    with pytest.raises((ValueError, OSError)):
+        store.install_zip(archive_path)
+    assert store.inventory() == []
