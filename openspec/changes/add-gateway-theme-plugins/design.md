@@ -16,6 +16,7 @@
 - Workbench profile 只新增一个 `boxteam.appearance` 对象，`theme` 存精确 Gateway、包版本、插件和主题身份，`overrides` 按 colors/background/surfaces 保存用户覆盖。原生配色和 DEFAULT_BACKGROUND 为产品层，其后应用主题，最后逐字段合并用户覆盖；每次应用从库存解析，不持久复制正文。选择原生 Quick Pick，原 ColorThemeOverlay 发布 token，唯一背景 owner 负责预载与撤销。
 - 关闭主题撤销主题层，保留用户外观覆盖及当前原生配色，不覆盖用户 colorCustomizations 或保存备用配置。切换中丢弃迟到图片。缺包、身份改变或读取失败明确提示并撤销本主题效果，用户覆盖继续独立生效；重选时重新读取。
 - 背景覆盖整个工作台；透明层使用原主题 token，少量固定宿主 CSS 只提供毛玻璃结构。插件不能声明选择器。
+- 壁纸加载成功时，现代浮动布局的侧栏和活动栏材质由原 Grid 槽位承载，覆盖留白且取消栏内重复叠色与模糊；编辑器外沿留白使用原 active/inactive shell token 着色。保留原生 margin、Grid、Sash 和用户布局，关闭或图片失效沿同一外观 owner 撤销，不增加 DOM 测量或监听。
 - 亮背景上的聊天活动辅助文字可通过 `boxteam.chat.textShadow` 配色 token 声明轻微阴影，默认透明；宿主固定阴影几何，关闭后沿原配色 overlay 撤销，不影响气泡正文。
 - 原生顶栏、活动栏、状态栏和编辑器标签标题共用具名 `chrome` 表面；标题栏用原 active/inactive token 保留 alpha，避免原文字抗锯齿的实色合成遮住背景。现代布局沿其 `surface`、`modernEditorTab`、`modernActivityBar` 原生 token 配色，不以宿主硬编码代替主题值。
 - 现代标签栏的显式颜色读取同时消费原运行态 overlay，与 `getColor` 的优先级一致；主题关闭后沿原 overlay 释放，不复制标签配色或改写用户 colorCustomizations。

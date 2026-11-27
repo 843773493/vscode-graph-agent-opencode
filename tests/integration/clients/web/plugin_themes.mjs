@@ -25,6 +25,8 @@ const state = () => root.evaluate(node => ({ background: getComputedStyle(node).
   sidebar: getComputedStyle(node).getPropertyValue('--vscode-sideBar-background'),
   chat: getComputedStyle(node).getPropertyValue('--vscode-boxteam-chat-requestForeground'),
   chatShadow: getComputedStyle(node).getPropertyValue('--vscode-boxteam-chat-textShadow'),
+  sidebarSlotBackground: getComputedStyle(node.querySelector('.part.sidebar').parentElement).backgroundColor,
+  sidebarSlotBlur: getComputedStyle(node.querySelector('.part.sidebar').parentElement).backdropFilter,
   tabBackground: getComputedStyle(node.querySelector('.part.editor .tab.active > .tab-fill')).backgroundColor,
   chromeBlur: getComputedStyle(node.querySelector('.part.titlebar')).backdropFilter }));
 try {
@@ -123,7 +125,11 @@ try {
   await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('border-radius', '20px');
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
   await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'blur(3px)');
-  await expect(page.locator('.part.sidebar')).toHaveCSS('backdrop-filter', 'blur(4px)');
+  const sidebarSlot = page.locator('.split-view-view').filter({ has: page.locator(':scope > .part.sidebar') });
+  await expect(sidebarSlot).toHaveCSS('backdrop-filter', 'blur(4px)');
+  await expect(sidebarSlot).toHaveCSS('background-color', 'rgba(9, 40, 46, 0.28)');
+  await expect(page.locator('.part.sidebar')).toHaveCSS('backdrop-filter', 'none');
+  await expect(page.locator('.part.sidebar')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(thread.locator('.chat-thinking-toggle').first()).toHaveCSS('text-shadow', 'rgb(8, 36, 43) 0px 1px 2px');
   await expect(page.locator('.part.editor .editor-group-container > .title > .tabs-and-actions-container')).toHaveCSS('background-color', 'rgba(16, 54, 73, 0.13)');
@@ -147,6 +153,15 @@ try {
     await page.mouse.up();
     break;
   }
+  const resizedSidebar = await page.locator('.part.sidebar').boundingBox();
+  assert(resizedSidebar && resizedSidebar.width !== sidebar.width, JSON.stringify({ sidebar, resizedSidebar }));
+  result.materialSlots = await page.locator('.part.sidebar, .part.activitybar, .part.editor').evaluateAll(nodes => nodes.map(node => ({
+    part: node.className, slot: node.parentElement.className,
+    partBounds: node.getBoundingClientRect().toJSON(), slotBounds: node.parentElement.getBoundingClientRect().toJSON(),
+    partBackground: getComputedStyle(node).backgroundColor, slotBackground: getComputedStyle(node.parentElement).backgroundColor,
+    partBlur: getComputedStyle(node).backdropFilter, slotBlur: getComputedStyle(node.parentElement).backdropFilter,
+    partShadow: getComputedStyle(node).boxShadow,
+  })));
   await page.screenshot({ path: path.join(input.artifacts, 'alpine-lake-workbench.png') });
   await page.setViewportSize({ width: 820, height: 650 });
   await expect(thread.getByTestId('composer-send')).toBeVisible();

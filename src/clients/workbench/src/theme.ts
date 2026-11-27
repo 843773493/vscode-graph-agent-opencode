@@ -214,6 +214,7 @@ class AppearanceContribution extends Disposable {
       }
       this.layout.mainContainer.style.setProperty('--bt-surface-background-images', 'none');
       this.layout.mainContainer.classList.add('boxteam-plugin-theme');
+      if (background.image && !result.backgroundWarning) this.layout.mainContainer.classList.add('boxteam-theme-background');
     }
   }
   override dispose(): void { this.load?.abort(); this.clearPluginTheme(); super.dispose(); }
