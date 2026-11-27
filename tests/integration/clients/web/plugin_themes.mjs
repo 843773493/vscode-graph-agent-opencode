@@ -5,6 +5,7 @@ import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
+import { previewComposerFrame } from './composer_frame.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_THEME_UI_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], samples: [], responses: [], settingsEdits: [] };
@@ -73,7 +74,7 @@ try {
   assert.equal(created.body.request_id, created.requestId);
   result.sessionId = created.body.data.session_id;
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.sessions.refresh'));
-  await page.locator(`button[data-session-id="${created.body.data.session_id}"]`).dblclick();
+  await page.locator(`button[data-session-id="${created.body.data.session_id}"]`).click();
   await expect(page.locator('.new-chat-input-area')).toBeVisible();
   // 完整页面初始化完成后取得原配色，避免将启动占位色当作恢复基准。
   const initial = result.initial = await state();
@@ -336,6 +337,11 @@ try {
   await maskPage.locator('div').evaluate((node, mask) => { node.style.mask = mask; }, appliedMask);
   await maskPage.screenshot({ path: path.join(input.artifacts, 'sidebar-applied-mask.png') });
   await maskPage.close();
+  result.phase = 'composer-frame-preview';
+  await choose(true);
+  result.composerFrame = await previewComposerFrame({ page, artifacts: input.artifacts, sessionId: result.sessionId, modelUrl: input.modelUrl });
+  await choose(false);
+  assert.deepEqual(result.pageErrors, []);
   result.phase = 'complete';
 } catch (error) {
   result.error = String(error.stack ?? error);
