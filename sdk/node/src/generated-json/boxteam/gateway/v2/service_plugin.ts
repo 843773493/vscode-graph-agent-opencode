@@ -107,6 +107,7 @@ export interface PluginThemeSurface {
   shadow?: string | undefined;
   tint?: PluginThemeTint | undefined;
   saturation?: number | undefined;
+  fade?: string | undefined;
 }
 
 export interface PluginThemeContribution {
@@ -990,6 +991,7 @@ function createBasePluginThemeSurface(): PluginThemeSurface {
     shadow: undefined,
     tint: undefined,
     saturation: undefined,
+    fade: undefined,
   };
 }
 
@@ -1003,6 +1005,7 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
       shadow: isSet(object.shadow) ? globalThis.String(object.shadow) : undefined,
       tint: isSet(object.tint) ? PluginThemeTint.fromJSON(object.tint) : undefined,
       saturation: isSet(object.saturation) ? globalThis.Number(object.saturation) : undefined,
+      fade: isSet(object.fade) ? globalThis.String(object.fade) : undefined,
     };
   },
 
@@ -1029,6 +1032,9 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
     if (message.saturation !== undefined) {
       obj.saturation = Math.round(message.saturation);
     }
+    if (message.fade !== undefined) {
+      obj.fade = message.fade;
+    }
     return obj;
   },
 
@@ -1046,6 +1052,7 @@ export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
       ? PluginThemeTint.fromPartial(object.tint)
       : undefined;
     message.saturation = object.saturation ?? undefined;
+    message.fade = object.fade ?? undefined;
     return message;
   },
 };

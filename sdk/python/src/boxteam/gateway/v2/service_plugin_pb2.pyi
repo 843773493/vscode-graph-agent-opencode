@@ -159,7 +159,7 @@ class PluginThemeTint(_message.Message):
     def __init__(self, top: _Optional[str] = ..., middle: _Optional[str] = ..., bottom: _Optional[str] = ...) -> None: ...
 
 class PluginThemeSurface(_message.Message):
-    __slots__ = ("radius", "blur", "border_width", "border_color", "shadow", "tint", "saturation")
+    __slots__ = ("radius", "blur", "border_width", "border_color", "shadow", "tint", "saturation", "fade")
     RADIUS_FIELD_NUMBER: _ClassVar[int]
     BLUR_FIELD_NUMBER: _ClassVar[int]
     BORDER_WIDTH_FIELD_NUMBER: _ClassVar[int]
@@ -167,6 +167,7 @@ class PluginThemeSurface(_message.Message):
     SHADOW_FIELD_NUMBER: _ClassVar[int]
     TINT_FIELD_NUMBER: _ClassVar[int]
     SATURATION_FIELD_NUMBER: _ClassVar[int]
+    FADE_FIELD_NUMBER: _ClassVar[int]
     radius: int
     blur: int
     border_width: int
@@ -174,7 +175,8 @@ class PluginThemeSurface(_message.Message):
     shadow: str
     tint: PluginThemeTint
     saturation: int
-    def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ..., tint: _Optional[_Union[PluginThemeTint, _Mapping]] = ..., saturation: _Optional[int] = ...) -> None: ...
+    fade: str
+    def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ..., tint: _Optional[_Union[PluginThemeTint, _Mapping]] = ..., saturation: _Optional[int] = ..., fade: _Optional[str] = ...) -> None: ...
 
 class PluginThemeContribution(_message.Message):
     __slots__ = ("id", "name", "colors", "background", "surfaces")

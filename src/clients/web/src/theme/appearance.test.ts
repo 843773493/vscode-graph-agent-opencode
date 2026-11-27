@@ -13,6 +13,14 @@ describe('单一外观设置', () => {
     const appearance = readAppearanceSettings({ overrides: { background: { image: 'https://example.com/lake.webp' } } });
     expect(appearance.overrides.background).toEqual({ image: 'https://example.com/lake.webp' });
   });
+  test('角落遮罩只作用于材质，用户可明确关闭', () => {
+    const masked = resolveSurfaceMaterial({ fade: 'outer-corners' });
+    expect(masked.mask).toContain('at left top');
+    expect(masked.mask).toContain('at left bottom');
+    expect(masked.mask_right).toContain('at right top');
+    const merged = mergeAppearanceSurfaces({ sidebar: { blur: 3, fade: 'outer-corners' } }, { sidebar: { fade: 'none' } });
+    expect(resolveSurfaceMaterial(merged.sidebar!)).toEqual({ filter: 'blur(3px)' });
+  });
   test('用户按色点覆盖渐变，合成同时保留主题模糊与饱和度', () => {
     const settings = readAppearanceSettings({ overrides: { surfaces: { sidebar: { tint: { middle: '#00000000' }, saturation: 0 } } } });
     const surface = mergeAppearanceSurfaces({ sidebar: { blur: 3, saturation: 110, tint: { top: '#08252d66', middle: '#08252d20', bottom: '#08252d80' } } }, settings.overrides.surfaces).sidebar!;
@@ -33,6 +41,9 @@ describe('单一外观设置', () => {
     { surfaces: { sidebar: { tint: { top: 'url(https://example.com)' } } } },
     { surfaces: { sidebar: { tint: { angle: 45 } } } },
     { surfaces: { sidebar: { saturation: 201 } } },
+    { surfaces: { sidebar: { fade: 'diagonal' } } },
+    { surfaces: { sidebar: { fade: ['none'] } } },
+    { surfaces: { composer: { fade: 'outer-corners' } } },
     { colors: { 'editor.background': 'url(https://example.com)' } },
   ])('拒绝未开放字段和可执行样式 %j', overrides => {
     expect(() => readAppearanceSettings({ overrides })).toThrow();

@@ -12,6 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import httpx
 import pytest
+from PIL import Image, ImageChops, ImageStat
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -85,6 +86,24 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": result.returncode}))
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
+        # 从真实设置入口关闭材质取得同位置基准，核对中间及内缘透明、外角仍保留材质。
+        evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
+        with Image.open(context.artifacts_dir / "alpine-lake-workbench.png") as rendered, Image.open(
+            context.artifacts_dir / "corner-material-transparent.png"
+        ) as clear:
+            scale = rendered.width / evidence["screenshotViewport"]["width"]
+            bounds = evidence["cornerMaterialBounds"]
+            differences = {}
+            for name, horizontal, vertical in (("middle", .55, .5), ("inner", .93, .22),
+                                                ("top_corner", .22, .18), ("bottom_corner", .22, .82)):
+                x = (bounds["x"] + bounds["width"] * horizontal) * scale
+                y = (bounds["y"] + bounds["height"] * vertical) * scale
+                patch = tuple(round(value) for value in (x - 4 * scale, y - 4 * scale, x + 4 * scale, y + 4 * scale))
+                difference = ImageChops.difference(rendered.convert("RGB").crop(patch), clear.convert("RGB").crop(patch))
+                differences[name] = sum(ImageStat.Stat(difference).mean) / 3
+        (context.artifacts_dir / "corner-material-pixels.json").write_text(json.dumps(differences))
+        assert differences["middle"] <= 1 and differences["inner"] <= 2, differences
+        assert differences["top_corner"] > 3 and differences["bottom_corner"] > 3, differences
     finally:
         close_gateway_process(server)
 

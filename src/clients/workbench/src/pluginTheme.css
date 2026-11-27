@@ -63,3 +63,42 @@
 .monaco-workbench.boxteam-theme-dialog-border_width .monaco-dialog-box { border-width: var(--boxteam-theme-dialog-border-width) !important; }
 .monaco-workbench.boxteam-theme-dialog-border_color .monaco-dialog-box { border-color: var(--boxteam-theme-dialog-border-color) !important; }
 .monaco-workbench.boxteam-theme-dialog-shadow .monaco-dialog-box { box-shadow: var(--boxteam-theme-dialog-shadow); }
+
+/* 只渐隐独立材质，内容与原生 Sash 保持原样；锚点沿原布局自动跟随拖拽。 */
+.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part.sidebar) { anchor-name: --boxteam-sidebar-material; }
+.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part.activitybar) { anchor-name: --boxteam-activity-material; }
+.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part.auxiliarybar) { anchor-name: --boxteam-auxiliary-material; }
+.monaco-workbench.boxteam-theme-sidebar-mask > .monaco-grid-view,
+.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part:is(.sidebar, .auxiliarybar, .activitybar)) {
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+.monaco-workbench.boxteam-plugin-theme.boxteam-theme-sidebar-mask .part:is(.sidebar, .auxiliarybar, .activitybar) {
+  background: transparent !important;
+  backdrop-filter: none;
+}
+.monaco-workbench.boxteam-theme-sidebar-mask :is(.part.sidebar, .part.auxiliarybar) :is(.composite.title, .pane) { background-color: transparent !important; }
+.monaco-workbench.boxteam-theme-sidebar-mask .part.editor { box-shadow: none !important; }
+.boxteam-theme-corner-material {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--boxteam-theme-sidebar-tint, var(--vscode-surface-background));
+  backdrop-filter: var(--boxteam-theme-sidebar-filter, none);
+  mask-image: var(--boxteam-theme-sidebar-mask);
+  mask-repeat: no-repeat;
+}
+.boxteam-theme-corner-material.primary {
+  left: min(anchor(--boxteam-sidebar-material left, 100%), anchor(--boxteam-activity-material left, 100%));
+  top: min(anchor(--boxteam-sidebar-material top, 100%), anchor(--boxteam-activity-material top, 100%));
+  right: min(anchor(--boxteam-sidebar-material right, 100%), anchor(--boxteam-activity-material right, 100%));
+  bottom: min(anchor(--boxteam-sidebar-material bottom, 100%), anchor(--boxteam-activity-material bottom, 100%));
+}
+.boxteam-theme-corner-material.auxiliary {
+  left: anchor(--boxteam-auxiliary-material left, 0px);
+  top: anchor(--boxteam-auxiliary-material top, 0px);
+  width: anchor-size(--boxteam-auxiliary-material width, 0px);
+  height: anchor-size(--boxteam-auxiliary-material height, 0px);
+}
+.monaco-workbench:has(.part.sidebar.right) > .boxteam-theme-corner-material.primary,
+.monaco-workbench:has(.part.sidebar.left) > .boxteam-theme-corner-material.auxiliary { mask-image: var(--boxteam-theme-sidebar-mask-right); }

@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "package_id": "boxteam.alpine-lake",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "name": "雪山湖泊 · Alpine Lake",
   "description": "雪山湖泊背景、半透明深色侧栏与毛玻璃聊天工作台。",
   "extension_contract_version": 1,
@@ -166,7 +166,8 @@
                   "top": "#08252d66",
                   "middle": "#08252d20",
                   "bottom": "#08252d80"
-                }
+                },
+                "fade": "outer-corners"
               },
               "chrome": {
                 "blur": 3,

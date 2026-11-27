@@ -47,7 +47,11 @@ export function readAppearanceSettings(value: unknown): AppearanceSettings {
   if (overrides.background !== undefined) readAppearanceBackground(overrides.background);
   if (overrides.surfaces !== undefined) {
     for (const [role, raw] of Object.entries(object(overrides.surfaces, 'overrides.surfaces', surfaceRoles))) {
-      for (const [key, field] of Object.entries(object(raw, `surfaces.${role}`, ['radius', 'blur', 'border_width', 'border_color', 'shadow', 'tint', 'saturation']))) {
+      for (const [key, field] of Object.entries(object(raw, `surfaces.${role}`, ['radius', 'blur', 'border_width', 'border_color', 'shadow', 'tint', 'saturation', 'fade']))) {
+        if (key === 'fade') {
+          if (role !== 'sidebar' || typeof field !== 'string' || !['none', 'outer-corners'].includes(field)) throw new Error(`surfaces.${role}.fade: 只支持 sidebar 的 none 或 outer-corners`);
+          continue;
+        }
         if (key === 'tint') {
           for (const color of Object.values(object(field, `surfaces.${role}.tint`, ['top', 'middle', 'bottom']))) {
             if (typeof color !== 'string' || !hexColor.test(color)) throw new Error(`surfaces.${role}.tint: 色点必须为十六进制色值`);
@@ -84,5 +88,10 @@ export function resolveSurfaceMaterial(surface: PluginThemeSurface): Record<stri
   const filter = [surface.blur != null ? `blur(${surface.blur}px)` : '', surface.saturation != null ? `saturate(${surface.saturation}%)` : ''].filter(Boolean);
   if (filter.length) material.filter = filter.join(' ');
   if (surface.tint) material.tint = `linear-gradient(180deg, ${surface.tint.top ?? '#00000000'} 0%, ${surface.tint.middle ?? '#00000000'} 50%, ${surface.tint.bottom ?? '#00000000'} 100%)`;
+  if (surface.fade === 'outer-corners') {
+    for (const [key, edge] of [['mask', 'left'], ['mask_right', 'right']] as const) {
+      material[key] = ['top', 'bottom'].map(vertical => `radial-gradient(ellipse 100% 42% at ${edge} ${vertical}, #000000 0%, #00000000 100%)`).join(', ');
+    }
+  }
   return material;
 }

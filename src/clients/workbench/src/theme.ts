@@ -96,6 +96,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
                   border_color: { type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$' },
                   shadow: { type: 'string', enum: ['none', 'subtle', 'elevated'] },
                   saturation: { type: 'integer', minimum: 0, maximum: 200 },
+                  ...(role === 'sidebar' ? { fade: { type: 'string', enum: ['none', 'outer-corners'] } } : {}),
                   tint: { type: 'object', additionalProperties: false, properties: Object.fromEntries(['top', 'middle', 'bottom'].map(key => [key, {
                     type: 'string', pattern: '^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$',
                   }])) },
@@ -139,6 +140,7 @@ export function readWorkbenchBackground(value: unknown) {
 class AppearanceContribution extends Disposable {
   private load?: AbortController;
   private readonly overlay = this._register(new MutableDisposable());
+  private readonly materialLayers = this._register(new MutableDisposable());
   private gatewayId: string | null = null;
   constructor(
     @IConfigurationService private readonly configuration: IConfigurationService,
@@ -169,6 +171,7 @@ class AppearanceContribution extends Disposable {
     });
   }
   private clearPluginTheme(): void {
+    this.materialLayers.clear();
     this.overlay.clear();
     this.layout.mainContainer.classList.remove('boxteam-plugin-theme');
     for (const name of Array.from(this.layout.mainContainer.classList)) {
@@ -215,6 +218,16 @@ class AppearanceContribution extends Disposable {
       this.layout.mainContainer.style.setProperty('--bt-surface-background-images', 'none');
       this.layout.mainContainer.classList.add('boxteam-plugin-theme');
       if (background.image && !result.backgroundWarning) this.layout.mainContainer.classList.add('boxteam-theme-background');
+      if (this.layout.mainContainer.classList.contains('boxteam-theme-sidebar-mask')) {
+        const layers = ['primary', 'auxiliary'].map(region => {
+          const layer = this.layout.mainContainer.ownerDocument.createElement('div');
+          layer.className = `boxteam-theme-corner-material ${region}`;
+          layer.setAttribute('aria-hidden', 'true');
+          this.layout.mainContainer.append(layer);
+          return layer;
+        });
+        this.materialLayers.value = toDisposable(() => layers.forEach(layer => layer.remove()));
+      }
     }
   }
   override dispose(): void { this.load?.abort(); this.clearPluginTheme(); super.dispose(); }

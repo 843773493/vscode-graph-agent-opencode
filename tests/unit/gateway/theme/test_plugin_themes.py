@@ -30,12 +30,13 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     assert surface.tint is not None
     assert surface.tint.top == "#08252d66" and surface.tint.middle == "#08252d20"
     assert surface.saturation == 110
+    assert surface.fade == "outer-corners"
     assert (package.root / plugin.contributes.themes[0].background.image).read_bytes() == image
     store.uninstall(package.manifest.package_id, package.manifest.version, references=[])
     assert store.inventory() == []
 
 
-@pytest.mark.parametrize("case", ["escape", "missing", "fake-image", "wrong-extension", "color", "overlay", "tint", "saturation", "workspace"])
+@pytest.mark.parametrize("case", ["escape", "missing", "fake-image", "wrong-extension", "color", "overlay", "tint", "saturation", "fade-role", "workspace"])
 def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None:
     store, manifest, image, archive_path = theme_package
     plugin = manifest["plugins"][0]
@@ -56,6 +57,8 @@ def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None
         theme["surfaces"]["sidebar"]["tint"]["top"] = "url(https://invalid.example/payload)"
     elif case == "saturation":
         theme["surfaces"]["sidebar"]["saturation"] = 201
+    elif case == "fade-role":
+        theme["surfaces"]["composer"]["fade"] = "outer-corners"
     else:
         plugin["instance_scope"] = "workspace"
     with ZipFile(archive_path, "w") as archive:

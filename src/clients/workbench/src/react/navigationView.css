@@ -1,5 +1,6 @@
 .native-session-navigation { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.native-session-navigation .agent-sessions-panel { border: 0; }
+/* 原生侧栏已承载材质，嵌入的会话树不再叠加另一层底色或模糊。 */
+.native-session-navigation .agent-sessions-panel { border: 0; background: transparent; backdrop-filter: none; }
 .native-session-navigation .agent-sessions-panel-shell { padding: 0; }
 .native-session-navigation .agent-sessions-panel-body { min-height: 0; padding: 0; gap: 0; }
 .native-session-navigation .session-resource-explorer { flex: 1; }

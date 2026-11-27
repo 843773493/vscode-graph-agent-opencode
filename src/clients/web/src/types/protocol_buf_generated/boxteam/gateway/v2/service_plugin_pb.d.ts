@@ -439,6 +439,11 @@ export declare type PluginThemeSurface = Message<"boxteam.gateway.v2.PluginTheme
    * @generated from field: optional int32 saturation = 7;
    */
   saturation?: number | undefined;
+
+  /**
+   * @generated from field: optional string fade = 8;
+   */
+  fade?: string | undefined;
 };
 
 /**

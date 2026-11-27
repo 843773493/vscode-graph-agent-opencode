@@ -168,6 +168,7 @@ class PluginThemeSurface(_PluginValue):
     shadow: Literal["none", "subtle", "elevated"] | None = None
     tint: PluginThemeTint | None = None
     saturation: int | None = Field(default=None, ge=0, le=200)
+    fade: Literal["none", "outer-corners"] | None = None
 
 
 class PluginThemeContribution(_PluginValue):
@@ -183,6 +184,8 @@ class PluginThemeContribution(_PluginValue):
     def valid_colors(self) -> PluginThemeContribution:
         import re
 
+        if any(role != "sidebar" and surface.fade is not None for role, surface in self.surfaces.items()):
+            raise ValueError("角落渐隐只适用于 sidebar 及其相连活动栏材质")
         for token, value in self.colors.items():
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9.]*", token) or not re.fullmatch(
                 r"#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})", value

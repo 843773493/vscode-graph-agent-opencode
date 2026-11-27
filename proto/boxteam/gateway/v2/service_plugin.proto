@@ -101,6 +101,7 @@ message PluginThemeSurface {
   optional string shadow = 5;
   optional PluginThemeTint tint = 6;
   optional int32 saturation = 7;
+  optional string fade = 8;
 }
 
 message PluginThemeContribution {

@@ -29,7 +29,8 @@ const state = () => root.evaluate(node => ({ background: getComputedStyle(node).
   sidebarSlotBlur: getComputedStyle(node.querySelector('.part.sidebar').parentElement).backdropFilter,
   sidebarSlotTint: getComputedStyle(node.querySelector('.part.sidebar').parentElement).backgroundImage,
   materials: Object.fromEntries(['sidebar', 'chrome', 'composer', 'chatBubble', 'dialog'].map(role => [role,
-    ['filter', 'tint'].map(key => getComputedStyle(node).getPropertyValue(`--boxteam-theme-${role}-${key}`))])),
+    ['filter', 'tint', 'mask', 'mask-right'].map(key => getComputedStyle(node).getPropertyValue(`--boxteam-theme-${role}-${key}`))])),
+  materialLayerCount: node.querySelectorAll('.boxteam-theme-corner-material').length,
   tabBackground: getComputedStyle(node.querySelector('.part.editor .tab.active > .tab-fill')).backgroundColor,
   chromeBlur: getComputedStyle(node.querySelector('.part.titlebar')).backdropFilter }));
 try {
@@ -129,12 +130,18 @@ try {
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
   await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.1)');
   const sidebarSlot = page.locator('.split-view-view').filter({ has: page.locator(':scope > .part.sidebar') });
-  await expect(sidebarSlot).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.1)');
+  await expect(sidebarSlot).toHaveCSS('backdrop-filter', 'none');
   await expect(sidebarSlot).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await expect(sidebarSlot).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
+  await expect(sidebarSlot).toHaveCSS('background-image', 'none');
+  const material = page.locator('.boxteam-theme-corner-material.primary');
+  await expect(material).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.1)');
+  await expect(material).toHaveCSS('mask-image', /radial-gradient.*radial-gradient/);
+  await expect(material).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(page.locator('.part.sidebar')).toHaveCSS('backdrop-filter', 'none');
   await expect(page.locator('.part.sidebar')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('.part.sidebar')).toHaveCSS('background-image', 'none');
+  await expect(page.locator('.native-session-navigation .agent-sessions-panel')).toHaveCSS('backdrop-filter', 'none');
+  await expect(page.locator('.native-session-navigation .agent-sessions-panel')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('.part.sidebar .pane').first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('.part.activitybar')).toHaveCSS('background-image', 'none');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(12px) saturate(1.1)');
@@ -148,9 +155,10 @@ try {
   result.surfaces = await page.locator('.part.sidebar, .part.titlebar, .part.activitybar, .activitybar .action-item.checked .active-item-indicator, .new-chat-input-area').evaluateAll(nodes => nodes.map(node => ({
     className: node.className, background: getComputedStyle(node).backgroundColor, tint: getComputedStyle(node).backgroundImage, blur: getComputedStyle(node).backdropFilter,
   })));
-  result.sidebarLayers = await page.locator('.part.sidebar').evaluate(node => [node, ...node.querySelectorAll('*')].filter(element => {
-    const box = element.getBoundingClientRect(); return box.width > 80 && box.height > 30 && getComputedStyle(element).backgroundColor !== 'rgba(0, 0, 0, 0)';
-  }).map(element => ({ className: element.className, background: getComputedStyle(element).backgroundColor })));
+  result.sidebarLayers = await page.locator('.part.sidebar, .part.sidebar *').evaluateAll(nodes => nodes.filter(element => {
+    const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+    return box.width > 80 && box.height > 30 && (style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.backdropFilter !== 'none');
+  }).map(element => ({ className: element.className, background: getComputedStyle(element).backgroundColor, blur: getComputedStyle(element).backdropFilter })));
   // 只在隔离实例中拖动原生分隔线取景，主题自身不改用户布局。
   const sidebar = await page.locator('.part.sidebar').boundingBox();
   assert(sidebar);
@@ -165,6 +173,13 @@ try {
   }
   const resizedSidebar = await page.locator('.part.sidebar').boundingBox();
   assert(resizedSidebar && resizedSidebar.width !== sidebar.width, JSON.stringify({ sidebar, resizedSidebar }));
+  const materialBounds = result.cornerMaterialBounds = await material.boundingBox();
+  assert(materialBounds && Math.abs(materialBounds.x + materialBounds.width - resizedSidebar.x - resizedSidebar.width) < 1,
+    JSON.stringify({ materialBounds, resizedSidebar }));
+  result.materialLayers = await page.locator('.boxteam-theme-corner-material').evaluateAll(nodes => nodes.map(node => ({
+    className: node.className, bounds: node.getBoundingClientRect().toJSON(),
+    styles: Object.fromEntries(['mask-image', 'mask-size', 'mask-mode', 'mask-composite', 'backdrop-filter', 'background-image'].map(key => [key, getComputedStyle(node).getPropertyValue(key)])),
+  })));
   result.materialSlots = await page.locator('.part.sidebar, .part.activitybar, .part.editor').evaluateAll(nodes => nodes.map(node => ({
     part: node.className, slot: node.parentElement.className,
     partBounds: node.getBoundingClientRect().toJSON(), slotBounds: node.parentElement.getBoundingClientRect().toJSON(),
@@ -173,6 +188,7 @@ try {
     partBlur: getComputedStyle(node).backdropFilter, slotBlur: getComputedStyle(node.parentElement).backdropFilter,
     partShadow: getComputedStyle(node).boxShadow,
   })));
+  result.screenshotViewport = page.viewportSize();
   await page.screenshot({ path: path.join(input.artifacts, 'alpine-lake-workbench.png') });
   await page.setViewportSize({ width: 820, height: 650 });
   await expect(thread.getByTestId('composer-send')).toBeVisible();
@@ -181,6 +197,16 @@ try {
   assert(composerBounds && threadBounds && composerBounds.width <= threadBounds.width);
   await page.screenshot({ path: path.join(input.artifacts, 'alpine-lake-narrow.png') });
   await page.setViewportSize({ width: 1268, height: 794 });
+  result.phase = 'corner-material-transparency';
+  const clearTint = { top: '#00000000', middle: '#00000000', bottom: '#00000000' };
+  await saveAppearance(current => ({ ...current, overrides: { surfaces: {
+    sidebar: { fade: 'none', blur: 0, saturation: 100, tint: clearTint },
+    chrome: { blur: 0, saturation: 100, tint: clearTint },
+  } } }));
+  await expect(page.locator('.boxteam-theme-corner-material')).toHaveCount(0);
+  await page.screenshot({ path: path.join(input.artifacts, 'corner-material-transparent.png') });
+  await saveAppearance(current => ({ ...current, overrides: {} }));
+  await expect(page.locator('.boxteam-theme-corner-material')).toHaveCount(2);
   result.phase = 'user-overrides';
   await saveAppearance(current => ({ ...current, overrides: { colors: { 'sideBar.background': '#003344e0' },
     surfaces: { composer: { radius: 4, saturation: 0, tint: { middle: '#ffffff00' } } } } }));
