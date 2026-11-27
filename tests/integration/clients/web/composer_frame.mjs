@@ -8,7 +8,8 @@ import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 export async function previewComposerFrame({ page, artifacts, sessionId, modelUrl }) {
   const fixture = path.resolve('tests/fixtures/appearance');
   let css = await readFile(path.join(fixture, 'composer-frame.css'), 'utf8');
-  for (const [key, file] of [['FRAME', 'composer-frame.svg'], ['LACE', 'composer-lace.svg'], ['BOW', 'composer-bow.svg']]) {
+  for (const [key, file] of [['FRAME', 'composer-frame.svg'], ['LACE', 'composer-lace.svg'], ['BOW', 'composer-bow.svg'],
+    ['RIBBON_CAP', 'composer-ribbon-cap.svg'], ['RIBBON_FILL', 'composer-ribbon-fill.svg']]) {
     css = css.replace(`__${key}__`, `data:image/svg+xml,${encodeURIComponent(await readFile(path.join(fixture, file), 'utf8'))}`);
   }
   const threads = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]`);
@@ -26,6 +27,11 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     const decoration = document.createElement('span');
     decoration.className = 'composer-ornament';
     decoration.setAttribute('aria-hidden', 'true');
+    for (const side of ['left', 'right']) {
+      const ribbon = document.createElement('span');
+      ribbon.className = `composer-ribbon composer-ribbon-${side}`;
+      decoration.append(ribbon);
+    }
     composer.append(decoration);
   }, css);
   const inspect = async (name, thread) => {
@@ -41,7 +47,13 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
       return { composer: node.getBoundingClientRect().toJSON(), frame: frame.getBoundingClientRect().toJSON(),
         input: node.querySelector('[data-testid="composer-input"]').getBoundingClientRect().toJSON(),
         corners: getComputedStyle(frame).borderImageWidth, lace: getComputedStyle(frame, '::before').backgroundSize,
-        bowWidth: parseFloat(bow.width), bowHeight: parseFloat(bow.height), bowCenter: parseFloat(bow.left) };
+        bowWidth: parseFloat(bow.width), bowHeight: parseFloat(bow.height), bowCenter: parseFloat(bow.left),
+        ribbons: [...frame.querySelectorAll('.composer-ribbon')].map(ribbon => ({
+          bounds: ribbon.getBoundingClientRect().toJSON(),
+          capWidth: parseFloat(getComputedStyle(ribbon, '::before').width),
+          fillLeft: parseFloat(getComputedStyle(ribbon, '::after').left),
+          fillWidth: parseFloat(getComputedStyle(ribbon, '::after').width),
+        })) };
     });
     assert.equal(geometry.corners, '32px');
     assert.equal(geometry.lace, '27.2px 17px');
@@ -49,6 +61,17 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     assert(Math.abs(geometry.bowCenter - geometry.frame.width / 2) < 1);
     assert(Math.abs(geometry.frame.width - geometry.composer.width - 4) < 1);
     assert(geometry.input.top >= geometry.frame.top + 35, '输入文字必须避开蕾丝与蝴蝶结');
+    const [left, right] = geometry.ribbons;
+    assert.equal(geometry.ribbons.length, 2);
+    assert(Math.abs(left.bounds.width - right.bounds.width) < .1, '左右丝带应对称');
+    assert(Math.abs((left.bounds.right + right.bounds.left) / 2 - (geometry.frame.left + geometry.frame.width / 2)) < .1);
+    assert(right.bounds.left > left.bounds.right, '中央必须保留蝴蝶结宝石的透空区域');
+    for (const ribbon of geometry.ribbons) {
+      assert(Math.abs(ribbon.capWidth / ribbon.bounds.height - 70 / 16) < .01, '端帽应保持原比例');
+      assert.equal(ribbon.capWidth - ribbon.fillLeft, 1, '端帽与带身应重叠 1px');
+      assert(ribbon.fillWidth > 0, '当前布局应保留可伸缩带身');
+      assert(Math.abs(ribbon.fillLeft + ribbon.fillWidth - ribbon.bounds.width) < .1);
+    }
     await page.screenshot({ path: path.join(artifacts, `composer-frame-${name}.png`) });
     await thread.locator('footer.composer').screenshot({ path: path.join(artifacts, `composer-frame-${name}-detail.png`) });
     result.layouts.push({ name, viewport: page.viewportSize(), ...geometry });

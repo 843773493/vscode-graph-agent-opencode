@@ -68,13 +68,23 @@ try {
     const response = await fetch('/api/v1/sessions', { method: 'POST', headers: { ...auth,
       'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id },
       body: JSON.stringify({ title: '雪山湖泊主题预览', agent_id: 'default' }) });
-    return { status: response.status, body: await response.json(), requestId: response.headers.get('X-Request-ID') };
+    return { status: response.status, body: await response.json(), requestId: response.headers.get('X-Request-ID'), owner };
   });
   assert.equal(created.status, 200, JSON.stringify(created));
   assert.equal(created.body.request_id, created.requestId);
   result.sessionId = created.body.data.session_id;
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.sessions.refresh'));
-  await page.locator(`button[data-session-id="${created.body.data.session_id}"]`).click();
+  // 外观验收经原生资源入口打开固定标签，不依赖导航树刷新与点击之间的时序。
+  await page.evaluate(async ({ owner, sessionId }) => {
+    const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
+    const response = await fetch(`/api/v1/sessions/${sessionId}/main-thread`, { headers: {
+      'X-Local-Token': credential.data.token, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
+      'X-BoxTeam-Workspace-Id': owner.workspace_id } });
+    const body = await response.json();
+    if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(body));
+    const uri = `boxteam-thread://${owner.gateway_id}/${owner.workspace_id}/${sessionId}/${body.data.thread_id}`;
+    await globalThis.workbench.commands.executeCommand('_workbench.open', uri, [undefined, { pinned: true }]);
+  }, { owner: created.owner, sessionId: result.sessionId });
   await expect(page.locator('.new-chat-input-area')).toBeVisible();
   // 完整页面初始化完成后取得原配色，避免将启动占位色当作恢复基准。
   const initial = result.initial = await state();
