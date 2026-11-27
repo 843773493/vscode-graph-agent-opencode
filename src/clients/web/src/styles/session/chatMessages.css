@@ -917,6 +917,10 @@
   cursor: pointer;
 }
 
+.chat-thinking-toggle {
+  text-shadow: 0 1px 2px var(--bt-chat-text-shadow);
+}
+
 .chat-thinking-toggle:hover,
 .chat-tool-summary:hover:not(:disabled) {
   color: var(--bt-text-primary);

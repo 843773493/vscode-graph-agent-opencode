@@ -4760,5 +4760,6 @@
   "appearance.invalidPluginTheme": "插件主题选择必须包含精确的 Gateway、包版本、插件和主题身份。",
   "appearance.themeGatewayChanged": "插件主题的 Gateway 身份已改变，请重新选择主题。",
   "appearance.themeUnavailable": "未安装插件主题 {0}@{1}/{2}，请安装该版本或关闭插件主题。",
-  "appearance.requestForeground": "聊天气泡文字颜色"
+  "appearance.requestForeground": "聊天气泡文字颜色",
+  "appearance.textShadow": "聊天活动辅助文字阴影颜色"
 }

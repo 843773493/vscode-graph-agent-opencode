@@ -26,7 +26,7 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     package = store.install_zip(archive_path)
     plugin = package.manifest.plugins[0]
     assert plugin.runtime is None and plugin.entrypoint is None
-    assert plugin.contributes.themes[0].colors["sideBar.background"] == "#082f3d30"
+    assert plugin.contributes.themes[0].colors["sideBar.background"] == "#08252d40"
     assert (package.root / plugin.contributes.themes[0].background.image).read_bytes() == image
     store.uninstall(package.manifest.package_id, package.manifest.version, references=[])
     assert store.inventory() == []

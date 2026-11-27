@@ -24,6 +24,7 @@ const choose = async enabled => {
 const state = () => root.evaluate(node => ({ background: getComputedStyle(node).backgroundImage,
   sidebar: getComputedStyle(node).getPropertyValue('--vscode-sideBar-background'),
   chat: getComputedStyle(node).getPropertyValue('--vscode-boxteam-chat-requestForeground'),
+  chatShadow: getComputedStyle(node).getPropertyValue('--vscode-boxteam-chat-textShadow'),
   tabBackground: getComputedStyle(node.querySelector('.part.editor .tab.active > .tab-fill')).backgroundColor,
   chromeBlur: getComputedStyle(node.querySelector('.part.titlebar')).backdropFilter }));
 try {
@@ -121,10 +122,14 @@ try {
   }
   await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('border-radius', '20px');
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
-  await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'blur(8px)');
+  await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'blur(3px)');
+  await expect(page.locator('.part.sidebar')).toHaveCSS('backdrop-filter', 'blur(4px)');
+  await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(thread.locator('.chat-thinking-toggle').first()).toHaveCSS('text-shadow', 'rgb(8, 36, 43) 0px 1px 2px');
   await expect(page.locator('.part.editor .editor-group-container > .title > .tabs-and-actions-container')).toHaveCSS('background-color', 'rgba(16, 54, 73, 0.13)');
   await expect(page.locator('.part.editor .tab.active > .tab-fill')).toHaveCSS('background-color', 'rgba(199, 234, 255, 0.53)');
-  result.surfaces = await page.locator('.part.sidebar, .part.titlebar, .new-chat-input-area').evaluateAll(nodes => nodes.map(node => ({
+  result.workbenchClasses = await root.getAttribute('class');
+  result.surfaces = await page.locator('.part.sidebar, .part.titlebar, .part.activitybar, .activitybar .action-item.checked .active-item-indicator, .new-chat-input-area').evaluateAll(nodes => nodes.map(node => ({
     className: node.className, background: getComputedStyle(node).backgroundColor, blur: getComputedStyle(node).backdropFilter,
   })));
   result.sidebarLayers = await page.locator('.part.sidebar').evaluate(node => [node, ...node.querySelectorAll('*')].filter(element => {

@@ -155,6 +155,7 @@
   --bt-chat-avatar-background: var(--vscode-chat-avatarBackground);
   --bt-chat-request-background: var(--vscode-boxteam-chat-requestBackground);
   --bt-chat-request-foreground: var(--vscode-boxteam-chat-requestForeground);
+  --bt-chat-text-shadow: var(--vscode-boxteam-chat-textShadow, transparent);
 
   /* 控件细节 */
   --bt-chat-input-foreground: var(--vscode-input-foreground);

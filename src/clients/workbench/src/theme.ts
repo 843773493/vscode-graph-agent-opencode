@@ -55,6 +55,7 @@ registerColor('boxteam.chat.background', 'editor.background', t('appearance.chat
 registerColor('boxteam.chat.inputBackground', 'input.background', t('appearance.inputBackground'));
 registerColor('boxteam.chat.requestBackground', 'chat.requestBackground', t('appearance.requestBackground'));
 registerColor('boxteam.chat.requestForeground', 'editor.foreground', t('appearance.requestForeground'));
+registerColor('boxteam.chat.textShadow', Color.transparent, t('appearance.textShadow'));
 
 registerThemingParticipant((theme, collector) => {
   collector.addRule(`.monaco-workbench { --boxteam-color-scheme: ${isDark(theme.type) ? 'dark' : 'light'}; }`);
