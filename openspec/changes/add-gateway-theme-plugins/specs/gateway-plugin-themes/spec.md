@@ -40,6 +40,10 @@
 
 系统 SHALL 在当前 Workbench profile 保存精确主题身份，支持无需服务重启的选择、切换和关闭；以一个分组外观对象保存 theme 和 overrides，按产品默认值 → 所选主题 → 用户覆盖逐字段生效；关闭后撤销主题层并保留用户覆盖，不修改 gateway.jsonc。
 
+#### Scenario: 从插件管理应用主题
+- **WHEN** 用户从插件列表齿轮菜单或详情页应用、关闭主题
+- **THEN** 两个入口沿同一 profile 外观 owner 更新主题选择，列表和详情即时展示当前选择；纯声明主题不提供无效的 Gateway 绑定启用开关，不将其它客户端的外观一并切换
+
 #### Scenario: 五组 Composer 图片装饰
 - **WHEN** 主题声明 composer 的 center／cap／body／corner／edging 五组装饰图片
 - **THEN** 原安装器校验完整图片组及包内路径，原外观 owner 预载后按真实比例发布，带身宽度保持输入框的 80%；窄屏、增高和分屏跟随所属输入框，装饰不阻挡输入或发送，不执行主题脚本或任意 CSS

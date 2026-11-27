@@ -275,8 +275,9 @@ export class ServicePluginPackagesView extends ViewPane {
       if (!packageId || !pluginId) continue;
       const status = this.state.slot(packageId, pluginId);
       const output = row.querySelector<HTMLElement>('[data-plugin-runtime-value]');
-      row.title = this.state.label(packageId, pluginId, row.dataset.runtime === 'true');
-      if (output) output.textContent = this.state.summary(packageId, pluginId, row.dataset.runtime === 'true');
+      row.title = row.dataset.themeVersion ? this.state.summary(packageId, pluginId, false, row.dataset.themeVersion)
+        : this.state.label(packageId, pluginId, row.dataset.runtime === 'true');
+      if (output) output.textContent = this.state.summary(packageId, pluginId, row.dataset.runtime === 'true', row.dataset.themeVersion);
       const failure = row.querySelector<HTMLElement>('[data-plugin-runtime-error]');
       if (failure) {
         failure.hidden = !(status?.error || this.state.error);
@@ -329,7 +330,7 @@ export class ServicePluginPackagesView extends ViewPane {
     this.workspaceTarget = workspace;
     if (scope === 'workspace' && !workspace) { this.packageActions.clear(); this.lists.length = 0; clearNode(container); container.inert = false; append(container, $('p')).textContent = t('plugins.chooseWorkspaceFirst'); return; }
     const pluginTarget: PluginTarget = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id };
-    const state = this.state = new PluginScope(scope, pluginTarget, workspace);
+    const state = this.state = new PluginScope(scope, pluginTarget, workspace, this.configurationService);
     const [inventory] = await Promise.all([
       gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', { method: 'POST', body: JSON.stringify(pluginTarget) }),
       state.load(),
@@ -389,17 +390,18 @@ export class ServicePluginPackagesView extends ViewPane {
       const packageActions: Action[] = [];
       if (group.versions.length > 1) packageActions.push(new Action('plugin.package.versions', t('plugins.installedVersions'), undefined, true,
         () => openVersion().catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)))));
-      const batchButtons = [true, false].map(enabled => {
+      const configurable = group.plugins.filter(({ plugin }) => plugin.runtime || !plugin.contributes?.themes.length);
+      const batchButtons = (configurable.length ? [true, false] : []).map(enabled => {
         const button = new Action(`plugin.package.${enabled}`, enabled ? t('plugins.enableAll') : t('plugins.disableAll'), undefined, true, () => this.runTargetOperation(async lifecycle => {
           batchButtons.forEach(item => { item.enabled = false; });
           try {
-            const batchBindings = group.plugins.map(item => ({ package_id: manifest.package_id, plugin_id: item.plugin.id,
+            const batchBindings = configurable.map(item => ({ package_id: manifest.package_id, plugin_id: item.plugin.id,
               package_version: state.binding(manifest.package_id, item.plugin.id)?.package_version
                 ?? item.manifest.version, enabled }));
-            const excluded = manifest.plugins.filter(plugin => plugin.instance_scope !== pluginScope);
+            const excluded = manifest.plugins.filter(plugin => plugin.instance_scope !== pluginScope || (!plugin.runtime && Boolean(plugin.contributes?.themes.length)));
             const owner = `Gateway ${target.gateway_id}${target.gateway_connection_id ? t('plugins.connectionSuffix', target.gateway_connection_id) : ''} · ${scope}${workspace ? t('plugins.workspaceSuffix', workspace.workspace_id) : ''}`;
             const confirmation = await this.dialogs.confirm({ message: t('plugins.confirmBatch', enabled ? t('plugins.enableAction') : t('plugins.disableAction'), manifest.package_id),
-              detail: t('plugins.batchDetail', owner, matching.map(plugin => plugin.id).join(t('plugins.listSeparator')), batchBindings.map(binding => `${binding.plugin_id}@${binding.package_version}`).join(t('plugins.listSeparator')), excluded.map(plugin => t('plugins.scopeEntry', plugin.id, plugin.instance_scope)).join(t('plugins.listSeparator')) || t('plugins.none'))
+              detail: t('plugins.batchDetail', owner, configurable.map(({ plugin }) => plugin.id).join(t('plugins.listSeparator')), batchBindings.map(binding => `${binding.plugin_id}@${binding.package_version}`).join(t('plugins.listSeparator')), excluded.map(plugin => t('plugins.scopeEntry', plugin.id, plugin.instance_scope)).join(t('plugins.listSeparator')) || t('plugins.none'))
                 + (scope === 'defaults' ? t('plugins.defaultsOnly') : t('plugins.independentCommits')),
               primaryButton: enabled ? t('plugins.enableAll') : t('plugins.disableAll') });
             if (!confirmation.confirmed) return;
@@ -464,7 +466,10 @@ export class ServicePluginPackagesView extends ViewPane {
             row.dataset.packageId = manifest.package_id;
             row.dataset.pluginId = plugin.id;
             row.dataset.packageVersion = manifest.version;
-            row.title = state.label(manifest.package_id, plugin.id, Boolean(plugin.runtime));
+            const themeVersion = !plugin.runtime && plugin.contributes?.themes.length ? manifest.version : undefined;
+            if (themeVersion) row.dataset.themeVersion = themeVersion;
+            row.title = themeVersion ? state.summary(manifest.package_id, plugin.id, false, themeVersion)
+              : state.label(manifest.package_id, plugin.id, Boolean(plugin.runtime));
             row.dataset.workspaceId = scope === 'workspace' ? workspace?.workspace_id ?? '' : '';
             row.dataset.scope = scope;
             row.dataset.runtime = String(Boolean(plugin.runtime));
@@ -485,7 +490,7 @@ export class ServicePluginPackagesView extends ViewPane {
             gearBar.push(gear, { icon: true, label: false });
             const runtimeValue = append(publisher, $('span.publisher-name'));
             runtimeValue.dataset.pluginRuntimeValue = 'true';
-            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime));
+            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime), themeVersion);
             const failure = append(publisher, $('span'));
             failure.dataset.pluginRuntimeError = 'true';
             failure.setAttribute('role', 'alert');

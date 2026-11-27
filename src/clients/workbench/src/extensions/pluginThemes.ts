@@ -11,6 +11,14 @@ import { workspaceContext } from '../workspaceContext.js';
 import { APPEARANCE_SETTING } from '../../../web/src/theme/theme.js';
 import { readAppearanceSettings, themeSelectionKeys, type PluginThemeSelection } from '../../../web/src/theme/appearance.js';
 
+/** 所有主题入口只更新当前 profile 的覆盖层，不写 Gateway 插件绑定。 */
+export function selectPluginTheme(configuration: IConfigurationService, selection: PluginThemeSelection | null): Promise<void> {
+  if (selection && workspaceContext.getSnapshot().gatewayId !== selection.gateway_id) throw new Error(t('appearance.themeGatewayChanged'));
+  return configuration.updateValue(APPEARANCE_SETTING, {
+    ...readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING)), theme: selection,
+  }, ConfigurationTarget.USER);
+}
+
 export function pluginThemeBackgroundUrl(selection: PluginThemeSelection, ornament?: string): string {
   return new URL('/api/gateway/theme-packages/' + themeSelectionKeys.map(key => encodeURIComponent(selection[key])).join('/') + (ornament ? '/ornament/' + encodeURIComponent(ornament) : '/background'), location.href).href;
 }
@@ -57,7 +65,7 @@ registerAction2(class extends Action2 {
       abort.signal.throwIfAborted();
       const selected = await quickInput.pick(items, { placeHolder: t('appearance.selectPluginTheme'), matchOnDescription: true });
       abort.signal.throwIfAborted();
-      if (selected) await configuration.updateValue(APPEARANCE_SETTING, { ...readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING)), theme: selected.selection }, ConfigurationTarget.USER);
+      if (selected) await selectPluginTheme(configuration, selected.selection);
     } finally { unsubscribe(); unsubscribeToken(); }
   }
 });

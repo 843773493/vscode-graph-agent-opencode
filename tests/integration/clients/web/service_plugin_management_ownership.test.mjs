@@ -520,7 +520,7 @@ test('批量开关保留各插件绑定版本，未绑定项采用所选版本�
       const batches = [], confirmations = [], batchButtons = [{ enabled: true }, { enabled: true }];
       const click = classCallback('ServicePluginPackagesView', 'renderPackages', 'setPluginBindings', {
         target, workspace, scope, pluginScope, matching, manifest, enabled, batchButtons,
-        group: { plugins: matching.map(plugin => ({ plugin, manifest })) },
+        configurable: matching.map(plugin => ({ plugin, manifest })),
         pluginTarget: target, entryGatewayId: target.gateway_id,
         state: { binding: (_packageId, pluginId) => pluginId === 'bound' ? { package_version: '1.0.0' } : undefined },
         async setPluginBindings(...args) { batches.push(args[4]); return undefined; },
@@ -667,7 +667,7 @@ function runtimeScope(workspaceId, gatewayId = 'gateway-original') {
     }), async (scope, target) => { reads.push({ scope, target }); return []; }, error => error.message);
   const target = { gateway_id: gatewayId };
   const state = new Scope(workspaceId ? 'workspace' : 'gateway', target,
-    workspaceId ? { ...target, workspace_id: workspaceId } : undefined, { error: error => errors.push(error) });
+    workspaceId ? { ...target, workspace_id: workspaceId } : undefined, { onDidChangeConfiguration: () => toDisposable(() => {}) });
   state.onDidChange(() => rendered.push(state.runtime));
   return { state, streams, errors, rendered, reads };
 }

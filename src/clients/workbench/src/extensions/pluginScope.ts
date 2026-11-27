@@ -15,6 +15,11 @@ import { manageConfig, readPluginBindings, writeOnlyFields, type Scope } from '.
 import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
 
+import type { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
+import { APPEARANCE_SETTING } from '../../../web/src/theme/theme.js';
+import { readAppearanceSettings, themeSelectionKeys } from '../../../web/src/theme/appearance.js';
+import { selectPluginTheme } from './pluginThemes.js';
+
 export type PackageManifest = NonNullable<PluginInventoryResultDTO['packages'][number]['manifest']>;
 export type PackagePlugin = PackageManifest['plugins'][number];
 function pluginService(plugin: PackagePlugin): string | undefined {
@@ -58,8 +63,11 @@ export class PluginScope extends Disposable {
   bindings: readonly PluginBinding[] = [];
   runtime: PluginRuntimeStatusDTO | undefined;
   error: unknown;
-  constructor(readonly scope: Scope, readonly target: PluginTarget, readonly workspace: GatewayWorkspaceRequestTarget | undefined) {
+  constructor(readonly scope: Scope, readonly target: PluginTarget, readonly workspace: GatewayWorkspaceRequestTarget | undefined, readonly configuration: IConfigurationService) {
     super();
+    this._register(configuration.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration(APPEARANCE_SETTING)) this.changed.fire();
+    }));
     this._register(toDisposable(() => { this.revision++; this.controller.abort(); this.lifecycle.dispose(); }));
     this.lifecycle.signal.addEventListener('abort', () => this.controller.abort(this.lifecycle.signal.reason), { once: true });
   }
@@ -117,7 +125,13 @@ export class PluginScope extends Disposable {
   label(packageId: string, pluginId: string, runtime: boolean): string {
     return `${this.configurationLabel(packageId, pluginId)} · ${this.actualLabel(this.slot(packageId, pluginId), runtime)}`;
   }
-  summary(packageId: string, pluginId: string, runtime: boolean): string {
+  get theme() { return readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING)).theme; }
+  summary(packageId: string, pluginId: string, runtime: boolean, themeVersion?: string): string {
+    if (themeVersion) {
+      const theme = this.theme;
+      return t(theme?.gateway_id === this.target.gateway_id && theme.package_id === packageId && theme.plugin_id === pluginId
+        && theme.package_version === themeVersion ? 'appearance.currentPluginTheme' : 'appearance.pluginThemeNotSelected');
+    }
     const binding = this.binding(packageId, pluginId), status = this.slot(packageId, pluginId);
     if (this.scope === 'defaults') return t(binding ? binding.enabled ? 'plugins.enabledOnCreate' : 'plugins.disabledOnCreate' : 'plugins.notInDefaults');
     const configuration = t(binding ? binding.enabled ? 'plugins.enabledState' : 'plugins.disabledState' : 'plugins.notEnabled');
@@ -136,7 +150,7 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   const otherVersion = binding && binding.package_version !== manifest.version;
   const value = { package_id: manifest.package_id, plugin_id: plugin.id, package_version: manifest.version, enabled: true };
   const actions: Action[] = [];
-  const action = (id: string, label: string, run: () => Promise<unknown>) => {
+  const action = (id: string, label: string, run: () => Promise<unknown>, refreshBindings = true) => {
     const item = new Action(id, label, undefined, true, async () => {
       item.enabled = false;
       let failure: unknown;
@@ -144,7 +158,7 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
       catch (error) { failure = error; }
       finally {
         item.enabled = true;
-        if (!lifecycle.signal.aborted) {
+        if (refreshBindings && !lifecycle.signal.aborted) {
           try { await state.refreshBindings(); }
           catch (error) { failure = failure === undefined ? error : new AggregateError([failure, error], errorMessage(failure)); }
         }
@@ -153,12 +167,23 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
     });
     actions.push(item);
   };
+  const themes = plugin.contributes?.themes ?? [];
+  for (const theme of themes) {
+    const selection = { gateway_id: target.gateway_id, package_id: manifest.package_id, package_version: manifest.version,
+      plugin_id: plugin.id, theme_id: theme.id };
+    const current = state.theme;
+    const selected = current && themeSelectionKeys.every(key => current[key] === selection[key]);
+    action(`plugin.theme.${theme.id}`, selected ? t('appearance.disablePluginTheme') : t('appearance.applyPluginTheme', theme.name),
+      () => selectPluginTheme(state.configuration, selected ? null : selection), false);
+  }
   const configure = (enabled: boolean | null | 'preserve', parameters = false, secret?: ReturnType<typeof writeOnlyFields>[number]) =>
     manageConfig(scope, target, workspace, quickInput, notifications, value, enabled, parameters, secret, lifecycle.check, lifecycle.token, lifecycle.signal);
-  action('plugin.toggle', otherVersion ? t('plugins.switchVersion') : scope === 'defaults'
+  // 纯声明主题只使用 profile 选择；已有范围绑定仍可由原配置入口解除。
+  if (!themes.length || plugin.runtime) action('plugin.toggle', otherVersion ? t('plugins.switchVersion') : scope === 'defaults'
     ? binding?.enabled ? t('plugins.disableOnCreate') : t('plugins.enableOnCreate')
     : binding?.enabled ? t('plugins.disableScope') : t('plugins.enableScope'), () => configure(otherVersion ? 'preserve' : !binding?.enabled));
   if (binding && !otherVersion) action('plugin.unbind', scope === 'defaults' ? t('plugins.removeFromDefaults') : t('plugins.unbindScope'), () => configure(null));
+  if (themes.length && !plugin.runtime) return actions;
   if (scope !== 'defaults' && !otherVersion) {
     action('plugin.parameters', t('plugins.editParametersJson'), () => configure(null, true));
     for (const field of writeOnlyFields(plugin.contributes?.configuration)) {

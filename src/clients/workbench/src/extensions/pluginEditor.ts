@@ -27,6 +27,7 @@ import { Button } from '../../upstream/src/vs/base/browser/ui/button/button.js';
 import { defaultButtonStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
 import type { PluginInventoryResultDTO, PluginTarget } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { Scope } from '../settings/pluginConfiguration.js';
 import { gateway } from '../agentApi.js';
@@ -71,7 +72,8 @@ class PluginEditorPane extends EditorPane {
     @IQuickInputService private readonly quickInput: IQuickInputService,
     @INotificationService private readonly notifications: INotificationService,
     @IContextMenuService private readonly menus: IContextMenuService,
-    @ICommandService private readonly commands: ICommandService) {
+    @ICommandService private readonly commands: ICommandService,
+    @IConfigurationService private readonly configuration: IConfigurationService) {
     super(PluginEditorPane.ID, group, telemetry, themes, storage);
   }
   protected override createEditor(parent: HTMLElement): void {
@@ -95,7 +97,7 @@ class PluginEditorPane extends EditorPane {
       if (!route) throw new Error(t('plugins.managementTargetChanged'));
       const target: PluginTarget = { gateway_id: route.gateway_id, gateway_connection_id: route.gateway_connection_id };
       const workspace = input.workspace ? { ...input.workspace, gateway_connection_id: target.gateway_connection_id } : undefined;
-      const state = this.presentation.add(new PluginScope(input.scope, target, workspace));
+      const state = this.presentation.add(new PluginScope(input.scope, target, workspace, this.configuration));
       access.dispose();
       const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
         method: 'POST', body: JSON.stringify(state.target), signal: state.lifecycle.signal,
@@ -178,6 +180,7 @@ class PluginEditorPane extends EditorPane {
           .catch(error => { if (!state.lifecycle.signal.aborted) this.notifications.error(error instanceof Error ? error : String(error)); })
           .finally(() => { if (!state.lifecycle.signal.aborted) logButton.enabled = true; });
       }));
+      const themeVersion = !plugin.runtime && plugin.contributes?.themes.length ? manifest.version : undefined;
       let actionKey: string | undefined;
       const update = () => {
         const status = state.slot(input.packageId, input.pluginId), binding = state.binding(input.packageId, input.pluginId);
@@ -185,9 +188,9 @@ class PluginEditorPane extends EditorPane {
         const fullStatus = input.scope === 'defaults'
           ? t('plugins.defaultRuntimeValue', binding?.enabled ? t('plugins.enabledOnCreate') : binding ? t('plugins.disabledOnCreate') : t('plugins.notInDefaults'), binding ? ` @${binding.package_version}` : '')
           : `${t('plugins.configurationPrefix', state.configurationLabel(input.packageId, input.pluginId))}${state.actualLabel(status, Boolean(plugin.runtime))}`;
-        versions.title = failureSummary(fullStatus);
-        versions.textContent = binding && binding.package_version !== input.version
-          ? t('plugins.otherVersion', binding.package_version) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime));
+        versions.title = themeVersion ? state.summary(input.packageId, input.pluginId, false, themeVersion) : failureSummary(fullStatus);
+        versions.textContent = !themeVersion && binding && binding.package_version !== input.version
+          ? t('plugins.otherVersion', binding.package_version) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime), themeVersion);
         failure.hidden = !(status?.error || state.error);
         failure.textContent = status?.error || state.error ? errorSummary(status?.error ?? state.error) : '';
         failureDetail.hidden = failure.hidden;
@@ -196,7 +199,7 @@ class PluginEditorPane extends EditorPane {
         const handoffState = state.runtime?.workspace_configurations.find(item => item.workspace_id === input.workspace?.workspace_id);
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
-        const key = JSON.stringify([binding?.enabled, binding?.package_version, status?.revision, status?.error,
+        const key = JSON.stringify([state.theme, binding?.enabled, binding?.package_version, status?.revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();

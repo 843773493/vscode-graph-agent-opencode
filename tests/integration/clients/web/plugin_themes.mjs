@@ -357,6 +357,44 @@ try {
   await choose(false);
   await expect(page.locator('.composer-ornament').first()).toBeHidden();
   assert.deepEqual(result.pageErrors, []);
+  result.phase = 'plugin-list-theme-actions';
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
+  const pluginsView = page.locator('.service-plugin-packages-view');
+  await pluginsView.getByRole('combobox', { name: /插件管理范围|Plugin Management Scope/, exact: true }).selectOption({ label: '当前 Gateway' });
+  const themeRow = pluginsView.locator('[data-package-id="boxteam.alpine-lake"][data-plugin-id="alpine-lake"]');
+  await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/, { timeout: 15000 });
+  await themeRow.getByRole('button', { name: /管理 雪山湖泊|Manage 雪山湖泊/ }).click();
+  // 原生菜单在显示后 100ms 才接通 mouseup，按下并保持到该防误触窗口结束。
+  await page.getByRole('menuitem', { name: /应用主题：|Apply Theme:/ }).click({ delay: 160 });
+  await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
+  await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
+  await page.screenshot({ path: path.join(input.artifacts, 'theme-applied-from-plugin-list.png') });
+  const packageSection = themeRow.locator('xpath=ancestor::section[contains(@class,"service-plugin-package")]');
+  await packageSection.locator('h3').getByRole('button').click();
+  await expect(page.getByRole('menuitem', { name: /全部启用|全部停用|Enable All|Disable All/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  // 另一个独立客户端不继承本窗口的 profile 主题选择。
+  const independent = await browser.newPage();
+  try {
+    await independent.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
+    await independent.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+    await expect(independent.locator('.monaco-workbench')).not.toHaveClass(/boxteam-plugin-theme/);
+    await themeRow.locator('.name').dblclick();
+    const details = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
+    await expect(details.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
+    await details.getByRole('button', { name: /关闭插件主题|Disable Plugin Theme/ }).click();
+    await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
+    await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);
+    await details.getByRole('button', { name: /应用主题：|Apply Theme:/ }).click();
+    await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
+    await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
+    await expect(independent.locator('.monaco-workbench')).not.toHaveClass(/boxteam-plugin-theme/);
+    await themeRow.getByRole('button', { name: /管理 雪山湖泊|Manage 雪山湖泊/ }).click();
+    await page.getByRole('menuitem', { name: /关闭插件主题|Disable Plugin Theme/ }).click({ delay: 160 });
+    await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
+    await expect(details.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);
+    result.pluginEntryActions = { listApply: true, detailsCloseAndApply: true, listClose: true, independentProfile: true };
+  } finally { await independent.close(); }
   result.phase = 'complete';
 } catch (error) {
   result.error = String(error.stack ?? error);

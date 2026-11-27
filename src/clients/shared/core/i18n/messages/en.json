@@ -4763,5 +4763,8 @@
   "appearance.themeGatewayChanged": "The plugin theme Gateway identity changed. Select the theme again.",
   "appearance.themeUnavailable": "Plugin theme {0}@{1}/{2} is not installed. Install that version or disable the plugin theme.",
   "appearance.requestForeground": "Chat bubble foreground",
-  "appearance.textShadow": "Chat activity text shadow color"
+  "appearance.textShadow": "Chat activity text shadow color",
+  "appearance.applyPluginTheme": "Apply Theme: {0}",
+  "appearance.currentPluginTheme": "Current Theme",
+  "appearance.pluginThemeNotSelected": "Theme Not Selected"
 }
