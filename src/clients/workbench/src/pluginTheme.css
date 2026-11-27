@@ -85,8 +85,7 @@
   pointer-events: none;
   background: var(--boxteam-theme-sidebar-tint, var(--vscode-surface-background));
   backdrop-filter: var(--boxteam-theme-sidebar-filter, none);
-  mask-image: var(--boxteam-theme-sidebar-mask);
-  mask-repeat: no-repeat;
+  mask: var(--boxteam-theme-sidebar-mask);
 }
 .boxteam-theme-corner-material.primary {
   left: min(anchor(--boxteam-sidebar-material left, 100%), anchor(--boxteam-activity-material left, 100%));
@@ -101,4 +100,4 @@
   height: anchor-size(--boxteam-auxiliary-material height, 0px);
 }
 .monaco-workbench:has(.part.sidebar.right) > .boxteam-theme-corner-material.primary,
-.monaco-workbench:has(.part.sidebar.left) > .boxteam-theme-corner-material.auxiliary { mask-image: var(--boxteam-theme-sidebar-mask-right); }
+.monaco-workbench:has(.part.sidebar.left) > .boxteam-theme-corner-material.auxiliary { mask: var(--boxteam-theme-sidebar-mask-right); }

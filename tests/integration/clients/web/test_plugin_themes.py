@@ -96,7 +96,8 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
             differences, blur_differences = {}, {}
             rendered_rgb, clear_rgb, sharp_rgb = (image.convert("RGB") for image in (rendered, clear, sharp))
             for name, horizontal, vertical in (("middle", .55, .5), ("inner", .93, .22),
-                                                ("top_corner", .22, .18), ("bottom_corner", .22, .82)):
+                                                ("top_corner", .22, .18), ("bottom_corner", .22, .82),
+                                                ("diagonal_clear_top", .65, .20), ("diagonal_clear_bottom", .65, .80)):
                 x = (bounds["x"] + bounds["width"] * horizontal) * scale
                 y = (bounds["y"] + bounds["height"] * vertical) * scale
                 for target, reference, radius in ((differences, clear_rgb, 4), (blur_differences, sharp_rgb, 16)):
@@ -108,6 +109,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         (context.artifacts_dir / "corner-blur-pixels.json").write_text(json.dumps(blur_differences))
         assert blur_differences["middle"] <= 1, blur_differences
         assert blur_differences["top_corner"] > 3 and blur_differences["bottom_corner"] > 3, blur_differences
+        assert differences["diagonal_clear_top"] <= 1 and differences["diagonal_clear_bottom"] <= 1, differences
         assert differences["middle"] <= 1 and differences["inner"] <= 2, differences
         assert differences["top_corner"] > 3 and differences["bottom_corner"] > 3, differences
     finally:

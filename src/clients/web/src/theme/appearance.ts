@@ -90,7 +90,10 @@ export function resolveSurfaceMaterial(surface: PluginThemeSurface): Record<stri
   if (surface.tint) material.tint = `linear-gradient(180deg, ${surface.tint.top ?? '#00000000'} 0%, ${surface.tint.middle ?? '#00000000'} 50%, ${surface.tint.bottom ?? '#00000000'} 100%)`;
   if (surface.fade === 'outer-corners') {
     for (const [key, edge] of [['mask', 'left'], ['mask_right', 'right']] as const) {
-      material[key] = ['top', 'bottom'].map(vertical => `radial-gradient(ellipse 100% 42% at ${edge} ${vertical}, #000000 32%, #00000000 100%)`).join(', ');
+      // 两块归一化矩形内的线性遮罩：同一斜线上的材质强度相同。
+      const toward = edge === 'left' ? 'right' : 'left';
+      material[key] = [['top', 'bottom'], ['bottom', 'top']].map(([corner, direction]) =>
+        `linear-gradient(to ${direction} ${toward}, #000000 20%, #00000000 50%) ${edge} ${corner} / 100% 42% no-repeat`).join(', ');
     }
   }
   return material;

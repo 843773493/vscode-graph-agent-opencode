@@ -135,7 +135,8 @@ try {
   await expect(sidebarSlot).toHaveCSS('background-image', 'none');
   const material = page.locator('.boxteam-theme-corner-material.primary');
   await expect(material).toHaveCSS('backdrop-filter', 'blur(16px) saturate(1.1)');
-  await expect(material).toHaveCSS('mask-image', /radial-gradient.*radial-gradient/);
+  await expect(material).toHaveCSS('mask-image', /linear-gradient.*linear-gradient/);
+  await expect(material).toHaveCSS('mask-size', '100% 42%, 100% 42%');
   await expect(material).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(page.locator('.part.sidebar')).toHaveCSS('backdrop-filter', 'none');
   await expect(page.locator('.part.sidebar')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
