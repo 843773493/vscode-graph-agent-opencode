@@ -1,4 +1,4 @@
-/* 隔离页面的装饰试验：角、边、水纹和雪山分别绘制，不缩放整张边框。 */
+/* 隔离页面的装饰试验：角、边、藤蔓和叶簇分别绘制，不缩放整张边框。 */
 footer.composer:has(.composer-frame-preview) { padding-top: 42px; }
 .new-chat-input-area.composer-frame-preview {
   --bt-chat-input-foreground: #163c4c;
@@ -13,19 +13,19 @@ footer.composer:has(.composer-frame-preview) { padding-top: 42px; }
   overflow: visible;
   border-radius: 25px;
   border-color: transparent;
-  background: linear-gradient(145deg, #e2f6f8dc, #afdce6cc);
+  background: linear-gradient(145deg, #e7f3e7dc, #b9ddd5cc);
   box-shadow: 0 8px 24px #153d4b2b, inset 0 1px #ffffff66;
 }
 .new-chat-input-area.composer-frame-preview > .composer-copy.sessions-chat-editor { padding: 36px 18px 0; }
 .new-chat-input-area.composer-frame-preview > .sessions-chat-toolbar { padding: 8px 15px 14px; }
 .composer-frame-preview > :not(.composer-ornament) { position: relative; z-index: 2; }
 .composer-frame-preview > .composer-ornament {
-  --peaks-width: clamp(76px, 20cqi, 132px);
-  --waterline-inset: 10%;
-  --waterline-cap-width: 70px;
-  --waterline-height: 16px;
-  --waterline-half-gap: 16px;
-  --waterline-top: -5px;
+  --leaves-width: clamp(76px, 20cqi, 132px);
+  --vine-inset: 10%;
+  --vine-cap-width: 70px;
+  --vine-height: 32px;
+  --vine-half-gap: 16px;
+  --vine-top: -14px;
   position: absolute;
   inset: -3px;
   z-index: 1;
@@ -37,48 +37,48 @@ footer.composer:has(.composer-frame-preview) { padding-top: 42px; }
   border-image-width: 32px;
   border-image-repeat: stretch;
 }
-.composer-ornament > .composer-waterline {
+.composer-ornament > .composer-vine {
   position: absolute;
-  top: var(--waterline-top);
-  width: max(0px, calc(50% - var(--waterline-inset) - var(--waterline-half-gap)));
-  height: var(--waterline-height);
+  top: var(--vine-top);
+  width: max(0px, calc(50% - var(--vine-inset) - var(--vine-half-gap)));
+  height: var(--vine-height);
 }
-.composer-waterline-left { left: var(--waterline-inset); }
-.composer-waterline-right { right: var(--waterline-inset); transform: scaleX(-1); }
-.composer-waterline::before, .composer-waterline::after {
+.composer-vine-left { left: var(--vine-inset); }
+.composer-vine-right { right: var(--vine-inset); transform: scaleX(-1); }
+.composer-vine::before, .composer-vine::after {
   content: '';
   position: absolute;
   top: 0;
   height: 100%;
 }
-.composer-waterline::before {
+.composer-vine::before {
   left: 0;
-  width: var(--waterline-cap-width);
-  background: url("__WATER_CAP__") no-repeat center / 100% 100%;
+  width: var(--vine-cap-width);
+  background: url("__VINE_TIP__") no-repeat center / 100% 100%;
 }
-.composer-waterline::after {
-  /* 水纹中段覆盖端部 1px，避免分数像素缩放产生拼接缝。 */
-  left: calc(var(--waterline-cap-width) - 1px);
+.composer-vine::after {
+  /* 枝叶中段覆盖端部 1px，避免分数像素缩放产生拼接缝。 */
+  left: calc(var(--vine-cap-width) - 1px);
   right: 0;
-  background: url("__WATER_FILL__") no-repeat center / 100% 100%;
+  background: url("__VINE_TILE__") repeat-x left center / auto 100%;
 }
 .composer-ornament::after {
   content: '';
   position: absolute;
-  /* 素材山脚 y=48、宽度160，将岸线对齐水纹中心，缩放时一起移动。 */
-  top: calc(var(--waterline-top) + var(--waterline-height) / 2 - var(--peaks-width) * .3);
+  /* 素材叶簇根部 y=48、宽度160，将根部对齐藤蔓中心，缩放时一起移动。 */
+  top: calc(var(--vine-top) + var(--vine-height) / 2 - var(--leaves-width) * .3);
   left: 50%;
-  width: var(--peaks-width);
+  width: var(--leaves-width);
   aspect-ratio: 160 / 70;
   transform: translateX(-50%);
-  background: url("__PEAKS__") no-repeat center / contain;
+  background: url("__LEAVES__") no-repeat center / contain;
 }
 @container composer (width < 400px) {
   .composer-frame-preview > .composer-ornament {
-    --waterline-cap-width: 52.5px;
-    --waterline-height: 12px;
-    --waterline-half-gap: 10px;
-    --waterline-top: -4px;
+    --vine-cap-width: 52.5px;
+    --vine-height: 24px;
+    --vine-half-gap: 10px;
+    --vine-top: -10px;
   }
   .new-chat-input-area.composer-frame-preview > .composer-copy.sessions-chat-editor { padding-inline: 12px; }
   .new-chat-input-area.composer-frame-preview > .sessions-chat-toolbar { padding-inline: 10px; }

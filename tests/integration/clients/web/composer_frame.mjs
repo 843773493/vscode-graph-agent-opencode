@@ -8,8 +8,8 @@ import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 export async function previewComposerFrame({ page, artifacts, sessionId, modelUrl }) {
   const fixture = path.resolve('tests/fixtures/appearance');
   let css = await readFile(path.join(fixture, 'composer-frame.css'), 'utf8');
-  for (const [key, file] of [['FRAME', 'composer-frame.svg'], ['PEAKS', 'composer-peaks.svg'],
-    ['WATER_CAP', 'composer-waterline-cap.svg'], ['WATER_FILL', 'composer-waterline-fill.svg']]) {
+  for (const [key, file] of [['FRAME', 'composer-frame.svg'], ['LEAVES', 'composer-leaves.svg'],
+    ['VINE_TIP', 'composer-vine-tip.svg'], ['VINE_TILE', 'composer-vine-tile.svg']]) {
     css = css.replace(`__${key}__`, `data:image/svg+xml,${encodeURIComponent(await readFile(path.join(fixture, file), 'utf8'))}`);
   }
   const threads = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]`);
@@ -28,9 +28,9 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     decoration.className = 'composer-ornament';
     decoration.setAttribute('aria-hidden', 'true');
     for (const side of ['left', 'right']) {
-      const waterline = document.createElement('span');
-      waterline.className = `composer-waterline composer-waterline-${side}`;
-      decoration.append(waterline);
+      const vine = document.createElement('span');
+      vine.className = `composer-vine composer-vine-${side}`;
+      decoration.append(vine);
     }
     composer.append(decoration);
   }, css);
@@ -43,38 +43,40 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await thread.getByTestId('composer-send').click({ trial: true });
     const geometry = await composer.evaluate(node => {
       const frame = node.querySelector('.composer-ornament');
-      const peaks = getComputedStyle(frame, '::after');
+      const leaves = getComputedStyle(frame, '::after');
       return { composer: node.getBoundingClientRect().toJSON(), frame: frame.getBoundingClientRect().toJSON(),
         input: node.querySelector('[data-testid="composer-input"]').getBoundingClientRect().toJSON(),
         corners: getComputedStyle(frame).borderImageWidth,
-        peaksWidth: parseFloat(peaks.width), peaksHeight: parseFloat(peaks.height), peaksCenter: parseFloat(peaks.left),
-        peaksTop: parseFloat(peaks.top),
-        waterlines: [...frame.querySelectorAll('.composer-waterline')].map(waterline => ({
-          bounds: waterline.getBoundingClientRect().toJSON(),
-          capWidth: parseFloat(getComputedStyle(waterline, '::before').width),
-          fillLeft: parseFloat(getComputedStyle(waterline, '::after').left),
-          fillWidth: parseFloat(getComputedStyle(waterline, '::after').width),
+        leavesWidth: parseFloat(leaves.width), leavesHeight: parseFloat(leaves.height), leavesCenter: parseFloat(leaves.left),
+        leavesTop: parseFloat(leaves.top),
+        vines: [...frame.querySelectorAll('.composer-vine')].map(vine => ({
+          bounds: vine.getBoundingClientRect().toJSON(),
+          capWidth: parseFloat(getComputedStyle(vine, '::before').width),
+          fillLeft: parseFloat(getComputedStyle(vine, '::after').left),
+          fillWidth: parseFloat(getComputedStyle(vine, '::after').width),
+          fillRepeat: getComputedStyle(vine, '::after').backgroundRepeat,
         })) };
     });
     assert.equal(geometry.corners, '32px');
-    assert(Math.abs(geometry.peaksWidth / geometry.peaksHeight - 160 / 70) < .01);
-    assert(Math.abs(geometry.peaksCenter - geometry.frame.width / 2) < 1);
+    assert(Math.abs(geometry.leavesWidth / geometry.leavesHeight - 160 / 70) < .01);
+    assert(Math.abs(geometry.leavesCenter - geometry.frame.width / 2) < 1);
     assert(Math.abs(geometry.frame.width - geometry.composer.width - 4) < 1);
-    assert(geometry.input.top >= geometry.frame.top + 35, '输入文字必须避开雪山与倒影');
-    const [left, right] = geometry.waterlines;
-    assert.equal(geometry.waterlines.length, 2);
+    assert(geometry.input.top >= geometry.frame.top + 35, '输入文字必须避开中央叶簇');
+    const [left, right] = geometry.vines;
+    assert.equal(geometry.vines.length, 2);
     assert(Math.abs((right.bounds.right - left.bounds.left) / geometry.frame.width - .8) < .001,
-      '水纹饰带两端之间的总跨度应保持为边框宽度的 80%');
-    assert(Math.abs(left.bounds.width - right.bounds.width) < .1, '左右水纹饰带应对称');
+      '枝叶两端之间的总跨度应保持为边框宽度的 80%');
+    assert(Math.abs(left.bounds.width - right.bounds.width) < .1, '左右枝叶应对称');
     assert(Math.abs((left.bounds.right + right.bounds.left) / 2 - (geometry.frame.left + geometry.frame.width / 2)) < .1);
-    assert(right.bounds.left > left.bounds.right, '中央必须保留雪山装饰的留白');
-    assert(Math.abs(geometry.frame.top + geometry.peaksTop + geometry.peaksWidth * .3
-      - left.bounds.top - left.bounds.height / 2) < .1, '雪山岸线应与湖面水纹衔接');
-    for (const waterline of geometry.waterlines) {
-      assert(Math.abs(waterline.capWidth / waterline.bounds.height - 70 / 16) < .01, '水纹端部应保持原比例');
-      assert.equal(waterline.capWidth - waterline.fillLeft, 1, '水纹端部与水纹中段应重叠 1px');
-      assert(waterline.fillWidth > 0, '当前布局应保留可伸缩水纹中段');
-      assert(Math.abs(waterline.fillLeft + waterline.fillWidth - waterline.bounds.width) < .1);
+    assert(right.bounds.left > left.bounds.right, '中央必须保留叶簇的留白');
+    assert(Math.abs(geometry.frame.top + geometry.leavesTop + geometry.leavesWidth * .3
+      - left.bounds.top - left.bounds.height / 2) < .1, '叶簇根部应与藤蔓衔接');
+    for (const vine of geometry.vines) {
+      assert.equal(vine.fillRepeat, 'repeat-x', '叶片应平铺而非横向拉伸');
+      assert(Math.abs(vine.capWidth / vine.bounds.height - 70 / 32) < .01, '枝叶端部应保持原比例');
+      assert.equal(vine.capWidth - vine.fillLeft, 1, '枝叶端部与平铺枝叶中段应重叠 1px');
+      assert(vine.fillWidth > 0, '当前布局应保留可伸缩平铺枝叶中段');
+      assert(Math.abs(vine.fillLeft + vine.fillWidth - vine.bounds.width) < .1);
     }
     await page.screenshot({ path: path.join(artifacts, `composer-frame-${name}.png`) });
     await thread.locator('footer.composer').screenshot({ path: path.join(artifacts, `composer-frame-${name}-detail.png`) });
@@ -83,7 +85,7 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
   try {
     await page.setViewportSize({ width: 1480, height: 900 });
     await attach(threads.first());
-    await threads.first().getByTestId('composer-input').fill('雪山与湖面，让输入框融入这片风景。');
+    await threads.first().getByTestId('composer-input').fill('枝叶映着湖面，让输入框融入这片风景。');
     await inspect('desktop', threads.first());
     await testControl({ action: 'plan_chat', session_id: sessionId,
       thread_id: await threads.first().getAttribute('data-thread-id'), model: 'theme-preview', url: modelUrl,
@@ -91,7 +93,7 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await threads.first().getByTestId('composer-send').click();
     await expect(threads.first().locator('.chat-response-bubble').filter({ hasText: '装饰边框下的输入与发送正常。' })).toBeVisible({ timeout: 60000 });
     await expect(threads.first().locator('#interruptButton')).toBeHidden({ timeout: 60000 });
-    await threads.first().getByTestId('composer-input').fill(Array.from({ length: 18 }, (_, i) => `第 ${i + 1} 行：边缘随输入增高，雪山与水纹保持比例。`).join('\n'));
+    await threads.first().getByTestId('composer-input').fill(Array.from({ length: 18 }, (_, i) => `第 ${i + 1} 行：边缘随输入增高，叶簇与藤蔓保持比例。`).join('\n'));
     await inspect('tall', threads.first());
     assert(result.layouts.at(-1).composer.height > result.layouts[0].composer.height + 80);
     await threads.first().getByTestId('composer-input').fill('窄窗口与分屏也能输入。');
