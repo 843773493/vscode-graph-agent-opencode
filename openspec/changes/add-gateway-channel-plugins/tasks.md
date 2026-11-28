@@ -48,6 +48,8 @@
 - [x] 6.2 按用户授权仅将 Kunlun 的 QQ／飞书测试应用凭据复制到当前忽略的 .env，使用 BOXTEAM_TEST_QQ_APP_ID／BOXTEAM_TEST_QQ_APP_SECRET／BOXTEAM_TEST_FEISHU_APP_ID／BOXTEAM_TEST_FEISHU_APP_SECRET；.env.example 只加空占位，真实值不进 Git、日志或发行包。
 - [ ] 6.3 用已有真实应用验证 QQ 私聊、QQ群 @、飞书私聊、飞书群 @的发现／右键绑定／重新发送／原执行／工具进度及结论，核当次真实平台回执和无自动 final，并在获准主动发送的真实账号上验证无本次入站消息的工作台发起通知；保留实际身份及结果，原扫码／绑定证据可复用，平台实测不随普通回归重复联网。
 
+  2026-11-28：当前 8027 所连 dev Gateway 无通道账号；用户明确改为使用此前扫码的 QQ「测试2」／飞书「测试b1」。已由原私有输入 owner 解析并覆盖忽略的 `.env` 四个测试凭据项，未输出秘密；沿已确认的两个私聊目标各发送一次无新入站来源的 HTTP 主动通知，QQ HTTP 200 且有消息 ID，飞书 HTTP 200／code=0 且有消息 ID，均无自动重试。编号 `channel-check-561df79b55`，原件 `out/tests/temp/2026/11/27/channel_tool_delivery/artifacts/channel-check-561df79b55-platform-send.json`。本次仅证明真实凭据和平台主动发送接口可用，收件待用户确认；没有经过模型工具／CSM，不作为 6.3 完整工具链验收通过。
+
   2026-11-26：扫码新建的 QQ／飞书账号均已真实发现私聊、经 Workbench 会话树绑定并执行原 Thread。QQ 已发送且用户确认收到；飞书原私聊执行完成，但平台以 `99992402` 拒绝超长 uuid。源码已修正，后续真实群聊发送已验证修复；私聊修复后的新消息尚未单独复测，保持此项未完成，不以重放原消息替代。原件位于 `out/tests/temp/2026/11/26/gateway_channel_plugins_platform/artifacts/manual-response-investigation-{snapshot,history}.json`。
 
   同日经正式安装及配置 CAS 更新插件至 0.1.3，QQ／飞书均恢复 connected，2 个账号与2条绑定保持原身份，原2条 delivery 无新增或重放。更新证据为同目录 `post-plugin-0.1.3-update-evidence.json`；连接恢复和插件更新不替代飞书修复后的真实发送验收。

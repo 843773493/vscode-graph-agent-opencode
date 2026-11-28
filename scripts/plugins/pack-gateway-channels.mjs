@@ -28,6 +28,7 @@ export const GATEWAY_CHANNEL_FILES = Object.freeze([
   ["resources/plugins/gateway-channels/src/shared.mjs", "src/shared.mjs"],
   ["resources/plugins/gateway-channels/src/platforms/qq.mjs", "src/platforms/qq.mjs"],
   ["resources/plugins/gateway-channels/src/platforms/feishu.mjs", "src/platforms/feishu.mjs"],
+  ["resources/plugins/gateway-channels/skills/channel-communication/SKILL.md", "skills/channel-communication/SKILL.md"],
 ]);
 
 function parseArguments(args) {
