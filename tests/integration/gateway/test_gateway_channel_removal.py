@@ -216,7 +216,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     planned_call_ids = case.replay.control.plan_model_calls(
         session_id,
         thread_id,
-        case.model_interactions,
+        case.model_interactions[-1:],
     )
     assert len(planned_call_ids) == 1
     history_message = "保留这条 Workspace 历史，不受通道插件卸载影响"
@@ -235,7 +235,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     history_before = await _thread_history(case, session_id, thread_id)
     history_text = json.dumps(history_before, ensure_ascii=False, sort_keys=True)
     assert history_message in history_text
-    assert case.expected_reply in history_text
+    assert "WORKBENCH_FINAL_ONLY" in history_text
 
     bound = await case.client.post(
         "/api/gateway/channels/bindings",

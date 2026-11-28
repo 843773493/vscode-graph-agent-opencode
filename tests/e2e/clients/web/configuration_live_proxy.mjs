@@ -98,12 +98,10 @@ try {
   const panel = article.getByRole('region', { name: '发现与测试模型', exact: true });
   await openDetails(panel.locator(':scope > details').first());
   await panel.getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
-  await article.getByRole('button', { name: '从 LiteLLM 目录选择服务商，或手动填写', exact: true }).click();
-  await page.getByRole('combobox', { name: '搜索服务商或模型…', exact: true }).fill('自定义服务商');
-  await page.locator('.configuration-catalog-popup').getByRole('option', { name: '自定义服务商／兼容接口', exact: true }).click();
+  await article.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).fill('openai');
+  await article.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
   await article.getByRole('textbox', { name: /^API 地址/ }).fill(fixture.endpoint);
   await openDetails(article.locator('.configuration-provider-connection'));
-  await article.getByRole('textbox', { name: /^服务适配器/ }).fill('openai');
   await article.getByRole('combobox', { name: /^协议/ }).selectOption('chat_completions');
   await openDetails(article.locator('.configuration-provider-connection .configuration-node-reference'));
   await article.locator('.configuration-provider-connection .configuration-proxy-fields')

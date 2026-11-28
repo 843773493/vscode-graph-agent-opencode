@@ -26,6 +26,8 @@ const FIXED_BUILD_INPUTS = Object.freeze([
   "src/workspace-services",
   "packages/launcher",
   "packaging/runtime",
+  "packaging/archives",
+  "packaging/installers",
   "scripts/install/runtime-postinstall.mjs",
   "scripts/plugins",
 ]);
@@ -46,7 +48,7 @@ const GENERATED_JSON_EOL_VARIANT_INPUTS = new Set([
 
 // 只忽略构建工具及Launcher中不进入发行包的普通说明和测试文件。
 function isUnshippedInstructionOrTest(inputPath) {
-  if (!inputPath.startsWith("packaging/runtime/") && !inputPath.startsWith("packages/launcher/")) return false;
+  if (!inputPath.startsWith("packaging/") && !inputPath.startsWith("packages/launcher/")) return false;
   const fileName = path.posix.basename(inputPath);
   return fileName === "AGENTS.md" || fileName.endsWith(".test.mjs");
 }
@@ -98,7 +100,9 @@ export function computeBuildInputFingerprint({
   for (const inputPath of [
     ...FIXED_BUILD_INPUTS,
     `packages/runtime-${targetPlatform}/package.json`,
-    `scripts/release/package-${targetPlatform}.mjs`,
+    "scripts/release/package-runtime.mjs",
+    "scripts/release/internal/package-product.mjs",
+    "scripts/release/source-policy.mjs",
   ]) {
     // 顶层输入需要查类型；后代复用readdir返回的Dirent，不再逐项lstat。
     collectBuildInputPaths(

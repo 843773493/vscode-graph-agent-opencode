@@ -104,7 +104,7 @@ def packaged_electron(request: pytest.FixtureRequest) -> Path:
                    str(download_cache), str(output / "downloads")]
         assert _run_process(command, cwd=context.project_root,
             log=artifacts / "seed-cache.log", timeout=30, environment=environment) == 0
-    command = ["bun", "run", "package:electron", "--development", "--output-root", str(output)]
+    command = ["bun", "run", "package:desktop", "--development", "--output-root", str(output)]
     log_path = artifacts / "package.log"
     exit_code = _run_process(command, cwd=context.project_root, log=log_path, timeout=360,
                              environment=environment)

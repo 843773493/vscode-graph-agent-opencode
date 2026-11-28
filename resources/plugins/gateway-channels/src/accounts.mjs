@@ -218,9 +218,8 @@ export class ChannelProviderOwner {
       throw failure("account_not_connected", "账号当前未连接，未向平台发起发送", false, "failed");
     }
     try {
-      const result = await record.connection.send(request, context.signal);
       context.signal.throwIfAborted();
-      return result;
+      return await record.connection.send(request, context.signal);
     } catch (error) {
       throw providerError(error, {
         secrets: record.secrets,

@@ -205,7 +205,7 @@ for (const operation of ['sourceStatus', 'rebaseSource'] as const) registerActio
 registerAction2(class extends Action2 {
   constructor() { super({ id: 'boxteam.settings.openTarget', title: commandTitle('workbench.settings.openTarget'),
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true }); }
-  async run(accessor: ServicesAccessor, target?: ManagementTarget, scope?: { workspace_id?: string; source_key?: string; source_layer?: 'user' | 'workspace' }, options?: DefinitionEditorOptions): Promise<void> {
+  async run(accessor: ServicesAccessor, target?: ManagementTarget, scope?: { workspace_id?: string; source_key?: string; source_scope?: 'gateway' | 'backend' | 'workspace' | 'default' }, options?: DefinitionEditorOptions): Promise<void> {
     const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService);
     const groups = accessor.get(IEditorGroupsService), groupId = groups.activeGroup.id;
     const frozen = { ...(target ?? managementGateway('settings')) };
@@ -243,7 +243,7 @@ for (const kind of ['providers', 'agents'] as const) registerAction2(class exten
         : managementWorkspace('settings', target);
       if (!workspace) throw new Error(t('plugins.noWorkspaces'));
       const captured = await captureSettingsLocation(parent, lifecycle.token, target, { workspace_id: workspace.workspace_id,
-        source_key: frozen?.source_key, source_layer: explicitOwner ? 'workspace' : 'user' });
+        source_key: frozen?.source_key, source_scope: explicitOwner ? 'workspace' : 'default' });
       lifecycle.check();
       if (!captured) return;
       if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));

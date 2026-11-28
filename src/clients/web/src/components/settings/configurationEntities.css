@@ -58,16 +58,15 @@
 .configuration-entity-field small { font-weight: 400; }
 .configuration-entity-field > button { align-self: flex-start; font-weight: 400; }
 .configuration-catalog-select { display: flex; flex-direction: column; gap: 4px; max-width: 220px; min-width: 0; font-weight: 400; }
-.configuration-entity-content .configuration-catalog-trigger { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: start;
-  width: 100%; min-width: 0; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
-  border: 1px solid var(--vscode-dropdown-border, transparent); }
-.configuration-catalog-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.configuration-catalog-input { display: flex; align-items: stretch; min-width: 0; }
+.configuration-catalog-input > input { flex: 1; min-width: 0; width: 100%; padding-right: 26px; }
+.configuration-entity-content .configuration-catalog-trigger { display: flex; align-items: center; justify-content: center;
+  flex: 0 0 26px; margin-left: -26px; min-width: 0; padding: 0; color: var(--vscode-input-foreground); background: transparent; border: 0; }
+.configuration-entity-content .configuration-catalog-trigger:hover { background: var(--vscode-toolbar-hoverBackground); }
 .configuration-catalog-popup { box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; padding: 6px; width: 360px;
   max-width: var(--anchored-overlay-available-width); max-height: min(360px, var(--anchored-overlay-available-height));
   color: var(--vscode-quickInput-foreground); background: var(--vscode-quickInput-background); border: 1px solid var(--vscode-widget-border);
   box-shadow: 0 2px 8px var(--vscode-widget-shadow); font-size: var(--bt-font-size); }
-.configuration-catalog-popup > input { box-sizing: border-box; flex-shrink: 0; width: 100%; min-width: 0; padding: 5px 6px;
-  color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); }
 .configuration-catalog-popup :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .configuration-catalog-results { overflow: auto; min-height: 0; }
 .configuration-catalog-group { padding: 6px; color: var(--vscode-descriptionForeground); font-size: var(--bt-font-size-small); }
@@ -75,7 +74,7 @@
   color: inherit; background: transparent; border: 0; text-align: start; cursor: pointer; overflow-wrap: anywhere; font: inherit; }
 .configuration-catalog-results button[aria-selected=true] { color: var(--vscode-list-activeSelectionForeground); background: var(--vscode-list-activeSelectionBackground); }
 .configuration-catalog-results small { font-size: var(--bt-font-size-small); opacity: .8; }
-.configuration-add-model { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 180px) max-content;
+.configuration-add-model { display: grid; grid-template-columns: minmax(0, 260px) max-content;
   gap: 8px; align-items: end; margin-block: 8px 12px; }
 .configuration-add-model .configuration-entity-field { min-width: 0; margin: 0; }
 .configuration-entity-content .configuration-field-reset {
@@ -139,7 +138,6 @@
 }
 @container (max-width: 400px) {
   .configuration-add-model { grid-template-columns: minmax(0, 1fr) max-content; }
-  .configuration-add-model .configuration-entity-field { grid-column: 1 / -1; }
   .configuration-parameter-add { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .configuration-parameter-add > button { grid-column: 1 / -1; justify-self: start; }
 }

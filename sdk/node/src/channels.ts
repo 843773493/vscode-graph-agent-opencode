@@ -219,9 +219,7 @@ export function createPluginChannels(
       throw new TypeError(`通道 ${declaration.id} 必须实现注册、账号协调和发送 handler`);
     }
     const textLimits = protocol<ChannelTextLimits>(ChannelTextLimitsSchema, handler.textLimits);
-    if (!Number.isSafeInteger(textLimits.max_segment_characters) || textLimits.max_segment_characters <= 0
-        || !Number.isSafeInteger(textLimits.max_reply_segments) || textLimits.max_reply_segments <= 0
-        || !Number.isSafeInteger(textLimits.reply_window_seconds) || textLimits.reply_window_seconds <= 0) {
+    if (!Number.isSafeInteger(textLimits.max_segment_characters) || textLimits.max_segment_characters <= 0) {
       throw new TypeError(`通道 ${declaration.id} 的文本限制必须是正整数`);
     }
     const providerIdentity = Object.freeze({
@@ -466,8 +464,8 @@ export function createPluginChannels(
       };
       try {
         await writeLine(response, protocol(ChannelSendEventDTOSchema, { ...base, sequence: 1, kind: "started" }));
-        const platformMessageId = await provider.handler.send(Object.freeze(value), context(provider, operation.signal));
         operation.signal.throwIfAborted();
+        const platformMessageId = await provider.handler.send(Object.freeze(value), context(provider, operation.signal));
         if (platformMessageId !== undefined && !platformMessageId.trim()) {
           throw new TypeError("平台消息回执 ID 必须是非空字符串或省略");
         }

@@ -13,7 +13,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { ITargetSettingsContext } from './scope.js';
 import { captureSettingsLocation } from './editor.js';
 import type { TargetSettingsLocation } from './scope.js';
-import type { SourceDocument } from './sourceOwner.js';
+import { settingsSourceScope, type SourceDocument } from './sourceOwner.js';
 import { settingsCategories, type SettingsCategory, type SettingsScope } from './categories.js';
 import { createManagementTargetLifecycle, listManagementTargets, managementGateway, managementWorkspace,
   selectManagementTarget, managementTargetDisplayName, type ManagementTarget } from '../managementTarget.js';
@@ -71,7 +71,7 @@ export class SettingsCategoryNavigation extends Disposable {
     this.workspaceSelector = select(t('settings.category.workspace'));
     this._register(this.categorySelector.onDidSelect(({ index }) => this.run(() => this.openCategory(settingsCategories[index].id))));
     this._register(this.targetSelector.onDidSelect(({ index }) => this.run(() => this.open(this.category, this.targets[index], this.currentScope()))));
-    this._register(this.scopeSelector.onDidSelect(({ index }) => this.run(() => this.open(this.category, this.currentTarget(), this.definition.scopes[index]))));
+    this._register(this.scopeSelector.onDidSelect(({ index }) => this.run(() => this.open(this.category, this.currentTarget(), this.availableScopes[index]))));
     this._register(this.workspaceSelector.onDidSelect(({ index }) => this.run(() => this.open(this.category, this.currentTarget(), 'workspace', this.workspaces[index].workspace_id))));
     // 设置可以先于导航恢复。目标目录只读一次；不会为了标题追加轮询或健康检查。
     this.ready = workspaceContext.ensureReady().then(async () => {
@@ -90,7 +90,17 @@ export class SettingsCategoryNavigation extends Disposable {
   private get workspaces() { return workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === this.currentTarget().gateway_id); }
   private currentScope(): SettingsScope {
     const source = this.context.target;
-    return !source?.location.workspace_id ? 'gateway' : ['inline', 'user', 'user_local'].includes(source.document.layer) ? 'backend' : 'workspace';
+    if (!source) return 'gateway';
+    const uri = 'source_baseline' in source.document ? source.document.source_baseline[source.location.source_key]?.uri : undefined;
+    return settingsSourceScope(source.location, { layer: source.document.layer, uri });
+  }
+  private get availableScopes(): readonly SettingsScope[] {
+    const source = this.context.target;
+    if (!source?.location.workspace_id) return this.definition.scopes;
+    return this.definition.scopes.filter(scope => scope === 'gateway' || scope === this.currentScope()
+      || source.document.layers.some(layer => layer.writable
+        && settingsSourceScope(source.location, { layer: layer.layer,
+          uri: 'source_baseline' in source.document ? source.document.source_baseline[layer.source_key]?.uri : undefined }) === scope));
   }
   private currentTarget(): ManagementTarget {
     const location = this.context.target?.location ?? this.businessLocation;
@@ -145,7 +155,7 @@ export class SettingsCategoryNavigation extends Disposable {
     if (!business) { this.controls.title = ''; return; }
     const scope = this.currentScope(), location = this.context.target?.location;
     const labels = { gateway: 'settings.category.gateway', backend: 'settings.category.backend', workspace: 'workbench.settings.scope.workspace' } as const;
-    this.scopeSelector.setOptions(this.definition.scopes.map(scope => ({ text: t(labels[scope]) })), (this.definition.scopes as readonly string[]).indexOf(scope));
+    this.scopeSelector.setOptions(this.availableScopes.map(scope => ({ text: t(labels[scope]) })), this.availableScopes.indexOf(scope));
     this.selectorContainers.get(this.workspaceSelector)!.style.display = scope === 'workspace' ? '' : 'none';
     if (!this.targets.length) return;
     const target = this.currentTarget();
@@ -177,7 +187,7 @@ export class SettingsCategoryNavigation extends Disposable {
     if (this.context.target && (definition.scopes as readonly string[]).includes(this.currentScope())) {
       this.opening.value?.cancel(); this.opening.clear(); this.setCategory(category); this.changed(); return;
     }
-    return this.open(category, this.currentTarget(), definition.scopes[0], this.businessLocation?.workspace_id, undefined, request);
+    return this.open(category, this.currentTarget(), undefined, this.businessLocation?.workspace_id, undefined, request);
   }
   async openSource(sourceKey: string): Promise<void> {
     return this.open(this.category, this.currentTarget(), this.currentScope(), this.context.target?.location.workspace_id, sourceKey);
@@ -193,11 +203,13 @@ export class SettingsCategoryNavigation extends Disposable {
       const lifetime = await this.ready;
       if (request.token.isCancellationRequested) return;
       await this.beforeChange(); lifetime.check();
-      const workspace = scope === 'gateway' ? undefined : workspaceId
+      const scopes = settingsCategories.find(item => item.id === category)!.scopes;
+      const requestedScope = scope ?? ((scopes as readonly string[]).includes('backend') && (scopes as readonly string[]).includes('workspace') ? 'default' : scopes[0]);
+      const workspace = requestedScope === 'gateway' ? undefined : workspaceId
         ?? (this.context.target?.location.gateway_id === target.gateway_id ? this.context.target.location.workspace_id : undefined)
         ?? managementWorkspace('settings', target).workspace_id;
       const captured = await captureSettingsLocation(this.parent, request.token, target,
-        { workspace_id: workspace, source_key: sourceKey, source_layer: scope === 'workspace' ? 'workspace' : 'user' });
+        { workspace_id: workspace, source_key: sourceKey, source_scope: requestedScope });
       lifetime.check();
       if (!captured || request.token.isCancellationRequested || this._store.isDisposed) return;
       await this.bindSource(captured.location, captured.document, request.token, category);

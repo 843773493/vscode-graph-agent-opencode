@@ -6,13 +6,14 @@ import React from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { errorMessage } from "../../utils/errorMessage";
+import { TranscriptVisibilityContext } from "./TranscriptViewContext";
 import type { ChatTranscriptItem } from "./transcriptItems";
 import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { nodeKey, responseNode, contextNode, contextAnchorReference, encodeNode, type ReadingAnchor, type DisclosureOverrides } from "../../state/timeline/transcriptNodes";
 
 export interface TranscriptViewportPosition { reading_anchor: ReadingAnchor | null; follow_latest: boolean; disclosures?: DisclosureOverrides }
 export type TranscriptViewportChangeReason = "scroll" | "navigation" | "layout" | "disclosure";
-interface Navigation { scopeKey: string; turnId: string; phase: "loading" | "positioning" | "located" | "unavailable" | "error"; message: string }
+interface Navigation { scopeKey: string; turnId: string; phase: "loading" | "positioning" | "located" | "unavailable" | "error"; message: string; cause?: unknown }
 interface AnchorTask {
   scopeKey: string; anchor: ReadingAnchor; controller: AbortController; restoring: boolean;
   loading: boolean; located: boolean; preservingViewport?: true;
@@ -46,6 +47,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
   onViewStateChange?: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void;
   onViewStateRestoreStatus?: (message: string) => void; messageNavigation?: TurnNavigationTarget;
 }) {
+  const visible = React.useContext(TranscriptVisibilityContext);
   const anchorRef = React.useRef<AnchorTask | null>(null);
   const restoredScope = React.useRef<string>();
   const frame = React.useRef<number>();
@@ -55,8 +57,8 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
   const [locatedMessage, setLocatedMessage] = React.useState<TurnMessageLocationDTO>();
   const [locatedTool, setLocatedTool] = React.useState<TurnToolResultDTO>();
   const [locatedItem, setLocatedItem] = React.useState<ThreadItemLocationDTO>();
-  const current = React.useRef({items, scopeKey, onViewStateChange, onViewStateRestoreStatus});
-  current.current = {items, scopeKey, onViewStateChange, onViewStateRestoreStatus};
+  const current = React.useRef({items, scopeKey, visible, onViewStateChange, onViewStateRestoreStatus});
+  current.current = {items, scopeKey, visible, onViewStateChange, onViewStateRestoreStatus};
   const cancelAnchor = React.useCallback((clear = false) => {
     anchorRef.current?.controller.abort(); anchorRef.current = null;
     setViewportAnchored(false); setNavigation(null);
@@ -83,8 +85,8 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
       && cause.context.target?.model_call_id === context.model_call_id && cause.context.target?.anchor === context.anchor;
     cancelAnchor();
     // 普通恢复确认不可用时保留当前有界初始窗口与原记录；不拉取最新、不扫描邻页。
-    setNavigation({scopeKey: task.scopeKey, turnId: source.id, phase: task.restoring && (unavailable || contextUnavailable) ? "unavailable" : "error", message});
-    current.current.onViewStateRestoreStatus?.(message);
+    // 错误随本次导航释放；保留原异常供诊断，不再复制到 Composer 的通用状态。
+    setNavigation({scopeKey: task.scopeKey, turnId: source.id, phase: task.restoring && (unavailable || contextUnavailable) ? "unavailable" : "error", message, cause});
   }, [cancelAnchor]);
   const scrollToLatest = React.useCallback((behavior: "auto" | "smooth" = "auto", rememberIntent = true, restoring = false) => {
     if (!rememberIntent && anchorRef.current) return;
@@ -105,7 +107,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
   }, [cancelAnchor, followsLatestRef, hasNewerMessages, onLoadLatestMessages, scopeKey, streamRef]);
   const align = React.useCallback(() => {
     const task = anchorRef.current, scroller = scrollerRef.current;
-    if (!task || task.loading || !scroller || task.scopeKey !== current.current.scopeKey) return;
+    if (!task || task.loading || !scroller || !current.current.visible || task.scopeKey !== current.current.scopeKey) return;
     if (task.itemTarget) {
       const nodes = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")];
       const target = nodes.filter(element => {
@@ -136,7 +138,6 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
         const message = t("chat.process.positionLost");
         cancelAnchor();
         setNavigation({scopeKey:task.scopeKey,turnId:source.id,phase:task.restoring ? "unavailable" : "error",message});
-        current.current.onViewStateRestoreStatus?.(message);
         return;
       }
       if (task.sourceLoaded && source.kind === "item") {
@@ -148,7 +149,6 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
         if (sourceParts.length && !slotExists) {
           const message = t("chat.process.positionLost");
           if (!task.restoring) { fail(task,new Error(message)); return; }
-          current.current.onViewStateRestoreStatus?.(message);
           // 仍存在的同一 Item 标题是有界替代，保留“未恢复”结果，不改写原记录。
           const header = sourceParts.map(part => findTranscriptNode(scroller,responseNode(part,"header")))
             .find(node => node && !node.ancestor);
@@ -166,7 +166,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
       return;
     }
     // 折叠隐藏的阅读内容移到真实可见标题，不把标题冒充显式 Item 命中。
-    if (node.ancestor && !task.restoring && !task.preservingViewport) return;
+    if (node.ancestor && task.itemTarget) return;
     if (node.ancestor) task.anchor = { node_key: JSON.parse(node.element.dataset.transcriptNode!), content_position:{block:0,offset_px:0}, viewport_offset_px: task.anchor.viewport_offset_px };
     const point = anchorContentPoint(node.element, task.anchor.content_position);
     const delta = point - scroller.getBoundingClientRect().top - task.anchor.viewport_offset_px;
@@ -183,18 +183,21 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     }
   }, [cancelAnchor, fail, scrollerRef, streamRef]);
   const scheduleAnchorAlignment = React.useCallback(() => {
-    if (!anchorRef.current || frame.current !== undefined) return;
+    if (!current.current.visible || !anchorRef.current || frame.current !== undefined) return;
     frame.current=requestAnimationFrame(()=>{frame.current=undefined;align();});
   }, [align]);
   const start = React.useCallback((anchor: ReadingAnchor, restoring: boolean, selection?: {turnId?:string;message?: TurnMessageReferenceDTO;tool?:TurnToolResultDTO;item?:TurnItemNavigation}) => {
     cancelAnchor(true); followsLatestRef.current=false; restoredScope.current=scopeKey;
-    const task:AnchorTask={scopeKey,anchor,controller:new AbortController(),restoring,loading:false,located:false};
+    const task:AnchorTask={scopeKey,anchor:{...anchor},controller:new AbortController(),restoring,loading:false,located:false};
     anchorRef.current=task; setViewportAnchored(true);
     const source=anchor.node_key.source_ref;
     const loaded=current.current.items.some(item=>itemContains(item,anchor) && !(item.kind === "turn" && item.conversation.bodyEvicted)
       && !(item.kind === "execution_response" && item.bodyEvicted && source.kind !== "execution"));
     task.itemTarget = !restoring ? selection?.item?.item_id ?? selection?.tool?.item_id ?? selection?.message?.item_id : undefined;
-    if (loaded && !selection && (source.kind !== "item" || scrollerRef.current && findTranscriptNode(scrollerRef.current,anchor.node_key))) { scheduleAnchorAlignment(); return; }
+    if (loaded && !selection && (source.kind !== "item" || scrollerRef.current && findTranscriptNode(scrollerRef.current,anchor.node_key))) {
+      setNavigation({scopeKey,turnId:source.id,phase:"positioning",message:t("chat.turnNavigation.positioning")});
+      scheduleAnchorAlignment(); return;
+    }
     const context = source.kind === "context" ? contextAnchorReference(source.id) : undefined;
     if (source.kind === "context" && (!source.process || !context)) {
       fail(task, new Error(t("chat.process.positionLost")));
@@ -246,7 +249,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     anchorRef.current=task;setViewportAnchored(true);
     return ()=>{if(anchorRef.current===task)cancelAnchor();};
   },[cancelAnchor,followsLatestRef,scrollerRef]);
-  React.useLayoutEffect(scheduleAnchorAlignment,[items,navigation,scheduleAnchorAlignment]);
+  React.useLayoutEffect(scheduleAnchorAlignment,[items,navigation,visible,scheduleAnchorAlignment]);
   React.useEffect(()=>{
     const scroller=scrollerRef.current;
     if(!scroller||!anchorRef.current||typeof ResizeObserver==="undefined")return;
@@ -259,10 +262,11 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
   },[items,viewportAnchored,scrollerRef,scheduleAnchorAlignment]);
   React.useEffect(()=>{
     const task=anchorRef.current;
-    if(!task||task.located||task.loading)return;
+    // 隐藏的原生编辑器没有可定位的布局；重新显示后再等待真实 DOM，不消耗定位期限。
+    if(!visible||!task||task.located||task.loading)return;
     const timer=setTimeout(()=>fail(task,new Error(t("chat.turnNavigation.positioningFailed"))),5000);
     return()=>clearTimeout(timer);
-  },[navigation,fail]);
+  },[navigation,visible,fail]);
   React.useEffect(()=>{
     if(!messageNavigation||historyLoading||handledMessage.current===messageNavigation)return;
     handledMessage.current=messageNavigation;

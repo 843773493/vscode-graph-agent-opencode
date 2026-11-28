@@ -50,8 +50,6 @@ def _slot() -> PluginSlot:
             "capabilities": ["direct_text"],
             "text_limits": {
                 "max_segment_characters": 128,
-                "max_reply_segments": 8,
-                "reply_window_seconds": 60,
             },
         }),
     }

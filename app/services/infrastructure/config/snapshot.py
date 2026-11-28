@@ -126,16 +126,7 @@ def build_config_snapshot(
         source_paths=source_paths,
         loaded_at=datetime.now(UTC),
         graph=graph,
-        source_details=source_details
-        or tuple(
-            ConfigSource(
-                uri=None,
-                layer="user",
-                precedence=index,
-                loaded=True,
-            )
-            for index, _path in enumerate(source_paths)
-        ),
+        source_details=source_details,
         schema_path=schema_path,
         origins_json=json.dumps(sorted(origins or [], key=lambda origin: str(origin["path"])),
                                 ensure_ascii=False, sort_keys=True, separators=(",", ":")),

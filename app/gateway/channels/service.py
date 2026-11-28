@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
 from typing import Literal, cast
 from uuid import uuid4
 
@@ -24,13 +23,11 @@ from app.gateway.channels.runtime import ChannelPluginRuntimeBridge
 from app.gateway.channels.state import (
     ChannelStateOwner,
     chat_state_key,
-    delivery_id,
     source_state_key,
 )
-from app.gateway.channels.values import channel_failure, parse_channel_deadline
+from app.gateway.channels.values import channel_failure
 from app.gateway.channels.workspace import (
     ChannelWorkspaceBridge,
-    WorkspaceReply,
     WorkspaceSubmissionResult,
 )
 from app.gateway.runtime.service_plugins.runtime import PluginSlot
@@ -42,6 +39,8 @@ from app.schemas.gateway.channels import (
     ChannelChatDTO,
     ChannelChatIdentity,
     ChannelFailureDTO,
+    ChannelMessageSendRequest,
+    ChannelMessageSendResult,
     ChannelOutboundSegment,
     ChannelProviderDTO,
     ChannelProviderIdentity,
@@ -50,6 +49,8 @@ from app.schemas.gateway.channels import (
     ChannelRuntimeConversation,
     ChannelRuntimeEventDTO,
     ChannelSnapshotDTO,
+    ChannelThreadContextDTO,
+    ChannelThreadContextRequest,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 
@@ -57,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_DISCOVERED_CHATS = 256
 _TERMINAL_DELIVERY_STATES = frozenset({
-    "not_received", "sent", "partial", "failed", "cancelled", "empty", "unknown",
+    "not_received", "sent", "partial", "failed", "cancelled", "unknown",
 })
 
 
@@ -104,6 +105,8 @@ class ChannelService(ChannelRegistrationMixin):
         self._account_statuses: dict[str, ChannelAccountRuntimeStatus] = {}
         self._runtime_failures: dict[tuple[str, str, str], ChannelFailureDTO] = {}
         self._delivery_tasks: dict[str, asyncio.Task[None]] = {}
+        self._send_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+        self._send_tasks: dict[str, asyncio.Task[ChannelMessageSendResult]] = {}
         self._started = False
         self._closed = False
 
@@ -163,12 +166,6 @@ class ChannelService(ChannelRegistrationMixin):
                     item.delivery.source_message_id,
                     self._recover_forwarding(item),
                 )
-            elif status in {"accepted", "waiting_reply"} and item.delivery.turn_id is not None:
-                self._spawn_delivery(
-                    item.delivery.chat,
-                    item.delivery.source_message_id,
-                    self._observe_reply(item),
-                )
         if changed or revision:
             self._signal()
 
@@ -177,7 +174,7 @@ class ChannelService(ChannelRegistrationMixin):
             return
         self._closed = True
         flow_tasks = [record.poll_task for record in self._flows.values() if record.poll_task is not None]
-        delivery_tasks = list(self._delivery_tasks.values())
+        delivery_tasks = [*self._delivery_tasks.values(), *self._send_tasks.values()]
         for task in (*flow_tasks, *delivery_tasks):
             task.cancel()
         await asyncio.gather(*flow_tasks, *delivery_tasks, return_exceptions=True)
@@ -462,17 +459,17 @@ class ChannelService(ChannelRegistrationMixin):
     ) -> None:
         pending = {
             source_state_key(record.delivery.chat, record.delivery.source_message_id)
-            for record in self.state.pending_deliveries()
+            for record in self.state.pending_deliveries() if record.delivery.source_message_id is not None
         }
         _, _, deliveries = self.state.snapshot()
         settled = {
             source_state_key(delivery.chat, delivery.source_message_id): delivery
-            for delivery in deliveries
+            for delivery in deliveries if delivery.source_message_id is not None
         }
         for key, task in tuple(self._delivery_tasks.items()):
             if key in pending:
                 continue
-            # 终态任务不再需要 Workspace 观察；已开始发送仍在 pending 集合中，不会被取消。
+            # 已结清的输入交接无需继续占用任务；平台发送由各自调用 owner 收尾。
             delivery = settled.get(key)
             record_matches = chat is None and account_id is None
             if delivery is not None:
@@ -634,8 +631,7 @@ class ChannelService(ChannelRegistrationMixin):
             source, created, _ = self.state.record_source(
                 chat=chat,
                 source_message_id=message.source_message_id,
-                reply_deadline_at=message.reply_deadline_at,
-                reply_budget=message.reply_budget,
+                sender=message.sender,
             )
             if created:
                 self._signal()
@@ -706,7 +702,7 @@ class ChannelService(ChannelRegistrationMixin):
     async def _apply_submission(self, item, result: WorkspaceSubmissionResult) -> None:
         if result.status == "accepted" and result.turn_id is None:
             raise ValueError("Workspace 已接收回执缺少 turn_id")
-        updated, transitioned, _ = self.state.mark_submission(
+        _, transitioned, _ = self.state.mark_submission(
             chat=item.delivery.chat,
             source_message_id=item.delivery.source_message_id,
             status=result.status,
@@ -716,218 +712,143 @@ class ChannelService(ChannelRegistrationMixin):
         if not transitioned:
             return
         self._signal()
-        if updated.delivery.status == "waiting_reply":
-            await self._observe_reply(updated)
 
-    async def _observe_reply(self, item) -> None:
-        turn_id = item.delivery.turn_id
-        if turn_id is None:
-            raise ValueError("待回复投递缺少 turn_id")
-        for attempt in range(2):
-            try:
-                reply = await self.workspace.wait_for_reply(
-                    target=item.target,
-                    turn_id=turn_id,
-                    request_id=uuid4().hex,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:  # noqa: BLE001 — 只重新观察同一 Turn 一次，不重投输入或扫描历史。
-                report_failure(
-                    error,
-                    detail=f"通道等待 Workspace 终态失败（{attempt + 1}/2）",
-                    diagnostic_logger=logger,
-                )
-                if attempt == 0:
-                    continue
+    def thread_context(self, request: ChannelThreadContextRequest) -> ChannelThreadContextDTO:
+        if request.owner.gateway_id != self.gateway_id:
+            raise ValueError("通道 Thread 不属于本 Gateway")
+        return self.state.thread_context(request)
+
+    async def send_message(self, request: ChannelMessageSendRequest) -> ChannelMessageSendResult:
+        if self._closed or request.owner.gateway_id != self.gateway_id:
+            raise ConfigConflictError("通道 owner 已关闭或目标 Gateway 不匹配")
+        item, created, _ = self.state.begin_send(request, total_segments=0)
+        if not created:
+            running = self._send_tasks.get(request.operation_id)
+            if running is not None:
+                # 先核原 Thread；重复等待者有自己的期限，退出不取消实际发送。
                 try:
-                    self.state.settle_without_send(
-                        chat=item.delivery.chat,
-                        source_message_id=item.delivery.source_message_id,
-                        status="unknown",
-                        failure=channel_failure(
-                            "workspace_reply_unknown",
-                            failure_message(error),
-                        ),
-                    )
+                    async with asyncio.timeout(min((request.timeout_ms or 30000) / 1000, 30)):
+                        return await asyncio.shield(running)
+                except TimeoutError:
+                    item = self.state.send_record(request.operation_id)
+            assert item.binding is not None
+            delivery = item.delivery
+            if delivery.status == "sending":
+                delivery = delivery.model_copy(update={
+                    "status": "unknown", "failure": channel_failure(
+                        "send_in_progress", "原发送仍在执行，不能重新发送"),
+                })
+            return ChannelMessageSendResult(binding=item.binding, delivery=delivery)
+        task = asyncio.create_task(self._send_with_deadline(item, request), name="channel-send:" + request.operation_id)
+        self._send_tasks[request.operation_id] = task
+        def finished(done: asyncio.Task[ChannelMessageSendResult]) -> None:
+            self._send_tasks.pop(request.operation_id, None)
+            if done.cancelled():
+                # task 首次运行前就可能被调用方取消，此时内部 finally 尚未建立。
+                current = self.state.send_record(request.operation_id)
+                if current.delivery.status == "sending" and current.active_segment is None:
+                    self.state.settle_without_send(operation_id=request.operation_id,
+                        status="partial" if current.delivery.sent_segments else "failed",
+                        failure=channel_failure("send_cancelled_before_segment", "调用已结束，未开始的片段不会发送"))
                     self._signal()
-                except ConfigConflictError:
-                    pass
                 return
-            await self._deliver_reply(item, reply)
-            return
+            if (error := done.exception()) is not None:
+                report_failure(error, detail="通道工具发送异常", diagnostic_logger=logger)
+        task.add_done_callback(finished)
+        return await task
 
-    @staticmethod
-    def _reply_text(reply: WorkspaceReply) -> str:
-        labels = {
-            "completed": "本次执行已完成，但没有可见正文。",
-            "completed_empty": "本次执行已完成，但没有可见正文。",
-            "failed": "本次执行失败，请在工作台查看详情。",
-            "cancelled": "本次执行已取消。",
-            "interrupted": "本次执行已中断。",
-            "execution_lost": "本次执行状态已丢失，请在工作台查看详情。",
-            "unknown": "本次执行结果无法确认，请在工作台查看详情。",
-        }
-        if reply.terminal_status not in labels:
-            raise ValueError(f"Workspace 回复终态不受支持: {reply.terminal_status}")
-        return reply.text or labels[reply.terminal_status]
+    async def _send_with_deadline(self, item, request: ChannelMessageSendRequest) -> ChannelMessageSendResult:
+        key = chat_state_key(item.delivery.chat)
+        lock, users = self._send_locks.get(key, (asyncio.Lock(), 0))
+        self._send_locks[key] = (lock, users + 1)
+        try:
+            # 原调用预算覆盖前序发送等待和所有分段，不按片段重新领取期限。
+            async with asyncio.timeout(min((request.timeout_ms or 30000) / 1000, 30)):
+                async with lock:
+                    return await self._send_message(item, request.text)
+        except (TimeoutError, asyncio.CancelledError) as error:
+            current = self.state.send_record(request.operation_id)
+            if current.delivery.status == "sending" and current.active_segment is None:
+                current, _ = self.state.settle_without_send(operation_id=request.operation_id,
+                    status="partial" if current.delivery.sent_segments else "failed",
+                    failure=channel_failure("send_cancelled_before_segment", "调用已结束，未开始的片段不会发送"))
+            self._signal()
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            return ChannelMessageSendResult(binding=current.binding, delivery=current.delivery)
+        finally:
+            _, remaining = self._send_locks[key]
+            if remaining == 1:
+                self._send_locks.pop(key)
+            else:
+                self._send_locks[key] = (lock, remaining - 1)
 
-    async def _deliver_reply(self, item, reply: WorkspaceReply) -> None:
-        text = self._reply_text(reply)
+    def _require_send_account(self, chat: ChannelChatIdentity) -> None:
+        account = self.configuration.account(chat.account_id)
+        status = self._account_statuses.get(chat.account_id)
+        if ((account.package_id, account.plugin_id, account.provider_id) != chat.provider.stable_key
+                or not account.connect_enabled or status is None or status.connection_state != "connected"):
+            raise ConfigConflictError("通道账号未连接或已停止，拒绝新发送")
+
+    async def _send_message(self, item, text: str) -> ChannelMessageSendResult:
+        operation_id = item.delivery.operation_id
+        chat = item.delivery.chat
+        assert item.binding is not None
         runtime = self._require_runtime()
         try:
-            _slot, registration = runtime.registration(item.delivery.chat.provider)
-        except (LookupError, TypeError) as error:
+            self._require_send_account(chat)
+            _, registration = runtime.registration(chat.provider)
+        except (LookupError, TypeError, ConfigConflictError) as error:
+            item, _ = self.state.settle_without_send(operation_id=operation_id, status="failed",
+                failure=channel_failure("channel_unavailable", failure_message(error)))
+            self._signal()
+            return ChannelMessageSendResult(binding=item.binding, delivery=item.delivery)
+        size = registration.text_limits.max_segment_characters
+        chunks = [text[index:index + size] for index in range(0, len(text), size)]
+        visible = self._chats.get(chat_state_key(chat))
+        conversation = _conversation(chat, visible.display_name if visible else chat.conversation_id)
+        for index, chunk in enumerate(chunks):
             try:
-                self.state.settle_without_send(
-                    chat=item.delivery.chat,
-                    source_message_id=item.delivery.source_message_id,
-                    status="failed",
-                    failure=channel_failure("provider_unavailable", failure_message(error)),
-                )
-            except ConfigConflictError:
-                return
+                self._require_send_account(chat)
+                item, _ = self.state.qualify_segment(operation_id=operation_id,
+                    segment_index=index, total_segments=len(chunks))
+            except (LookupError, ConfigConflictError) as error:
+                item = self.state.send_record(operation_id)
+                if item.delivery.status == "sending":
+                    item, _ = self.state.settle_without_send(operation_id=operation_id,
+                        status="partial" if item.delivery.sent_segments else "failed",
+                        failure=channel_failure("send_revoked", failure_message(error)))
+                break
             self._signal()
-            return
-        chunks = [
-            text[index:index + registration.text_limits.max_segment_characters]
-            for index in range(0, len(text), registration.text_limits.max_segment_characters)
-        ]
-        budget = item.reply_budget
-        allowed = registration.text_limits.max_reply_segments
-        if budget is not None:
-            allowed = min(allowed, budget)
-        if allowed <= 0:
-            self.state.settle_without_send(
-                chat=item.delivery.chat,
-                source_message_id=item.delivery.source_message_id,
-                status="failed",
-                failure=channel_failure(
-                    "reply_budget_exhausted",
-                    "平台回复次数额度已经用尽",
-                ),
-            )
-            self._signal()
-            return
-        visible = self._chats.get(chat_state_key(item.delivery.chat))
-        conversation = _conversation(
-            item.delivery.chat,
-            visible.display_name if visible is not None else item.delivery.chat.conversation_id,
-        )
-        maximum = min(len(chunks), allowed)
-        for index in range(maximum):
-            if (
-                (deadline := parse_channel_deadline(item.reply_deadline_at)) is not None
-                and datetime.now(UTC) >= deadline
-            ):
-                current = self.state.delivery_record(item.delivery.chat, item.delivery.source_message_id)
-                self.state.settle_without_send(
-                    chat=item.delivery.chat,
-                    source_message_id=item.delivery.source_message_id,
-                    status="partial" if current is not None and current.delivery.sent_segments else "failed",
-                    failure=channel_failure(
-                        "reply_deadline_expired",
-                        "平台回复期限已过，剩余正文不会发送",
-                    ),
-                )
-                self._signal()
-                return
             try:
-                self.state.qualify_segment(
-                    chat=item.delivery.chat,
-                    source_message_id=item.delivery.source_message_id,
-                    segment_index=index,
-                    total_segments=len(chunks),
-                )
-            except ConfigConflictError:
-                return
-            self._signal()
-            segment = ChannelOutboundSegment(
-                delivery_id=delivery_id(item.delivery.chat, item.delivery.source_message_id),
-                segment_index=index,
-                text=chunks[index],
-            )
-            try:
-                _started, terminal = await runtime.send_segment(
-                    identity=item.delivery.chat.provider,
-                    account_id=item.delivery.chat.account_id,
-                    conversation=conversation,
-                    source_message_id=item.delivery.source_message_id,
-                    segment=segment,
-                    reply_deadline_at=item.reply_deadline_at,
-                    request_id=uuid4().hex,
-                )
-                if terminal is None:
-                    self.state.finish_segment(
-                        chat=item.delivery.chat,
+                # 单次平台调用有界；SDK started 仅证明开始，不是平台成功回执。
+                async with asyncio.timeout(30):
+                    _, terminal = await runtime.send_segment(
+                        identity=chat.provider, account_id=chat.account_id, conversation=conversation,
                         source_message_id=item.delivery.source_message_id,
-                        segment_index=index,
-                        result="unknown",
-                        failure=channel_failure(
-                            "platform_send_unknown",
-                            "平台发送已开始但没有取得终态，结果未知且不会自动重放",
-                        ),
+                        segment=ChannelOutboundSegment(delivery_id=operation_id, segment_index=index, text=chunk),
+                        request_id=uuid4().hex,
                     )
-                    self._signal()
-                    return
-                if terminal.kind == "sent":
-                    finished, _ = self.state.finish_segment(
-                        chat=item.delivery.chat,
-                        source_message_id=item.delivery.source_message_id,
-                        segment_index=index,
-                        result="sent",
-                    )
-                    self._signal()
-                    if finished.delivery.status in _TERMINAL_DELIVERY_STATES:
-                        return
-                else:
-                    self.state.finish_segment(
-                        chat=item.delivery.chat,
-                        source_message_id=item.delivery.source_message_id,
-                        segment_index=index,
-                        result="failed",
-                        failure=terminal.failure,
-                    )
-                    self._signal()
-                    return
-            except asyncio.CancelledError:
-                self.state.finish_segment(
-                    chat=item.delivery.chat,
-                    source_message_id=item.delivery.source_message_id,
-                    segment_index=index,
-                    result="unknown",
-                    failure=channel_failure(
-                        "platform_send_cancelled",
-                        "平台发送已开始但本地观察被取消，结果未知且不会自动重放",
-                    ),
-                )
+                outcome = terminal.kind if terminal is not None else "unknown"
+                failure = terminal.failure if terminal is not None else channel_failure(
+                    "platform_send_unknown", "平台未返回确定终态，不会自动重发")
+                item, _ = self.state.finish_segment(operation_id=operation_id, segment_index=index,
+                    result=outcome, failure=failure,
+                    platform_message_id=terminal.platform_message_id if terminal is not None else None)
+            except BaseException as error:
+                # 已交给插件的调用无法证明未发送；取消和超时不能伪装成 failed。
+                item, _ = self.state.finish_segment(operation_id=operation_id, segment_index=index,
+                    result="unknown", failure=channel_failure("platform_send_unknown", failure_message(error)))
                 self._signal()
-                raise
-            except Exception as error:  # noqa: BLE001 — 取得发送资格后无法证明未发送，保守记 unknown。
-                report_failure(error, detail="通道平台发送失败", diagnostic_logger=logger)
-                self.state.finish_segment(
-                    chat=item.delivery.chat,
-                    source_message_id=item.delivery.source_message_id,
-                    segment_index=index,
-                    result="unknown",
-                    failure=channel_failure(
-                        "platform_send_unknown",
-                        failure_message(error),
-                    ),
-                )
-                self._signal()
-                return
-        if len(chunks) > maximum:
-            self.state.settle_without_send(
-                chat=item.delivery.chat,
-                source_message_id=item.delivery.source_message_id,
-                status="partial",
-                failure=channel_failure(
-                    "reply_segment_limit",
-                    "平台回复分段额度不足，剩余正文请在工作台查看",
-                ),
-            )
+                if isinstance(error, asyncio.CancelledError):
+                    raise
+                if not isinstance(error, Exception):
+                    raise
+                report_failure(error, detail="通道平台发送结果未知", diagnostic_logger=logger)
             self._signal()
+            if item.delivery.status != "sending":
+                break
+        return ChannelMessageSendResult(binding=item.binding, delivery=item.delivery)
 
 
 __all__ = ["ChannelService"]

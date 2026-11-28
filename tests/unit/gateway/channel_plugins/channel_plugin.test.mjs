@@ -56,7 +56,7 @@ function sendRequest(accountId, conversationKind = "direct") {
     },
     source_message_id: `source-${accountId}`,
     segment: { delivery_id: `delivery-${accountId}`, segment_index: 0, text: "回复正文" },
-    reply_deadline_at: new Date(Date.now() + 60_000).toISOString(),
+
   };
 }
 
@@ -97,7 +97,7 @@ test("未配置账号容器即可首次启用，账号条目仍按完整结构�
   assert.ok(validate.errors.some(error => error.keyword === "required"));
 });
 
-test("QQ 只接收私聊与官方群 @ 事件，并使用原消息身份被动回复", async () => {
+test("QQ 只接收私聊与官方群 @ 事件，并按聊天身份发送，不套用本地回复额度", async () => {
   const events = [];
   const connection = new QqAccountConnection({
     account: account("qq"), runtimeLogger: runtimeLogger(), emit: event => events.push(event),
@@ -118,23 +118,71 @@ test("QQ 只接收私聊与官方群 @ 事件，并使用原消息身份被动�
   assert.equal(events.length, 1);
   assert.equal(events[0].event_id, "qq-message-1");
   assert.equal(events[0].message.trigger_kind, "direct_text");
-  assert.equal(events[0].message.reply_budget, 4);
+  assert.equal("reply_budget" in events[0].message, false);
 
   let sent;
   connection.bot = {
     connectionState: "connected",
-    async sendText(target, text) { sent = { target, text }; return { id: "qq-receipt" }; },
+    api: { getToken: async () => "qq-access-token" },
+  };
+  connection.http.post = async (url, body, options) => {
+    sent = { url, body, authorization: options.headers.Authorization };
+    return { data: { id: "qq-receipt" } };
   };
   assert.equal(await connection.send(sendRequest("qq")), "qq-receipt");
   assert.deepEqual(sent, {
-    target: { scope: "c2c", targetId: "chat-qq", msgId: "source-qq" },
-    text: "回复正文",
+    url: "https://api.sgroup.qq.com/v2/users/chat-qq/messages",
+    body: { content: "回复正文", msg_type: 0 },
+    authorization: "QQBot qq-access-token",
   });
 
-  connection.bot.sendText = async () => { throw Object.assign(new Error("拒绝"), { httpStatus: 403 }); };
+  connection.http.post = async () => { throw Object.assign(new Error("拒绝"), {
+    response: { status: 403, data: { code: 10003, message: "没有主动发送权限" } },
+  }); };
   await assert.rejects(connection.send(sendRequest("qq")), error => error.deliveryOutcome === "failed");
-  connection.bot.sendText = async () => { throw new Error("连接中断"); };
+  connection.http.post = async () => { throw new Error("连接中断"); };
   await assert.rejects(connection.send(sendRequest("qq")), error => error.deliveryOutcome === "unknown");
+});
+
+test("两平台单次发送取消贯通 HTTP，不取消同账号兄弟调用，已取得回执保留成功", async () => {
+  for (const platform of ["qq", "feishu"]) {
+    const pending = [];
+    const options = { account: account(platform, `channels.${platform}`),
+      runtimeLogger: runtimeLogger(), emit: async () => {} };
+    const connection = platform === "qq" ? new QqAccountConnection(options) : new FeishuAccountConnection(options);
+    const http = platform === "feishu" ? createFeishuHttp().http : connection.http;
+    http.defaults.adapter = config => new Promise((resolve, reject) => {
+      const aborted = () => reject(config.signal.reason);
+      config.signal.addEventListener("abort", aborted, { once: true });
+      pending.push({ signal: config.signal, finish: () => {
+        config.signal.removeEventListener("abort", aborted);
+        resolve({ config, status: 200, headers: {}, data: platform === "qq"
+          ? { id: "receipt" } : { code: 0, data: { message_id: "receipt" } } });
+      } });
+    });
+    if (platform === "qq") {
+      connection.bot = { connectionState: "connected", api: { getToken: async () => "token" } };
+      connection.http = http;
+    } else {
+      connection.ws = { getConnectionStatus: () => ({ state: "connected" }) };
+      connection.client = { im: { v1: { message: { create: data => http.post("https://unused.test/messages", data) } } } };
+    }
+    const first = new AbortController();
+    const second = new AbortController();
+    const failed = assert.rejects(connection.send(sendRequest(platform), first.signal),
+      error => error.deliveryOutcome === "unknown");
+    const succeeded = connection.send(sendRequest(platform), second.signal);
+    while (pending.length < 2) await new Promise(resolve => setImmediate(resolve));
+    first.abort(new Error("仅取消本次发送"));
+    await failed;
+    assert.equal(pending[0].signal.aborted, true);
+    assert.equal(pending[1].signal.aborted, false);
+    pending[1].finish();
+    assert.equal(await succeeded, "receipt");
+    second.abort(new Error("回执已取得后取消"));
+    assert.equal(await succeeded, "receipt");
+    assert.equal(connection.controller.signal.aborted, false);
+  }
 });
 
 test("QQ 显式代理在导入或构造 SDK 前拒绝", async () => {
@@ -173,7 +221,7 @@ test("QQ 在启动扫码 SDK 或等待连接前响应已经发生的取消", asy
   await assert.rejects(connection.waitForConnected(controller.signal), error => error === cancelled);
 });
 
-test("飞书群聊只接受结构化 @，回复复用原消息且区分 4xx 与 5xx", async () => {
+test("飞书群聊只接受结构化 @，保持话题归属，支持主动发送且区分 4xx 与 5xx", async () => {
   const packet = {
     header: { event_id: "feishu-event", tenant_key: "tenant" },
     event: {
@@ -207,7 +255,7 @@ test("飞书群聊只接受结构化 @，回复复用原消息且区分 4xx 与 
   const firstRequest = sendRequest("feishu", "group");
   firstRequest.segment.delivery_id = `delivery_${"a".repeat(48)}`;
   assert.equal(await connection.send(firstRequest), "feishu-receipt");
-  assert.deepEqual(reply.path, { message_id: "source-feishu" });
+  assert.deepEqual(reply.path, { message_id: "topic-feishu" });
   assert.equal(reply.data.reply_in_thread, true);
   assert.match(reply.data.uuid, /^[0-9a-f]{32}$/);
   const firstUuid = reply.data.uuid;
@@ -238,7 +286,7 @@ test("飞书群聊只接受结构化 @，回复复用原消息且区分 4xx 与 
       },
     });
   };
-  await assert.rejects(connection.send(sendRequest("feishu")), error =>
+  await assert.rejects(connection.send(sendRequest("feishu", "group")), error =>
     error.deliveryOutcome === "failed"
       && error.code === "feishu_rejected"
       && error.message.includes("code=99992402")
@@ -247,7 +295,18 @@ test("飞书群聊只接受结构化 @，回复复用原消息且区分 4xx 与 
   connection.client.im.v1.message.reply = async () => {
     throw Object.assign(new Error("服务异常"), { response: { status: 500 } });
   };
-  await assert.rejects(connection.send(sendRequest("feishu")), error => error.deliveryOutcome === "unknown");
+  await assert.rejects(connection.send(sendRequest("feishu", "group")), error => error.deliveryOutcome === "unknown");
+  let proactive;
+  connection.client.im.v1.message.create = async value => {
+    proactive = value;
+    return { code: 0, data: { message_id: "active-receipt" } };
+  };
+  const activeRequest = sendRequest("feishu");
+  delete activeRequest.source_message_id;
+  assert.equal(await connection.send(activeRequest), "active-receipt");
+  assert.equal(proactive.params.receive_id_type, "chat_id");
+  assert.equal(proactive.data.receive_id, "chat-feishu");
+
 });
 
 test("飞书显式代理同时注入 HTTP 与 WebSocket", async () => {
@@ -345,7 +404,7 @@ test("多账号 reconcile 停用一个账号不会重启或停止另一个账号
   }
   const owner = new ChannelProviderOwner({
     providerId: "channels.qq",
-    textLimits: { max_segment_characters: 5000, max_reply_segments: 5, reply_window_seconds: 3600 },
+    textLimits: { max_segment_characters: 5000 },
     runtimeLogger: runtimeLogger(),
     verifyCredentials: async () => {},
     createQr: async () => {},
@@ -380,6 +439,109 @@ test("多账号 reconcile 停用一个账号不会重启或停止另一个账号
   await owner.close();
 });
 
+test("单条消息解析或交接失败不破坏账号连接，真实连接错误仍会报告失败", async t => {
+  for (const platform of ["qq", "feishu"]) {
+    await t.test(platform, async t => {
+      const providerId = `channels.${platform}`;
+      const configured = account(platform, providerId);
+      const events = [];
+      const diagnostics = [];
+      const rejected = new Error("这条消息交接失败");
+      let dispatch;
+      let failConnection;
+      const sdk = platform === "qq" ? {
+        QQBot: class extends EventEmitter {
+          constructor() {
+            super();
+            this.connectionState = "connected";
+            this.api = { get: async () => ({ id: configured.platform_identity }) };
+            dispatch = async sourceId => {
+              this.emit("message", {}, {
+                rawEventType: "C2C_MESSAGE_CREATE", kind: "c2c", messageId: sourceId,
+                author: { id: "sender", name: "用户" }, content: sourceId === "malformed" ? "" : "消息正文",
+                timestamp: new Date().toISOString(),
+              });
+              await new Promise(resolve => setImmediate(resolve));
+            };
+            failConnection = () => this.emit("error", new Error("真实连接故障"));
+          }
+          async start() {}
+          stop() {}
+        },
+      } : {
+        Client: class {
+          async request() {
+            return { code: 0, bot: { open_id: configured.platform_identity, app_name: "机器人" } };
+          }
+        },
+        EventDispatcher: class {
+          register(handlers) {
+            dispatch = sourceId => handlers["im.message.receive_v1"]({
+              sender: { sender_type: "user", sender_id: { open_id: "sender" } },
+              message: {
+                message_type: "text", chat_type: "p2p", message_id: sourceId,
+                chat_id: "chat", create_time: String(Date.now()),
+                content: sourceId === "malformed" ? "{" : JSON.stringify({ text: "消息正文" }),
+              },
+            });
+            return this;
+          }
+        },
+        WSClient: class {
+          constructor(options) {
+            this.options = options;
+            failConnection = () => options.onError(new Error("真实连接故障"));
+          }
+          async start() { this.options.onReady(); }
+          getConnectionStatus() { return { state: "connected" }; }
+          close() {}
+        },
+        Domain: { Feishu: "https://open.feishu.cn" },
+        LoggerLevel: { info: "info" },
+      };
+      const owner = new ChannelProviderOwner({
+        providerId,
+        textLimits: { max_segment_characters: 5000 },
+        runtimeLogger: runtimeLogger(diagnostics),
+        verifyCredentials: async () => {},
+        createQr: async () => {},
+        Connection: platform === "qq" ? QqAccountConnection : FeishuAccountConnection,
+        platformSdk: sdk,
+      });
+      t.after(() => owner.close());
+      const context = {
+        signal: new AbortController().signal,
+        providerIdentity: { ...registrationContext.providerIdentity, provider_id: providerId },
+        emit: async event => {
+          if (event.kind === "message" && event.message.source_message_id === "rejected") throw rejected;
+          events.push(event);
+        },
+      };
+      await owner.reconcileAccounts({ configuration_revision: "revision-1", accounts: [configured] }, context);
+
+      if (platform === "feishu") await assert.rejects(dispatch("rejected"), error => error === rejected);
+      else await dispatch("rejected");
+      assert.equal(owner.records.get(platform).state, "connected");
+      assert.equal(events.some(event => event.account_status?.connection_state === "failed"), false);
+      assert.ok(diagnostics.some(([level, ...values]) => level === "error"
+        && values.some(value => String(value).includes("这条消息交接失败"))));
+
+      if (platform === "feishu") {
+        await assert.rejects(dispatch("malformed"), error => error.code === "feishu_message_invalid");
+      } else await dispatch("malformed");
+      assert.equal(owner.records.get(platform).state, "connected");
+      await dispatch("accepted");
+      assert.deepEqual(events.filter(event => event.kind === "message")
+        .map(event => event.message.source_message_id), ["accepted"]);
+
+      failConnection();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(owner.records.get(platform).state, "failed");
+      assert.equal(events.at(-1).account_status.connection_state, "failed");
+    });
+  }
+});
+
 test("启动失败的连接必须成功关闭后才能重试", async () => {
   const instances = [];
   class Connection {
@@ -402,7 +564,7 @@ test("启动失败的连接必须成功关闭后才能重试", async () => {
   }
   const owner = new ChannelProviderOwner({
     providerId: "channels.qq",
-    textLimits: { max_segment_characters: 5000, max_reply_segments: 5, reply_window_seconds: 3600 },
+    textLimits: { max_segment_characters: 5000 },
     runtimeLogger: runtimeLogger(),
     verifyCredentials: async () => {},
     createQr: async () => {},

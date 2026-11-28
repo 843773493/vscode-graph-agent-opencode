@@ -147,14 +147,16 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     "src/workspace-services/terminal/protocol",
     "src/workspace-services/terminal/shared", "src/workspace-services/terminal/client",
     "src/workspace-services/browser/client", "src/workspace-services/browser/protocol",
-    "packages/launcher", "packaging/runtime", "scripts/plugins"]) {
+    "packages/launcher", "packaging/runtime", "packaging/archives", "packaging/installers", "scripts/plugins"]) {
     fs.mkdirSync(path.join(projectRoot, relative), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, relative, "fixture.txt"), relative);
   }
   for (const [relative, content] of [
     ["bun.lock", "fixture lock\n"], ["uv.lock", "fixture lock\n"],
     ["packages/runtime-windows-x64/package.json", '{"version":"fixture"}\n'],
-    ["scripts/release/package-windows-x64.mjs", "export {};\n"],
+    ["scripts/release/package-runtime.mjs", "export {};\n"],
+    ["scripts/release/internal/package-product.mjs", "export {};\n"],
+    ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);

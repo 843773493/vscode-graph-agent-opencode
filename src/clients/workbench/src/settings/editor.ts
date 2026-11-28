@@ -1,5 +1,5 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { settingsGroupLabel } from './categories.js';
+import { settingsGroupLabel, type SettingsScope } from './categories.js';
 import { CancellationToken, CancellationTokenSource } from '../../upstream/src/vs/base/common/cancellation.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
@@ -24,7 +24,7 @@ import type { PluginConfigurationSchemasDTO } from '../../../web/src/types/proto
 import { managementGateway, type ManagementTarget } from '../managementTarget.js';
 import { workspaceContext } from '../workspaceContext.js';
 import { configSourceFiles, configSourceEditorUri } from './sourceEditor.js';
-import { ConfigurationSourceOwner, sourceDocumentPath, type SourceDocument } from './sourceOwner.js';
+import { ConfigurationSourceOwner, settingsSourceScope, sourceDocumentPath, type SourceDocument } from './sourceOwner.js';
 import { ITargetSettingsContext, type TargetSettingsLocation } from './scope.js';
 import { inspectActiveConfigOptions } from '../../../web/src/api/configSources.js';
 
@@ -54,7 +54,7 @@ export function parseSettingsLocation(value: unknown): TargetSettingsLocation {
 
 /** 原目标选择只读来源目录，不再发现或准备 Extension Host 的 profile/view。 */
 export async function captureSettingsLocation(parent: IInstantiationService, token: CancellationToken, target: Pick<ManagementTarget, 'gateway_id' | 'gateway_connection_id' | 'name'> = managementGateway('settings'),
-  explicit?: { workspace_id?: string; source_key?: string; source_layer?: 'user' | 'workspace' }):
+  explicit?: { workspace_id?: string; source_key?: string; source_scope?: SettingsScope | 'default' }):
 Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefined> {
   const quick = parent.invokeFunction(accessor => accessor.get(IQuickInputService));
   const frozen = { ...target };
@@ -85,23 +85,34 @@ Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefin
       if (workspace.status !== 'ready') throw new Error(t('settings.editor.workspaceUnavailable', workspace.name, workspace.status));
     }
     const owner = new ConfigurationSourceOwner({ gateway_id: frozen.gateway_id, gateway_connection_id: frozen.gateway_connection_id, workspace_id: scope.workspaceId });
-    const listed = await owner.list(controller.signal);
+    let sourceKey = explicit?.source_key;
+    if (!sourceKey) {
+      const listed = await owner.list(controller.signal);
+      controller.signal.throwIfAborted();
+      const sources = listed.sources.filter(source => source.source_key).map(source => ({ label: source.source_key!,
+        description: t('settings.editor.layerPresencePriority', source.layer, source.presence, source.precedence), detail: source.uri ?? undefined,
+        layer: source.layer, precedence: source.precedence, scope: settingsSourceScope(owner.target, source) }));
+      // 默认入口优先共享后端来源；父链只有工作区来源时，明确进入工作区范围。
+      const candidates = sources.filter(source => source.layer !== 'inline' && source.layer !== 'runtime_override')
+        .sort((a, b) => b.precedence - a.precedence);
+      const preferred = explicit?.source_scope === 'default' ? candidates.find(source => source.scope === 'backend') ?? candidates[0]
+        : candidates.find(source => source.scope === explicit?.source_scope);
+      const selected = explicit?.source_scope ? preferred : await quick.pick(sources,
+        { title: t('settings.editor.chooseFormalSource'), prompt: `${frozen.gateway_id} · ${scope.label}`, placeHolder: t('settings.editor.sourceAccessBoundary') }, cancellation.token);
+      controller.signal.throwIfAborted();
+      if (explicit?.source_scope && !selected) throw new Error(t('settings.editor.selectedSourceIdentityMissing', explicit.source_scope));
+      if (!selected) return;
+      sourceKey = selected.label;
+    }
+    // 精确身份和来源 JSONC 使用同一读取入口，合法的只读父来源不依赖 active 目录是否列出它。
+    const document = await owner.read(sourceKey, undefined, controller.signal);
     controller.signal.throwIfAborted();
-    const sources = listed.sources.filter(source => source.source_key).map(source => ({ label: source.source_key!,
-      description: t('settings.editor.layerPresencePriority', source.layer, source.presence, source.precedence), detail: source.uri ?? undefined, layer: source.layer }));
-    const selected = explicit?.source_key ? sources.find(source => source.label === explicit.source_key)
-      : explicit?.source_layer ? sources.find(source => source.layer === explicit.source_layer) : await quick.pick(sources,
-      { title: t('settings.editor.chooseFormalSource'), prompt: `${frozen.gateway_id} · ${scope.label}`, placeHolder: t('settings.editor.sourceAccessBoundary') }, cancellation.token);
-    controller.signal.throwIfAborted();
-    if ((explicit?.source_key || explicit?.source_layer) && !selected) throw new Error(t('settings.editor.selectedSourceIdentityMissing'));
-    if (!selected) return;
-    const document = await owner.read(selected.label, undefined, controller.signal);
-    controller.signal.throwIfAborted();
-    return { location: { ...owner.target, version: 2, source_key: selected.label,
-      name: selected.layer === 'inline' ? t('workbench.settings.builtInSource')
-        : selected.layer === 'user_local' ? t('workbench.settings.localSource')
-        : selected.layer === 'runtime_override' ? t('workbench.settings.runtimeSource')
-        : selected.layer === 'user' && scope.workspaceId && explicit?.source_layer === 'user'
+    const uri = 'source_baseline' in document ? document.source_baseline[sourceKey]?.uri : undefined;
+    return { location: { ...owner.target, version: 2, source_key: sourceKey,
+      name: document.layer === 'inline' ? t('workbench.settings.builtInSource')
+        : document.layer === 'user_local' ? t('workbench.settings.localSource')
+        : document.layer === 'runtime_override' ? t('workbench.settings.runtimeSource')
+        : settingsSourceScope(owner.target, { layer: document.layer, uri }) === 'backend' && explicit?.source_scope
           ? t('workbench.settings.backendSettings') : scope.label }, document };
   } finally { release(); releaseContext(); cancelled.dispose(); cancellation.dispose(); controller.abort(); }
 }

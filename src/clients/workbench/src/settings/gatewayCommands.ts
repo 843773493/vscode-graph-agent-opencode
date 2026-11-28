@@ -25,7 +25,7 @@ for (const [page, title] of [['connections', 'gateway.control.connections'], ['c
       if (explicit && target.gateway_id !== entry) throw new Error(t('workbench.workspaceAction.identityChanged'));
       target = managementGateway('settings', entry);
     }
-    await commands.executeCommand('boxteam.settings.openTarget', target, { workspace_id: workspaceId, source_layer: 'user' },
+    await commands.executeCommand('boxteam.settings.openTarget', target, { workspace_id: workspaceId, source_scope: 'default' },
       { settingsCategory: page === 'connections' || page === 'credentials' ? 'connections' : page === 'runtime' ? 'runtime' : 'observability',
         managementPage: page });
   }

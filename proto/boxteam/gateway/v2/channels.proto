@@ -112,17 +112,18 @@ message ChannelRegistrationFlowDTO {
 }
 
 message ChannelDeliveryDTO {
-  string source_message_id = 1;
+  optional string source_message_id = 1;
   ChannelChatIdentity chat = 2;
   string operation_id = 3;
   optional string turn_id = 4;
-  // preparing | forwarding | accepted | not_received | waiting_reply | sending |
-  // sent | partial | failed | cancelled | empty | unknown
+  // preparing | forwarding | accepted | not_received | sending |
+  // sent | partial | failed | cancelled | unknown
   string status = 5;
   uint32 sent_segments = 6;
   uint32 total_segments = 7;
   string updated_at = 8;
   optional ChannelFailureDTO failure = 9;
+  repeated string platform_message_ids = 10;
 }
 
 message ChannelSnapshotDTO {
@@ -193,8 +194,7 @@ message ChannelBindingMutationRequest {
 
 message ChannelTextLimits {
   uint32 max_segment_characters = 1;
-  uint32 max_reply_segments = 2;
-  uint32 reply_window_seconds = 3;
+  reserved 2, 3;
 }
 
 message ChannelProviderRegistration {
@@ -307,8 +307,7 @@ message ChannelInboundMessage {
   string trigger_kind = 7;
   bool mention_verified = 8;
   bool historical = 9;
-  optional string reply_deadline_at = 10;
-  optional uint32 reply_budget = 11;
+  reserved 10, 11;
 }
 
 // GET /internal/plugin/channels/events 的每行 JSON；同一 stream_id 的 sequence 从 1 连续递增。
@@ -338,9 +337,9 @@ message ChannelSendRequest {
   ChannelRuntimeTarget target = 1;
   string account_id = 2;
   ChannelRuntimeConversation conversation = 3;
-  string source_message_id = 4;
+  optional string source_message_id = 4;
   ChannelOutboundSegment segment = 5;
-  optional string reply_deadline_at = 6;
+  reserved 6;
 }
 
 // POST /internal/plugin/channels/send 的每行 JSON：唯一 started 后恰有一个
@@ -356,4 +355,34 @@ message ChannelSendEventDTO {
   string kind = 7;
   optional string platform_message_id = 8;
   optional ChannelFailureDTO failure = 9;
+}
+
+// 模型只选择本 Thread 的完整聊天身份与当前绑定 revision，不接受平台裸地址。
+message ChannelReplyTarget {
+  ChannelChatIdentity chat = 1;
+  uint64 binding_revision = 2;
+}
+message ChannelThreadContextRequest {
+  ChannelBindingTarget owner = 1;
+  string source_operation_id = 2;
+}
+message ChannelThreadContextDTO {
+  ChannelBindingTarget owner = 1;
+  repeated ChannelBindingDTO bindings = 2;
+  optional ChannelReplyTarget source = 3;
+  optional string source_message_id = 4;
+  optional ChannelRuntimeSender source_sender = 5;
+}
+message ChannelMessageSendRequest {
+  ChannelBindingTarget owner = 1;
+  string source_operation_id = 2;
+  string operation_id = 3;
+  string text = 4;
+  optional ChannelReplyTarget target = 5;
+  optional uint32 timeout_ms = 6;
+  bool recovery = 7;
+}
+message ChannelMessageSendResult {
+  ChannelBindingDTO binding = 1;
+  ChannelDeliveryDTO delivery = 2;
 }

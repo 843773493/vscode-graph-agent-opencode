@@ -1,4 +1,4 @@
-"""通道终态正文和精确 Turn 观察的最小业务回归。"""
+"""通道输入交接、工具发送与账号生命周期回归。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import ANY, AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -20,7 +20,6 @@ from app.gateway.channels.service import ChannelService
 from app.gateway.channels.state import ChannelStateOwner, chat_state_key
 from app.gateway.channels.workspace import (
     ChannelWorkspaceBridge,
-    WorkspaceReply,
     WorkspaceSubmissionResult,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
@@ -41,6 +40,7 @@ from app.schemas.gateway.channels import (
     ChannelSendEventDTO,
 )
 from app.schemas.gateway.service_plugin import PluginBinding
+from app.services.infrastructure.config.state import ConfigConflictError
 
 GATEWAY_ID = "gateway_00000000000040008000000000000001"
 WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"
@@ -78,7 +78,6 @@ def _registration_flow(
 def _provider_registration(
     *,
     max_segment_characters: int = 128,
-    max_reply_segments: int = 8,
 ) -> ChannelProviderRegistration:
     return ChannelProviderRegistration.model_validate({
         "provider_id": "fixture.mock",
@@ -88,8 +87,6 @@ def _provider_registration(
         "capabilities": ["direct_text"],
         "text_limits": {
             "max_segment_characters": max_segment_characters,
-            "max_reply_segments": max_reply_segments,
-            "reply_window_seconds": 60,
         },
     })
 
@@ -229,27 +226,6 @@ def binding_target() -> ChannelBindingTarget:
     )
 
 
-@pytest.fixture
-def waiting_delivery(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-):
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
-    channel_state.record_source(
-        chat=channel_chat,
-        source_message_id="message",
-        reply_deadline_at=None,
-        reply_budget=None,
-    )
-    channel_state.mark_forwarding(chat=channel_chat, source_message_id="message")
-    delivery, _, _ = channel_state.mark_submission(
-        chat=channel_chat,
-        source_message_id="message",
-        status="accepted",
-        turn_id="turn",
-    )
-    return delivery
 
 
 @pytest.fixture
@@ -271,25 +247,6 @@ def channel_service(
     )
 
 
-@pytest.mark.asyncio
-async def test_closing_old_gateway_preserves_send_owned_by_new_gateway(
-    channel_service: ChannelService,
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    waiting_delivery,
-) -> None:
-    # 新 Gateway 已从共享 KV 取得发送资格；旧 owner 没有持有它的任务。
-    channel_state.qualify_segment(
-        chat=channel_chat, source_message_id="message", segment_index=0, total_segments=1,
-    )
-    before = channel_state.delivery_record(channel_chat, "message")
-    assert before is not None and before.active_segment == 0
-    await channel_service.close()
-    assert channel_state.delivery_record(channel_chat, "message") == before
-    finished, _ = channel_state.finish_segment(
-        chat=channel_chat, source_message_id="message", segment_index=0, result="sent",
-    )
-    assert finished.delivery.status == "sent"
 
 
 @pytest.mark.asyncio
@@ -304,8 +261,6 @@ async def test_late_accepted_submission_cannot_revive_stopped_delivery(
     channel_state.record_source(
         chat=channel_chat,
         source_message_id="late-accepted",
-        reply_deadline_at=None,
-        reply_budget=None,
     )
     forwarding, _ = channel_state.mark_forwarding(
         chat=channel_chat,
@@ -320,8 +275,6 @@ async def test_late_accepted_submission_cannot_revive_stopped_delivery(
     assert stopped is not None
     assert stopped.delivery.status == "cancelled"
     revision = channel_state.revision()
-    observe_reply = AsyncMock()
-    monkeypatch.setattr(channel_service, "_observe_reply", observe_reply)
 
     await channel_service._apply_submission(
         forwarding,
@@ -330,171 +283,16 @@ async def test_late_accepted_submission_cannot_revive_stopped_delivery(
 
     assert channel_state.revision() == revision
     assert channel_state.delivery_record(channel_chat, "late-accepted") == stopped
-    observe_reply.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "competing_path",
-    ["qualify", "provider_unavailable", "workspace_reply_unknown"],
-)
-async def test_competing_observer_cannot_cancel_active_send(
-    competing_path: str,
-    gateway_state_store: GatewayStateStore,
-    channel_service: ChannelService,
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    waiting_delivery,
-) -> None:
-    registration = _provider_registration()
-    first_runtime = MagicMock(spec=ChannelPluginRuntimeBridge)
-    first_runtime.registration.return_value = (MagicMock(), registration)
-    send_started = asyncio.Event()
-    release_send = asyncio.Event()
-
-    async def blocked_send(**values):
-        segment = values["segment"]
-        send_started.set()
-        await release_send.wait()
-        common = {
-            "instance_id": "instance",
-            "registration_id": "registration",
-            "provider_id": "fixture.mock",
-            "delivery_id": segment.delivery_id,
-            "request_id": values["request_id"],
-        }
-        return (
-            ChannelSendEventDTO(**common, sequence=1, kind="started"),
-            ChannelSendEventDTO(
-                **common,
-                sequence=2,
-                kind="sent",
-                platform_message_id="platform-message",
-            ),
-        )
-
-    first_runtime.send_segment = AsyncMock(side_effect=blocked_send)
-    channel_service.bind_runtime(first_runtime)
-
-    competing_workspace = MagicMock(spec=ChannelWorkspaceBridge)
-    competing = ChannelService(
-        gateway_id=GATEWAY_ID,
-        state=ChannelStateOwner(gateway_state_store),
-        configuration=MagicMock(spec=ChannelAccountConfigurationOwner),
-        workspace=competing_workspace,
-        network_proxy=lambda: None,
-    )
-    competing_runtime = MagicMock(spec=ChannelPluginRuntimeBridge)
-    competing_runtime.send_segment = AsyncMock()
-    if competing_path == "provider_unavailable":
-        competing_runtime.registration.side_effect = LookupError("provider unavailable")
-    else:
-        competing_runtime.registration.return_value = (MagicMock(), registration)
-    competing.bind_runtime(competing_runtime)
-    if competing_path == "workspace_reply_unknown":
-        competing_workspace.wait_for_reply = AsyncMock(side_effect=[
-            RuntimeError("first observation failed"),
-            RuntimeError("second observation failed"),
-        ])
-        competing_call = competing._observe_reply(waiting_delivery)
-    else:
-        competing_call = competing._deliver_reply(
-            waiting_delivery,
-            WorkspaceReply("completed", "canonical reply"),
-        )
-
-    first = asyncio.create_task(channel_service._deliver_reply(
-        waiting_delivery,
-        WorkspaceReply("completed", "canonical reply"),
-    ))
-    try:
-        await asyncio.wait_for(send_started.wait(), timeout=1)
-        await competing_call
-        active = channel_state.delivery_record(channel_chat, "message")
-        assert active is not None
-        assert active.active_segment == 0
-        assert active.delivery.status == "sending"
-    finally:
-        release_send.set()
-        await asyncio.gather(first, return_exceptions=True)
-
-    first.result()
-    competing_runtime.send_segment.assert_not_awaited()
-    finished = channel_state.delivery_record(channel_chat, "message")
-    assert finished is not None
-    assert finished.delivery.status == "sent"
-    assert finished.delivery.sent_segments == 1
 
 
-@pytest.mark.parametrize(
-    ("terminal_status", "expected"),
-    [
-        ("completed", "本次执行已完成，但没有可见正文。"),
-        ("completed_empty", "本次执行已完成，但没有可见正文。"),
-        ("failed", "本次执行失败，请在工作台查看详情。"),
-        ("cancelled", "本次执行已取消。"),
-        ("interrupted", "本次执行已中断。"),
-        ("execution_lost", "本次执行状态已丢失，请在工作台查看详情。"),
-        ("unknown", "本次执行结果无法确认，请在工作台查看详情。"),
-    ],
-)
-def test_reply_text_maps_every_terminal_without_empty_send(
-    terminal_status: str,
-    expected: str,
-) -> None:
-    assert ChannelService._reply_text(WorkspaceReply(terminal_status, None)) == expected
 
 
-def test_reply_text_validates_status_before_using_canonical_text() -> None:
-    assert ChannelService._reply_text(WorkspaceReply("failed", "canonical reply")) == "canonical reply"
-    with pytest.raises(ValueError, match="回复终态不受支持"):
-        ChannelService._reply_text(WorkspaceReply("future_status", "must not be sent"))
 
 
-@pytest.mark.asyncio
-async def test_observe_reply_retries_same_turn_once_without_resubmitting(
-    channel_service: ChannelService,
-    workspace_bridge: MagicMock,
-    waiting_delivery,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    reply = WorkspaceReply("completed", "canonical reply")
-    workspace_bridge.wait_for_reply = AsyncMock(side_effect=[RuntimeError("stream lost"), reply])
-    deliver = AsyncMock()
-    monkeypatch.setattr(channel_service, "_deliver_reply", deliver)
-
-    await channel_service._observe_reply(waiting_delivery)
-
-    assert workspace_bridge.wait_for_reply.await_args_list == [
-        call(target=waiting_delivery.target, turn_id="turn", request_id=ANY),
-        call(target=waiting_delivery.target, turn_id="turn", request_id=ANY),
-    ]
-    workspace_bridge.submit_message.assert_not_awaited()
-    deliver.assert_awaited_once_with(waiting_delivery, reply)
 
 
-@pytest.mark.asyncio
-async def test_observe_reply_settles_unknown_after_second_failure(
-    channel_service: ChannelService,
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    workspace_bridge: MagicMock,
-    waiting_delivery,
-) -> None:
-    workspace_bridge.wait_for_reply = AsyncMock(
-        side_effect=[RuntimeError("first observation failed"), RuntimeError("second observation failed")],
-    )
-
-    await channel_service._observe_reply(waiting_delivery)
-
-    assert workspace_bridge.wait_for_reply.await_count == 2
-    workspace_bridge.submit_message.assert_not_awaited()
-    delivery = channel_state.delivery_record(channel_chat, "message")
-    assert delivery is not None
-    assert delivery.delivery.status == "unknown"
-    assert delivery.delivery.failure is not None
-    assert delivery.delivery.failure.code == "workspace_reply_unknown"
-    assert "second observation failed" in delivery.delivery.failure.message
 
 
 @pytest.mark.asyncio
@@ -802,52 +600,147 @@ async def test_duplicate_source_with_changed_chat_projection_advances_revision(
     assert chat.preview == "changed"
 
 
-@pytest.mark.asyncio
-async def test_reply_segment_limit_sends_only_qualified_prefix(
-    channel_service: ChannelService,
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    waiting_delivery,
-) -> None:
+
+
+@pytest.fixture
+def sending_service(channel_service, channel_chat):
+    channel_service.configuration.account.return_value = _account(connect_enabled=True)
+    channel_service._account_statuses[channel_chat.account_id] = ChannelAccountRuntimeStatus(
+        account_id=channel_chat.account_id, connection_state="connected")
     runtime = MagicMock(spec=ChannelPluginRuntimeBridge)
-    runtime.registration.return_value = (
-        MagicMock(),
-        _provider_registration(max_segment_characters=3, max_reply_segments=2),
-    )
+    runtime.registration.return_value = (MagicMock(), _provider_registration(max_segment_characters=3))
 
-    async def send_segment(**values):
-        segment = values["segment"]
-        common = {
-            "instance_id": "instance",
-            "registration_id": "registration",
-            "provider_id": "fixture.mock",
-            "delivery_id": segment.delivery_id,
-            "request_id": values["request_id"],
-        }
-        return (
-            ChannelSendEventDTO(**common, sequence=1, kind="started"),
-            ChannelSendEventDTO(
-                **common,
-                sequence=2,
-                kind="sent",
-                platform_message_id=f"platform-{segment.segment_index}",
-            ),
-        )
-
-    runtime.send_segment = AsyncMock(side_effect=send_segment)
+    async def send(**values):
+        common = {"instance_id": "instance", "registration_id": "registration", "provider_id": "fixture.mock",
+            "delivery_id": values["segment"].delivery_id, "request_id": values["request_id"]}
+        return (ChannelSendEventDTO(**common, sequence=1, kind="started"),
+            ChannelSendEventDTO(**common, sequence=2, kind="sent", platform_message_id="receipt"))
+    runtime.send_segment = AsyncMock(side_effect=send)
     channel_service.bind_runtime(runtime)
+    return channel_service, runtime
 
-    await channel_service._deliver_reply(
-        waiting_delivery,
-        WorkspaceReply("completed", "abcdefghi"),
-    )
 
-    assert [
-        item.kwargs["segment"].text for item in runtime.send_segment.await_args_list
-    ] == ["abc", "def"]
-    delivery = channel_state.delivery_record(channel_chat, "message")
-    assert delivery is not None
-    assert delivery.delivery.status == "partial"
-    assert delivery.delivery.sent_segments == 2
-    assert delivery.delivery.failure is not None
-    assert delivery.delivery.failure.code == "reply_segment_limit"
+@pytest.mark.asyncio
+async def test_tool_send_waits_for_all_receipts_without_local_quota(sending_service, channel_state, channel_chat, binding_target):
+    from app.schemas.gateway.channels import ChannelMessageSendRequest
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        operation_id="model-call-1-tool-call", text="abc" * 10)
+    result = await service.send_message(request)
+    assert result.delivery.status == "sent" and result.delivery.sent_segments == 10
+    assert result.delivery.platform_message_ids == ["receipt"] * 10
+    assert runtime.send_segment.await_count == 10
+    assert all(call.kwargs["source_message_id"] is None for call in runtime.send_segment.await_args_list)
+    assert await service.send_message(request) == result
+    assert runtime.send_segment.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_duplicate_waiter_cancellation_does_not_cancel_original(sending_service, channel_state, channel_chat, binding_target):
+    from app.schemas.gateway.channels import ChannelMessageSendRequest
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    original_send = runtime.send_segment.side_effect
+    started, release = asyncio.Event(), asyncio.Event()
+    async def blocked(**values):
+        started.set()
+        await release.wait()
+        return await original_send(**values)
+    runtime.send_segment.side_effect = blocked
+    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench", operation_id="one", text="abc")
+    first = asyncio.create_task(service.send_message(request))
+    await started.wait()
+    duplicate = asyncio.create_task(service.send_message(request))
+    await asyncio.sleep(0)
+    duplicate.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await duplicate
+    assert runtime.send_segment.await_count == 1
+    waiting = await service.send_message(request.model_copy(update={"timeout_ms": 5}))
+    assert waiting.delivery.status == "unknown"
+    assert channel_state.send_record(request.operation_id).delivery.status == "sending"
+    with pytest.raises(ConfigConflictError, match="不属于当前 Thread"):
+        await service.send_message(request.model_copy(update={
+            "owner": binding_target.model_copy(update={"thread_id": "different-thread"}),
+        }))
+    assert runtime.send_segment.await_count == 1
+    release.set()
+    assert (await first).delivery.status == "sent"
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_accepted_input_never_observes_final(sending_service, channel_state, channel_chat, binding_target, workspace_bridge):
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="inbound")
+    item, _ = channel_state.mark_forwarding(chat=channel_chat, source_message_id="inbound")
+    await service._apply_submission(item, WorkspaceSubmissionResult("accepted", "turn"))
+    runtime.send_segment.assert_not_awaited()
+    assert channel_state.delivery_record(channel_chat, "inbound").delivery.status == "accepted"
+    await service.start()
+    assert not service._delivery_tasks and not service._send_tasks
+    assert source.target == binding_target
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_rejects_new_call_then_restart_allows_proactive_send(sending_service, channel_state, channel_chat, binding_target):
+    from app.schemas.gateway.channels import ChannelMessageSendRequest
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    service.configuration.account.return_value = _account(connect_enabled=False)
+    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench", operation_id="stopped", text="abc")
+    assert (await service.send_message(request)).delivery.status == "failed"
+    runtime.send_segment.assert_not_awaited()
+    service.configuration.account.return_value = _account(connect_enabled=True)
+    assert (await service.send_message(request.model_copy(update={"operation_id": "new"}))).delivery.status == "sent"
+
+
+@pytest.mark.asyncio
+async def test_waiting_sender_timeout_does_not_cancel_previous_operation(sending_service, channel_state, channel_chat, binding_target):
+    from app.schemas.gateway.channels import ChannelMessageSendRequest
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    original_send = runtime.send_segment.side_effect
+    started, release = asyncio.Event(), asyncio.Event()
+    async def blocked(**values):
+        started.set()
+        await release.wait()
+        return await original_send(**values)
+    runtime.send_segment.side_effect = blocked
+    first_request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench", operation_id="first", text="abc")
+    first = asyncio.create_task(service.send_message(first_request))
+    await started.wait()
+    second = await service.send_message(first_request.model_copy(update={"operation_id": "second", "timeout_ms": 5}))
+    assert second.delivery.status == "failed" and second.delivery.sent_segments == 0
+    assert runtime.send_segment.await_count == 1
+    release.set()
+    assert (await first).delivery.status == "sent"
+    assert not service._send_locks
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_sender_starts_releases_unsent_operation(
+    sending_service, channel_state, channel_chat, binding_target, monkeypatch,
+):
+    from app.schemas.gateway.channels import ChannelMessageSendRequest
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    create_task = asyncio.create_task
+
+    def cancel_sender(coro, *, name=None):
+        task = create_task(coro, name=name)
+        if name is not None and name.startswith("channel-send:"):
+            task.cancel()
+        return task
+
+    monkeypatch.setattr(asyncio, "create_task", cancel_sender)
+    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        operation_id="cancel-before-start", text="abc")
+    with pytest.raises(asyncio.CancelledError):
+        await service.send_message(request)
+    assert channel_state.send_record(request.operation_id).delivery.status == "failed"
+    runtime.send_segment.assert_not_awaited()
+    assert not service._send_tasks and not service._send_locks

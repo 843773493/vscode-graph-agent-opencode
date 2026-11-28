@@ -75,7 +75,7 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
   let shutdownCalled = false;
   const held = new Promise(resolve => { releaseHeld = resolve; });
   const handler = {
-    textLimits: { max_segment_characters: 128, max_reply_segments: 8, reply_window_seconds: 3600 },
+    textLimits: { max_segment_characters: 128 },
     async registrationFlow(request) {
       throw new Error(`平台注册失败: ${request.credentials.app_secret}`);
     },
@@ -204,7 +204,7 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
     conversation: { conversation_kind: "direct", conversation_id: "chat-1", display_name: "Chat" },
     source_message_id: "source-1",
     segment: { delivery_id: `delivery-${text}`, segment_index: 0, text },
-    reply_deadline_at: new Date(Date.now() + 60_000).toISOString(),
+
   });
   const failed = await post("/internal/plugin/channels/send", sendBody("failed"), "send-failed");
   const failedEvents = (await failed.text()).trim().split("\n").map(JSON.parse);
@@ -228,6 +228,10 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
   assert.equal(heldAborted, true);
   assert.equal(shutdownCalled, false);
   releaseHeld();
+  // 平台已取得成功回执，先前的停止信号不能抹掉该事实。
+  const heldSent = await readLine(heldReader, heldStarted.pending);
+  assert.equal(heldSent.value.kind, "sent");
+  assert.equal(heldSent.value.platform_message_id, "platform-delivery-held");
   assert.equal((await heldReader.read()).done, true);
   await closed;
   assert.equal(shutdownCalled, true);

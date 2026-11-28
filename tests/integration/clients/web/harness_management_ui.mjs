@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls } from '../../../support/e2e_control/browser_client.mjs';
 import { webSelectors } from '../../../clients/selectors/web-selectors.mjs';
+import { selectPluginScope } from './service_plugin_controls.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
@@ -142,16 +143,13 @@ try {
   await toggle('停用此范围');
   await expect(row.locator('[data-plugin-runtime-value]')).toContainText('停用');
   await checkpoint('gateway-scope-fixed-editor');
-  await sidebar.getByRole('button', { name: '插件管理范围及安装', exact: true }).click();
-  await page.getByRole('menuitem', { name: '当前 Gateway', exact: true }).click({ delay: 150 });
+  await selectPluginScope(page, 'gateway');
   await expect(workspaceSelector).toBeDisabled();
   await expect(sidebar.locator('[data-plugin-id="gateway-probe"]')).toBeVisible();
   await expect(page.locator('.service-plugin-editor[data-plugin-id="workspace-probe"]')).toHaveAttribute('data-workspace-id', fixture.workspaceId);
-  await sidebar.getByRole('button', { name: '插件管理范围及安装', exact: true }).click();
-  await page.getByRole('menuitem', { name: '以后新建工作区', exact: true }).click({ delay: 150 });
+  await selectPluginScope(page, 'defaults');
   await expect(sidebar.locator('[data-plugin-id="workspace-probe"]')).toBeVisible();
-  await sidebar.getByRole('button', { name: '插件管理范围及安装', exact: true }).click();
-  await page.getByRole('menuitem', { name: '当前 Gateway', exact: true }).click({ delay: 150 });
+  await selectPluginScope(page, 'gateway');
   await expect(sidebar.locator('[data-plugin-id="gateway-probe"]')).toBeVisible();
   await checkpoint('narrow-native-controls');
   await page.setViewportSize({ width: 685, height: 884 });

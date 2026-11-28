@@ -37,7 +37,9 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
     ["packages/launcher/package.json", '{"name":"boxteam","version":"fixture"}\n'],
     ["packaging/runtime/node-package.json", "{}\n"],
     [`packages/runtime-${mode === "linux" ? "linux-x64" : "windows-x64"}/package.json`, "{}\n"],
-    [`scripts/release/package-${mode === "linux" ? "linux-x64" : "windows-x64"}.mjs`, "export {};\n"],
+    ["scripts/release/package-runtime.mjs", "export {};\n"],
+    ["scripts/release/internal/package-product.mjs", "export {};\n"],
+    ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);
@@ -45,6 +47,9 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
     writeFileSync(file, content);
   }
   mkdirSync(path.join(projectRoot, "scripts/plugins"), { recursive: true });
+  mkdirSync(path.join(projectRoot, "sdk"), { recursive: true });
+  mkdirSync(path.join(projectRoot, "packaging/archives"), { recursive: true });
+  mkdirSync(path.join(projectRoot, "packaging/installers"), { recursive: true });
   mkdirSync(path.join(projectRoot, "src/clients/shared"), { recursive: true });
   process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
   const target = mode === "linux" ? "linux-x64" : "windows-x64";
@@ -130,7 +135,7 @@ with tarfile.open(node_archive, 'w:gz') as output:
         await extract(options, entries);
       } };
     } else if (specifier === "./application-sources.mjs") {
-      exports = { copyApplicationSources() { copied = true; throw stopAfterExtract; } };
+      exports = { copyApplicationSources() { copied = true; throw stopAfterExtract; }, writeApplicationNodeManifest() {} };
     } else if (specifier === "../../scripts/plugins/pack-developer-tools.mjs") {
       exports = { async packDeveloperTools() { throw new Error("归档检查应在源码复制前结束"); } };
     } else if (specifier === "../../scripts/plugins/pack-mcp-stdio.mjs") {

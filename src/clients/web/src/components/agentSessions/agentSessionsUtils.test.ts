@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { GatewayWorkspace } from "../../types/backend";
 import {
-  sessionCatalogTimePresentation,
+  sessionCatalogHoverTitle,
   workspaceFailurePresentation,
   workspaceStatusPresentation,
 } from "./agentSessionsUtils";
@@ -72,12 +72,15 @@ describe("工作区故障展示", () => {
 });
 
 describe("会话目录时间展示", () => {
-  test("同名会话显示更新时间供用户区分", () => {
-    const presentation = sessionCatalogTimePresentation({
+  test("会话悬停说明包含名称与完整更新日期时间", () => {
+    const title = sessionCatalogHoverTitle({
+      name: "这是重启后的前端",
       updated_at: "2026-08-12T10:23:44Z",
     });
 
-    expect(presentation?.label).toMatch(/10:23:44/u);
-    expect(presentation?.title).toContain("2026");
+    expect(title).toStartWith("这是重启后的前端\n更新时间：");
+    expect(title).toContain("2026/08/12");
+    expect(title).toMatch(/\d{2}:23:44/u);
+    expect(sessionCatalogHoverTitle({ name: "尚无时间" })).toBe("尚无时间");
   });
 });

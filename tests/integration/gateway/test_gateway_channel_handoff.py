@@ -221,7 +221,7 @@ async def launcher_channel_case(
 
 
 @pytest.mark.asyncio
-async def test_gateway_generation_handoff_keeps_connection_and_pending_reply(
+async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
     launcher_channel_case: ChannelGatewayCase,
 ) -> None:
     case = launcher_channel_case
@@ -263,7 +263,7 @@ async def test_gateway_generation_handoff_keeps_connection_and_pending_reply(
         main = await case.client.get(f"/api/v1/sessions/{session_id}/main-thread")
         main.raise_for_status()
         thread_id = main.json()["data"]["thread_id"]
-        (call_id,) = case.replay.control.plan_model_calls(
+        (call_id, _final_call_id) = case.replay.control.plan_model_calls(
             session_id, thread_id, case.model_interactions
         )
         bound = await case.client.post(
@@ -375,7 +375,7 @@ async def test_gateway_generation_handoff_keeps_connection_and_pending_reply(
                 (
                     item
                     for item in cast(list[dict], snapshot["deliveries"])
-                    if item["source_message_id"] == "pending-across-generation"
+                    if item["source_message_id"] == "pending-across-generation" and item["status"] == "sent"
                 ),
                 None,
             )

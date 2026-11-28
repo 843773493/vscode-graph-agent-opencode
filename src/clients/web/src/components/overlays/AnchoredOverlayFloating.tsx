@@ -49,6 +49,7 @@ export default function AnchoredOverlayFloating({
   viewportPadding = 8,
   dismissible = true,
   manageFocus = false,
+  initialFocus = 0,
   onClose,
   children,
 }: AnchoredOverlayProps): React.ReactNode {
@@ -132,7 +133,7 @@ export default function AnchoredOverlayFloating({
 
   return (
     <FloatingPortal root={overlayRoot ?? undefined}>
-      <FloatingFocusManager context={context} modal={false} disabled={!manageFocus || !isPositioned}>
+      <FloatingFocusManager context={context} modal={false} initialFocus={initialFocus} disabled={!manageFocus || !isPositioned}>
         <div
           ref={refs.setFloating}
           className="anchored-overlay-positioner"

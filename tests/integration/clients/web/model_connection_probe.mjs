@@ -53,10 +53,9 @@ try {
 
   const openDetails = async details => { if (!(await details.evaluate(element => element.open))) await details.locator(':scope > summary').click(); };
   const chooseCatalog = async (container, kind, value) => {
-    await container.getByRole('button', { name: kind === 'provider' ? '从 LiteLLM 目录选择服务商，或手动填写' : '从 LiteLLM 目录选择模型（不代表账号已开通）', exact: true }).click();
-    const search = page.getByRole('combobox', { name: '搜索服务商或模型…', exact: true });
-    await search.fill(value === '__custom__' ? '自定义服务商' : value);
-    await page.locator('.configuration-catalog-popup').getByRole('option', { name: value === '__custom__' ? '自定义服务商／兼容接口' : new RegExp('^' + value + '(?:\\s|$)') }).click();
+    const input = container.getByRole('combobox', { name: kind === 'provider' ? '输入或选择服务适配器，如 openai' : '输入模型名称，或从目录选择', exact: true });
+    await input.fill(value);
+    await page.locator('.configuration-catalog-popup').getByRole('option', { name: new RegExp('^' + value + '(?: |$)') }).click();
   };
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   await command('boxteam.settings.modelsProviders', location, 'primary', 'default');
@@ -241,8 +240,9 @@ try {
   await expect(quick).not.toBeVisible();
   const newProviderId = await form.locator('article[data-definition-id]').getAttribute('data-definition-id');
   assert(newProviderId);
-  await chooseCatalog(form, 'provider', '__custom__');
-  await form.getByRole('textbox', { name: /^服务适配器/ }).fill('openai');
+  await form.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).fill('openai');
+  await form.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
+  await form.getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
   await form.getByRole('textbox', { name: '显示名', exact: true }).fill('new-probe');
   await panel.getByText('测试选项', { exact: true }).click();
   await expect(panel.getByRole('button', { name: '测试配置模式', exact: true })).toBeDisabled();
@@ -324,7 +324,7 @@ try {
   result.phase = 'cancel-before-first-content';
   for (const model of ['blocked-1', 'blocked-2', 'blocked-3', 'blocked-4', 'slow-content']) {
     await openDetails(form.locator('.configuration-model-add'));
-    await form.getByRole('textbox', { name: '新模型名称', exact: true }).fill(model);
+    await form.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill(model);
     await form.getByRole('button', { name: '添加模型', exact: true }).click();
     await expect(form.getByRole('button', { name: model, exact: true })).toBeVisible();
   }
@@ -420,7 +420,7 @@ try {
   await expect(panel.getByText('目录不完整：0 个模型，已有模型继续保留', { exact: true })).toBeVisible();
   await expect(form.getByRole('button', { name: 'blocked-4', exact: true })).toBeVisible();
   await openDetails(form.locator('.configuration-model-add'));
-  await form.getByRole('textbox', { name: '新模型名称', exact: true }).fill('manual-after-partial');
+  await form.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('manual-after-partial');
   await form.getByRole('button', { name: '添加模型', exact: true }).click();
   await expect(form.getByRole('button', { name: 'manual-after-partial', exact: true })).toBeVisible();
   assert.equal(discoveredCount(), beforeManual + 3, '手填模型不重新发现');
@@ -429,9 +429,9 @@ try {
   result.phase = 'catalog-model-defaults';
   await openDetails(form.locator('.configuration-model-add'));
   await chooseCatalog(form, 'model', 'gpt-6-luna');
-  await expect(form.getByRole('textbox', { name: '新模型名称', exact: true })).toHaveValue('gpt-6-luna');
+  await expect(form.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true })).toHaveValue('gpt-6-luna');
   await expect(quick).not.toBeVisible();
-  await form.getByRole('textbox', { name: '新模型名称', exact: true }).scrollIntoViewIfNeeded();
+  await form.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(fixture.artifacts, 'model-catalog-inline.png') });
   await form.getByRole('button', { name: '添加模型', exact: true }).click();
   await expect(form.getByRole('button', { name: 'gpt-6-luna', exact: true })).toBeVisible();
@@ -619,11 +619,12 @@ try {
   const allProviders = (await providerCatalog.json()).data.providers;
   assert(allProviders.length > 4);
   assert(allProviders.some(item => item.provider === 'gemini'));
-  const providerMenu = form.getByRole('button', { name: '从 LiteLLM 目录选择服务商，或手动填写', exact: true });
+  const providerMenu = form.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true });
   const discoveriesBeforeTemplate = result.requests.filter(item => item.path.endsWith('/llm/discover')).length;
   await chooseCatalog(form, 'provider', 'openai');
   await expect(azureSection.locator('.configuration-provider-connection')).not.toHaveAttribute('open', '');
-  await expect(azureSection.locator('h2')).toHaveText('openai');
+  await expect(providerMenu).toHaveValue('openai');
+  await expect(azureSection.locator('h2')).toHaveText('新模型服务');
   await providerMenu.scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(fixture.artifacts, 'provider-key-first.png') });
   assert.equal(result.requests.filter(item => item.path.endsWith('/llm/discover')).length, discoveriesBeforeTemplate,
@@ -632,12 +633,12 @@ try {
   await expect(azureSection.getByRole('textbox', { name: /^API 地址/ })).toHaveValue('https://api.openai.com/v1');
   await expect(azureSection.getByRole('combobox', { name: /^协议/ })).toHaveValue('responses');
   await chooseCatalog(form, 'provider', 'azure');
-  await expect(azureSection.getByText(/未预置连接与认证模板/)).toBeVisible();
-  await expect(azureSection.getByRole('textbox', { name: /^服务适配器/ })).toHaveValue('azure');
-  await expect(azureSection.getByRole('textbox', { name: /^API 地址/ })).toHaveValue('');
+  await expect(providerMenu).toHaveValue('azure');
+  await expect(azureSection.getByRole('textbox', { name: /^API 地址/ })).toHaveValue('https://api.openai.com/v1');
+  await expect(azureSection.getByRole('combobox', { name: /^协议/ })).toHaveValue('responses');
   await expect(quick).not.toBeVisible();
   await providerMenu.scrollIntoViewIfNeeded();
-  result.providerCatalog = { count: allProviders.length, selected: 'azure', manualConnection: true };
+  result.providerCatalog = { count: allProviders.length, selected: 'azure', existingConnectionPreserved: true };
   await page.screenshot({ path: path.join(fixture.artifacts, 'provider-catalog-selection.png') });
   assert.deepEqual(result.pageErrors, []);
   result.phase = 'complete';

@@ -14,23 +14,24 @@ export interface CatalogChoice {
   protocol?: string;
 }
 
-/** 目录只负责查询与选择；浮层复用已有定位、裁切和焦点管理。 */
-export function ModelCatalogSelect({ kind, provider, target, signal, disabled, custom = false, needsConnection = false, onSelect }: {
+/** 输入、过滤与目录选择共用一个输入框；目录失败仍允许手填，提交仍交原来源 writer。 */
+export function ModelCatalogSelect({ kind, provider, value, target, signal, disabled, needsConnection = false, onInput, onSelect }: {
   kind: 'provider' | 'model'; provider: string; target: GatewayWorkspaceRequestTarget; signal: AbortSignal;
-  disabled: boolean; custom?: boolean; needsConnection?: boolean; onSelect: (choice: CatalogChoice) => void;
+  value: string; disabled: boolean; needsConnection?: boolean;
+  onInput?: (value: string) => void; onSelect: (choice: CatalogChoice) => void;
 }) {
   const [choices, setChoices] = useState<CatalogChoice[]>();
   const [error, setError] = useState<unknown>();
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
-  const anchor = useRef<HTMLButtonElement>(null);
+  const [query, setQuery] = useState<string | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [active, setActive] = useState(-1);
+  const anchor = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const id = useId();
   useEffect(() => {
     const controller = new AbortController();
     const requestSignal = AbortSignal.any([controller.signal, signal]);
-    setChoices(undefined); setError(undefined); setOpen(false);
+    setChoices(undefined); setError(undefined);
     const request = kind === 'provider'
       ? listLlmProviders(target, requestSignal).then(result => result.providers
         .sort((a, b) => Number(Boolean(b.default_endpoint)) - Number(Boolean(a.default_endpoint)) || a.provider.localeCompare(b.provider)).map(item => ({
@@ -47,47 +48,61 @@ export function ModelCatalogSelect({ kind, provider, target, signal, disabled, c
     });
     return () => controller.abort();
   }, [kind, kind === 'model' ? provider : '', target.gateway_id, target.workspace_id, target.gateway_connection_id, signal]);
-  const customChoice: CatalogChoice = { id: '', label: t('configuration.catalog.customProvider') };
-  const items = [...(choices ?? []), ...(kind === 'provider' ? [customChoice] : [])]
-    .filter(item => `${item.label} ${item.detail ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  useEffect(() => { setDraft(null); }, [value]);
+  const open = query !== null && !disabled && !signal.aborted;
+  const input = draft ?? value;
+  const items = (choices ?? []).filter(item => `${item.label} ${item.detail ?? ''}`.toLowerCase().includes((query ?? '').trim().toLowerCase()));
   const current = kind === 'provider' ? choices?.find(item => item.id === provider) : undefined;
   const label = t(kind === 'provider' ? 'configuration.catalog.chooseProvider' : 'configuration.catalog.chooseModel');
-  const select = (choice: CatalogChoice) => { setOpen(false); onSelect(choice); };
+  const select = (choice: CatalogChoice) => { setDraft(null); setQuery(null); onSelect(choice); };
+  const commitInput = () => {
+    setQuery(null);
+    const id = input.trim();
+    // 手填只提交名称，不把文字匹配冒充一次连接模板选择。
+    if (id !== value) { setDraft(null); onSelect({ id, label: id }); }
+  };
   useEffect(() => {
     list.current?.querySelectorAll('[role="option"]')[active]?.scrollIntoView({ block: 'nearest' });
   }, [active, query, open]);
   return <span className="configuration-catalog-select">
-    <button ref={anchor} type="button" className="configuration-catalog-trigger" aria-label={label}
-      aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined}
-      disabled={disabled || (!choices && !error)} aria-busy={!choices && !error}
-      onClick={() => { setQuery(''); setActive(0); setOpen(value => !value); }}>
-      <span>{(custom ? customChoice.label : current?.label) || (kind === 'provider' && (provider || custom) ? provider || customChoice.label
-        : t(!choices && !error ? 'configuration.catalog.loading' : 'configuration.catalog.select'))}</span>
-      <span className="codicon codicon-chevron-down" aria-hidden="true" />
-    </button>
-    <AnchoredOverlay open={open && !disabled} anchorRef={anchor} manageFocus offset={2} onClose={() => setOpen(false)}>
+    <div ref={anchor} className="configuration-catalog-input">
+      <input role="combobox" aria-label={label} placeholder={label} value={input} autoComplete="off"
+        aria-autocomplete="list" aria-expanded={open} aria-controls={open ? id : undefined}
+        aria-activedescendant={open && items[active] ? `${id}-${active}` : undefined}
+        disabled={disabled || signal.aborted} onFocus={() => { setQuery(''); setActive(-1); }} onBlur={commitInput}
+        onChange={event => { setDraft(event.target.value); setQuery(event.target.value); setActive(-1); onInput?.(event.target.value); }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (!open) { setQuery(''); setActive(-1); }
+            else setActive(index => Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
+          } else if (event.key === 'Enter') {
+            if (open && items[active]) { event.preventDefault(); select(items[active]); }
+            else { if (kind === 'provider') event.preventDefault(); commitInput(); }
+          } else if (event.key === 'Escape' && open) {
+            event.preventDefault(); event.stopPropagation(); setQuery(null);
+          } else if (event.key === 'Tab') setQuery(null);
+        }} />
+      <button type="button" tabIndex={-1} className="configuration-catalog-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open}
+        disabled={disabled || signal.aborted} onMouseDown={event => event.preventDefault()}
+        onClick={() => { anchor.current?.querySelector('input')?.focus(); setQuery(open ? null : ''); setActive(-1); }}>
+        <span className="codicon codicon-chevron-down" aria-hidden="true" />
+      </button>
+    </div>
+    <AnchoredOverlay open={open} anchorRef={anchor} manageFocus initialFocus={-1} offset={2} onClose={() => setQuery(null)}>
       <div className="configuration-catalog-popup">
-        <input role="combobox" aria-label={t('configuration.catalog.search')} placeholder={t('configuration.catalog.search')}
-          aria-autocomplete="list" aria-expanded="true" aria-controls={id} aria-activedescendant={items[active] ? `${id}-${active}` : undefined}
-          value={query} onChange={event => { setQuery(event.target.value); setActive(0); }} onKeyDown={event => {
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
-              event.preventDefault();
-              setActive(index => event.key === 'Home' ? 0 : event.key === 'End' ? Math.max(0, items.length - 1)
-                : Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
-            } else if (event.key === 'Enter' && items[active]) { event.preventDefault(); select(items[active]); }
-            else if (event.key === 'Tab') setOpen(false);
-          }} />
         <div ref={list} id={id} role="listbox" aria-label={label} className="configuration-catalog-results">
           {items.map((item, index) => <div key={item.id}>
-            {kind === 'provider' && !query && (index === 0 || Boolean(item.endpoint) !== Boolean(items[index - 1].endpoint) || !item.id)
-              ? <div className="configuration-catalog-group" role="presentation">{t(!item.id ? 'configuration.catalog.manualGroup'
-                : item.endpoint ? 'configuration.catalog.templatesGroup' : 'configuration.catalog.otherGroup')}</div> : null}
+            {kind === 'provider' && !query && (index === 0 || Boolean(item.endpoint) !== Boolean(items[index - 1].endpoint))
+              ? <div className="configuration-catalog-group" role="presentation">{t(item.endpoint ? 'configuration.catalog.templatesGroup' : 'configuration.catalog.otherGroup')}</div> : null}
             <button type="button" tabIndex={-1} role="option" id={`${id}-${index}`} aria-selected={active === index}
-              title={item.detail} onMouseMove={() => setActive(index)} onClick={() => select(item)}>
+              title={item.detail} onMouseDown={event => event.preventDefault()} onMouseMove={() => setActive(index)} onClick={() => select(item)}>
               <span>{item.label}</span>{item.detail ? <small>{item.detail}</small> : null}
             </button>
           </div>)}
-          {!items.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
+          {!choices && !error ? <p role="status">{t('configuration.catalog.loading')}</p>
+            : !items.length ? <p role="status">{t('configuration.catalog.manualInput')}</p> : null}
         </div>
       </div>
     </AnchoredOverlay>

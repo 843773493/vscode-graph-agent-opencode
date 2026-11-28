@@ -84,6 +84,12 @@ export async function packChannelProviderFixture({
     mkdirSync(packageRoot);
     cpSync(path.join(projectRoot, "tests/fixtures/plugins/channel-provider/entry.mjs"),
       path.join(packageRoot, "entry.mjs"));
+    cpSync(path.join(projectRoot, "tests/fixtures/plugins/channel-provider/skills"),
+      path.join(packageRoot, "skills"), { recursive: true });
+    if (identity === CHANNEL_PROVIDER_FIXTURES.alternate) {
+      const skill = path.join(packageRoot, "skills/channel-communication/SKILL.md");
+      writeFileSync(skill, readFileSync(skill, "utf8").replace("name: channel-provider-communication", "name: alternate-channel-provider-communication"));
+    }
     writeFileSync(path.join(packageRoot, "plugin.jsonc"),
       JSON.stringify(fixtureManifest(projectRoot, identity, target), null, 2) + "\n");
     const sdkPath = `vendor/sdk/${sdk.digest}/${path.basename(sdk.archive)}`;

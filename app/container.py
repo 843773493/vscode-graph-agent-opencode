@@ -120,6 +120,7 @@ from app.services.infrastructure.external_resource_leases import (
 from app.services.infrastructure.file_tree_shortcut_store import (
     FileTreeShortcutStore,
 )
+from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
@@ -253,6 +254,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         mcp_connection_service: McpConnectionService,
         resource_navigation: ResourceNavigation,
         text_mutations: WorkspaceTextMutationOwner,
+        gateway_channel_client: GatewayChannelClient,
     ) -> None:
         self._message_service = message_service
         self._session_service = session_service
@@ -267,6 +269,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         self._mcp_connection_service = mcp_connection_service
         self._resource_navigation = resource_navigation
         self._text_mutations = text_mutations
+        self._gateway_channel_client = gateway_channel_client
         self._node_debug_service: NodeDebugService | None = None
         self._job_service: JobServiceProtocol | None = None
         self._session_orchestrator: SessionMessageOrchestrator | None = None
@@ -330,6 +333,9 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
                 "_AgentRuntimeDependencyProvider 未绑定 SessionCommunicationService"
             )
         return self._session_communication_service
+
+    def get_gateway_channel_client(self) -> GatewayChannelClient:
+        return self._gateway_channel_client
 
     def get_mcp_catalog_owner(self) -> McpCatalogOwner:
         return self._mcp_catalog_owner
@@ -904,6 +910,8 @@ def _build_app_container(
         resource_navigation=resource_navigation,
         mcp_connection_service=mcp_connection_service,
         text_mutations=text_mutations,
+        gateway_channel_client=GatewayChannelClient(workspace_id=workspace_id,
+            connection=GatewayTransportConnection(gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service)),
     )
     dependency_provider.set_goal_service(goal_service)
     # ThreadResidency：30 分钟 idle 卸载判定器（OpenSpec 2.8/8.8-A）。debug 服务把
@@ -974,6 +982,7 @@ def _build_app_container(
         team_resource_subscriber=lambda session_id, thread_id, registry, scope: team_fanout_service.subscribe(
             session_id, thread_id, registry, scope,
         ),
+        gateway_channel_client=dependency_provider.get_gateway_channel_client(),
     )
     session_catalog_service = SessionCatalogService(session_service=session_service)
     workspace_search_service = WorkspaceSearchService(workspace_id)

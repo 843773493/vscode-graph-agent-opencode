@@ -5,7 +5,7 @@ export function channelState(status: string): string {
   const keys: Record<string, string> = { waiting: 'waiting', save_ready: 'ready', saved: 'saved', cancelled: 'cancelled',
     expired: 'expired', rejected: 'denied', failed: 'failed', connecting: 'connecting', connected: 'connected', stopped: 'stopped',
     unavailable: 'unavailable', installed: 'installed', ready: 'available', starting: 'starting', stopping: 'stopping',
-    preparing: 'preparing', forwarding: 'forwarding', accepted: 'accepted', not_received: 'notReceived', waiting_reply: 'waitingReply',
+    preparing: 'preparing', forwarding: 'forwarding', accepted: 'accepted', not_received: 'notReceived',
     sending: 'sending', sent: 'sent', partial: 'partial', empty: 'emptyReply', unknown: 'unknown',
     direct_text: 'direct_text', group_mention_text: 'group_mention_text' };
   return keys[status] ? t(`channels.${keys[status]}`) : status;

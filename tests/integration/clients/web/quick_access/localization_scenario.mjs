@@ -101,11 +101,14 @@ try {
     const workspace = view.getByRole('combobox', { name: locale === 'en' ? 'Plugin Management Workspace' : '插件管理工作区', exact: true });
     await expect(workspace).toBeEnabled();
     expect(await workspace.inputValue()).not.toBe('');
-    await scope.click();
-    for (const name of locale === 'en' ? ['Current Workspace', 'Current Gateway', 'Future Workspaces', 'Install Plugin Package']
-      : ['当前工作区', '当前 Gateway', '以后新建工作区', '安装插件包']) {
-      await expect(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
+    const scopeSelector = view.getByRole('combobox', { name: locale === 'en' ? 'Plugin management scope' : '插件管理范围', exact: true });
+    await expect(scopeSelector).toBeVisible();
+    for (const name of locale === 'en' ? ['Current Workspace', 'Current Gateway', 'Future Workspaces']
+      : ['当前工作区', '当前 Gateway', '以后新建工作区']) {
+      await expect(scopeSelector.locator('option', { hasText: name })).toHaveCount(1);
     }
+    await scope.click();
+    await expect(page.getByRole('menuitem', { name: locale === 'en' ? 'Install Plugin Package' : '安装插件包', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await command('workbench.view.explorer');
   };

@@ -167,7 +167,7 @@ export default async function () {
       dedupe: ['react', 'react-dom'],
       // CSS 的 url() 使用 Vite 资源解析器，字体路径必须在这里参与解析。
       alias: [
-        { find: /^(?:.*\/)?code-icon\.svg$/, replacement: join(brandingRoot, 'icon.png') },
+        { find: /^(?:.*\/)?(?:code-icon|letterpress-(?:light|dark|hcLight|hcDark))\.svg$/, replacement: join(brandingRoot, 'icon.png') },
         ...webPackages.map(name => ({ find: name, replacement: join(root, '../web/node_modules', name) })),
         { find: './codicon.ttf', replacement: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') },
       ],

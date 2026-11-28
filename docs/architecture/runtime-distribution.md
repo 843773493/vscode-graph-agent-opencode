@@ -100,7 +100,11 @@ ${BOXTEAM_HOME}/
 
 工作区业务数据继续位于 `${workspace}/.boxteam/`。Launcher、Gateway 和安装器不得把会话、检查点或工具结果写入全局控制面目录。
 
-同一个 `BOXTEAM_HOME` 同一时间只允许一个 Launcher 监督的 Gateway。实例锁必须记录发行版本和进程信息；发现锁冲突时应报告现有实例，不能清理未知进程。
+同一个 `BOXTEAM_HOME` 同一时间只允许一个 Launcher 监督的 Gateway。npm 与独立安装默认共用当前用户的 `~/.boxteams`，开发环境默认使用隔离的 `~/.boxteams-dev`。安装位置只决定程序资源，不另建一套用户配置或密钥。
+
+启动和显式配置初始化通过同一实例准入：短时原生文件锁串行检查并发布生命周期锁，只有取得所有权的入口执行配置初始化和启动。第二个兼容入口通过既有本地控制通道发送带 PID/token 的连接请求；后台尚未就绪时等待同一次启动，已就绪时直接返回实际地址，不重复启动或健康探测。当前兼容规则为软件版本完全一致，且开发与安装模式不能混用同一个 Home。版本不一致时报告现有版本、安装来源和请求版本，原实例保持运行；普通 start 不自动停旧服务，用户显式 restart 才进行切换。失效锁只在确认原进程不存在后替换，损坏或无法确认的记录保留并报错。
+
+桌面与后台生命周期独立：关闭客户端只断开其连接，不停止后台；后台由原 Launcher 的 stop/restart 与进程监督链路管理。重复打开桌面仍由 Electron 自己的单实例机制唤起窗口。当前 Launcher 在 Gateway 就绪后打开桌面，启动服务前的加载窗口和分阶段动画尚未实现。Windows 安装器目前仍自带后台运行时，没有改为在线 npm 安装器。
 
 ## 配置生命周期
 
@@ -108,6 +112,7 @@ ${BOXTEAM_HOME}/
 
 - `boxteam config init` 只创建缺失配置。
 - `boxteam config init --force` 才允许整文件重建。
+- `config init`（包括 `--force`）在同 Home 服务启动或运行期间拒绝修改，须先停止服务。
 - 普通 `boxteam start` 只初始化缺失配置，不覆盖已有用户配置。
 - `bun run dev` 在启动进程前把源码 `.env`、完整 Gateway 开发配置和完整 Workspace 开发配置安装到 development home。
 - development、源码安装和 npm 安装在运行期都只读取 `${BOXTEAM_HOME}/config/.env`、`gateway.jsonc`、`workspace.jsonc` 和显式工作区的 `.boxteam/workspace.jsonc`，不直接读取源码配置。
@@ -128,17 +133,15 @@ ${BOXTEAM_HOME}/
   "web_assets": "web/dist",
   "chromium_executable": "chromium/chrome",
   "node": {
-    "source": "launcher",
-    "executable": null
+    "source": "bundled",
+    "executable": "node/bin/node"
   }
 }
 ```
 
 所有相对路径以 manifest 所在运行时根目录解析。Launcher 不通过当前目录、`.git`、`pyproject.toml` 或自身父目录猜测安装形态。
 
-npm 发行版的 Node 来源为 `launcher`，即使用执行 `boxteam` 的 `process.execPath`。
-
-> TODO: Windows `.exe` 和 Linux 独立安装程序必须携带 Node.js，并在 manifest 中使用 `node.source=bundled` 与明确的相对可执行路径。实现独立安装程序时不得增加 PATH 回退。
+npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的相对路径定位（Linux `node/bin/node`，Windows `node/node.exe`），不要求加入用户 PATH。源码开发可以显式选择 `node.source=launcher` 使用启动命令的 Node。
 
 ## 正式 Web UI
 
@@ -146,7 +149,7 @@ npm 发行版的 Node 来源为 `launcher`，即使用执行 `boxteam` 的 `proc
 
 installed 模式下由 Python Gateway 直接监听 8014；Launcher 只负责启动、信号转发和进程生命周期，不再占用 8014 做反向代理。源码 development 模式仍可由 Launcher 使用稳定代理支持 Gateway generation handoff。
 
-installed 模式不启动 Vite，由 Gateway 同源托管静态 Web 资源。Electron 是现有工作台的桌面容器，自带静态资源并连接已有 Gateway，宿主只负责窗口、生命周期和固定存储；使用 `bun run build:electron`／`bun run package:electron` 构建打包。React Native 和 Mobile Web parity 仍是独立 TODO，不能替代原生验收。
+installed 模式不启动 Vite，由 Gateway 同源托管静态 Web 资源。Electron 是现有工作台的桌面容器，自带静态资源并连接已有 Gateway，宿主只负责窗口、生命周期和固定存储；使用 `bun run build:electron`／`bun run package:desktop` 构建打包。React Native 和 Mobile Web parity 仍是独立 TODO，不能替代原生验收。
 
 静态资源和 SPA fallback 必须位于 API、SSE、WebSocket 与辅助代理路由之后。未知 `/api/*` 必须返回 API 错误，不能返回 `index.html`。
 
@@ -164,6 +167,21 @@ installed 模式不启动 Vite，由 Gateway 同源托管静态 Web 资源。Ele
 8. 新进程启动时对账任何失去执行所有者的旧 `running` 状态。
 
 不得让两个完整 Workspace API 同时操作同一工作区数据。未来若引入 standby 启动，候选进程在 promotion 前不得接受任务或启动后台调度。
+
+## 打包入口
+
+开发者和 CI 只使用两个产品入口；平台默认本机，也可用 `--platform` 显式核对：
+
+| 命令 | 产物和验收 |
+| --- | --- |
+| `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256；Windows 先构建并验收后台，再生成包含 Gateway、后端和桌面的完整安装器。Linux/macOS 桌面连接已有 Gateway。 |
+| `bun run package:runtime` | 本机 Linux x64／Windows x64 的 npm tarball 与独立 runtime 归档，并执行原安装、目录迁移和产品验收；Windows 另含便携 ZIP 与后台安装器。 |
+
+`--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
+
+当前只支持本机构建，旧 Windows 交叉入口已删除。命令不自动执行 npm publish 或登记用户验收基线。公开脚本位于 `scripts/release/`，阶段编排位于其 `internal/`，平台实现位于 `packaging/`；Windows 后台便携包与原生启动器位于 `packaging/runtime/windows/`；共用 ZIP 实现在 `packaging/archives/`，桌面与后台共用的 NSIS 模板在 `packaging/installers/windows.nsi`。阶段编排文件为 `scripts/release/internal/package-product.mjs`。
+
+发行文件统一使用小写产品、平台、架构和版本，区分 `boxteam-desktop-windows-x64-<版本>-setup.exe`、`boxteam-runtime-windows-x64-<版本>-setup.exe` 与 `boxteam-runtime-windows-x64-<版本>.zip`。桌面归档同样使用 `boxteam-desktop-<平台>-<架构>-<版本>.tar.gz`；npm 包名和 runtime manifest 字段保持原契约。
 
 ## Linux npm 分发
 

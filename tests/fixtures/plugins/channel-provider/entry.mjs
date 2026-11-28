@@ -34,8 +34,8 @@ const handler = {
   // alternate 用较大单段预算验证 Gateway 能从 raw_content 完整重组长回复；
   // primary 保留小预算，继续覆盖真实分段与额度不足边界。
   textLimits: providerId === "echo.mock"
-    ? { max_segment_characters: 16384, max_reply_segments: 8, reply_window_seconds: 3600 }
-    : { max_segment_characters: 128, max_reply_segments: 8, reply_window_seconds: 3600 },
+    ? { max_segment_characters: 16384 }
+    : { max_segment_characters: 128 },
   async registrationFlow(request, context) {
     if (request.action === "begin" && request.registration_method === "qr") {
       flows.set(request.flow_id, { method: "qr", expires: Date.now() + 2200 });

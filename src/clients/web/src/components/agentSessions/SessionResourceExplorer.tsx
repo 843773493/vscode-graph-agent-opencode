@@ -19,7 +19,7 @@ import SessionActivityIndicator from "./SessionActivityIndicator";
 import {
   workspaceFailurePresentation,
   workspaceHoverTitle,
-  sessionCatalogTimePresentation,
+  sessionCatalogHoverTitle,
   workspaceStatusPresentation,
 } from "./agentSessionsUtils";
 import { sessionScopeKey } from "../../state/session/sessionScope";
@@ -462,9 +462,6 @@ export default function SessionResourceExplorer({
     const isSelected = sessionCacheKey !== null && sessionCacheKey === selectedSessionKey;
     const opening = sessionCacheKey !== null
       && sessionCacheKey === openingSession?.sessionKey;
-    const timePresentation = isFolder
-      ? null
-      : sessionCatalogTimePresentation(node);
   const openNode = () => {
     if (isFolder) {
       explorer.toggleExpanded(expansionId, workspaceId, node.node_id);
@@ -596,7 +593,7 @@ export default function SessionResourceExplorer({
             className="session-resource-main-action"
             ref={workspaceId === catalogTarget.workspaceId && node.node_id === catalogTarget.nodeId ? catalogTarget.reveal : undefined}
             data-session-id={!isFolder ? node.session_id : undefined}
-            title={node.name}
+            title={isFolder ? node.name : sessionCatalogHoverTitle(node)}
             aria-busy={opening || undefined}
             disabled={node.state === "deleting"}
             onClick={openNode}
@@ -614,15 +611,6 @@ export default function SessionResourceExplorer({
               >
                 {node.settlement_error ? t('navigation.catalog.deleteRepair') : node.settlement === "pending" ? t('navigation.catalog.deleteDraining') : node.settlement === "settled" ? t('navigation.catalog.deleteRefreshing') : node.state === "deleting" ? t('navigation.catalog.deleting') : node.pending_state === "committed" ? t('navigation.catalog.committed') : node.pending_state === "accepted" ? t('navigation.catalog.waitingToCommit') : t('navigation.catalog.syncing')}
               </span>
-            ) : null}
-            {timePresentation ? (
-              <time
-                className="session-resource-time"
-                dateTime={node.updated_at ?? node.created_at ?? undefined}
-                title={t('navigation.catalog.updatedAt', timePresentation.title)}
-              >
-                {timePresentation.label}
-              </time>
             ) : null}
             {opening ? (
               <span

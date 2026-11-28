@@ -17,18 +17,23 @@ from app.schemas.gateway.channels import (
     ChannelChatIdentity,
     ChannelDeliveryDTO,
     ChannelFailureDTO,
+    ChannelMessageSendRequest,
+    ChannelReplyTarget,
+    ChannelRuntimeSender,
+    ChannelThreadContextDTO,
+    ChannelThreadContextRequest,
 )
 from app.services.infrastructure.config.state import ConfigConflictError, dump_json
 
 _STATE_KEY = "gateway_channels"
-_STRUCTURE_VERSION = 1
+_STRUCTURE_VERSION = 2
 _MAX_RECENT_SOURCES = 512
 _MAX_TERMINAL_DELIVERIES = 256
 _TERMINAL_DELIVERY_STATES = frozenset({
-    "not_received", "sent", "partial", "failed", "cancelled", "empty", "unknown",
+    "accepted", "not_received", "sent", "partial", "failed", "cancelled", "unknown",
 })
 _ACTIVE_DELIVERY_STATES = frozenset({
-    "preparing", "forwarding", "accepted", "waiting_reply", "sending",
+    "preparing", "forwarding", "sending",
 })
 T = TypeVar("T")
 
@@ -38,6 +43,7 @@ class _StoredSource(BaseModel):
 
     source_key: str
     source_message_id: str
+    sender: ChannelRuntimeSender | None = None
     chat: ChannelChatIdentity
     state: Literal[
         "discovered", "preparing", "forwarding", "accepted", "not_received", "terminal", "unknown",
@@ -46,8 +52,6 @@ class _StoredSource(BaseModel):
     binding_revision: int | None = Field(default=None, ge=1)
     operation_id: str | None = None
     turn_id: str | None = None
-    reply_deadline_at: str | None = None
-    reply_budget: int | None = Field(default=None, ge=0)
     updated_at: str
 
 
@@ -57,8 +61,7 @@ class _StoredDelivery(BaseModel):
     delivery: ChannelDeliveryDTO
     target: ChannelBindingTarget
     binding_revision: int = Field(ge=1)
-    reply_deadline_at: str | None = None
-    reply_budget: int | None = Field(default=None, ge=0)
+    binding: ChannelBindingDTO | None = None
     active_segment: int | None = Field(default=None, ge=0)
 
 
@@ -98,9 +101,6 @@ def source_operation_id(chat: ChannelChatIdentity, source_message_id: str) -> st
     return "channel_" + source_state_key(chat, source_message_id)[:48]
 
 
-def delivery_id(chat: ChannelChatIdentity, source_message_id: str) -> str:
-    return "delivery_" + source_state_key(chat, source_message_id)[:48]
-
 
 class ChannelStateOwner:
     """一行 KV 的同步事务 owner；调用方负责异步业务锁及发布实时变更。"""
@@ -132,7 +132,7 @@ class ChannelStateOwner:
             key=lambda item: (item.delivery.updated_at, item.delivery.operation_id),
         )
         for item in terminal[:max(0, len(terminal) - _MAX_TERMINAL_DELIVERIES)]:
-            deliveries.pop(source_state_key(item.delivery.chat, item.delivery.source_message_id), None)
+            deliveries = {key: value for key, value in deliveries.items() if value is not item}
 
         sources = dict(state.sources)
         if len(sources) > _MAX_RECENT_SOURCES:
@@ -407,8 +407,7 @@ class ChannelStateOwner:
         *,
         chat: ChannelChatIdentity,
         source_message_id: str,
-        reply_deadline_at: str | None,
-        reply_budget: int | None,
+        sender: ChannelRuntimeSender | None = None,
     ) -> tuple[_StoredSource, bool, int]:
         key = source_state_key(chat, source_message_id)
 
@@ -421,13 +420,12 @@ class ChannelStateOwner:
             source = _StoredSource(
                 source_key=key,
                 source_message_id=source_message_id,
+                sender=sender,
                 chat=chat,
                 state="discovered" if binding is None else "preparing",
                 target=binding.target if binding is not None else None,
                 binding_revision=binding.revision if binding is not None else None,
                 operation_id=source_operation_id(chat, source_message_id) if binding is not None else None,
-                reply_deadline_at=reply_deadline_at,
-                reply_budget=reply_budget,
                 updated_at=now,
             )
             sources = {**state.sources, key: source}
@@ -445,8 +443,6 @@ class ChannelStateOwner:
                     ),
                     target=binding.target,
                     binding_revision=binding.revision,
-                    reply_deadline_at=reply_deadline_at,
-                    reply_budget=reply_budget,
                 )
             return state.model_copy(update={"sources": sources, "deliveries": deliveries}), (source, True), True
 
@@ -512,13 +508,13 @@ class ChannelStateOwner:
             if item.delivery.status not in {"preparing", "forwarding"}:
                 return state, (item, False), False
             now = utc_now_text()
-            source_state = "accepted" if status == "accepted" else status
+            source_state = "terminal" if source.state == "terminal" else status
             source = source.model_copy(update={
                 "state": source_state,
                 "turn_id": turn_id,
                 "updated_at": now,
             })
-            delivery_status = "waiting_reply" if status == "accepted" else status
+            delivery_status = status
             item = item.model_copy(update={"delivery": item.delivery.model_copy(update={
                 "turn_id": turn_id,
                 "status": delivery_status,
@@ -533,19 +529,97 @@ class ChannelStateOwner:
         (item, transitioned), revision = self._mutate(mutate)
         return item, transitioned, revision
 
+    def thread_context(self, request: ChannelThreadContextRequest) -> ChannelThreadContextDTO:
+        connection = self._store.connection()
+        try:
+            state = self._read_row(connection)
+        finally:
+            connection.close()
+        bindings = [binding for binding in state.bindings.values() if binding.target == request.owner]
+        source = next((source for source in state.sources.values()
+                       if source.operation_id == request.source_operation_id and source.target == request.owner), None)
+        return ChannelThreadContextDTO(
+            owner=request.owner, bindings=bindings,
+            source=ChannelReplyTarget(chat=source.chat, binding_revision=source.binding_revision)
+                if source is not None and source.binding_revision is not None else None,
+            source_message_id=source.source_message_id if source is not None else None,
+            source_sender=source.sender if source is not None else None,
+        )
+
+    def release_source(self, request: ChannelThreadContextRequest) -> None:
+        """原执行 owner 收尾后释放来源保护；保留近期事实，不扫描或观察 Turn。"""
+        def mutate(state: _ChannelState) -> tuple[_ChannelState, None, bool]:
+            sources = dict(state.sources)
+            for key, source in sources.items():
+                if source.operation_id == request.source_operation_id and source.target == request.owner:
+                    # Workspace 接收回执可能晚于执行收尾，先释放保护，迟到回执不复活来源。
+                    sources[key] = source.model_copy(update={"state": "terminal", "updated_at": utc_now_text()})
+                    return state.model_copy(update={"sources": sources}), None, True
+            return state, None, False
+        self._mutate(mutate)
+
+    def begin_send(
+        self, request: ChannelMessageSendRequest, total_segments: int,
+    ) -> tuple[_StoredDelivery, bool, int]:
+        """在原 KV 事务内冻结绑定；重复 operation 永不重新取得发送资格。"""
+        key = request.operation_id
+
+        def mutate(state: _ChannelState) -> tuple[_ChannelState, tuple[_StoredDelivery, bool], bool]:
+            existing = state.deliveries.get(key)
+            if existing is not None:
+                if existing.target != request.owner:
+                    raise ConfigConflictError("通道发送 operation 不属于当前 Thread")
+                return state, (existing, False), False
+            source = next((source for source in state.sources.values()
+                           if source.operation_id == request.source_operation_id and source.target == request.owner), None)
+            selected = request.target
+            if source is None and selected is None and request.source_operation_id.startswith("channel_"):
+                raise ConfigConflictError("原通道来源已释放或不属于此 Thread，不能重新选择默认目标")
+            if selected is None and source is not None:
+                selected = ChannelReplyTarget(chat=source.chat, binding_revision=source.binding_revision)
+            if selected is None:
+                candidates = [binding for binding in state.bindings.values() if binding.target == request.owner]
+                if len(candidates) != 1:
+                    raise ConfigConflictError("当前 Thread 没有唯一通道绑定，请显式选择有效 target")
+                binding = candidates[0]
+            else:
+                binding = state.bindings.get(chat_state_key(selected.chat))
+                if binding is None or binding.revision != selected.binding_revision or binding.target != request.owner:
+                    raise ConfigConflictError("通道 target 已失效或不属于当前 Thread，请重新选择")
+            same_source = source is not None and chat_state_key(source.chat) == chat_state_key(binding.chat)
+            item = _StoredDelivery(
+                delivery=ChannelDeliveryDTO(
+                    source_message_id=source.source_message_id if same_source else None,
+                    chat=binding.chat, operation_id=key, status="unknown" if request.recovery else "sending",
+                    sent_segments=0, total_segments=total_segments, updated_at=utc_now_text(),
+                    failure=ChannelFailureDTO(code="send_history_unavailable",
+                        message="原发送事实已不可确认，不会重新发送", retryable=False) if request.recovery else None,
+                ), target=request.owner, binding_revision=binding.revision, binding=binding,
+            )
+            return state.model_copy(update={"deliveries": {**state.deliveries, key: item}}), (item, not request.recovery), True
+
+        (item, created), revision = self._mutate(mutate)
+        return item, created, revision
+
+    def send_record(self, operation_id: str) -> _StoredDelivery:
+        connection = self._store.connection()
+        try:
+            return self._read_row(connection).deliveries[operation_id]
+        finally:
+            connection.close()
+
     def qualify_segment(
         self,
         *,
-        chat: ChannelChatIdentity,
-        source_message_id: str,
+        operation_id: str,
         segment_index: int,
         total_segments: int,
     ) -> tuple[_StoredDelivery, int]:
-        key = source_state_key(chat, source_message_id)
+        key = operation_id
 
         def mutate(state: _ChannelState) -> tuple[_ChannelState, _StoredDelivery, bool]:
             item = state.deliveries.get(key)
-            binding = state.bindings.get(chat_state_key(chat))
+            binding = state.bindings.get(chat_state_key(item.delivery.chat)) if item is not None else None
             if item is None:
                 raise KeyError("通道投递近期记录不存在")
             if (binding is None or binding.revision != item.binding_revision
@@ -553,7 +627,7 @@ class ChannelStateOwner:
                 raise ConfigConflictError("通道绑定已变化，拒绝发送原执行结果")
             delivery = item.delivery
             if (item.active_segment is not None or delivery.failure is not None
-                    or delivery.status not in {"waiting_reply", "sending"}
+                    or delivery.status != "sending"
                     or segment_index != delivery.sent_segments or total_segments <= segment_index
                     or delivery.total_segments not in {0, total_segments}):
                 raise ConfigConflictError("通道 segment 已开始、顺序错误或投递已结清")
@@ -573,13 +647,13 @@ class ChannelStateOwner:
     def finish_segment(
         self,
         *,
-        chat: ChannelChatIdentity,
-        source_message_id: str,
+        operation_id: str,
         segment_index: int,
         result: Literal["sent", "failed", "unknown"],
         failure: ChannelFailureDTO | None = None,
+        platform_message_id: str | None = None,
     ) -> tuple[_StoredDelivery, int]:
-        key = source_state_key(chat, source_message_id)
+        key = operation_id
 
         def mutate(state: _ChannelState) -> tuple[_ChannelState, _StoredDelivery, bool]:
             item = state.deliveries.get(key)
@@ -588,7 +662,7 @@ class ChannelStateOwner:
             delivery = item.delivery
             sent = delivery.sent_segments + (result == "sent")
             terminal_failure = failure
-            binding = state.bindings.get(chat_state_key(chat))
+            binding = state.bindings.get(chat_state_key(item.delivery.chat)) if item is not None else None
             binding_changed = (
                 binding is None
                 or binding.revision != item.binding_revision
@@ -616,6 +690,7 @@ class ChannelStateOwner:
                 "delivery": delivery.model_copy(update={
                     "status": status,
                     "sent_segments": sent,
+                    "platform_message_ids": [*delivery.platform_message_ids, *([platform_message_id] if platform_message_id else [])],
                     "updated_at": now,
                     "failure": terminal_failure,
                 }),
@@ -636,12 +711,11 @@ class ChannelStateOwner:
     def settle_without_send(
         self,
         *,
-        chat: ChannelChatIdentity,
-        source_message_id: str,
-        status: Literal["partial", "failed", "cancelled", "empty", "unknown"],
+        operation_id: str,
+        status: Literal["partial", "failed", "cancelled", "unknown"],
         failure: ChannelFailureDTO | None = None,
     ) -> tuple[_StoredDelivery, int]:
-        key = source_state_key(chat, source_message_id)
+        key = operation_id
 
         def mutate(state: _ChannelState) -> tuple[_ChannelState, _StoredDelivery, bool]:
             item = state.deliveries.get(key)
@@ -687,8 +761,8 @@ class ChannelStateOwner:
                         message="平台发送已开始但未取得终态，结果未知且不会自动重放",
                         retryable=False,
                     )
-                elif delivery.status == "sending" and delivery.sent_segments > 0:
-                    status = "partial"
+                elif delivery.status == "sending":
+                    status = "partial" if delivery.sent_segments else "failed"
                     failure = ChannelFailureDTO(
                         code="send_interrupted",
                         message="长回复发送中断，已发送部分不会自动续发",
@@ -718,7 +792,6 @@ class ChannelStateOwner:
 __all__ = [
     "ChannelStateOwner",
     "chat_state_key",
-    "delivery_id",
     "source_operation_id",
     "source_state_key",
 ]

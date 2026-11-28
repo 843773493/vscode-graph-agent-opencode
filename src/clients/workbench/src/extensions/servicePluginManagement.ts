@@ -50,6 +50,8 @@ import '../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensi
 import '../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionActions.css';
 import './plugins.css';
 const activePluginInstallations = new Map<string, Promise<void>>();
+const pluginScopes = ['workspace', 'gateway', 'defaults'] as const;
+const pluginRowHeight = 96;
 const pluginGatewayLabel = (target: PluginTarget) => t('plugins.nativeGateway', target.gateway_id, target.gateway_connection_id ? t('plugins.connectionSuffix', target.gateway_connection_id) : '');
 
 /** 沿用原工具栏选择器；用索引保持同名目标身份，并同步范围的禁用态。 */
@@ -81,6 +83,7 @@ export class ServicePluginPackagesView extends ViewPane {
   private readonly rememberedWorkspaces = new Map<string, string>();
   private gatewaySelector: ManagementTargetSelect | undefined;
   private workspaceSelector: ManagementTargetSelect | undefined;
+  private scopeSelector: ManagementTargetSelect | undefined;
   private selectorWorkspaces: string[] = [];
   private readonly lists: WorkbenchList<InstalledPlugin>[] = [];
   private bodyWidth = 0;
@@ -136,27 +139,34 @@ export class ServicePluginPackagesView extends ViewPane {
       this.scope = 'workspace';
       void this.refresh();
     }));
+    const scopeAction = this._register(new Action('plugins.scope', t('plugins.managementScope'), undefined, true, index => {
+      const scope = pluginScopes[index as number];
+      if (scope === this.scope) return;
+      if (this.content) clearNode(this.content);
+      this.scope = scope;
+      void this.refresh();
+    }));
     this.gatewaySelector = new ManagementTargetSelect(undefined, gatewayAction, [], 0, this.contextView, defaultSelectBoxStyles,
       { ariaLabel: t('plugins.managementGateway'), useCustomDrawn: true });
     this.workspaceSelector = new ManagementTargetSelect(undefined, workspaceAction, [], 0, this.contextView, defaultSelectBoxStyles,
       { ariaLabel: t('plugins.managementWorkspace'), useCustomDrawn: true });
+    this.scopeSelector = new ManagementTargetSelect(undefined, scopeAction, [], 0, this.contextView, defaultSelectBoxStyles,
+      { ariaLabel: t('plugins.managementScope'), useCustomDrawn: true });
     const toolbar = this._register(new ActionBar(this.controls, { focusOnlyEnabledItems: true,
-      actionViewItemProvider: action => action === gatewayAction ? this.gatewaySelector : action === workspaceAction ? this.workspaceSelector : undefined,
+      actionViewItemProvider: action => action === gatewayAction ? this.gatewaySelector : action === workspaceAction ? this.workspaceSelector
+        : action === scopeAction ? this.scopeSelector : undefined,
     }));
     this._register(toolbar.onDidRun(({ error }) => { if (error) this.notifications.error(error instanceof Error ? error : errorMessage(error)); }));
-    const moreAction = this._register(new Action('plugins.scope', t('plugins.scopeMenu'), 'codicon codicon-ellipsis', true, () => {
+    const moreAction = this._register(new Action('plugins.manage', t('plugins.scopeMenu'), 'codicon codicon-ellipsis', true, () => {
       const target = { ...managementGateway('extensions') };
-      const actions = (['workspace', 'gateway', 'defaults'] as const).map(scope => new Action(`plugins.scope.${scope}`,
-        t(scope === 'workspace' ? 'plugins.scopeWorkspace' : scope === 'gateway' ? 'plugins.scopeGateway' : 'plugins.scopeDefaults'), undefined, true,
-        async () => { if (scope !== this.scope && this.content) clearNode(this.content); this.scope = scope; await this.refresh(); }));
-      actions.push(new Action('plugins.install', t('plugins.installPackage'), undefined, true,
-        () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.installPackage', target))));
+      const actions = [new Action('plugins.install', t('plugins.installPackage'), undefined, true,
+        () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.installPackage', target)))];
       actions.push(new Action('plugins.sources', t('plugins.manageSources'), undefined, true,
         () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.manageSources', target))));
       this.pluginMenus.showContextMenu({ getAnchor: () => toolbar.domNode.querySelector<HTMLElement>('.action-item:last-child')!, getActions: () => actions,
         onHide: () => actions.forEach(action => action.dispose()) });
     }));
-    toolbar.push([gatewayAction, workspaceAction, moreAction], { icon: true, label: false });
+    toolbar.push([gatewayAction, scopeAction, workspaceAction, moreAction], { icon: true, label: false });
     this.content = append(container, $('.service-plugin-packages-content'));
     this.feedback = append(container, $('.service-plugin-feedback'));
     this.feedback.setAttribute('role', 'alert');
@@ -170,7 +180,7 @@ export class ServicePluginPackagesView extends ViewPane {
     super.layoutBody(height, width);
     this.bodyWidth = width;
     this.searchInput?.layout();
-    for (const list of this.lists) list.layout(list.length * 72, width);
+    for (const list of this.lists) list.layout(list.length * pluginRowHeight, width);
   }
 
   async openPlugin(target: PluginTarget, packageId: string, version: string, pluginId: string, scope: 'gateway' | 'workspace'): Promise<void> {
@@ -301,6 +311,8 @@ export class ServicePluginPackagesView extends ViewPane {
     this.gatewayTargets = targets;
     const target = managementGateway('extensions');
     const gatewaySelect = this.gatewaySelector!, workspaceSelect = this.workspaceSelector!;
+    this.scopeSelector!.setOptions(pluginScopes.map(scope => ({ text: t(scope === 'workspace' ? 'plugins.scopeWorkspace'
+      : scope === 'gateway' ? 'plugins.scopeGateway' : 'plugins.scopeDefaults') })), pluginScopes.indexOf(this.scope));
     gatewaySelect.setOptions(targets.map(item => ({ text: managementTargetDisplayName(item) })),
       targets.findIndex(item => item.gateway_id === target.gateway_id && item.gateway_connection_id === target.gateway_connection_id));
     const workspaces = workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === target.gateway_id);
@@ -452,7 +464,7 @@ export class ServicePluginPackagesView extends ViewPane {
       for (const action of packageActions) this.packageActions.add(action);
       const listContainer = append(packageSection, $('.service-plugin-package-list'));
       const list = this.packageActions.add(this.instantiationService.createInstance(WorkbenchList<InstalledPlugin>, 'ServicePluginPackages', listContainer,
-        { getHeight: () => 72, getTemplateId: () => 'plugin' }, [{
+        { getHeight: () => pluginRowHeight, getTemplateId: () => 'plugin' }, [{
           templateId: 'plugin',
           renderTemplate: (container: HTMLElement) => ({ container, disposables: new DisposableStore() }),
           renderElement: (item: InstalledPlugin, _index: number, template: { container: HTMLElement; disposables: DisposableStore }) => {
@@ -491,7 +503,7 @@ export class ServicePluginPackagesView extends ViewPane {
             const runtimeValue = append(publisher, $('span.publisher-name'));
             runtimeValue.dataset.pluginRuntimeValue = 'true';
             runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime), themeVersion);
-            const failure = append(publisher, $('span'));
+            const failure = append(body, $('span'));
             failure.dataset.pluginRuntimeError = 'true';
             failure.setAttribute('role', 'alert');
             failure.hidden = true;
@@ -509,7 +521,7 @@ export class ServicePluginPackagesView extends ViewPane {
       }));
       this.lists.push(list);
       list.splice(0, 0, group.plugins);
-      list.layout(group.plugins.length * 72, this.bodyWidth || container.clientWidth);
+      list.layout(group.plugins.length * pluginRowHeight, this.bodyWidth || container.clientWidth);
     }
     for (const binding of bindings) {
       const installed = inventory.packages.some(pkg => pkg.manifest?.package_id === binding.package_id

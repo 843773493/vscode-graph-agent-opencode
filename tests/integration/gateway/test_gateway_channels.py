@@ -129,19 +129,28 @@ def prepared_channel_provider_package() -> Path:
     return archives[0]
 
 
-def _model_interactions() -> list[dict[str, object]]:
-    asset = build_cassette(
-        asset_id="gateway-channel-reply",
-        model="big-pickle",
+def _tool_interaction(name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
+    asset = build_cassette(asset_id="channel-tool-" + call_id, model="big-pickle",
         url="https://opencode.ai/zen/v1/chat/completions",
-        frames=chat_completion_frames(
-            response_id="chatcmpl-gateway-channel-reply",
-            model="big-pickle",
-            deltas=({"role": "assistant", "content": _EXPECTED_REPLY},),
-            finish_reason="stop",
-        ),
-    )
-    return cast(list[dict[str, object]], asset.raw["interactions"])
+        frames=chat_completion_frames(response_id="chatcmpl-" + call_id, model="big-pickle",
+            deltas=({"role": "assistant", "tool_calls": [{"index": 0, "id": call_id,
+                "type": "function", "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}}]},),
+            finish_reason="tool_calls"))
+    return cast(dict[str, object], asset.raw["interactions"][0])
+
+
+def _send_interactions(text: str) -> list[dict[str, object]]:
+    final = build_cassette(asset_id="channel-final-local-only", model="big-pickle",
+        url="https://opencode.ai/zen/v1/chat/completions",
+        frames=chat_completion_frames(response_id="chatcmpl-channel-final", model="big-pickle",
+            deltas=({"role": "assistant", "content": "WORKBENCH_FINAL_ONLY"},), finish_reason="stop"))
+    return [_tool_interaction("invoke_extension_tool", {"tool_name": "send_channel_message",
+                "arguments": {"text": text}}, "call-channel-send"),
+            cast(dict[str, object], final.raw["interactions"][0])]
+
+
+def _model_interactions() -> list[dict[str, object]]:
+    return _send_interactions(_EXPECTED_REPLY)
 
 
 def _long_reply_text() -> str:
@@ -157,18 +166,7 @@ def _long_reply_text() -> str:
 
 
 def _long_model_interactions() -> list[dict[str, object]]:
-    asset = build_cassette(
-        asset_id="gateway-channel-raw-content-reply",
-        model="big-pickle",
-        url="https://opencode.ai/zen/v1/chat/completions",
-        frames=chat_completion_frames(
-            response_id="chatcmpl-gateway-channel-raw-content-reply",
-            model="big-pickle",
-            deltas=({"role": "assistant", "content": _long_reply_text()},),
-            finish_reason="stop",
-        ),
-    )
-    return cast(list[dict[str, object]], asset.raw["interactions"])
+    return _send_interactions(_long_reply_text())
 
 
 def _prepare_workspace(context: TestRunContext, gateway_url: str) -> Path:
@@ -189,6 +187,9 @@ def _prepare_workspace(context: TestRunContext, gateway_url: str) -> Path:
         "timeout_seconds": 5,
     }
     for agent in settings["agents"].values():
+        custom = agent.get("tools", {}).get("custom")
+        if isinstance(custom, list):
+            custom.append({"tool_id": "send_channel_message"})
         if "model" in agent:
             agent["model"] = {
                 "primary": {"provider_id": "primary", "model_id": "default"},
@@ -764,7 +765,7 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
             thread["thread_id"],
             _long_model_interactions(),
         )
-        assert len(call_ids) == 1
+        assert len(call_ids) == 2
 
         bound = await case.client.post(
             "/api/gateway/channels/bindings",
@@ -813,17 +814,11 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
         assert delivered_text.startswith("```ts\n") and delivered_text.endswith("\n```")
         assert [item["segment_index"] for item in matched_receipts] == list(range(len(matched_receipts)))
 
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and not _backend_log_contains(
-            case.boxteam_home,
-            "/items/inspect",
-        ):
-            await asyncio.sleep(0.05)
-        assert _backend_log_contains(case.boxteam_home, "/items/inspect")
+        assert not _backend_log_contains(case.boxteam_home, "/items/inspect")
         snapshot = await _channel_snapshot(case.client, case.gateway_id)
         delivery = next(
             item for item in cast(list[dict[str, object]], snapshot["deliveries"])
-            if item["source_message_id"] == execution_source
+            if item["source_message_id"] == execution_source and item["status"] == "sent"
         )
         assert delivery["status"] == "sent"
         assert delivery["sent_segments"] == len(matched_receipts)

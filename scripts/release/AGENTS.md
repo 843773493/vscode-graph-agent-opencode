@@ -1,10 +1,18 @@
 # 目录用途
 
-`scripts/release/` 存放面向开发者和 CI 的平台发布打包入口。
+`scripts/release/` 存放面向开发者和 CI 的产品发布入口：
+
+- `package-desktop.mjs`：桌面客户端；Windows 还生成包含后台的完整安装器。
+- `package-runtime.mjs`：npm／命令行后台运行时及安装验收。
+- `policy.mjs`：发布基线登记与检查，不构建产品。
+- `source-policy.mjs`：来源与基线的公共规则。
+- `internal/package-product.mjs`：两个产品入口共用的帮助、参数及阶段执行；不直接调用。
+
+从根 `package.json` 执行 `bun run package:desktop --help` 或 `bun run package:runtime --help` 查看平台、产物和输出规则。平台通过 `--platform` 选择，仅支持本机构建，不保留已被构建器拒绝的交叉发布入口。
 
 # 可修改内容
 
-- 可以维护 Linux、Windows、Windows 交叉打包及已授权 Electron 容器的发布命令入口。
+- 可以维护 Linux、Windows 后台运行时及已授权 Electron 容器的发布命令入口。
 - 可以编排 `packaging/runtime/` 中的构建与验证实现。
 
 # 不可修改内容
@@ -22,3 +30,5 @@
 - 本地与 CI 使用相同的 `package.json` 发布入口。
 - Electron 正式回归复用同一发布入口，通过 `--output-root` 将临时构建与归档写入正式测试镜像的 runtime，不复用开发应用 bundle。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
+
+- Windows 桌面与后台共用同一 runtime 构建及安装验收；验收成功后才继续桌面组装，失败不得生成桌面成功清单。

@@ -44,12 +44,6 @@ try {
   });
 
   const openDetails = async details => { if (!(await details.evaluate(element => element.open))) await details.locator(':scope > summary').click(); };
-  const chooseCatalog = async (container, kind, value) => {
-    await container.getByRole('button', { name: kind === 'provider' ? '从 LiteLLM 目录选择服务商，或手动填写' : '从 LiteLLM 目录选择模型（不代表账号已开通）', exact: true }).click();
-    const search = page.getByRole('combobox', { name: '搜索服务商或模型…', exact: true });
-    await search.fill(value === '__custom__' ? '自定义服务商' : value);
-    await page.locator('.configuration-catalog-popup').getByRole('option', { name: value === '__custom__' ? '自定义服务商／兼容接口' : new RegExp('^' + value + '(?:\\s|$)') }).click();
-  };
   const command = async (id, ...args) => {
     const value = await page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
     if (id === 'boxteam.settings.modelsProviders') {
@@ -152,8 +146,9 @@ try {
   await expect(quick).not.toBeVisible();
   const providerId = await form('providers').locator('article[data-definition-id]').getAttribute('data-definition-id');
   assert(providerId);
-  await chooseCatalog(form('providers'), 'provider', '__custom__');
-  await form('providers').getByRole('textbox', { name: /^服务适配器/ }).fill('openai');
+  await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).fill('openai');
+  await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
+  await form('providers').getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
   await form('providers').getByRole('textbox', { name: '显示名', exact: true }).fill('entities-provider');
   await form('providers').getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
   await form('providers').getByRole('textbox', { name: /^API 地址/ }).first().fill('https://entities.example/v1');
@@ -172,10 +167,10 @@ try {
   await expect(form('providers').getByRole('textbox', { name: /^API 地址/ }).first()).toHaveValue('https://entities.example/v1');
   await expect(form('providers').getByText('尚未添加模型。', { exact: false })).toBeVisible();
   await openDetails(form('providers').locator('.configuration-model-add'));
-  await form('providers').getByRole('textbox', { name: '新模型名称', exact: true }).fill('entities-model');
+  await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('entities-model');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   await openDetails(form('providers').locator('.configuration-model-add'));
-  await form('providers').getByRole('textbox', { name: '新模型名称', exact: true }).fill('entities-backup');
+  await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('entities-backup');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   await form('providers').getByRole('navigation', { name: '模型列表', exact: true }).getByText('entities-model', { exact: true }).click();
   result.emptyProviderSavedAndRestored = true;
@@ -345,13 +340,14 @@ try {
   await expect(quick).not.toBeVisible();
   const sharedProviderId = await form('providers').locator('article[data-definition-id]').getAttribute('data-definition-id');
   assert(sharedProviderId);
-  await chooseCatalog(form('providers'), 'provider', '__custom__');
-  await form('providers').getByRole('textbox', { name: /^服务适配器/ }).fill('openai');
+  await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).fill('openai');
+  await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
+  await form('providers').getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
   await form('providers').getByRole('textbox', { name: '显示名', exact: true }).fill('entities-provider-shared');
   await form('providers').getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
   await form('providers').getByRole('textbox', { name: /^API 地址/ }).first().fill('https://entities.example/v1');
   await openDetails(form('providers').locator('.configuration-model-add'));
-  await form('providers').getByRole('textbox', { name: '新模型名称', exact: true }).fill('shared-model');
+  await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('shared-model');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   await setSecret(); await chooseSavedKey();
   await save('providers');

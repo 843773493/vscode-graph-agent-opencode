@@ -35,8 +35,8 @@ RegistrationFlowStatus = Literal[
 ]
 RegistrationNextAction = Literal["poll", "confirm", "done"]
 DeliveryStatus = Literal[
-    "preparing", "forwarding", "accepted", "not_received", "waiting_reply", "sending",
-    "sent", "partial", "failed", "cancelled", "empty", "unknown",
+    "preparing", "forwarding", "accepted", "not_received", "sending",
+    "sent", "partial", "failed", "cancelled", "unknown",
 ]
 
 
@@ -182,7 +182,7 @@ class ChannelRegistrationFlowDTO(_ChannelValue):
 
 
 class ChannelDeliveryDTO(_ChannelValue):
-    source_message_id: str = Field(min_length=1)
+    source_message_id: str | None = Field(default=None, min_length=1)
     chat: ChannelChatIdentity
     operation_id: str = Field(min_length=1)
     turn_id: str | None = Field(default=None, min_length=1)
@@ -191,6 +191,7 @@ class ChannelDeliveryDTO(_ChannelValue):
     total_segments: int = Field(ge=0)
     updated_at: str = Field(min_length=1)
     failure: ChannelFailureDTO | None = None
+    platform_message_ids: list[str] = Field(default_factory=list)
 
 
 class ChannelSnapshotDTO(_ChannelValue):
@@ -281,8 +282,6 @@ class ChannelBindingMutationRequest(_ChannelValue):
 
 class ChannelTextLimits(_ChannelValue):
     max_segment_characters: int = Field(gt=0)
-    max_reply_segments: int = Field(gt=0)
-    reply_window_seconds: int = Field(gt=0)
 
 
 class ChannelProviderRegistration(_ChannelValue):
@@ -388,8 +387,6 @@ class ChannelInboundMessage(_ChannelValue):
     trigger_kind: ChannelTriggerKind
     mention_verified: bool
     historical: bool
-    reply_deadline_at: str | None = Field(default=None, min_length=1)
-    reply_budget: int | None = Field(default=None, ge=0)
 
 
 class ChannelRuntimeEventDTO(_ChannelValue):
@@ -426,9 +423,8 @@ class ChannelSendRequest(_ChannelValue):
     target: ChannelRuntimeTarget
     account_id: str = Field(min_length=1)
     conversation: ChannelRuntimeConversation
-    source_message_id: str = Field(min_length=1)
+    source_message_id: str | None = Field(default=None, min_length=1)
     segment: ChannelOutboundSegment
-    reply_deadline_at: str | None = Field(default=None, min_length=1)
 
 
 class ChannelSendEventDTO(_ChannelValue):
@@ -451,6 +447,37 @@ class ChannelSendEventDTO(_ChannelValue):
         if self.kind == "failed" and self.failure is None:
             raise ValueError("failed 必须提供 failure")
         return self
+
+
+class ChannelReplyTarget(_ChannelValue):
+    chat: ChannelChatIdentity
+    binding_revision: int = Field(ge=1)
+
+
+class ChannelThreadContextRequest(_ChannelValue):
+    owner: ChannelBindingTarget
+    source_operation_id: str = Field(min_length=1)
+
+
+class ChannelThreadContextDTO(_ChannelValue):
+    owner: ChannelBindingTarget
+    bindings: list[ChannelBindingDTO]
+    source: ChannelReplyTarget | None = None
+    source_message_id: str | None = Field(default=None, min_length=1)
+    source_sender: ChannelRuntimeSender | None = None
+
+
+class ChannelMessageSendRequest(ChannelThreadContextRequest):
+    recovery: bool = False
+    timeout_ms: int | None = Field(default=None, gt=0)
+    operation_id: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1)
+    target: ChannelReplyTarget | None = None
+
+
+class ChannelMessageSendResult(_ChannelValue):
+    binding: ChannelBindingDTO
+    delivery: ChannelDeliveryDTO
 
 
 __all__ = [name for name in globals() if name.startswith("Channel")]

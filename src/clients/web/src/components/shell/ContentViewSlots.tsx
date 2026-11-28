@@ -6,6 +6,7 @@ import type { SessionViewState } from "../../state/sessionViewState";
 import {
   lazy,
   Suspense,
+  useContext,
   useEffect,
   useState,
   type ComponentProps,
@@ -13,6 +14,7 @@ import {
 } from "react";
 import BootstrapState from "./BootstrapState";
 import ChatPanel from "../panels/ChatPanel";
+import { TranscriptVisibilityContext } from "../chat/TranscriptViewContext";
 import { FRONTEND_EVENT_QUEUE_LIMIT } from "../../state/traceEvents";
 import type { SessionTurnTimeline } from "../../state/session/turnTimeline";
 import type {
@@ -110,6 +112,7 @@ function ContentViewSlot({
   mountAfterFirstVisit?: boolean;
   children: ReactNode;
 }) {
+  const editorVisible = useContext(TranscriptVisibilityContext);
   const [hasBeenVisible, setHasBeenVisible] = useState(visible);
   const shouldRenderChildren = !mountAfterFirstVisit || hasBeenVisible || visible;
   const slotChildren = mountAfterFirstVisit ? (
@@ -135,7 +138,9 @@ function ContentViewSlot({
       className={`content-view-slot${visible ? "" : " preserve-mounted-hidden"}`}
       hidden={!visible}
     >
-      {shouldRenderChildren ? slotChildren : null}
+      <TranscriptVisibilityContext.Provider value={editorVisible && visible}>
+        {shouldRenderChildren ? slotChildren : null}
+      </TranscriptVisibilityContext.Provider>
     </div>
   );
 }

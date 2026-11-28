@@ -95,3 +95,10 @@ async def test_terminal_or_uncommitted_carrier_is_not_recovered(recovery_case):
     case = recovery_case
     case.checkpointer.registered = None
     assert await pending_tool_checkpoint(case.agent, case.checkpointer, case.admission) is None
+
+
+def test_channel_send_uses_the_original_idempotent_tool_recovery(recovery_case):
+    assistant = recovery_case.assistant.model_copy(deep=True)
+    assistant.tool_calls.append({"id": "channel", "name": "invoke_extension_tool",
+        "args": {"tool_name": "send_channel_message", "arguments": {"text": "进展"}}, "type": "tool_call"})
+    assert pending_tool_assistant([assistant]) is assistant

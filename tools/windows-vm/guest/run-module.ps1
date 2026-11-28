@@ -288,7 +288,7 @@ switch ($Module) {
         New-Item -ItemType Directory -Force -Path $nodeCacheRoot | Out-Null
         $env:BOXTEAM_NODE_DOWNLOAD_ROOT = $nodeCacheRoot
         $env:BOXTEAM_PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:LOCALAPPDATA "ms-playwright"
-        Invoke-Native "bun" @("run", "package:windows-x64")
+        Invoke-Native "bun" @("run", "package:runtime", "--platform", "windows-x64")
     }
     "verify-windows-x64-cross" {
         $sharedOutput = "Z:\out\packaging\windows-x64"
@@ -298,7 +298,7 @@ switch ($Module) {
         if ([string]::IsNullOrWhiteSpace($boxteamVersion)) {
             throw "Root package.json is missing a valid version"
         }
-        if (-not (Test-Path -LiteralPath "$sharedOutput\standalone\boxteam-windows-x64-$boxteamVersion.zip")) {
+        if (-not (Test-Path -LiteralPath "$sharedOutput\standalone\boxteam-runtime-windows-x64-$boxteamVersion.zip")) {
             throw "Linux cross-package artifact is missing: $sharedOutput"
         }
         Remove-Item -LiteralPath $localOutput -Recurse -Force -ErrorAction SilentlyContinue

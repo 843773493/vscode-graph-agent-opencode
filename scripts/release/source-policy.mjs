@@ -54,10 +54,3 @@ export function assertReleaseSource(projectRoot, { development = false } = {}) {
   assertCleanCheckout(projectRoot);
   return { projectRoot, commit, purpose: "release-candidate" };
 }
-
-export function packagingSource(projectRoot, args = process.argv.slice(2)) {
-  const development = args.includes("--development");
-  const result = assertReleaseSource(projectRoot, { development });
-  console.log(`[release-source] ${JSON.stringify(result)}`);
-  return args.filter((arg) => arg !== "--development");
-}

@@ -102,6 +102,7 @@ from app.services.infrastructure.events.channel_events import (
     ContextSourceEvent,
     ContextSourceEventPublisher,
 )
+from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogOwner
 from app.services.infrastructure.mcp.catalog_publication import (
     McpCatalogResourcePublisher,
@@ -215,6 +216,7 @@ def assemble_deep_agent(
     session_communication_service: SessionCommunicationProtocol | None = None,
     mcp_tools: Sequence[BaseTool] | None = None,
     mcp_catalog_owner: McpCatalogOwner | None = None,
+    gateway_channel_client: GatewayChannelClient | None = None,
     mcp_connection_service: McpConnectionService | None = None,
     tool_timeout_seconds: float | None = None,
     workspace_file_resource_registry: WorkspaceFileResourceRegistry | None = None,
@@ -296,6 +298,7 @@ def assemble_deep_agent(
                 invocation_context=tool_invocation_context,
                 node_debug_service=node_debug_service,
                 mcp_connection_service=mcp_connection_service,
+                gateway_channel_client=gateway_channel_client,
             ),
         )
 

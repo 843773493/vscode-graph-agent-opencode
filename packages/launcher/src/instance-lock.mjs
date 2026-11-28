@@ -9,6 +9,29 @@ import {
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+export async function acquireLauncherInstance(options) {
+  const { Lock, openLock } = await import("@lickle/lock");
+  const { boxteamHome, runtime, killImpl = process.kill } = options;
+  const lockPath = launcherLockPath(boxteamHome);
+  mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  // 串行检查和发布实例身份，避免两个启动入口同时替换失效锁或读到半份记录。
+  const guard = await openLock(`${lockPath}.admission`, Lock.Exclusive, { timeout: 5_000 });
+  try {
+    const current = readLauncherLock(boxteamHome);
+    if (current && processIsAlive(current.value.pid, killImpl)) {
+      if (current.value.version !== runtime.version ||
+          (current.value.distribution === "source-development") !== (runtime.distribution === "source-development")) {
+        throw new Error(`同一 Home 已有不兼容的 Launcher，原实例保持运行。` +
+          ` home=${path.resolve(boxteamHome)} pid=${current.value.pid}` +
+          ` 运行版本=${current.value.version} 来源=${current.value.distribution} manifest=${current.value.manifest_path}` +
+          ` 请求版本=${runtime.version} 来源=${runtime.distribution}；需要切换时请显式执行 boxteam restart`);
+      }
+      return { owned: false, ...current };
+    }
+    return { owned: true, ...acquireLauncherLock(options) };
+  } finally { await guard.drop(); }
+}
+
 export function launcherLockPath(boxteamHome) {
   return path.join(path.resolve(boxteamHome), "state", "launcher.lock");
 }
@@ -17,8 +40,10 @@ export function readLauncherLock(boxteamHome) {
   const lockPath = launcherLockPath(boxteamHome);
   try {
     const value = JSON.parse(readFileSync(lockPath, "utf8"));
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      throw new TypeError("锁文件根节点不是对象");
+    if (value === null || typeof value !== "object" || Array.isArray(value) || value.schema_version !== 1 ||
+        !Number.isInteger(value.pid) || value.pid <= 0 ||
+        ["token", "version", "distribution", "manifest_path"].some(key => typeof value[key] !== "string" || !value[key].trim())) {
+      throw new TypeError("锁文件缺少有效的实例身份，原记录已保留");
     }
     return { path: lockPath, value };
   } catch (error) {

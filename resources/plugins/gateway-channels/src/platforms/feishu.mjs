@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 import axios from "axios";
 import { HttpsProxyAgent } from "https-proxy-agent";
@@ -17,6 +18,7 @@ import {
 } from "../shared.mjs";
 
 const REGISTRATION_ENDPOINT = "/oauth/v1/app/registration";
+const sendSignal = new AsyncLocalStorage();
 const REGISTRATION_DOMAINS = Object.freeze({
   feishu: "https://accounts.feishu.cn",
   lark: "https://accounts.larksuite.com",
@@ -62,12 +64,10 @@ export function createFeishuHttp({ proxyUrl, signal } = {}) {
     timeout: 15_000,
     ...(agent ? { httpAgent: agent, httpsAgent: agent } : {}),
   });
-  if (signal) {
-    http.interceptors.request.use(config => ({
-      ...config,
-      signal: config.signal ? AbortSignal.any([signal, config.signal]) : signal,
-    }));
-  }
+  http.interceptors.request.use(config => {
+    const signals = [signal, sendSignal.getStore(), config.signal].filter(Boolean);
+    return { ...config, ...(signals.length ? { signal: AbortSignal.any(signals) } : {}) };
+  });
   http.interceptors.response.use(response => response.data);
   return { http, agent };
 }
@@ -264,7 +264,7 @@ export function parseTextMessage(packet, botOpenId) {
     occurredAt,
     conversationId: safeIdentifier(message.chat_id, "飞书会话身份"),
     conversationKind: message.chat_type === "p2p" ? "direct" : "group",
-    topicId: typeof message.thread_id === "string" && message.thread_id ? message.thread_id : undefined,
+    topicId: message.thread_id ? safeIdentifier(message.root_id ?? message.message_id, "飞书话题根消息") : undefined,
     tenantId: packet?.header?.tenant_key ?? packet?.tenant_key ?? sender.tenant_key,
     senderId: safeIdentifier(senderId, "飞书发送者身份"),
     senderName: sender.sender_name ?? senderId,
@@ -321,7 +321,6 @@ export class FeishuAccountConnection {
             return { code: 0 };
           } catch (error) {
             logger.error("飞书消息处理失败", error);
-            await this.emitStatus("failed", providerError(error, { secrets, code: "feishu_inbound_failed" }));
             throw error;
           }
         },
@@ -404,8 +403,6 @@ export class FeishuAccountConnection {
         trigger_kind: message.conversationKind === "direct" ? "direct_text" : "group_mention_text",
         mention_verified: message.conversationKind === "group" && message.mentioned,
         historical: false,
-        reply_deadline_at: new Date(Date.parse(message.occurredAt) + 24 * 60 * 60_000).toISOString(),
-        reply_budget: 50,
       },
     });
   }
@@ -428,23 +425,26 @@ export class FeishuAccountConnection {
     });
   }
 
-  async send(request) {
+  async send(request, signal) {
+    abortError(signal);
     requireValue(this.ws?.getConnectionStatus().state === "connected",
       "account_not_connected", "飞书账号当前未连接", false, "failed");
-    const deadline = request.reply_deadline_at ? Date.parse(request.reply_deadline_at) : NaN;
-    requireValue(Number.isFinite(deadline) && deadline > Date.now(),
-      "reply_window_expired", "飞书回复窗口已经过期", false, "failed");
-    const sourceMessageId = safeIdentifier(request.source_message_id, "飞书原消息身份");
+    const chatId = safeIdentifier(request.conversation?.conversation_id, "飞书会话身份");
     try {
-      const response = await this.client.im.v1.message.reply({
-        path: { message_id: sourceMessageId },
-        data: {
-          content: JSON.stringify({ text: request.segment.text }),
-          msg_type: "text",
-          uuid: deliveryUuid(request.segment),
-          ...(request.conversation?.topic_id ? { reply_in_thread: true } : {}),
-        },
-      });
+      const data = {
+        content: JSON.stringify({ text: request.segment.text }),
+        msg_type: "text",
+        uuid: deliveryUuid(request.segment),
+      };
+      // 话题必须保持原话题归属；普通聊天直接按 chat_id 发送，允许持续通知。
+      const response = await sendSignal.run(signal, () => request.conversation?.topic_id
+        ? this.client.im.v1.message.reply({
+          path: { message_id: safeIdentifier(request.conversation.topic_id, "飞书话题根消息") },
+          data: { ...data, reply_in_thread: true },
+        })
+        : this.client.im.v1.message.create({
+          params: { receive_id_type: "chat_id" }, data: { ...data, receive_id: chatId },
+        }));
       if (response?.code !== 0) {
         throw failure("feishu_rejected", rejectionMessage(response, "飞书拒绝发送"), false, "failed");
       }
@@ -480,6 +480,4 @@ export class FeishuAccountConnection {
 
 export const feishuTextLimits = Object.freeze({
   max_segment_characters: 20_000,
-  max_reply_segments: 50,
-  reply_window_seconds: 86_400,
 });

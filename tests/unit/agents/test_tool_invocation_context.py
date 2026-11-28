@@ -23,6 +23,7 @@ from app.core.model_delta_context import (
     set_current_model_delta_sink,
 )
 from app.core.turn_execution_scope import ScopeCancelledError, TurnExecutionScope
+from app.schemas.gateway.channels import ChannelMessageSendRequest
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.schemas.internal_v2.text_mutation import (
     TextMutationReceiptDTO,
@@ -69,6 +70,51 @@ async def test_mcp_cancel_commits_same_unknown_receipt_before_timeout_or_interru
         case.model_delta_sink.fail_tool_invocation.assert_awaited_once_with(
             "mcp-model", "mcp-call", error=receipt.model_dump_json(), artifact=receipt.as_artifact(),
         )
+    finally:
+        case.release_commit.set()
+        reset_current_model_delta_sink(token)
+
+
+@pytest.mark.parametrize("local_timeout", [False, True])
+async def test_channel_interruption_commits_unknown_without_retry_or_message_body(
+    tool_invocation_failure_case, local_timeout,
+):
+    case = tool_invocation_failure_case
+    middleware = ToolInvocationContextMiddleware(ToolInvocationContext(tool_timeout_seconds=0.03 if local_timeout else None))
+    request = ChannelMessageSendRequest(owner={"gateway_id": "gateway_00000000000040008000000000000001",
+        "workspace_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "ses_019c0d94c86473198d801cbee5588f88",
+        "thread_id": "thr_019c0d94c86473198d801cbee5588f88"}, source_operation_id="workbench",
+        operation_id="channel-send-operation", text="不要在失败回执复制这段正文")
+    entered = asyncio.Event()
+
+    async def handler(_request_value):
+        entered.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            raise asyncio.CancelledError(request) from None
+
+    token = set_current_model_delta_sink(case.model_delta_sink)
+    try:
+        task = asyncio.create_task(middleware.awrap_tool_call(_request("channel-call", model_call_id="channel-model"), handler))
+        await asyncio.wait_for(entered.wait(), 1)
+        if not local_timeout:
+            task.cancel()
+        await asyncio.wait_for(case.commit_started.wait(), 1)
+        assert not task.done()
+        case.release_commit.set()
+        if local_timeout:
+            result = await task
+            assert result.status == "error"
+            assert json.loads(result.content)["status"] == "unknown"
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        recorded = json.loads(case.model_delta_sink.fail_tool_invocation.await_args.kwargs["error"])
+        assert recorded["status"] == "unknown" and recorded["operation_id"] == request.operation_id
+        assert recorded["failure"]["retryable"] is False
+        assert request.text not in json.dumps(recorded, ensure_ascii=False)
     finally:
         case.release_commit.set()
         reset_current_model_delta_sink(token)

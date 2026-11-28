@@ -10,6 +10,8 @@ Unicode true
   !error "OUTPUT is required"
 !endif
 
+!define MUI_ICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
+!define MUI_UNICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
 !include "MUI2.nsh"
 
 Name "BoxTeam"
@@ -79,12 +81,13 @@ Section "BoxTeam" MainSection
   File /r "${INPUTDIR}\*"
 
   CreateDirectory "$SMPROGRAMS\BoxTeam"
-  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam.lnk" "$INSTDIR\BoxTeam.exe"
-  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk" "$INSTDIR\BoxTeamDoctor.exe" "--json"
-  CreateShortCut "$DESKTOP\BoxTeam.lnk" "$INSTDIR\BoxTeam.exe"
+  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam.lnk" "$INSTDIR\BoxTeam.exe" "" "$INSTDIR\BoxTeam.exe" 0
+  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk" "$INSTDIR\BoxTeamDoctor.exe" "--json" "$INSTDIR\BoxTeamDoctor.exe" 0
+  CreateShortCut "$DESKTOP\BoxTeam.lnk" "$INSTDIR\BoxTeam.exe" "" "$INSTDIR\BoxTeam.exe" 0
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam" "DisplayName" "BoxTeam"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam" "DisplayIcon" '"$INSTDIR\BoxTeam.exe",0'
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam" "UninstallString" "$INSTDIR\Uninstall.exe"

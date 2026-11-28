@@ -17,8 +17,8 @@ for (const kind of ["workspace", "artifacts"]) {
 }
 const moduleUrl = new URL("./build-input-fingerprint.mjs", import.meta.url).href;
 const golden = {
-  "linux-x64": "3b482d565584aecdea7cb97a5a95d0f45a21ff39ae79c53a61e8d9b74003a94c",
-  "windows-x64": "6686eef680ffcd549d2d69ceb1cc60dd0cfc771bd195606e328bb461b0b01f07",
+  "linux-x64": "7f72f1db96b21736f1cd035cef83d8932800ff28c9c71ff02b33d4e5e2db7480",
+  "windows-x64": "6b1a5970fce7c5dcb971029cbea8fee220584a0c780c9c2fc5b4acdb8a6f4f77",
 };
 
 function sourceFixture(targetPlatform, scenario) {
@@ -40,10 +40,13 @@ function sourceFixture(targetPlatform, scenario) {
     ["packages/launcher/input.mjs", "export {};\n"],
     ["packaging/runtime/input.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "// install\n"],
+    ["scripts/release/package-runtime.mjs", "// runtime\n"],
+    ["scripts/release/internal/package-product.mjs", "// packaging\n"],
+    ["scripts/release/source-policy.mjs", "// source policy\n"],
   ];
   for (const platform of Object.keys(golden)) {
     inputs.push([`packages/runtime-${platform}/package.json`, `${platform}\n`]);
-    inputs.push([`scripts/release/package-${platform}.mjs`, `// ${platform}\n`]);
+
   }
   // 逆序落盘，以免测试仅依赖目录插入顺序；不复制仓库或创建业务数据。
   for (const [relative, bytes] of inputs.reverse()) {
@@ -55,6 +58,8 @@ function sourceFixture(targetPlatform, scenario) {
   mkdirSync(path.join(root, "src/clients/shared"), { recursive: true });
   mkdirSync(path.join(root, "scripts/plugins"), { recursive: true });
   mkdirSync(path.join(root, "sdk"), { recursive: true });
+  mkdirSync(path.join(root, "packaging/archives"), { recursive: true });
+  mkdirSync(path.join(root, "packaging/installers"), { recursive: true });
   return root;
 }
 
@@ -252,6 +257,26 @@ describe("构建输入指纹的文件读取", () => {
       expect(computeBuildInputFingerprint({ projectRoot, targetPlatform })).not.toBe(initialFingerprint);
     });
 
+    test(`${targetPlatform}共用归档与安装模板变化会使构建失效`, () => {
+      const projectRoot = sourceFixture(targetPlatform, "shared-packaging-inputs");
+      const fingerprint = () => computeBuildInputFingerprint({ projectRoot, targetPlatform });
+      for (const relative of ["packaging/archives/zip.mjs", "packaging/installers/windows.nsi"]) {
+        const before = fingerprint();
+        writeFileSync(path.join(projectRoot, relative), "原始产品输入\n");
+        expect(fingerprint()).not.toBe(before);
+        const original = fingerprint();
+        writeFileSync(path.join(projectRoot, relative), "修改后的产品输入\n");
+        expect(fingerprint()).not.toBe(original);
+        const directory = path.dirname(relative);
+        writeFileSync(path.join(projectRoot, directory, "AGENTS.md"), "开发说明\n");
+        writeFileSync(path.join(projectRoot, directory, "fixture.test.mjs"), "测试正文\n");
+        const withDevelopmentFiles = fingerprint();
+        writeFileSync(path.join(projectRoot, directory, "AGENTS.md"), "更新说明\n");
+        writeFileSync(path.join(projectRoot, directory, "fixture.test.mjs"), "更新测试\n");
+        expect(fingerprint()).toBe(withDevelopmentFiles);
+      }
+    });
+
     test(`${targetPlatform}规范化构建生成JSON的行尾但保留其他输入原字节`, () => {
       const projectRoot = sourceFixture(targetPlatform, "clean-line-endings");
       const textPath = path.join(projectRoot, "src/clients/shared/core/i18n/actionTitles.en.json");
@@ -430,8 +455,8 @@ describe("构建输入指纹的文件读取", () => {
         expect(result.bufferCount).toBe(1);
         expect(result.maxRequestedBytes).toBeLessThanOrEqual(64 * 1024);
         expect(result.reads).toBeGreaterThan(16);
-        expect(result.opens).toBe(18);
-        expect(result.closes).toBe(18);
+        expect(result.opens).toBe(20);
+        expect(result.closes).toBe(20);
         expect(result.remainingDescriptors).toBe(0);
         if (scenario === "bounded") {
           expect(result.metadataStats).toBeGreaterThan(0);

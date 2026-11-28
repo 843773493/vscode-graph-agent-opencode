@@ -84,7 +84,9 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
     ["src/workspace-services/example.ts", "service"], ["packages/launcher/package.json", "{}"],
     ["packaging/runtime/example.mjs", "runtime"], ["scripts/install/runtime-postinstall.mjs", "postinstall"],
     [`packages/runtime-${targetPlatform}/package.json`, "{}"],
-    [`scripts/release/package-${targetPlatform}.mjs`, "build"],
+    ["scripts/release/package-runtime.mjs", "build"],
+    ["scripts/release/internal/package-product.mjs", "export {};\n"],
+    ["scripts/release/source-policy.mjs", "export {};\n"],
   ];
   const sourceDirectories = new Set(
     sourceFiles
@@ -99,6 +101,9 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
   }
   fs.mkdirSync(path.join(projectRoot, "src/clients/shared"), { recursive: true });
   fs.mkdirSync(path.join(projectRoot, "scripts/plugins"), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, "sdk"), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, "packaging/archives"), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, "packaging/installers"), { recursive: true });
   process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
   const { buildReleaseInstallCommand, ensureCurrentLocalPackage } = await import(scriptUrl);
   const { computeBuildInputFingerprint } = await import(new URL("../../packaging/runtime/build-input-fingerprint.mjs", scriptUrl));

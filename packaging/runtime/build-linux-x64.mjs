@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import {
   cpSync,
   existsSync,
@@ -37,7 +38,8 @@ import {
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
-const outputRoot = path.join(projectRoot, "out", "packaging", "linux-x64");
+const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
+const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "linux-x64"));
 const downloadRoot = path.join(outputRoot, "downloads");
 const stageRoot = path.join(outputRoot, "stage");
 const runtimePackageRoot = path.join(stageRoot, "runtime-linux-x64", "package");

@@ -24,13 +24,16 @@ const scopePath = 'src/clients/workbench/src/extensions/pluginScope.ts';
 const scopeSource = await readFile(scopePath, 'utf8');
 const editorPath = 'src/clients/workbench/src/extensions/pluginEditor.ts';
 const editorSource = await readFile(editorPath, 'utf8');
-const sourceFingerprint = createHash('sha256').update(source).update(scopeSource).update(editorSource).digest('hex');
 const managementTargetPath = 'src/clients/workbench/src/managementTarget.ts';
 const managementTargetSource = await readFile(managementTargetPath, 'utf8');
 const configurationPath = 'src/clients/workbench/src/settings/pluginConfiguration.ts';
 const configurationSource = await readFile(configurationPath, 'utf8');
+const sourceOwnerPath = 'src/clients/workbench/src/settings/sourceOwner.ts';
+const sourceOwnerSource = await readFile(sourceOwnerPath, 'utf8');
 const mcpCommandPath = 'src/clients/workbench/src/mcp/commands.ts';
 const mcpCommandSource = await readFile(mcpCommandPath, 'utf8');
+const sourceFingerprint = createHash('sha256').update(source).update(scopeSource).update(editorSource)
+  .update(configurationSource).update(sourceOwnerSource).update(mcpCommandSource).digest('hex');
 
 function declaration(name) {
   const scopeOwner = ['pluginStateLabel', 'pluginActions', 'PluginScope'].includes(name);
@@ -59,10 +62,10 @@ function managementDeclaration(name) {
   return ts.transpile(printed, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 }
 
-function configurationDeclaration(name) {
-  const parsed = ts.createSourceFile(configurationPath, configurationSource, ts.ScriptTarget.Latest, true);
+function configurationDeclaration(name, path = configurationPath, text = configurationSource) {
+  const parsed = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const node = parsed.statements.find(statement => statement.name?.text === name);
-  if (!node) throw new Error(`实际源码缺少 ${configurationPath}#${name}`);
+  if (!node) throw new Error(`实际源码缺少 ${path}#${name}`);
   const printed = ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, parsed).replace(/^export /gm, '');
   return ts.transpile(printed, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 }
@@ -192,8 +195,52 @@ function operation(gatewayId = 'gateway-original', operationId = 'operation-orig
 }
 
 afterAll(() => writeFile(join(run.artifactsDir, 'source-fingerprint.json'), `${JSON.stringify({
-  paths: [sourcePath, scopePath, editorPath], sha256: sourceFingerprint,
+  paths: [sourcePath, scopePath, editorPath, configurationPath, sourceOwnerPath, mcpCommandPath], sha256: sourceFingerprint,
 }, null, 2)}\n`));
+
+test('插件绑定读取使用实际来源目录，无内置层时仍能取得 Gateway、工作区及新工作区默认绑定', async () => {
+  const calls = [];
+  let sources = [{ source_key: 'parent-custom', layer: 'source', precedence: 0 }, { source_key: 'entry-custom', layer: 'source', precedence: 1 }];
+  const binding = { package_id: 'sample', package_version: '1.0.0', plugin_id: 'browser', enabled: true };
+  class Owner {
+    constructor(target) { this.target = { ...target }; }
+    async list() { calls.push({ operation: 'list', target: this.target }); return { sources }; }
+    async read(key) {
+      if (key !== 'entry-custom') throw new Error('不能猜测内置来源');
+      calls.push({ operation: 'read', key, target: this.target });
+      return { source_effective: { plugins: { runtime: { entries: [binding] }, workspace_defaults: { entries: [{ ...binding, enabled: false }] } } } };
+    }
+  }
+  const read = localizedFunction('ConfigurationSourceOwner', `${configurationDeclaration('bindingsAt')}\n${configurationDeclaration('readPluginBindings')}\nreturn readPluginBindings;`)(Owner);
+  const gateway = { gateway_id: 'gateway-original', gateway_connection_id: 'route-original' };
+  expect(await read('gateway', gateway)).toEqual([binding]);
+  expect(await read('workspace', { ...gateway, workspace_id: 'workspace-a' })).toEqual([{ ...binding, workspace_id: 'workspace-a' }]);
+  expect(await read('defaults', gateway)).toEqual([{ ...binding, enabled: false }]);
+  expect(calls.filter(call => call.operation === 'read').map(call => call.key)).toEqual(Array(3).fill('entry-custom'));
+  expect(calls.every(call => call.target.gateway_connection_id === 'route-original')).toBe(true);
+  sources = [];
+  await expect(read('gateway', gateway)).rejects.toThrow(t('plugins.noConfigurationSource'));
+  expect(calls.filter(call => call.operation === 'read')).toHaveLength(3);
+});
+
+test('插件配置来源允许自定义父链，工作区开关不选择共享后端来源，Gateway 保留真实来源选择', async () => {
+  const choose = localizedFunction(`${configurationDeclaration('settingsSourceScope', sourceOwnerPath, sourceOwnerSource)}\n${configurationDeclaration('chooseSource')}\nreturn chooseSource;`)();
+  const custom = { source_key: 'custom-gateway', layer: 'source', precedence: 1, uri: 'boxteam://gateway/gateway-a/resources/config/custom' };
+  const gateway = { gateway_id: 'gateway-a' }, workspace = { ...gateway, workspace_id: 'workspace-a' };
+  const quick = { async pick(items) { return items.at(-1); } };
+  expect(await choose(quick, [custom], 'gateway', gateway, 'Gateway')).toBe(custom);
+  expect(await choose(quick, [custom], 'defaults', gateway, '新工作区默认')).toBe(custom);
+  const local = { source_key: 'custom-workspace', layer: 'source', precedence: 2, uri: 'boxteam://workspace/workspace-a/resources/config/custom' };
+  const shared = { source_key: 'shared', layer: 'source', precedence: 1, uri: 'boxteam://user/local/resources/config/shared' };
+  expect(await choose(quick, [shared, local], 'workspace', workspace, 'Workspace')).toBe(local);
+  await expect(choose(quick, [shared], 'workspace', workspace, 'Workspace')).rejects.toThrow(t('plugins.noWritableScopeSource'));
+  let options;
+  const user = { source_key: 'user', layer: 'user', precedence: 0 };
+  expect(await choose({ async pick(items) { options = items; return items[1]; } }, [user, custom], 'gateway', gateway, 'Gateway')).toBe(custom);
+  expect(options[1]).toMatchObject({ label: t('plugins.source.custom'), detail: custom.uri });
+  await expect(choose(quick, [{ source_key: 'inline', layer: 'inline' }], 'gateway', gateway, 'Gateway'))
+    .rejects.toThrow(t('plugins.noWritableScopeSource'));
+});
 
 test('安装入口只为当前原生 Gateway 提供本机包，远端只提供自有来源与原操作查询', async () => {
   for (const native of [true, false]) {
@@ -921,7 +968,7 @@ test('MCP 配置和插件私有参数交给各自原命令，Gateway 插件不�
   const accessor = { get: token => token === serviceToken ? service : { async executeCommand(...args) { commands.push(args); } } };
   await run(accessor, server);
   expect(commands[0]).toEqual(['boxteam.settings.openTarget', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
-    name: 'gateway-original', connection_kind: 'remote_gateway' }, { workspace_id: 'workspace-a', source_layer: 'workspace' }, { settingsCategory: 'tools' }]);
+    name: 'gateway-original', connection_kind: 'remote_gateway' }, { workspace_id: 'workspace-a', source_scope: 'workspace' }, { settingsCategory: 'tools' }]);
   await run(accessor, server, true);
   expect(commands[1]).toEqual(['boxteam.settings.pluginParameters', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
     workspace_id: undefined, package_id: 'sample', package_version: '1.0.0', plugin_id: 'probe' }]);

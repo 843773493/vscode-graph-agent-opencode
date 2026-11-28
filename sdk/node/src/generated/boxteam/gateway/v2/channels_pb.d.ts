@@ -473,9 +473,9 @@ export declare const ChannelRegistrationFlowDTOSchema: GenMessage<ChannelRegistr
  */
 export declare type ChannelDeliveryDTO = Message<"boxteam.gateway.v2.ChannelDeliveryDTO"> & {
   /**
-   * @generated from field: string source_message_id = 1;
+   * @generated from field: optional string source_message_id = 1;
    */
-  sourceMessageId: string;
+  sourceMessageId?: string | undefined;
 
   /**
    * @generated from field: boxteam.gateway.v2.ChannelChatIdentity chat = 2;
@@ -493,8 +493,8 @@ export declare type ChannelDeliveryDTO = Message<"boxteam.gateway.v2.ChannelDeli
   turnId?: string | undefined;
 
   /**
-   * preparing | forwarding | accepted | not_received | waiting_reply | sending |
-   * sent | partial | failed | cancelled | empty | unknown
+   * preparing | forwarding | accepted | not_received | sending |
+   * sent | partial | failed | cancelled | unknown
    *
    * @generated from field: string status = 5;
    */
@@ -519,6 +519,11 @@ export declare type ChannelDeliveryDTO = Message<"boxteam.gateway.v2.ChannelDeli
    * @generated from field: optional boxteam.gateway.v2.ChannelFailureDTO failure = 9;
    */
   failure?: ChannelFailureDTO | undefined;
+
+  /**
+   * @generated from field: repeated string platform_message_ids = 10;
+   */
+  platformMessageIds: string[];
 };
 
 /**
@@ -811,16 +816,6 @@ export declare type ChannelTextLimits = Message<"boxteam.gateway.v2.ChannelTextL
    * @generated from field: uint32 max_segment_characters = 1;
    */
   maxSegmentCharacters: number;
-
-  /**
-   * @generated from field: uint32 max_reply_segments = 2;
-   */
-  maxReplySegments: number;
-
-  /**
-   * @generated from field: uint32 reply_window_seconds = 3;
-   */
-  replyWindowSeconds: number;
 };
 
 /**
@@ -1307,16 +1302,6 @@ export declare type ChannelInboundMessage = Message<"boxteam.gateway.v2.ChannelI
    * @generated from field: bool historical = 9;
    */
   historical: boolean;
-
-  /**
-   * @generated from field: optional string reply_deadline_at = 10;
-   */
-  replyDeadlineAt?: string | undefined;
-
-  /**
-   * @generated from field: optional uint32 reply_budget = 11;
-   */
-  replyBudget?: number | undefined;
 };
 
 /**
@@ -1443,19 +1428,14 @@ export declare type ChannelSendRequest = Message<"boxteam.gateway.v2.ChannelSend
   conversation?: ChannelRuntimeConversation | undefined;
 
   /**
-   * @generated from field: string source_message_id = 4;
+   * @generated from field: optional string source_message_id = 4;
    */
-  sourceMessageId: string;
+  sourceMessageId?: string | undefined;
 
   /**
    * @generated from field: boxteam.gateway.v2.ChannelOutboundSegment segment = 5;
    */
   segment?: ChannelOutboundSegment | undefined;
-
-  /**
-   * @generated from field: optional string reply_deadline_at = 6;
-   */
-  replyDeadlineAt?: string | undefined;
 };
 
 /**
@@ -1524,4 +1504,151 @@ export declare type ChannelSendEventDTO = Message<"boxteam.gateway.v2.ChannelSen
  * Use `create(ChannelSendEventDTOSchema)` to create a new message.
  */
 export declare const ChannelSendEventDTOSchema: GenMessage<ChannelSendEventDTO>;
+
+/**
+ * 模型只选择本 Thread 的完整聊天身份与当前绑定 revision，不接受平台裸地址。
+ *
+ * @generated from message boxteam.gateway.v2.ChannelReplyTarget
+ */
+export declare type ChannelReplyTarget = Message<"boxteam.gateway.v2.ChannelReplyTarget"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.ChannelChatIdentity chat = 1;
+   */
+  chat?: ChannelChatIdentity | undefined;
+
+  /**
+   * @generated from field: uint64 binding_revision = 2;
+   */
+  bindingRevision: bigint;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.ChannelReplyTarget.
+ * Use `create(ChannelReplyTargetSchema)` to create a new message.
+ */
+export declare const ChannelReplyTargetSchema: GenMessage<ChannelReplyTarget>;
+
+/**
+ * @generated from message boxteam.gateway.v2.ChannelThreadContextRequest
+ */
+export declare type ChannelThreadContextRequest = Message<"boxteam.gateway.v2.ChannelThreadContextRequest"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.ChannelBindingTarget owner = 1;
+   */
+  owner?: ChannelBindingTarget | undefined;
+
+  /**
+   * @generated from field: string source_operation_id = 2;
+   */
+  sourceOperationId: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.ChannelThreadContextRequest.
+ * Use `create(ChannelThreadContextRequestSchema)` to create a new message.
+ */
+export declare const ChannelThreadContextRequestSchema: GenMessage<ChannelThreadContextRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.ChannelThreadContextDTO
+ */
+export declare type ChannelThreadContextDTO = Message<"boxteam.gateway.v2.ChannelThreadContextDTO"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.ChannelBindingTarget owner = 1;
+   */
+  owner?: ChannelBindingTarget | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.ChannelBindingDTO bindings = 2;
+   */
+  bindings: ChannelBindingDTO[];
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.ChannelReplyTarget source = 3;
+   */
+  source?: ChannelReplyTarget | undefined;
+
+  /**
+   * @generated from field: optional string source_message_id = 4;
+   */
+  sourceMessageId?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.ChannelRuntimeSender source_sender = 5;
+   */
+  sourceSender?: ChannelRuntimeSender | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.ChannelThreadContextDTO.
+ * Use `create(ChannelThreadContextDTOSchema)` to create a new message.
+ */
+export declare const ChannelThreadContextDTOSchema: GenMessage<ChannelThreadContextDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.ChannelMessageSendRequest
+ */
+export declare type ChannelMessageSendRequest = Message<"boxteam.gateway.v2.ChannelMessageSendRequest"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.ChannelBindingTarget owner = 1;
+   */
+  owner?: ChannelBindingTarget | undefined;
+
+  /**
+   * @generated from field: string source_operation_id = 2;
+   */
+  sourceOperationId: string;
+
+  /**
+   * @generated from field: string operation_id = 3;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string text = 4;
+   */
+  text: string;
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.ChannelReplyTarget target = 5;
+   */
+  target?: ChannelReplyTarget | undefined;
+
+  /**
+   * @generated from field: optional uint32 timeout_ms = 6;
+   */
+  timeoutMs?: number | undefined;
+
+  /**
+   * @generated from field: bool recovery = 7;
+   */
+  recovery: boolean;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.ChannelMessageSendRequest.
+ * Use `create(ChannelMessageSendRequestSchema)` to create a new message.
+ */
+export declare const ChannelMessageSendRequestSchema: GenMessage<ChannelMessageSendRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.ChannelMessageSendResult
+ */
+export declare type ChannelMessageSendResult = Message<"boxteam.gateway.v2.ChannelMessageSendResult"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.ChannelBindingDTO binding = 1;
+   */
+  binding?: ChannelBindingDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.ChannelDeliveryDTO delivery = 2;
+   */
+  delivery?: ChannelDeliveryDTO | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.ChannelMessageSendResult.
+ * Use `create(ChannelMessageSendResultSchema)` to create a new message.
+ */
+export declare const ChannelMessageSendResultSchema: GenMessage<ChannelMessageSendResult>;
 

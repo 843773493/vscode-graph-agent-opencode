@@ -2,6 +2,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { ConfigurationEntities, definitionObject, definitionValue, localProfilePath, type ConfigurationSelector, type DefinitionKind } from '../../../web/src/components/settings/ConfigurationEntities.js';
 import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ModelConnectionProbe } from '../../../web/src/components/settings/ModelConnectionProbe.js';
+import type { CatalogChoice } from '../../../web/src/components/settings/ModelCatalogSelect.js';
 import styles from '../../../web/src/components/settings/configurationEntities.css?text';
 import { Action, toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
@@ -85,7 +86,16 @@ export class ConfigurationEntityView extends Disposable {
     const body = document.createElement('div'); body.style.cssText = 'flex:1;min-height:0';
     container.append(header, body); element.replaceChildren(container);
     this.surface = this._register(new ReactSurface(body, [styles], diagnostic => this.log.error(diagnostic)));
-    this._register(source.onDidChange(() => { if (!this.editingNode) { this.nodeTargets.clear(); this.render(); } }));
+    let observedDocument = source.document;
+    this._register(source.onDidChange(() => {
+      if (this.editingNode) return;
+      // dirty／提交状态通知及同基线补读不使写入归属失效；真实来源变化才重新确认共享边界。
+      const current = source.document;
+      if ('source_baseline' in current && 'source_baseline' in observedDocument
+        && JSON.stringify(observedDocument.source_baseline) !== JSON.stringify(current.source_baseline)) this.nodeTargets.clear();
+      observedDocument = current;
+      this.render();
+    }));
     const receive = (snapshot: Awaited<ReturnType<SecretsClient['list']>>) => {
       this.credentialNames = Object.fromEntries(snapshot.items.map(item => [item.id, item.name])); this.render();
     };
@@ -149,25 +159,7 @@ export class ConfigurationEntityView extends Disposable {
       onSelectModel={id => { this.selectedModelId = id; this.render(); }}
       catalogTarget={{ gateway_id: this.source.location.gateway_id, workspace_id: document.workspace_id,
         gateway_connection_id: this.source.location.gateway_connection_id }} catalogSignal={this.lifetime.signal}
-      onProviderTemplate={(id, choice) => this.run(async () => {
-        const original = definitionObject(definitionValue(this.source.readDraft(), ['settings', 'workspace', 'llm', 'providers', id]));
-        const before = this.connectionEdits.get(id) ?? 0;
-        this.editNodeFields({ provider_id: id }, [
-          { path: ['model_options', 'custom_llm_provider'], value: choice.id || 'openai' },
-          { path: ['model_options', 'endpoint'], value: choice.endpoint ?? '' },
-          { path: ['model_options', 'api_mode'], value: { protocol: choice.protocol ?? 'chat_completions', supports_reasoning: {} } },
-        ]);
-        const target = this.nodeTargets.get(this.nodeKey({ provider_id: id }));
-        if (!target) throw new Error(t('configuration.inspect.missing'));
-        const options = definitionObject(definitionValue(this.source.readDraft(), [...target.path, 'settings', 'model_options']));
-        if (choice.id && (original.name === t('configuration.catalog.newProvider') || original.name === target.options.custom_llm_provider)) {
-          this.source.editPath(['llm', 'providers', id, 'name'], choice.id);
-          this.rememberNode({ provider_id: id }, target.path, target.options);
-        }
-        // 首次选服务商只填模板；存在明确凭据后才自动发现目录。
-        if ((options.api_key ?? target.options.api_key) || (options.auth ?? target.options.auth)) this.commitConnection(id);
-        else this.connectionEdits.set(id, before);
-      })}
+      onProviderTemplate={(id, choice) => this.run(() => this.selectProvider(id, choice))}
       onAddModel={(id, model) => this.run(() => this.addModel(id, model))}
       onShowActions={(id, modelId, anchor) => this.run(() => this.showDefinitionActions(id, modelId, anchor))}
       onConnectionCommit={id => this.run(() => this.commitConnection(id))}
@@ -254,6 +246,22 @@ export class ConfigurationEntityView extends Disposable {
   private editNode(selector: ConfigurationSelector, path: (string | number)[], value: unknown): void {
     this.editNodeFields(selector, [{ path, value }]);
   }
+  private selectProvider(id: string, choice: CatalogChoice): void {
+    const before = this.connectionEdits.get(id) ?? 0;
+    const selector = { provider_id: id };
+    const target = this.nodeTargets.get(this.nodeKey(selector));
+    if (!target) throw new Error(t('configuration.inspect.missing'));
+    const options = definitionObject(definitionValue(this.source.readDraft(), [...target.path, 'settings', 'model_options']));
+    const changes = [{ path: ['model_options', 'custom_llm_provider'], value: choice.id }];
+    // 模板只补缺失字段；手填或无模板的目录项不改地址、协议、推理与流式设置。
+    if (choice.endpoint && !(options.endpoint ?? target.options.endpoint)) changes.push({ path: ['model_options', 'endpoint'], value: choice.endpoint });
+    const mode = definitionObject(options.api_mode), inheritedMode = definitionObject(target.options.api_mode);
+    if (choice.protocol && !(mode.protocol ?? inheritedMode.protocol)) changes.push({ path: ['model_options', 'api_mode', 'protocol'], value: choice.protocol });
+    this.editNodeFields(selector, changes);
+    // 首次选服务商只填模板；存在明确凭据后才自动发现目录。
+    if ((options.api_key ?? target.options.api_key) || (options.auth ?? target.options.auth)) this.commitConnection(id);
+    else this.connectionEdits.set(id, before);
+  }
   private editNodeFields(selector: ConfigurationSelector, changes: { path: (string | number)[]; value: unknown }[]): void {
     this.check();
     const target = this.nodeTargets.get(this.nodeKey(selector));
@@ -261,14 +269,6 @@ export class ConfigurationEntityView extends Disposable {
     const edits: { path: (string | number)[]; value: unknown }[] = [...(target.create ?? [])];
     for (const { path, value } of changes) {
       edits.push({ path: path[0] === 'extends' ? [...target.path, ...path] : [...target.path, 'settings', ...path], value });
-      if (path.join('.') === 'model_options.api_mode') {
-        const handler = changes.find(change => change.path.join('.') === 'model_options.custom_llm_provider')?.value
-          ?? definitionValue(this.source.readDraft(), [...target.path, 'settings', 'model_options', 'custom_llm_provider']) ?? target.options.custom_llm_provider;
-        const protocol = definitionObject(value).protocol;
-        if (['', 'openai', 'anthropic'].includes(String(handler ?? '')) && ['chat_completions', 'responses', 'anthropic_messages'].includes(String(protocol))) {
-          edits.push({ path: [...target.path, 'settings', 'model_options', 'custom_llm_provider'], value: protocol === 'anthropic_messages' ? 'anthropic' : 'openai' });
-        }
-      }
     }
     // 编辑前取得归属，确认后同步写完整操作；原文本保存绝不会抢在字段写入前执行。
     this.editingNode = true;
@@ -400,7 +400,7 @@ export class ConfigurationEntityView extends Disposable {
     const id = kind === 'providers' ? `provider-${generateUuid()}` : label;
     if (kind === 'providers') {
       const profile = `provider-${generateUuid()}`;
-      this.source.editDocumentPaths([{ path: ['profiles', profile], value: { extends: 'context:workspace', settings: { model_options: { api_mode: { protocol: 'chat_completions' } } } } },
+      this.source.editDocumentPaths([{ path: ['profiles', profile], value: { extends: 'context:workspace', settings: {} } },
         { path: ['settings', 'workspace', 'llm', 'providers', id], value: { name: label, config_ref: `#/profiles/${profile}`, models: {} } }]);
       this.rememberNode({ provider_id: id }, ['profiles', profile], {});
       this.selectedModelId = undefined;

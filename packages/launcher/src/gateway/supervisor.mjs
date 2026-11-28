@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import open from "open";
+import { LAUNCHER_STARTUP_TIMEOUT_MS, openGatewayClient } from "./client.mjs";
 import {
   createGatewaySupervisorControl,
   gatewaySupervisorControlAddress,
@@ -14,9 +14,6 @@ import { closeServer, listenServer } from "./server-lifetime.mjs";
 const GATEWAY_HOST = "127.0.0.1";
 const GATEWAY_PORT = 8014;
 const RELEASE_DEFAULT_BACKEND_PORT = 8010;
-// TODO: Windows 嵌入式 Python 冷启动可能超过 POSIX 默认窗口。
-const GATEWAY_READY_TIMEOUT_MS =
-  process.platform === "win32" ? 180_000 : 90_000;
 const GATEWAY_CONNECTION_DRAIN_TIMEOUT_SECONDS = 2;
 // 管理停机总期限120秒，另给普通HTTP连接drain及常见收尾留余量。
 export const GATEWAY_SHUTDOWN_TIMEOUT_MS = 150_000;
@@ -54,7 +51,7 @@ export function gatewayEndpoint(distribution, environment = process.env) {
 export async function waitForGateway({
   fetchImpl = fetch,
   url,
-  timeoutMs = GATEWAY_READY_TIMEOUT_MS,
+  timeoutMs = LAUNCHER_STARTUP_TIMEOUT_MS,
   intervalMs = 250,
   signal,
 }) {
@@ -368,30 +365,6 @@ export function installSignalForwarding(onStop, processObject = process, platfor
   };
 }
 
-export async function openGatewayBrowser({
-  url,
-  logger,
-}) {
-  if (typeof url !== "string" || url.length === 0) {
-    throw new TypeError("Gateway 浏览器 URL 必须是非空字符串");
-  }
-  let result;
-  try {
-    const child = await open(url);
-    // open在Windows等待启动器关闭后才交付child，不能再次等待已经发生的事件。
-    result = child.exitCode !== null || child.signalCode !== null
-      ? [child.exitCode, child.signalCode]
-      : await once(child, "close");
-  } catch (error) {
-    logger.warning(`无法自动打开浏览器（${String(error)}），请访问 ${url}`);
-    return;
-  }
-  const [code, signal] = result;
-  if (code !== 0 || signal !== null) {
-    logger.warning(`无法自动打开浏览器（exit=${String(code)}, signal=${signal ?? "none"}），请访问 ${url}`);
-  }
-}
-
 export async function superviseGateway({
   runtime,
   environment,
@@ -403,6 +376,7 @@ export async function superviseGateway({
   gatewayStderr = process.stderr,
   onRuntimeLogging,
   authorizeStop,
+  launcherInstance,
   processObject = process,
 }) {
   const endpoint = gatewayEndpoint(runtime.distribution, environment);
@@ -427,8 +401,7 @@ export async function superviseGateway({
 
   const activeEnvironment = activeGatewayEnvironment(environment);
   const controlAddress = gatewaySupervisorControlAddress(environment.BOXTEAM_HOME);
-  let desktopChild = null;
-  let desktopClosed = null;
+  const startupFinished = Promise.withResolvers();
   let currentChild = null;
   let startingChild = null;
   let handoffChain = Promise.resolve();
@@ -554,6 +527,16 @@ export async function superviseGateway({
         : createGatewaySupervisorControl({
             address: controlAddress,
             onRuntimeLogging,
+            async onConnect(payload) {
+              if (!launcherInstance || payload.pid !== launcherInstance.pid || payload.launcher_token !== launcherInstance.token) {
+                throw new Error("连接请求的 Launcher 实例身份不匹配");
+              }
+              await startupFinished.promise;
+              if (stopping || currentChild === null || currentChild.child.exitCode !== null || currentChild.child.signalCode !== null) {
+                throw new Error("Launcher 未就绪或正在停止，请检查启动日志");
+              }
+              return { pid: launcherInstance.pid, version: runtime.version, url: endpoint.url };
+            },
             onStop(payload) {
               if (typeof authorizeStop !== "function") throw new Error("Launcher 未提供停止授权入口");
               authorizeStop(payload);
@@ -595,16 +578,11 @@ export async function superviseGateway({
     if (publicListener !== null) {
       publicListener.setTarget({ host: endpoint.host, port: initialChild.childPort });
     }
-    if (openBrowser && runtime.desktopExecutable) {
-      desktopChild = spawnImpl(runtime.desktopExecutable, [`--gateway=${endpoint.url}`], {
-        env: environment, stdio: "inherit", windowsHide: false,
-      });
-      desktopClosed = new Promise(resolve => {
-        desktopChild.once("error", error => resolve({ error }));
-        desktopChild.once("close", (code, signal) => resolve({ code, signal }));
-      });
-    } else if (openBrowser) {
-      void openGatewayBrowser({ url: endpoint.url, logger });
+    startupFinished.resolve();
+    if (openBrowser) {
+      // 客户端只有连接归属；桌面关闭或无法打开，都不停止已经就绪的后台。
+      void openGatewayClient({ runtime, environment, url: endpoint.url, logger, spawnImpl })
+        .catch(error => logger.error(`无法打开桌面，后台仍运行于 ${endpoint.url}: ${String(error)}`));
     }
 
     while (true) {
@@ -612,34 +590,18 @@ export async function superviseGateway({
       if (observedChild === null) {
         throw new Error("Gateway supervisor active generation 丢失");
       }
-      const outcome = await Promise.race([
+      const [code, signal] = await Promise.race([
         observedChild.closeResult, stopFailure.then(error => { throw error; }),
-        ...(desktopClosed === null ? [] : [desktopClosed]),
       ]);
-      if (!Array.isArray(outcome)) {
-        if (outcome.error) throw outcome.error;
-        return outcome.signal ? 128 : outcome.code ?? 1;
-      }
-      const [code, signal] = outcome;
       observedChild.removeOutputForwarding();
       observedChild.removeSignalHandlers();
       if (currentChild !== observedChild) continue;
       return signal ? 128 : typeof code === "number" ? code : 1;
     }
   } finally {
+    startupFinished.resolve();
     const failures = [];
     for (const cleanup of [
-      async () => {
-        if (desktopChild && desktopChild.exitCode === null && desktopChild.signalCode === null) {
-          desktopChild.kill();
-          let timer;
-          try {
-            await Promise.race([desktopClosed, new Promise((_, reject) => {
-              timer = setTimeout(() => reject(new Error(`Electron 未退出: pid=${desktopChild.pid}`)), 5000);
-            })]);
-          } finally { clearTimeout(timer); }
-        }
-      },
       () => stopChildren(),
       () => control?.close(),
       () => publicListener?.close(),

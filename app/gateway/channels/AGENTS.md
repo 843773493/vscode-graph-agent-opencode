@@ -1,7 +1,7 @@
 # 目录用途
 
 `app/gateway/channels/` 是 Gateway 外部聊天通道的唯一领域 owner，负责插件运行注册、账号投影、
-有限注册 flow、聊天发现、会话绑定、近期交接／投递事实及 Workspace 结果回送。
+有限注册 flow、聊天发现、会话绑定、近期交接／投递事实及 Thread 模型工具发送。
 
 # 可修改内容
 
@@ -19,6 +19,8 @@
 
 - 账号唯一事实来自原插件参数；绑定和近期小型事实只使用 `gateway_config` KV 的单事务 owner。
 - 稳定 provider/chat/account/binding key 排除 package version，实际调用必须重新解析当前实例版本。
-- 先撤新输入、发送和观察准入，再沿原插件／Workspace owner 结清资源；失败必须明确暴露。
+- 先撤新输入和发送准入，再沿原插件／Workspace owner 结清资源；失败必须明确暴露。
 - 绑定写入执行 revision CAS；普通暖读不得联网、扫历史、重验整包或重算正文 hash。
 
+
+- 通道不观察 Turn 终态或读取 canonical 自动回送；来源保护由原执行 owner 收尾释放。发送通过唯一产品工具准入，target 必须是当前 Thread 的有效绑定。

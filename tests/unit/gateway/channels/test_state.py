@@ -10,7 +10,13 @@ import pytest
 from app.gateway.channels import state as channel_state_module
 from app.gateway.channels.state import ChannelStateOwner
 from app.gateway.control.gateway_state import GatewayStateStore
-from app.schemas.gateway.channels import ChannelBindingTarget, ChannelChatIdentity
+from app.schemas.gateway.channels import (
+    ChannelBindingTarget,
+    ChannelChatIdentity,
+    ChannelMessageSendRequest,
+    ChannelReplyTarget,
+    ChannelThreadContextRequest,
+)
 from app.services.infrastructure.config.state import ConfigConflictError
 
 GATEWAY_ID = "gateway_00000000000040008000000000000001"
@@ -50,264 +56,135 @@ def binding_target() -> ChannelBindingTarget:
     )
 
 
-def _prepare_waiting_delivery(
-    state: ChannelStateOwner,
-    chat: ChannelChatIdentity,
-    target: ChannelBindingTarget,
-    *,
-    source_message_id: str,
-) -> int:
-    binding, _ = state.bind(chat=chat, target=target, expected_revision=0)
-    state.record_source(
-        chat=chat,
-        source_message_id=source_message_id,
-        reply_deadline_at=None,
-        reply_budget=None,
-    )
-    state.mark_forwarding(chat=chat, source_message_id=source_message_id)
-    state.mark_submission(
-        chat=chat,
-        source_message_id=source_message_id,
-        status="accepted",
-        turn_id="turn",
-    )
-    return binding.revision
+def _request(target, *, operation="send", source="workbench", selected=None):
+    return ChannelMessageSendRequest(owner=target, source_operation_id=source,
+        operation_id=operation, text="progress", target=selected)
 
 
-def test_retained_receipt_preserves_source_deduplication(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_default_selection_source_and_multiple_targets(channel_state, channel_chat, binding_target):
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="inbound")
+    second = channel_chat.model_copy(update={"conversation_id": "other"})
+    other, _ = channel_state.bind(chat=second, target=binding_target, expected_revision=0)
+    context = channel_state.thread_context(ChannelThreadContextRequest(owner=binding_target,
+        source_operation_id=source.operation_id))
+    assert len(context.bindings) == 2 and context.source.binding_revision == binding.revision
+    incoming, created, _ = channel_state.begin_send(_request(binding_target, source=source.operation_id), 1)
+    assert created and incoming.delivery.chat == channel_chat
+    with pytest.raises(ConfigConflictError, match="唯一"):
+        channel_state.begin_send(_request(binding_target, operation="ambiguous"), 1)
+    proactive, _, _ = channel_state.begin_send(_request(binding_target, operation="explicit",
+        selected=ChannelReplyTarget(chat=other.chat, binding_revision=other.revision)), 1)
+    assert proactive.delivery.chat == second and proactive.delivery.source_message_id is None
+
+
+def test_rebinding_invalidates_original_default_without_rerouting(channel_state, channel_chat, binding_target):
+    first, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="original")
+    channel_state.unbind(chat=channel_chat, expected_revision=first.revision)
+    replacement, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    assert replacement.revision > first.revision
+    with pytest.raises(ConfigConflictError, match="失效"):
+        channel_state.begin_send(_request(binding_target, source=source.operation_id), 1)
+    with pytest.raises(ConfigConflictError):
+        channel_state.begin_send(_request(binding_target, selected=ChannelReplyTarget(
+            chat=channel_chat, binding_revision=first.revision)), 1)
+
+
+def test_thread_ownership_and_no_binding(channel_state, channel_chat, binding_target):
+    with pytest.raises(ConfigConflictError):
+        channel_state.begin_send(_request(binding_target), 1)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    other_thread = binding_target.model_copy(update={"thread_id": "thr_019c0d94c86473198d801cbee5588f89"})
+    with pytest.raises(ConfigConflictError):
+        channel_state.begin_send(_request(other_thread, selected=ChannelReplyTarget(
+            chat=channel_chat, binding_revision=binding.revision)), 1)
+
+
+def test_independent_progress_calls_no_shared_reply_quota(channel_state, channel_chat, binding_target):
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    for index in range(9):
+        request = _request(binding_target, operation=f"progress-{index}")
+        item, created, _ = channel_state.begin_send(request, 1)
+        assert created
+        channel_state.qualify_segment(operation_id=request.operation_id, segment_index=0, total_segments=1)
+        item, _ = channel_state.finish_segment(operation_id=request.operation_id, segment_index=0,
+            result="sent", platform_message_id=f"receipt-{index}")
+        assert item.delivery.status == "sent"
+        same, created, _ = channel_state.begin_send(request, 1)
+        assert not created and same.delivery.platform_message_ids == [f"receipt-{index}"]
+
+
+@pytest.mark.parametrize("revoke", ["unbind", "stop"])
+def test_inflight_receipt_preserved_and_remainder_revoked(channel_state, channel_chat, binding_target, revoke):
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    channel_state.begin_send(_request(binding_target), 2)
+    channel_state.qualify_segment(operation_id="send", segment_index=0, total_segments=2)
+    if revoke == "unbind":
+        channel_state.unbind(chat=channel_chat, expected_revision=binding.revision)
+    else:
+        channel_state.stop_account(account_id="account", code="stopped", message="stopped")
+    with pytest.raises(ConfigConflictError):
+        channel_state.settle_without_send(operation_id="send", status="unknown")
+    result, _ = channel_state.finish_segment(operation_id="send", segment_index=0, result="sent", platform_message_id="receipt")
+    assert result.delivery.status == "partial" and result.delivery.sent_segments == 1
+    assert result.delivery.platform_message_ids == ["receipt"]
+    with pytest.raises(ConfigConflictError):
+        channel_state.qualify_segment(operation_id="send", segment_index=1, total_segments=2)
+
+
+def test_restart_never_replays_and_new_operation_can_send(channel_state, channel_chat, binding_target):
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    channel_state.begin_send(_request(binding_target), 1)
+    channel_state.qualify_segment(operation_id="send", segment_index=0, total_segments=1)
+    channel_state.recover_interrupted_sends()
+    prior, created, _ = channel_state.begin_send(_request(binding_target), 1)
+    assert not created and prior.delivery.status == "unknown"
+    _, created, _ = channel_state.begin_send(_request(binding_target, operation="new"), 1)
+    assert created
+
+
+def test_recovery_without_recent_send_facts_never_regains_send_permission(channel_state, channel_chat, binding_target):
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    request = _request(binding_target).model_copy(update={"recovery": True})
+    item, created, _ = channel_state.begin_send(request, 1)
+    assert not created and item.delivery.status == "unknown"
+    assert item.delivery.failure.code == "send_history_unavailable"
+    with pytest.raises(ConfigConflictError):
+        channel_state.qualify_segment(operation_id=request.operation_id, segment_index=0, total_segments=1)
+
+
+def test_retained_source_deduplication(channel_state, channel_chat, binding_target, monkeypatch):
+    monkeypatch.setattr(channel_state_module, "_MAX_RECENT_SOURCES", 2)
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    _, created, _ = channel_state.record_source(chat=channel_chat, source_message_id="original")
+    assert created
+    for index in range(4):
+        channel_state.record_source(chat=channel_chat.model_copy(update={"conversation_id": f"unbound-{index}"}),
+            source_message_id=str(index))
+    _, created, _ = channel_state.record_source(chat=channel_chat, source_message_id="original")
+    assert not created
+
+
+def test_active_source_protection_follows_execution_release(channel_state, channel_chat, binding_target, monkeypatch):
     monkeypatch.setattr(channel_state_module, "_MAX_RECENT_SOURCES", 2)
     monkeypatch.setattr(channel_state_module, "_MAX_TERMINAL_DELIVERIES", 1)
-    _prepare_waiting_delivery(
-        channel_state, channel_chat, binding_target, source_message_id="already-sent",
-    )
-    channel_state.qualify_segment(
-        chat=channel_chat, source_message_id="already-sent", segment_index=0, total_segments=1,
-    )
-    channel_state.finish_segment(
-        chat=channel_chat, source_message_id="already-sent", segment_index=0, result="sent",
-    )
-    # 未绑定聊天的发现也会占近期来源额度，但不能抹掉仍保留的发送事实。
-    for index in range(3):
-        channel_state.record_source(
-            chat=channel_chat.model_copy(update={"conversation_id": f"unbound-{index}"}),
-            source_message_id=f"discovered-{index}", reply_deadline_at=None, reply_budget=None,
-        )
-    before = channel_state.delivery_record(channel_chat, "already-sent")
-    assert before is not None and before.delivery.status == "sent"
-    _, created, _ = channel_state.record_source(
-        chat=channel_chat, source_message_id="already-sent", reply_deadline_at=None, reply_budget=None,
-    )
-    assert not created
-    assert channel_state.delivery_record(channel_chat, "already-sent") == before
-
-
-def test_unbind_rebind_rejects_stale_binding_revision(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-) -> None:
-    first, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
-    channel_state.unbind(chat=channel_chat, expected_revision=first.revision)
-    rebound, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
-
-    assert rebound.revision > first.revision
-    with pytest.raises(ConfigConflictError, match="revision 冲突"):
-        channel_state.bind(
-            chat=channel_chat,
-            target=binding_target,
-            expected_revision=first.revision,
-        )
-
-
-def test_sent_segment_finishes_without_failure(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-) -> None:
-    _prepare_waiting_delivery(
-        channel_state,
-        channel_chat,
-        binding_target,
-        source_message_id="single-segment",
-    )
-    channel_state.qualify_segment(
-        chat=channel_chat,
-        source_message_id="single-segment",
-        segment_index=0,
-        total_segments=1,
-    )
-
-    finished, _ = channel_state.finish_segment(
-        chat=channel_chat,
-        source_message_id="single-segment",
-        segment_index=0,
-        result="sent",
-    )
-
-    assert finished.delivery.status == "sent"
-    assert finished.delivery.sent_segments == 1
-    assert finished.delivery.failure is None
-
-
-def test_settle_without_send_cannot_revoke_active_segment(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-) -> None:
-    _prepare_waiting_delivery(
-        channel_state,
-        channel_chat,
-        binding_target,
-        source_message_id="active-segment",
-    )
-    qualified, _ = channel_state.qualify_segment(
-        chat=channel_chat,
-        source_message_id="active-segment",
-        segment_index=0,
-        total_segments=1,
-    )
-
-    with pytest.raises(ConfigConflictError, match="正在发送"):
-        channel_state.settle_without_send(
-            chat=channel_chat,
-            source_message_id="active-segment",
-            status="failed",
-        )
-
-    assert channel_state.delivery_record(channel_chat, "active-segment") == qualified
-    finished, _ = channel_state.finish_segment(
-        chat=channel_chat,
-        source_message_id="active-segment",
-        segment_index=0,
-        result="sent",
-    )
-    assert finished.delivery.status == "sent"
-    assert finished.delivery.sent_segments == 1
-
-
-def test_inflight_sent_receipt_after_unbind_finishes_partial(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-) -> None:
-    revision = _prepare_waiting_delivery(
-        channel_state,
-        channel_chat,
-        binding_target,
-        source_message_id="multi-segment",
-    )
-    channel_state.qualify_segment(
-        chat=channel_chat,
-        source_message_id="multi-segment",
-        segment_index=0,
-        total_segments=2,
-    )
-
-    channel_state.unbind(chat=channel_chat, expected_revision=revision)
-    finished, _ = channel_state.finish_segment(
-        chat=channel_chat,
-        source_message_id="multi-segment",
-        segment_index=0,
-        result="sent",
-    )
-
-    assert finished.delivery.status == "partial"
-    assert finished.delivery.sent_segments == 1
-    assert finished.delivery.failure is not None
-    assert finished.delivery.failure.code == "binding_removed"
-
-
-@pytest.mark.parametrize(
-    ("operation", "failure_code"),
-    [("stop", "account_stopped"), ("delete", "account_deleted")],
-)
-def test_account_revocation_during_active_segment_keeps_receipt_and_blocks_remainder(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-    operation: str,
-    failure_code: str,
-) -> None:
-    _prepare_waiting_delivery(
-        channel_state,
-        channel_chat,
-        binding_target,
-        source_message_id="stop-during-send",
-    )
-    channel_state.qualify_segment(
-        chat=channel_chat,
-        source_message_id="stop-during-send",
-        segment_index=0,
-        total_segments=2,
-    )
-
-    if operation == "stop":
-        channel_state.stop_account(
-            account_id=channel_chat.account_id,
-            code=failure_code,
-            message="账号已停止",
-        )
-    else:
-        channel_state.remove_account(account_id=channel_chat.account_id)
-    active = channel_state.delivery_record(channel_chat, "stop-during-send")
-    assert active is not None
-    assert active.delivery.status == "sending"
-    assert active.delivery.failure is not None
-    assert active.delivery.failure.code == failure_code
-
-    finished, _ = channel_state.finish_segment(
-        chat=channel_chat,
-        source_message_id="stop-during-send",
-        segment_index=0,
-        result="sent",
-    )
-    assert finished.delivery.status == "partial"
-    assert finished.delivery.sent_segments == 1
-    assert finished.delivery.failure is not None
-    assert finished.delivery.failure.code == failure_code
-    with pytest.raises(ConfigConflictError, match="投递已结清|绑定已变化"):
-        channel_state.qualify_segment(
-            chat=channel_chat,
-            source_message_id="stop-during-send",
-            segment_index=1,
-            total_segments=2,
-        )
-
-
-def test_recover_interrupted_send_settles_source_with_delivery(
-    channel_state: ChannelStateOwner,
-    channel_chat: ChannelChatIdentity,
-    binding_target: ChannelBindingTarget,
-) -> None:
-    _prepare_waiting_delivery(
-        channel_state,
-        channel_chat,
-        binding_target,
-        source_message_id="interrupted-send",
-    )
-    channel_state.qualify_segment(
-        chat=channel_chat,
-        source_message_id="interrupted-send",
-        segment_index=0,
-        total_segments=2,
-    )
-
-    channel_state.recover_interrupted_sends()
-
-    delivery = channel_state.delivery_record(channel_chat, "interrupted-send")
-    assert delivery is not None
-    assert delivery.delivery.status == "unknown"
-    assert channel_state.pending_deliveries() == ()
-    source, created, _ = channel_state.record_source(
-        chat=channel_chat,
-        source_message_id="interrupted-send",
-        reply_deadline_at=None,
-        reply_budget=None,
-    )
-    assert not created
-    assert source.state == "unknown"
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="active")
+    channel_state.mark_forwarding(chat=channel_chat, source_message_id="active")
+    channel_state.mark_submission(chat=channel_chat, source_message_id="active", status="accepted", turn_id="turn")
+    request = ChannelThreadContextRequest(owner=binding_target, source_operation_id=source.operation_id)
+    for index in range(4):
+        message = f"other-{index}"
+        channel_state.record_source(chat=channel_chat, source_message_id=message)
+        channel_state.mark_submission(chat=channel_chat, source_message_id=message, status="not_received")
+    assert channel_state.thread_context(request).source is not None
+    channel_state.release_source(request)
+    channel_state.record_source(chat=channel_chat.model_copy(update={"conversation_id": "unbound"}), source_message_id="prune")
+    assert channel_state.thread_context(request).source is None
+    with pytest.raises(ConfigConflictError, match="释放"):
+        channel_state.begin_send(_request(binding_target, source=source.operation_id), 1)
+    # 来源丢失不能换默认聊天，但当前有效绑定仍允许明确选择。
+    item, created, _ = channel_state.begin_send(_request(binding_target, source=source.operation_id,
+        selected=ChannelReplyTarget(chat=channel_chat, binding_revision=binding.revision)), 1)
+    assert created and item.delivery.chat == channel_chat and item.delivery.source_message_id is None

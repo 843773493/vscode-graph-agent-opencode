@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import axios from "axios";
+
 import {
   abortError,
   boundedText,
@@ -13,8 +15,6 @@ import {
   sdkLogger,
 } from "../shared.mjs";
 
-const DIRECT_REPLY_WINDOW_MS = 60 * 60_000;
-const GROUP_REPLY_WINDOW_MS = 5 * 60_000;
 
 function qqSecrets(value, proxyUrl) {
   return [value.appId, value.appSecret, proxyUrl].filter(Boolean);
@@ -158,6 +158,7 @@ export class QqAccountConnection {
     this.startTask = null;
     this.bot = null;
     this.identity = null;
+    this.http = axios.create({ proxy: false, timeout: 15_000 });
   }
 
   secrets() {
@@ -193,7 +194,6 @@ export class QqAccountConnection {
       bot.on("message", (_context, message) => {
         void this.receive(message).catch(error => {
           logger.error("QQ 消息处理失败", error);
-          publish("failed", providerError(error, { secrets, code: "qq_inbound_failed" }));
         });
       });
       bot.on("connection", state => {
@@ -282,8 +282,6 @@ export class QqAccountConnection {
         trigger_kind: direct ? "direct_text" : "group_mention_text",
         mention_verified: group,
         historical: false,
-        reply_deadline_at: new Date(occurredAtMs + (direct ? DIRECT_REPLY_WINDOW_MS : GROUP_REPLY_WINDOW_MS)).toISOString(),
-        reply_budget: direct ? 4 : 5,
       },
     });
   }
@@ -306,21 +304,31 @@ export class QqAccountConnection {
     });
   }
 
-  async send(request) {
+  async send(request, signal) {
+    abortError(signal);
     requireValue(this.bot?.connectionState === "connected",
       "account_not_connected", "QQ 账号当前未连接", false, "failed");
-    const deadline = request.reply_deadline_at ? Date.parse(request.reply_deadline_at) : NaN;
-    requireValue(Number.isFinite(deadline) && deadline > Date.now(),
-      "reply_window_expired", "QQ 回复窗口已经过期", false, "failed");
-    const sourceMessageId = safeIdentifier(request.source_message_id, "QQ 原消息身份");
     const targetId = safeIdentifier(request.conversation?.conversation_id, "QQ 会话身份");
-    const scope = request.conversation?.conversation_kind === "direct" ? "c2c" : "group";
+    const scope = request.conversation?.conversation_kind === "direct" ? "users" : "groups";
     try {
-      const response = await this.bot.sendText({ scope, targetId, msgId: sourceMessageId }, request.segment.text);
-      return safeIdentifier(response?.id, "QQ 发送回执");
+      // SDK 继续管理账号和 token；sendText 没有单次取消入口，文本 POST 用公开 REST 合同。
+      const token = await this.bot.api.getToken();
+      abortError(signal);
+      const response = await this.http.post(
+        `https://api.sgroup.qq.com/v2/${scope}/${encodeURIComponent(targetId)}/messages`,
+        { content: request.segment.text, msg_type: 0 },
+        { headers: { Authorization: `QQBot ${token}` },
+          signal: signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal },
+      );
+      return safeIdentifier(response.data?.id, "QQ 发送回执");
     } catch (error) {
-      const deterministic = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus < 500;
-      throw providerError(error, {
+      const status = error?.response?.status;
+      const deterministic = Number.isInteger(status) && status >= 400 && status < 500;
+      const normalized = deterministic ? failure("qq_rejected",
+        `QQ 拒绝发送: HTTP ${status}, code=${error.response.data?.code ?? "unknown"}, `
+          + `message=${String(error.response.data?.message ?? error.message).slice(0, 512)}`,
+        false, "failed") : error;
+      throw providerError(normalized, {
         secrets: this.secrets(),
         code: deterministic ? "qq_rejected" : "qq_send_unknown",
         retryable: !deterministic,
@@ -339,6 +347,4 @@ export class QqAccountConnection {
 
 export const qqTextLimits = Object.freeze({
   max_segment_characters: 5000,
-  max_reply_segments: 5,
-  reply_window_seconds: 3600,
 });

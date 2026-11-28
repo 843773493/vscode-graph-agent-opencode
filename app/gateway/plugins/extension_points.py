@@ -70,7 +70,7 @@ EXTENSION_POINTS: dict[str, ExtensionPointSupport] = {
 }
 
 # 原 Backend 业务工具只关联说明，执行仍由资源／调试 owner 通过插件服务受理。
-PRODUCT_APPROVED_SKILL_TOOL_IDS = frozenset(browser_tool_ids()) | DEBUGGING_TOOL_NAMES
+PRODUCT_APPROVED_SKILL_TOOL_IDS = frozenset(browser_tool_ids()) | DEBUGGING_TOOL_NAMES | {"send_channel_message"}
 
 
 def validate_extension_requirements(requirements: Iterable[PluginExtensionRequirement]) -> None:

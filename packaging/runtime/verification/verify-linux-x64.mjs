@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import {
   existsSync,
   mkdirSync,
@@ -17,7 +18,8 @@ import { verifyBrowserResource } from "./browser-product.mjs";
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
-const outputRoot = path.join(projectRoot, "out", "packaging", "linux-x64");
+const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
+const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "linux-x64"));
 const tarballRoot = path.join(outputRoot, "tarballs");
 const releaseAssetRoot = path.join(outputRoot, "release-assets");
 const verificationRoot = path.join(outputRoot, "verification");

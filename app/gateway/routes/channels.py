@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from typing import Annotated
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
@@ -17,7 +17,11 @@ from app.api.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.gateway.auth import GatewayAuthContext, verify_gateway_access
+from app.gateway.auth import (
+    GatewayAuthContext,
+    verify_gateway_access,
+    verify_gateway_token,
+)
 from app.gateway.channels.service import ChannelService
 from app.gateway.federation.policy import require_federation_capability
 from app.gateway.proxy_upstream import (
@@ -35,9 +39,11 @@ from app.schemas.gateway.channels import (
     ChannelAccountMutationRequest,
     ChannelBindingMutationRequest,
     ChannelGatewayTarget,
+    ChannelMessageSendRequest,
     ChannelRegistrationFlowRequest,
     ChannelSnapshotDTO,
     ChannelSnapshotRequest,
+    ChannelThreadContextRequest,
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import event_responses
@@ -307,3 +313,44 @@ async def events(
 
 
 __all__ = ["router"]
+
+
+@router.post("/api/gateway/internal/channels/context", include_in_schema=False,
+             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+async def thread_context(payload: ChannelThreadContextRequest, request: Request,
+                         service: Annotated[ChannelService, Depends(channel_service)]):
+    try:
+        result = service.thread_context(payload)
+    except (ValueError, ConfigConflictError) as error:
+        raise _channel_error(error) from error
+    return APIResponse(data=result, request_id=get_request_id(request))
+
+
+@router.post("/api/gateway/internal/channels/send", include_in_schema=False,
+             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+async def send_message(payload: ChannelMessageSendRequest, request: Request,
+                       service: Annotated[ChannelService, Depends(channel_service)]):
+    operation = asyncio.create_task(service.send_message(payload))
+    async def cancel_on_disconnect():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        operation.cancel()
+    disconnected = asyncio.create_task(cancel_on_disconnect())
+    try:
+        result = await operation
+    except (ValueError, ConfigConflictError) as error:
+        raise HTTPException(409, detail={"message": str(error),
+            "context": service.thread_context(payload).model_dump(mode="json")}) from error
+    finally:
+        disconnected.cancel()
+        await asyncio.gather(disconnected, return_exceptions=True)
+    return APIResponse(data=result, request_id=get_request_id(request))
+
+
+@router.post("/api/gateway/internal/channels/release-source", include_in_schema=False,
+             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+async def release_source(payload: ChannelThreadContextRequest, request: Request,
+                         service: Annotated[ChannelService, Depends(channel_service)]):
+    result = service.thread_context(payload)
+    service.state.release_source(payload)
+    return APIResponse(data=result, request_id=get_request_id(request))

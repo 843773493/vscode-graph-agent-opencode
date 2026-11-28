@@ -6,10 +6,18 @@ import { getConfigSourceDocument, watchConfigChanges, listConfigSources, preflig
 import { watchPluginConfigurationSchemas } from '../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../agentApi.js';
 import type { PluginConfigurationSchemasDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { SettingsScope } from './categories.js';
 
 export type SourceDocument = GatewayConfigSourceDocumentDTO | ConfigSourceDocumentDTO;
 export type SourceIntent = GatewayConfigSourceEditRequest | ConfigSourceEditRequest;
 export type SourceBaseline = Pick<SourceIntent, 'base_file_digest' | 'base_layer_revision' | 'base_layer_digest' | 'expected_active_revision' | 'expected_active_digest'>;
+
+/** 范围取自实际来源归属，不要求显式父链包含固定的 user 层。 */
+export function settingsSourceScope(target: Pick<GatewayRequestTarget, 'workspace_id'>, source: { layer: string; uri?: string | null }): SettingsScope {
+  if (!target.workspace_id) return 'gateway';
+  return source.layer === 'workspace' || source.layer === 'runtime_override'
+    || source.layer === 'source' && source.uri?.startsWith('boxteam://workspace/') ? 'workspace' : 'backend';
+}
 
 /** 业务投影保持平铺；原文档路径由明确的 Gateway／Workspace 目标决定。 */
 export function sourceDocumentPath(target: Pick<GatewayRequestTarget, 'gateway_id' | 'workspace_id'>, path: readonly (string | number)[]): (string | number)[] {
@@ -109,10 +117,9 @@ export function sourceFailure(document: SourceDocument): Error {
 }
 
 export function sourceFanoutStatus(document: SourceDocument): string {
-  if (!('workspace_id' in document) || (!document.fanout && !['user', 'user_local', 'source'].includes(document.layer))) return '';
+  if (!('workspace_id' in document) || !document.fanout) return '';
   const fanout = document.fanout;
   const scope = t('settings.source.sharedScope');
-  if (!fanout) return scope + t('settings.source.noObservations');
   return scope
     + t('settings.source.observedWorkspaces', fanout.workspaces.map(item =>
       `${item.workspace_id}: ${item.status === 'unobserved' ? t('settings.source.unobserved') : item.result ?? item.status}${item.error ? ' · ' + item.error : ''}`)

@@ -1339,6 +1339,7 @@
                   "tool_id": {
                     "type": "string",
                     "enum": [
+                      "send_channel_message",
                       "connections.manage",
                       "read_context",
                       "search_context",

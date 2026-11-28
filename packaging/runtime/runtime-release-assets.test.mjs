@@ -252,7 +252,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         }
       },
     };
-    else if (specifier === "./archives/zip.mjs") exports = {
+    else if (specifier === "../archives/zip.mjs") exports = {
       async extractZipArchive(archive, { dir }) {
         assert.equal(archive, "fixture-node.zip");
         write(path.relative(fixtureRoot, path.join(dir, "node-v22.17.0-win-x64/node.exe")), "fixture-node");

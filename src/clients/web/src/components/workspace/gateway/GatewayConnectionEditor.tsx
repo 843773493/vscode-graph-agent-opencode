@@ -5,6 +5,7 @@ import type { AddRemoteGatewayConnectionRequest, SshConnectionOption } from '../
 import type { GatewayManagementTargetDTO, RemoteGatewayTestResultDTO } from '../../../types/protocol_generated/boxteam/gateway/v2/public';
 import { errorSummary } from '../../../utils/errorMessage';
 import { parsePortLiteral } from '../portLiteral';
+import AnchoredOverlay from '../../overlays/AnchoredOverlay';
 
 export interface ManualSshForm {
   name: string; host: string; port: string; username: string; privateKeyPath: string; remoteGatewayPort: string;
@@ -34,13 +35,16 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
 }) {
   // 已打开草稿固定原始版本，WS 更新不能覆盖输入或替换 CAS 基线。
   const [baseline] = useState(existing);
-  const [form, setForm] = useState<ManualSshForm>(() => ({ name: existing?.name ?? '', host: existing?.host ?? '',
+  const [form, setForm] = useState<ManualSshForm>(() => ({ name: existing?.name ?? '', host: existing?.ssh_config_host || existing?.host || '',
     port: String(existing?.port ?? 22), username: existing?.username ?? '', privateKeyPath: existing?.private_key_path ?? '',
     remoteGatewayPort: String(existing?.remote_gateway_port ?? 8014) }));
   const [alias, setAlias] = useState(existing?.ssh_config_host ?? '');
-  const [manual, setManual] = useState(!!existing && !existing.ssh_config_host);
+  const manual = !alias;
   const [choices, setChoices] = useState<SshConnectionOption[]>([]);
-  const [query, setQuery] = useState('');
+  const [hostQuery, setHostQuery] = useState<string | null>(null);
+  const [activeHost, setActiveHost] = useState(-1);
+  const hostAnchor = useRef<HTMLDivElement>(null);
+  const hostList = useRef<HTMLDivElement>(null);
   const [configPath, setConfigPath] = useState('');
   const [aliasesVersion, setAliasesVersion] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -52,8 +56,17 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
   const [result, setResult] = useState<RemoteGatewayTestResultDTO>();
   const test = useRef<AbortController>();
   const id = useId();
+  const hostOptions = choices.filter(item => item.label.toLowerCase().includes((hostQuery ?? '').toLowerCase()));
+  const hostListOpen = hostQuery !== null && !busy && !signal.aborted;
+  const selectHost = (item: SshConnectionOption) => {
+    const host = item.ssh_config_host!;
+    resetTest(); setForm({ ...form, host }); setAlias(host); setHostQuery(null);
+  };
   const changedElsewhere = !!baseline && baseline.configuration_revision !== existing?.configuration_revision;
   const resetTest = () => { test.current?.abort(); setResult(undefined); setError(undefined); };
+  useEffect(() => {
+    hostList.current?.querySelectorAll('[role="option"]')[activeHost]?.scrollIntoView({ block: 'nearest' });
+  }, [activeHost, hostQuery]);
   useEffect(() => () => test.current?.abort(), []);
   useEffect(() => {
     const controller = new AbortController(), requestSignal = AbortSignal.any([controller.signal, signal]);
@@ -66,16 +79,16 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
   }, [apiPort, signal, aliasesVersion]);
   useEffect(() => {
     setResolved(undefined); setAliasError(undefined);
-    if (!alias || manual) return;
+    if (!alias) return;
     const controller = new AbortController(), requestSignal = AbortSignal.any([controller.signal, signal]);
     resolveGatewaySshAlias(apiPort, alias, requestSignal).then(value => {
       if (!requestSignal.aborted) { setResolved(value); setAliasError(undefined); }
     }, cause => { if (!requestSignal.aborted) setAliasError(cause); });
     return () => controller.abort();
-  }, [apiPort, alias, manual, signal, aliasesVersion]);
+  }, [apiPort, alias, signal, aliasesVersion]);
   const connection = (): AddRemoteGatewayConnectionRequest => manual ? buildManualSshConnectionRequest(form)
     : buildSelectedSshConnectionRequest({ connection_id: `ssh-config:${alias}`, source: 'ssh_config', label: alias, ssh_config_host: alias || undefined }, form.remoteGatewayPort);
-  const sourceChanged = () => !baseline || alias !== (baseline.ssh_config_host ?? '') || manual !== !baseline.ssh_config_host
+  const sourceChanged = () => !baseline || alias !== (baseline.ssh_config_host ?? '')
     || form.remoteGatewayPort !== String(baseline.remote_gateway_port) || manual && (form.host !== baseline.host
       || form.port !== String(baseline.port) || form.username !== baseline.username || form.privateKeyPath !== (baseline.private_key_path ?? ''));
   const save = async () => {
@@ -102,33 +115,59 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
   const field = (key: keyof ManualSshForm, label: string, required = true) => <label htmlFor={`${id}-${key}`}>{label}
     <input id={`${id}-${key}`} required={required} value={form[key]} disabled={signal.aborted || !!busy} autoComplete="off"
       onChange={event => { if (key !== 'name') resetTest(); setForm({ ...form, [key]: event.target.value }); }} /></label>;
-  const filtered = choices.filter(item => item.label.toLowerCase().includes(query.trim().toLowerCase()));
   return <form className="gateway-connection-editor" tabIndex={-1} onSubmit={event => { event.preventDefault(); void save(); }} aria-busy={!!busy}>
     {changedElsewhere ? <p role="status">{t('gateway.connections.changedElsewhere')} <button type="button" disabled={signal.aborted || !!busy || !existing} onClick={onReload}>{t('gateway.connections.reloadDraft')}</button></p> : null}
     {field('name', t('gateway.connection.connectionName'), false)}
-    <label htmlFor={`${id}-source`}>{t('gateway.connections.sshSource')}
-      <select id={`${id}-source`} value={manual ? 'manual' : 'config'} disabled={signal.aborted || !!busy} onChange={event => { resetTest(); setManual(event.target.value === 'manual'); }}>
-        <option value="config">{t('gateway.connections.sshConfig')}</option><option value="manual">{t('gateway.connection.manualSsh')}</option>
-      </select>
-    </label>
-    {!manual ? <>
-      <label htmlFor={`${id}-search`}>{t('gateway.connections.searchAliases')}<input id={`${id}-search`} type="search" value={query} disabled={signal.aborted || !!busy} onChange={event => setQuery(event.target.value)} /></label>
-      <label htmlFor={`${id}-alias`}>{t('gateway.connection.sshHost')}
-        <select id={`${id}-alias`} value={alias} required disabled={signal.aborted || !!busy || loading} onChange={event => { resetTest(); setAlias(event.target.value); }}>
-          <option value="">{t(loading ? 'gateway.control.loadingPage' : 'gateway.connection.selectSshConnection')}</option>
-          {alias && !filtered.some(item => item.ssh_config_host === alias) ? <option value={alias}>{alias}</option> : null}
-          {filtered.map(item => <option key={item.connection_id} value={item.ssh_config_host ?? ''}>{item.label}</option>)}
-        </select>
-      </label>
-      <small>{t('gateway.connections.sshConfigOrigin', configPath || '~/.ssh/config')}</small>
-      {resolved ? <small>{resolved.username}@{resolved.host}:{resolved.port}</small> : null}
-      {listError ? <p role="alert" className="failure-summary">{errorSummary(listError)}</p> : null}
-      {aliasError ? <p role="alert" className="failure-summary">{errorSummary(aliasError)}</p> : null}
-      {!loading && !choices.length && !listError ? <p>{t('gateway.connections.noAliases')}</p> : null}
-      <button type="button" className="gateway-connection-text-action" disabled={signal.aborted || !!busy || loading} onClick={() => { resetTest(); setAliasesVersion(value => value + 1); }}>{t('gateway.connections.refreshAliases')}</button>
-    </> : <>{field('host', t('gateway.connection.sshHost'))}{field('username', t('gateway.connection.username'))}
+    <label htmlFor={`${id}-host`}>{t('gateway.connection.sshHost')}</label>
+    <div ref={hostAnchor} className="gateway-ssh-host-input">
+      <input id={`${id}-host`} role="combobox" value={form.host} required autoComplete="off" aria-autocomplete="list"
+        aria-expanded={hostListOpen} aria-controls={hostListOpen ? `${id}-hosts` : undefined}
+        aria-activedescendant={hostListOpen && hostOptions[activeHost] ? `${id}-host-${activeHost}` : undefined}
+        placeholder={t('gateway.connections.sshHostPlaceholder')} disabled={signal.aborted || !!busy}
+        onFocus={() => { setHostQuery(''); setActiveHost(-1); }} onBlur={() => setHostQuery(null)}
+        onChange={event => {
+          const host = event.target.value;
+          resetTest(); setForm({ ...form, host }); setHostQuery(host.trim()); setActiveHost(-1);
+          setAlias(choices.find(item => item.ssh_config_host === host.trim())?.ssh_config_host ?? '');
+        }} onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (!hostListOpen) { setHostQuery(''); setActiveHost(event.key === 'ArrowDown' ? 0 : choices.length - 1); }
+            else setActiveHost(index => Math.max(0, Math.min(hostOptions.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
+          } else if (event.key === 'Enter' && hostListOpen) {
+            event.preventDefault();
+            if (hostOptions[activeHost]) selectHost(hostOptions[activeHost]); else setHostQuery(null);
+          } else if (event.key === 'Escape' && hostListOpen) {
+            event.preventDefault(); event.stopPropagation(); setHostQuery(null);
+          } else if (event.key === 'Tab') setHostQuery(null);
+        }} />
+      <button type="button" tabIndex={-1} aria-label={t('gateway.connection.selectSshConnection')} aria-haspopup="listbox"
+        aria-expanded={hostListOpen} disabled={signal.aborted || !!busy} onMouseDown={event => event.preventDefault()}
+        onClick={() => { hostAnchor.current?.querySelector('input')?.focus(); setHostQuery(hostListOpen ? null : ''); setActiveHost(-1); }}>
+        <span className="codicon codicon-chevron-down" aria-hidden="true" />
+      </button>
+    </div>
+    <AnchoredOverlay open={hostListOpen} anchorRef={hostAnchor} offset={2} manageFocus initialFocus={-1} onClose={() => setHostQuery(null)}>
+      <div id={`${id}-hosts`} ref={hostList} role="listbox" aria-label={t('gateway.connection.sshHost')}
+        className="gateway-ssh-host-options" style={{ width: hostAnchor.current?.getBoundingClientRect().width }}>
+        {hostOptions.map((item, index) => <button key={item.connection_id} type="button" tabIndex={-1} role="option"
+          id={`${id}-host-${index}`} aria-selected={activeHost === index} onMouseDown={event => event.preventDefault()}
+          onMouseMove={() => setActiveHost(index)} onClick={() => selectHost(item)}>{item.label}</button>)}
+        {loading ? <small role="status">{t('gateway.control.loadingPage')}</small>
+          : !hostOptions.length ? <small>{t('gateway.connections.sshHostPlaceholder')}</small> : null}
+      </div>
+    </AnchoredOverlay>
+    <small>{t('gateway.connections.sshConfigOrigin', configPath || '~/.ssh/config')}</small>
+    {resolved ? <small>{resolved.username}@{resolved.host}:{resolved.port}</small> : null}
+    {listError ? <p role="alert" className="failure-summary">{errorSummary(listError)}</p> : null}
+    {aliasError ? <p role="alert" className="failure-summary">{errorSummary(aliasError)}</p> : null}
+    {loading ? <small role="status">{t('gateway.control.loadingPage')}</small> : null}
+    {!loading && !choices.length && !listError ? <small>{t('gateway.connections.noAliases')}</small> : null}
+    <button type="button" className="gateway-connection-text-action" disabled={signal.aborted || !!busy || loading} onClick={() => { resetTest(); setAliasesVersion(value => value + 1); }}>{t('gateway.connections.refreshAliases')}</button>
+    {manual && form.host.trim() ? <>{field('username', t('gateway.connection.username'))}
       {field('privateKeyPath', t('gateway.connection.privateKeyPath'))}
-      <details><summary>{t('gateway.connections.sshAdvanced')}</summary>{field('port', t('gateway.connection.sshPort'))}</details></>}
+      <details><summary>{t('gateway.connections.sshAdvanced')}</summary>{field('port', t('gateway.connection.sshPort'))}</details></> : null}
     {field('remoteGatewayPort', t('gateway.connection.remoteGatewayPort'))}
     <small>{t('gateway.connections.authenticationHint')}</small>
     {error ? <p className="failure-summary" role="alert">{errorSummary(error)}</p> : null}

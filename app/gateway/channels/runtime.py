@@ -446,9 +446,8 @@ class ChannelPluginRuntimeBridge:
         identity: ChannelProviderIdentity,
         account_id: str,
         conversation: ChannelRuntimeConversation,
-        source_message_id: str,
+        source_message_id: str | None,
         segment: ChannelOutboundSegment,
-        reply_deadline_at: str | None,
         request_id: str,
     ) -> tuple[ChannelSendEventDTO, ChannelSendEventDTO | None]:
         slot = self.current_slot(identity)
@@ -457,9 +456,8 @@ class ChannelPluginRuntimeBridge:
             "target": target.model_dump(mode="json"),
             "account_id": account_id,
             "conversation": conversation.model_dump(mode="json"),
-            "source_message_id": source_message_id,
+            **({"source_message_id": source_message_id} if source_message_id is not None else {}),
             "segment": segment.model_dump(mode="json"),
-            **({"reply_deadline_at": reply_deadline_at} if reply_deadline_at is not None else {}),
         }
         assert slot.base_url is not None and slot.token is not None
         events: list[ChannelSendEventDTO] = []

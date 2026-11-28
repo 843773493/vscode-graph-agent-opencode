@@ -65,14 +65,20 @@ export async function main(args) {
       : commandArgs.filter(
           (_, index) => index !== manifestIndex && index !== manifestIndex + 1,
         );
+  if (command === "start" || command === "restart") {
+    const unknownArgs = effectiveArgs.filter(arg => arg !== "--no-open");
+    if (unknownArgs.length) throw new Error(`未知 ${command} 参数: ${unknownArgs.join(", ")}`);
+  }
   const { discoverRuntime } = await import("./configuration/runtime-discovery.mjs");
   const runtime = discoverRuntime({ environment });
   const { defaultBoxteamHome, initializeUserConfiguration } = await import(
     "./config-bootstrap.mjs"
   );
-  const boxteamHome =
+  const boxteamHome = path.resolve(
     environment.BOXTEAM_HOME?.trim() ||
-    defaultBoxteamHome(runtime.distribution);
+    defaultBoxteamHome(runtime.distribution),
+  );
+  environment.BOXTEAM_HOME = boxteamHome;
   if (command === "doctor") {
     const { buildDoctorReport, printDoctorReport } = await import("./doctor.mjs");
     const invalidDoctorArgs = effectiveArgs.filter((arg) => arg !== "--json");
@@ -133,54 +139,47 @@ export async function main(args) {
     ) {
       throw new Error("未知 config 参数；当前支持 init [--force]");
     }
-    const bootstrap = initializeUserConfiguration({
-      runtime,
-      environment: {
-        ...environment,
-        BOXTEAM_HOME: boxteamHome,
-      },
-      args: effectiveArgs.includes("--force") ? ["--force"] : [],
-    });
-    if (bootstrap.output) {
-      process.stdout.write(`${bootstrap.output}\n`);
+    const { acquireLauncherInstance } = await import("./instance-lock.mjs");
+    const instance = await acquireLauncherInstance({ boxteamHome, runtime });
+    if (!instance.owned) throw new Error("本地服务正在启动或运行；请停止服务后再执行 config init");
+    try {
+      const bootstrap = initializeUserConfiguration({
+        runtime, environment: { ...environment, BOXTEAM_HOME: boxteamHome },
+        args: effectiveArgs.includes("--force") ? ["--force"] : [],
+      });
+      if (bootstrap.output) process.stdout.write(`${bootstrap.output}\n`);
+    } finally { instance.release(); }
+    return;
+  }
+  const { acquireLauncherInstance } = await import("./instance-lock.mjs");
+  const lock = await acquireLauncherInstance({ boxteamHome, runtime });
+  if (!lock.owned) {
+    const { connectLauncher, openGatewayClient } = await import("./gateway/client.mjs");
+    process.stdout.write(`正在连接已有本地服务: pid=${lock.value.pid} 来源=${lock.value.distribution}\n`);
+    const connection = await connectLauncher({ boxteamHome, instance: lock.value });
+    process.stdout.write(`BoxTeam 已连接: ${connection.url}\n`);
+    if (!effectiveArgs.includes("--no-open")) {
+      await openGatewayClient({ runtime, environment: { ...environment, BOXTEAM_HOME: boxteamHome },
+        url: connection.url, logger: { warning: message => process.stderr.write(`${message}\n`) } });
     }
     return;
   }
-  const unknownArgs = effectiveArgs.filter((arg) => arg !== "--no-open");
-  if (unknownArgs.length > 0) {
-    throw new Error(`未知 start 参数: ${unknownArgs.join(", ")}`);
-  }
-  const applicationRequire = createRequire(path.join(runtime.applicationRoot, "package.json"));
-  const [
-    { acquireLauncherLock, readLauncherLock, processIsAlive },
-    { openServiceLog, resolveServiceLogPath },
-    { superviseGateway },
-    { loadRuntimeLogContract, createRuntimeLogger, registerRuntimeLogSink },
-    { runtimeLoggingControl, verifyRuntimeControlToken },
-  ] = await Promise.all([
-    import("./instance-lock.mjs"),
-    import("./logging/service-log.mjs"),
-    import("./gateway/supervisor.mjs"),
-    import(pathToFileURL(applicationRequire.resolve("@boxteam/plugin-sdk/logging")).href),
-    import(pathToFileURL(applicationRequire.resolve("@boxteam/plugin-sdk/control")).href),
-  ]);
-  const logContract = loadRuntimeLogContract();
-  const current = readLauncherLock(boxteamHome);
-  if (current && processIsAlive(current.value.pid)) {
-    // 只为已识别的升级自动停止原实例；同版本重复 start 仍沿原实例冲突合同。
-    const { stopLauncherForSupportedUpgrade } = await import("./config-bootstrap.mjs");
-    const stopped = await stopLauncherForSupportedUpgrade({
-      runtime, environment: { ...environment, BOXTEAM_HOME: boxteamHome }, targetLock: current,
-    });
-    if (stopped) process.stdout.write(`BoxTeam 升级前已停止旧实例: pid=${String(stopped.pid)}\n`);
-  }
-  const lock = acquireLauncherLock({
-    boxteamHome,
-    runtime,
-  });
   let serviceLog = null;
   let gatewayLog = null;
   try {
+    const applicationRequire = createRequire(path.join(runtime.applicationRoot, "package.json"));
+    const [
+      { openServiceLog, resolveServiceLogPath },
+      { superviseGateway },
+      { loadRuntimeLogContract, createRuntimeLogger, registerRuntimeLogSink },
+      { runtimeLoggingControl, verifyRuntimeControlToken },
+    ] = await Promise.all([
+      import("./logging/service-log.mjs"),
+      import("./gateway/supervisor.mjs"),
+      import(pathToFileURL(applicationRequire.resolve("@boxteam/plugin-sdk/logging")).href),
+      import(pathToFileURL(applicationRequire.resolve("@boxteam/plugin-sdk/control")).href),
+    ]);
+    const logContract = loadRuntimeLogContract();
     const logEnvironment = { ...environment, BOXTEAM_PROJECT_ROOT: runtime.applicationRoot };
     if (resolveServiceLogPath(boxteamHome, logEnvironment, logContract) === resolveServiceLogPath(boxteamHome, logEnvironment, logContract, "gateway")) {
       throw new Error("Launcher 显式日志路径不能占用 Gateway 日志文件");
@@ -207,6 +206,7 @@ export async function main(args) {
       runtime,
       environment: bootstrap.environment,
       openBrowser: !effectiveArgs.includes("--no-open"),
+      launcherInstance: lock.value,
       gatewayStdout: gatewayLog.stdout,
       gatewayStderr: gatewayLog.stderr,
       logger: launcherLogger,

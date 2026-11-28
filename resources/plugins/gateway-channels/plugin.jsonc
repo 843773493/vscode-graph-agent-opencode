@@ -13,6 +13,7 @@
       "requires": [
         { "extension_point": "services", "version": 1 },
         { "extension_point": "channels", "version": 1 },
+        { "extension_point": "skills", "version": 1 },
         { "extension_point": "configuration", "version": 1 }
       ],
       "contributes": {
@@ -37,6 +38,8 @@
             "capabilities": ["direct_text", "group_mention_text"]
           }
         ],
+        "skills": [{ "id": "channel-communication", "path": "skills/channel-communication",
+          "tool_bindings": [{ "tool_id": "send_channel_message", "contract_version": 1 }] }],
         "configuration": {
           "type": "object",
           "additionalProperties": false,

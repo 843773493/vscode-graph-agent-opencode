@@ -113,6 +113,7 @@ class AgentToolCatalog:
             session_communication_service=dependencies.get_session_communication_service(),
             node_debug_service=dependencies.get_node_debug_service(),
             mcp_connection_service=dependencies.get_mcp_connection_service(),
+            gateway_channel_client=dependencies.get_gateway_channel_client(),
         )
         specs = parse_custom_tool_specs(
             self._config_service.get_agent_tool_config(agent_id).get("custom", []),

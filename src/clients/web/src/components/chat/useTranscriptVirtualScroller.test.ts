@@ -1,6 +1,8 @@
 import { nodeKey, encodeNode, responseNode, contextNode } from "../../state/timeline/transcriptNodes";
 import { findTranscriptNode } from "./transcriptGeometry";
+import { TranscriptVisibilityContext } from "./TranscriptViewContext";
 import { HttpRequestError } from "../../api/http";
+import { errorDiagnostic } from "../../utils/errorMessage";
 import type { TranscriptViewportPosition } from "./useTranscriptNavigation";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import React from "react";
@@ -63,6 +65,7 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
   let items = initial;
   let scopeKey = "workspace/session/thread";
   let viewState: TranscriptViewportPosition | null = null;
+  let visible = true;
   let current!: ReturnType<typeof useTranscriptVirtualScroller>;
   let viewport: TranscriptViewportController | undefined;
   let restoredPosition = historyLoaders.restoredPosition;
@@ -152,7 +155,8 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
     } } as unknown as VirtuosoHandle;
     return null;
   }
-  act(() => { mounted = create(React.createElement(Harness)); });
+  const render = () => React.createElement(TranscriptVisibilityContext.Provider, {value: visible}, React.createElement(Harness));
+  act(() => { mounted = create(render()); });
   act(() => current.bindScroller(scroller as unknown as HTMLElement));
   const dispatchScrollbarEvent = (type: string, target: Scroller, buttons: number) => act(() => {
     windowListeners.get(type)?.({ type, button: 0, buttons, clientX: 798, clientY: 100, target });
@@ -168,13 +172,17 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
   return {
     state: () => current, viewport: () => viewport!, scroller, scrolls, positions, statuses, heights, settle, flush, turnAnimation,
     setNodes(nodes: HTMLElement[]) { measuredNodes = nodes; },
+    setVisible(value: boolean) {
+      visible = value;
+      act(() => mounted!.update(render()));
+    },
     update(nextItems = items, nextScopeKey = scopeKey) {
       items = nextItems; scopeKey = nextScopeKey;
-      act(() => mounted!.update(React.createElement(Harness)));
+      act(() => mounted!.update(render()));
     },
     restore(position: NonNullable<typeof viewState>) {
       viewState = position;
-      act(() => mounted!.update(React.createElement(Harness)));
+      act(() => mounted!.update(render()));
     },
     resize: () => { act(() => resize()); settle(); },
     toggleTurn(id: string) {
@@ -347,7 +355,8 @@ describe("语义节点导航与虚拟列表", () => {
     h.restore(position("missing"));
     await act(async()=>{});h.settle();
     expect(h.state().navigation?.phase).toBe("error");
-    expect(h.statuses.at(-1)).toContain("req-7");
+    expect(h.state().navigation?.message).toContain("req-7");
+    expect(h.statuses).toEqual([]);
     expect(h.state().followOutput(true)).toBe(false);
     expect(h.positions).toEqual([]);
   });
@@ -359,7 +368,9 @@ describe("语义节点导航与虚拟列表", () => {
     h.restore({reading_anchor:{node_key:nodeKey({kind:"item",id:"missing"}),content_position:{block:0,offset_px:0},viewport_offset_px:0},follow_latest:false});
     await act(async()=>{});h.settle();
     expect(h.state().navigation?.phase).toBe(verified ? "unavailable" : "error");
-    expect(h.statuses.at(-1)).toContain("req-missing");
+    expect(h.state().navigation?.cause).toBe(error);
+    expect(errorDiagnostic(h.state().navigation?.cause)).toContain("req-missing");
+    expect(h.statuses).toEqual([]);
     expect(h.positions).toEqual([]);
     expect(h.scrolls).toEqual([]);
   });
@@ -370,6 +381,51 @@ describe("语义节点导航与虚拟列表", () => {
     h.scroller.mountedId="two";act(()=>h.state().scheduleAnchorAlignment());h.flush();
     expect(h.state().navigation?.phase).toBe("located");
   });
+  test.each([false, true])("折叠后的阅读位置使用所属标题，显式 Item 搜索仍须命中正文，显式搜索=%s", async explicit => {
+    const pending = deferred();
+    const part = {id: "part", kind: "text" as const, source: {message_sequence: 1, item_id: "item"}};
+    const h = navigationHarness([turn("one", 1)], async () => pending.promise);
+    const key = responseNode(part), header = nodeKey({kind: "turn", id: "one"}, "header");
+    const anchor = {reading_anchor: {node_key: key, content_position: {block: 0, offset_px: 0}, viewport_offset_px: 0}, follow_latest: false};
+    act(() => explicit ? h.state().navigateToTurn("one", false, undefined, undefined, {item_id: "item"})
+      : h.viewport().navigate(anchor, false));
+    const item = turn("one", 1); item.conversation.responseItems = [part];
+    h.update([item]);
+    h.setNodes([{dataset: {transcriptNode: encodeNode(header), transcriptMembers: JSON.stringify([key])},
+      getAttribute: () => "false", querySelectorAll: () => [], getBoundingClientRect: () => ({top: 20, height: 25})} as unknown as HTMLElement]);
+    await act(async () => { pending.resolve(); }); h.settle();
+    expect(h.state().navigation?.phase).toBe(explicit ? "positioning" : "located");
+    expect(h.positions).toHaveLength(explicit ? 0 : 1);
+    if (!explicit) expect(h.positions[0].reading_anchor?.node_key).toEqual(header);
+  });
+  test("隐藏编辑器的历史读取完成后不启动定位超时，重新显示后继续原定位", async () => {
+    const pending = deferred();
+    const h = navigationHarness([turn("one", 1)], async () => pending.promise);
+    act(() => h.state().navigateToTurn("two"));
+    h.setVisible(false);
+    h.update([turn("one", 1), turn("two", 2)]);
+    await act(async () => { pending.resolve(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5100)); });
+    expect(h.state().navigation?.phase).toBe("positioning");
+    expect(h.scrolls).toEqual([]);
+    h.setVisible(true);
+    h.settle();
+    expect(h.state().navigation?.phase).toBe("located");
+    expect(h.statuses).toEqual([]);
+  }, 10000);
+  test("定位超时只属于本次导航，取消后不遗留到会话通用状态", async () => {
+    const pending = deferred();
+    const h = navigationHarness([turn("one", 1)], async () => pending.promise, false);
+    act(() => h.state().navigateToTurn("two"));
+    h.update([turn("one", 1), turn("two", 2)]);
+    await act(async () => { pending.resolve(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5100)); });
+    expect(h.state().navigation?.phase).toBe("error");
+    expect(h.state().navigation?.message).toContain("无法在聊天视口中完成定位");
+    expect(h.statuses).toEqual([]);
+    act(() => h.state().cancelMessageNavigation());
+    expect(h.state().navigation).toBeNull();
+  }, 10000);
   test("工具 Item 定位使用参数正文的真实 Part，不能等待不存在的 body", async () => {
     const part = {id:"tool-part",kind:"tool_call" as const,source:{message_sequence:1,item_id:"tool-item",}};
     const location: ThreadItemLocationDTO = {item_id:"tool-item",semantic_kind:"tool_call",turn_id:"one",execution_id:"exec",content_hash:"hash",byte_length:20};
@@ -495,7 +551,9 @@ describe("语义节点导航与虚拟列表", () => {
       content_position:{block:0,offset_px:0},viewport_offset_px:0},follow_latest:false});
     await act(async () => {});h.settle();
     expect(h.state().navigation?.phase).toBe("unavailable");
-    expect(h.statuses[0]).toContain("request-context-gone");
+    expect(h.state().navigation?.cause).toBe(failure);
+    expect(errorDiagnostic(h.state().navigation?.cause)).toContain("request-context-gone");
+    expect(h.statuses).toEqual([]);
     expect(h.positions).toEqual([]);expect(h.scrolls).toEqual([]);
   });
   test("空执行标题已被真实分段替换时结束恢复，保留原记录且不误选尾段", async () => {
@@ -508,10 +566,11 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.state().navigation?.phase).toBe("unavailable");
     expect(h.scrolls).toEqual([]);
     expect(h.positions).toEqual([]);
-    expect(h.statuses).toHaveLength(1);
+    expect(h.state().navigation?.message).toContain("位置");
+    expect(h.statuses).toEqual([]);
     h.settle();
     expect(loader).toHaveBeenCalledTimes(1);
-    expect(h.statuses).toHaveLength(1);
+    expect(h.statuses).toEqual([]);
   });
   test("切换 Thread 后取消旧请求，迟到响应不移动新编辑器", async () => {
     const wait=deferred();let signal:AbortSignal|undefined;

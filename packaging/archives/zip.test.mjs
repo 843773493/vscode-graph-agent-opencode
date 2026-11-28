@@ -5,14 +5,10 @@ import {
   chmodSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import * as fs from "node:fs";
-import vm from "node:vm";
-import ts from "typescript";
 
 import { createZipArchive, extractZipArchive } from "./zip.mjs";
-import * as versions from "../versions.mjs";
 
-const outputRoot = path.resolve("out/tests/packaging/runtime/archives/zip");
+const outputRoot = path.resolve("out/tests/packaging/archives/zip");
 const runId = randomUUID();
 
 function scenario(name) {
@@ -109,57 +105,4 @@ test("缺失输入、不可写输出和损坏 ZIP 均明确失败", async () => 
   const archive = path.join(workspace, "broken.zip");
   writeFileSync(archive, "not a zip");
   await expect(extractZipArchive(archive, { dir: path.join(workspace, "extracted") })).rejects.toThrow();
-});
-
-test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async () => {
-  const { workspace } = scenario("standalone-staging");
-  const runtimePackageRoot = path.join(workspace, "runtime-package");
-  const launcherPackageRoot = path.join(workspace, "launcher-package");
-  const nodeDirectory = path.join(runtimePackageRoot, "node");
-  mkdirSync(nodeDirectory, { recursive: true });
-  mkdirSync(launcherPackageRoot);
-  writeFileSync(path.join(nodeDirectory, "node.exe"), "fixture-node-bytes");
-  writeFileSync(path.join(nodeDirectory, "LICENSE"), "fixture-node-license");
-  writeFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), JSON.stringify({ chromium_executable: "chromium/chrome.exe" }));
-  writeFileSync(path.join(launcherPackageRoot, "package.json"), JSON.stringify({
-    name: "boxteam", dependencies: { open: "11.0.4" }, optionalDependencies: { "@boxteam/runtime-windows-x64": "fixture" },
-  }));
-  const executable = path.join(workspace, "BoxTeam.exe");
-  writeFileSync(executable, "fixture-native-launcher");
-  const parsed = ts.createSourceFile("build-windows-x64.mjs",
-    readFileSync(new URL("../build-windows-x64.mjs", import.meta.url), "utf8"),
-    ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const names = ["stageStandalonePackage", "writeRuntimeMetadata", "writeStandaloneLauncherScripts"];
-  const declarations = parsed.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
-  expect(declarations).toHaveLength(names.length);
-  const commands = [];
-  const packageStageRoot = path.join(workspace, "short-stage");
-  const context = vm.createContext({
-    ...fs, ...versions, path, createZipArchive, extractZipArchive,
-    projectRoot: workspace,
-    runtimePackageRoot, launcherPackageRoot,
-    standaloneStageRoot: path.join(workspace, "stage"), standaloneRoot: path.join(workspace, "releases"),
-    standaloneDirectoryName: "boxteam-fixture", buildWindowsLauncher: () => executable,
-    mkdtempSync() { mkdirSync(packageStageRoot); return packageStageRoot; },
-    run(command, args) { commands.push([command, Array.from(args)]); },
-  });
-  vm.runInContext(declarations.map(node => node.getText(parsed)).join("\n"), context);
-  const staged = await context.stageStandalonePackage();
-  const archive = staged.standaloneArchive;
-  expect(archive).toBe(path.join(workspace, "releases/boxteam-fixture.zip"));
-  expect(staged.packageStageRoot).toBe(packageStageRoot);
-  expect(commands).toEqual([["bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"]]]);
-  const extracted = path.join(workspace, "extracted");
-  await extractZipArchive(archive, { dir: extracted });
-  const root = path.join(extracted, "boxteam-fixture");
-  expect(readFileSync(path.join(root, "runtime/node/node.exe"), "utf8")).toBe("fixture-node-bytes");
-  expect(readFileSync(path.join(root, "runtime/node/LICENSE"), "utf8")).toBe("fixture-node-license");
-  expect(readFileSync(path.join(root, "BoxTeam.exe"), "utf8")).toBe("fixture-native-launcher");
-  expect(readFileSync(path.join(root, "BoxTeamDoctor.exe"), "utf8")).toBe("fixture-native-launcher");
-  const manifest = JSON.parse(readFileSync(path.join(root, "runtime/runtime-manifest.json"), "utf8"));
-  expect(manifest.distribution).toBe("standalone");
-  expect(manifest.node).toEqual({ source: "bundled", executable: "node/node.exe" });
-  const launcher = JSON.parse(readFileSync(path.join(root, "launcher/package.json"), "utf8"));
-  expect(launcher.dependencies).toEqual({ open: "11.0.4" });
-  expect(launcher.optionalDependencies).toBeUndefined();
 });

@@ -30,12 +30,12 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check:protocol:application
       - run: bun run worktree create release HEAD
-      - run: bun run package:windows-x64
+      - run: bun run package:runtime --platform windows-x64
         working-directory: out/worktrees/release
 
       - uses: actions/upload-artifact@v4
         with:
-          name: boxteam-windows-x64-unsigned
+          name: boxteam-runtime-windows-x64-unsigned
           path: |
             out/worktrees/release/out/packaging/windows-x64/tarballs/*.tgz
             out/worktrees/release/out/packaging/windows-x64/release-assets/*.tgz

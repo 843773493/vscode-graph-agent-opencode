@@ -31,13 +31,13 @@ import ChatHistoryPageHeader from "../chat/ChatHistoryPageHeader";
 import ChatTurn from "../chat/turn/ChatTurn";
 import InternalExecutionTranscriptItem from "../chat/InternalExecutionTranscriptItem";
 import ContextNotice from "../chat/ContextNotice";
-import { ChatItemOwnerContext } from "../chat/itemContextMenu";
+import { ChatItemOwnerContext, copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 import ChatTurnErrorBoundary from "../chat/turn/ChatTurnErrorBoundary";
 import { chatTranscriptItems, type ChatTranscriptItem } from "../chat/transcriptItems";
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from "../chat/useTranscriptNavigation";
 import { useTranscriptVirtualScroller, type TranscriptViewportController } from "../chat/useTranscriptVirtualScroller";
 import { useTurnBodyWindow } from "../chat/useTurnBodyWindow";
-import { errorMessage } from "../../utils/errorMessage";
+import { errorDiagnostic, errorMessage } from "../../utils/errorMessage";
 import type { ChatTurnHandlers, LoadTurnDetails } from "../chat/turn/types";
 import { MessageSearchLocationContext } from "../chat/messageSearchLocation";
 
@@ -352,6 +352,9 @@ export default function ChatPanel({
     messageNavigation,
     onViewportReady: connectViewport,
   });
+  const navigationMenu = useChatItemMenu(() => navigation
+    ? [copyItemAction(navigation.cause === undefined ? navigation.message : errorDiagnostic(navigation.cause))] : [],
+    navigation?.phase === "error" || navigation?.phase === "unavailable");
   const sessionBusy = conversations.some(
     (conversation) => isLiveConversationView(conversation)
       && (conversation.status === "running" || conversation.status === "queued"),
@@ -467,7 +470,12 @@ export default function ChatPanel({
   return (
     <TranscriptViewContext.Provider value={transcriptView}><MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, item: locatedItem,
       close: () => { cancelMessageNavigation(); onCloseMessageNavigation?.(); }, onMount: scheduleAnchorAlignment }}><section className="chat-stream-shell panel-feedback-host" aria-busy={loadingOlderMessages || historyLoading}>
-      {navigation ? <p className="panel-feedback" role={navigation.phase === "error" ? "alert" : "status"}>{navigation.message}</p> : null}
+      {navigation ? <p className="panel-feedback" role={navigation.phase === "error" ? "alert" : "status"} {...navigationMenu}>
+        {navigation.message}
+        {navigation.phase === "error" || navigation.phase === "unavailable" ? <button type="button" onClick={() => {
+          cancelMessageNavigation(); onCloseMessageNavigation?.();
+        }}>{t("chat.location.close")}</button> : null}
+      </p> : null}
       {hasActiveSession && sessionId && threadId && approvalWaits.length > 0 ? <ToolApprovalPanel key={JSON.stringify([apiPort, workspaceId, sessionId, threadId, approvalWaits])}
         apiPort={apiPort} workspaceId={workspaceId} sessionId={sessionId} threadId={threadId} /> : null}
       <section

@@ -33,16 +33,15 @@ export function definitionValue(value: unknown, path: readonly (string | number)
 }
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
-function AddModel({ disabled, catalog, onAdd }: { disabled: boolean; catalog: (select: (model: string) => void) => ReactNode;
+function AddModel({ disabled, catalog, onAdd }: { disabled: boolean; catalog: (value: string, select: (model: string) => void) => ReactNode;
   onAdd: (model: string) => void }) {
   const [model, setModel] = useState('');
   return <form className="configuration-add-model" onSubmit={event => {
     event.preventDefault(); if (model.trim()) { onAdd(model.trim()); setModel(''); }
   }}>
     <label className="configuration-entity-field">{t('configuration.catalog.newModel')}
-      <input disabled={disabled} value={model} onChange={event => setModel(event.target.value)} />
+      {catalog(model, setModel) ?? <input disabled={disabled} value={model} onChange={event => setModel(event.target.value)} />}
     </label>
-    {catalog(setModel)}
     <button type="submit" disabled={disabled || !model.trim()}>{t('configuration.entities.addModel')}</button>
   </form>;
 }
@@ -78,7 +77,6 @@ export function ConfigurationEntities({ kind, draft, document, selectedId, selec
   const root = useRef<HTMLElement>(null);
   const formId = useId();
   const [searchMatches, setSearchMatches] = useState(0);
-  const [customProvider, setCustomProvider] = useState<string>();
   const [expandedProvider, setExpandedProvider] = useState<string>();
   const [modelSearch, setModelSearch] = useState('');
   const [providerSearch, setProviderSearch] = useState('');
@@ -254,10 +252,9 @@ export function ConfigurationEntities({ kind, draft, document, selectedId, selec
     </section>;
   };
   const provider = selected ? text(definitionValue(nodeView().local, ['model_options', 'custom_llm_provider']) ?? definitionValue(nodeView().lower, ['model_options', 'custom_llm_provider'])) : '';
-  const catalog = (kind: 'provider' | 'model', onSelect: (choice: CatalogChoice) => void) => catalogTarget && catalogSignal
-    ? <ModelCatalogSelect key={`${kind}:${kind === 'model' ? provider : ''}`} kind={kind} provider={provider}
+  const catalog = (kind: 'provider' | 'model', value: string, onSelect: (choice: CatalogChoice) => void, onInput?: (value: string) => void) => catalogTarget && catalogSignal
+    ? <ModelCatalogSelect key={`${kind}:${kind === 'model' ? provider : ''}`} kind={kind} provider={provider} value={value} onInput={onInput}
       target={catalogTarget} signal={catalogSignal} disabled={!editable || !nodeView().ready}
-      custom={kind === 'provider' && customProvider === selected?.id}
       needsConnection={kind === 'provider' && selected !== undefined && !text(definitionValue(nodeView().local, ['model_options', 'endpoint']) ?? definitionValue(nodeView().lower, ['model_options', 'endpoint']))}
       onSelect={onSelect} /> : null;
   return <section ref={root} className="configuration-entity-content" data-definition-kind={kind}>
@@ -301,9 +298,8 @@ export function ConfigurationEntities({ kind, draft, document, selectedId, selec
             <h3>{t('configuration.catalog.connection')}</h3>
             <div className="configuration-form-grid">
             <div className="configuration-entity-field configuration-provider-field"><span>{t('configuration.catalog.provider')}</span>
-              {catalog('provider', choice => {
+              {catalog('provider', provider, choice => {
                 setExpandedProvider(choice.endpoint ? undefined : selected.id);
-                setCustomProvider(choice.id ? undefined : selected.id);
                 onProviderTemplate?.(selected.id, choice);
               })}
             </div>
@@ -315,9 +311,6 @@ export function ConfigurationEntities({ kind, draft, document, selectedId, selec
               onToggle={event => { const open = event.currentTarget.open;
                 setExpandedProvider(current => open ? selected.id : current === selected.id ? undefined : current); }}>
               <summary>{t('configuration.catalog.connectionSettings')}</summary>
-              <div className="configuration-form-grid">
-              {optionField(t('configuration.entities.handler'), ['model_options', 'custom_llm_provider'])}
-              </div>
               {optionFields()}
               {nodeFields()}
             </details>
@@ -343,7 +336,7 @@ export function ConfigurationEntities({ kind, draft, document, selectedId, selec
           </nav>
           {onAddModel ? <details className="configuration-model-add"><summary>{t('configuration.catalog.addModel')}</summary>
             <AddModel key={selected.id} disabled={!editable} onAdd={model => onAddModel(selected.id, model)}
-              catalog={select => catalog('model', choice => select(choice.id))} />
+              catalog={(value, select) => catalog('model', value, choice => select(choice.id), select)} />
           </details> : null}
           {!modelIds.length ? <p>{t('configuration.entities.noModels')}</p> : null}
           {modelId !== undefined && modelIds.includes(modelId) ? <section key={modelId} data-model-id={modelId} className="configuration-model-detail">

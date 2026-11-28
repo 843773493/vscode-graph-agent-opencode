@@ -117,6 +117,11 @@ async def test_pending_attempt_finishes_once_and_completed_batch_member_stays_te
     await recovery.runtime.restore_pending_model(
         recovery.assistant_message, recovery.model_call
     )
+    assert recovery.runtime.is_resumed_tool_call("model", "pending")
+    assert recovery.runtime.is_resumed_tool_call("model", "model:tool-call:pending")
+    assert recovery.runtime.is_resumed_tool_call("model", "done")
+    assert not recovery.runtime.is_resumed_tool_call("later-model", "pending")
+    assert not recovery.runtime.is_resumed_tool_call("model", "never-started")
     recovery.model_call_registrar.assert_not_awaited()
     recovery.message_stream_writer.commit.assert_not_awaited()
     for provider_tool_call_id, tool_name in (

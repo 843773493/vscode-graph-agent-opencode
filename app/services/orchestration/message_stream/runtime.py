@@ -183,6 +183,11 @@ class MessageStreamRuntime(
                         self._completed_tool_result_call_ids.add(call_id)
                         self._completed_tool_result_execution_by_call_id[call_id] = execution_id
 
+    def is_resumed_tool_call(self, model_call_id: str, tool_call_id: str) -> bool:
+        """只有原 stream 已登记的工具 attempt 可能已执行，未开始的新调用仍可正常发送。"""
+        provider_id = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), tool_call_id)
+        return self._scoped_tool_call_id(provider_id, model_call_id=model_call_id) in self._resuming_tool_executions
+
     def resumed_tool_execution_id(self, tool_call_id: str, callback_run_id: str) -> str:
         """续接原未终态 attempt；新 LangGraph callback ID 只用于本次事件关联。"""
         return self._resuming_tool_executions.get(tool_call_id, callback_run_id)

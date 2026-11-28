@@ -63,6 +63,7 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogOwner
 from app.services.infrastructure.message_stream_store import (
     MessageStreamStore,
@@ -124,6 +125,7 @@ class AgentExecutionService(JobStepExecutor):
         control_inbox_state_path: Callable[[str, str], Path] | None = None,
         gateway_skill_sources: GatewaySkillSources | None = None,
         configured_skill_sources: ConfiguredSkillSources | None = None,
+        gateway_channel_client: GatewayChannelClient | None = None,
     ):
         # 真实 Thread 图由 tracker 的 generation scope 持有；invocation 的
         # admission 与工具调用 ContextVar 由 Runner 每轮绑定。
@@ -162,6 +164,7 @@ class AgentExecutionService(JobStepExecutor):
         self._step_runner = StepRunner(
             StepExecutionPorts(
                 config_service=config_service,
+                gateway_channel_client=gateway_channel_client,
                 job_event_bus=job_event_bus,
                 tool_selection_store=tool_selection_store,
                 session_changes_service=session_changes_service,

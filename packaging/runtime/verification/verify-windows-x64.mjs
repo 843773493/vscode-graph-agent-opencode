@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import {
   existsSync,
   mkdirSync,
@@ -10,7 +11,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import crossSpawn from "cross-spawn";
-import { extractZipArchive } from "../archives/zip.mjs";
+import { extractZipArchive } from "../../archives/zip.mjs";
 
 import { BOXTEAM_VERSION } from "../versions.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
@@ -20,7 +21,8 @@ import { verifyDebugProduct } from "./debug-product.mjs";
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
-const outputRoot = path.join(projectRoot, "out", "packaging", "windows-x64");
+const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
+const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const tarballRoot = path.join(outputRoot, "tarballs");
 const releaseAssetRoot = path.join(outputRoot, "release-assets");
 const verificationRoot = path.join(outputRoot, "verification");
@@ -77,7 +79,7 @@ function requiredReleaseAsset(prefix) {
 
 function requiredStandaloneArchive() {
   const result = readdirSync(path.join(outputRoot, "standalone"))
-    .filter((name) => name.startsWith("boxteam-windows-x64-") && name.endsWith(".zip"))
+    .filter((name) => name.startsWith("boxteam-runtime-windows-x64-") && name.endsWith(".zip"))
     .map((name) => path.join(outputRoot, "standalone", name));
   if (result.length !== 1) {
     throw new Error(`期望一个 Windows 便携版 ZIP，实际: ${result.join(", ")}`);

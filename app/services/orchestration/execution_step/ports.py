@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from app.services.infrastructure.external_resource_leases import (
         ExternalResourceLeaseLedger,
     )
+    from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
     from app.services.infrastructure.message_stream_store import MessageStreamStore
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
@@ -76,3 +77,4 @@ class StepExecutionPorts:
     tool_approvals: ToolApprovalService
     external_resource_leases: ExternalResourceLeaseLedger | None = None
     model_timeout_seconds: float | None = None
+    gateway_channel_client: GatewayChannelClient | None = None

@@ -402,6 +402,7 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
     gateway.kill = signal => { gateway.killedWith.push(signal); finish(gateway); };
     gateway.stdin = { writableEnded: false, end() { this.writableEnded = true; finish(gateway); } };
     desktop.kill = signal => { desktop.killedWith.push(signal); finish(desktop); };
+    desktop.unref = () => {};
     const calls = [];
     const result = superviseGateway({
       runtime: { ...runtime, distribution: "standalone", desktopExecutable: "/installed/runtime/desktop/boxteam.exe" },
@@ -414,19 +415,24 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
         expect(ready).toBe(true);
         expect(command).toBe("/installed/runtime/desktop/boxteam.exe");
         expect(args).toEqual(["--gateway=http://127.0.0.1:8014"]);
+        expect(options.detached).toBe(true);
+        queueMicrotask(() => {
+          if (scenario === "desktop-error") desktop.emit("error", new Error("desktop spawn failed"));
+          else desktop.emit("spawn");
+        });
         setImmediate(() => {
-          if (scenario === "desktop-error") {
-            desktop.exitCode = -1;
-            desktop.emit("error", new Error("desktop spawn failed"));
-          } else finish(scenario === "desktop-close" ? desktop : gateway);
+          if (scenario === "desktop-close") finish(desktop);
+          expect(gateway.exitCode).toBeNull();
+          expect(gateway.killedWith).toEqual([]);
+          // 客户端关闭及启动失败均不终止后台；后台自己的退出才结束监督。
+          finish(gateway);
         });
         return desktop;
       },
     });
-    if (scenario === "desktop-error") await expect(result).rejects.toThrow("desktop spawn failed");
-    else expect(await result).toBe(0);
+    expect(await result).toBe(0);
     expect(calls).toHaveLength(2);
     expect(gateway.exitCode).toBe(0);
-    if (scenario === "gateway-close") expect(desktop.killedWith).toEqual([undefined]);
+    expect(desktop.killedWith).toEqual([]);
   });
 }

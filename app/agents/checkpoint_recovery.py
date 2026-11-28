@@ -48,7 +48,7 @@ def pending_tool_assistant(messages: object) -> AIMessage | None:
         arguments = call.get("args")
         if name == "invoke_extension_tool" and isinstance(arguments, dict):
             name = arguments.get("tool_name")
-        if name not in {"send_message_to_session", "read_context", "wait_for_session"}:
+        if name not in {"send_message_to_session", "read_context", "wait_for_session", "send_channel_message"}:
             return None
     return assistant
 

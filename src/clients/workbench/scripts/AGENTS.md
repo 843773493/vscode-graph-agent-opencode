@@ -64,3 +64,5 @@ Webview 允许根中的 HTTP 扩展资源沿原 `asWebviewUri`／隔离 Worker�
 `searchModelTransform.mjs` 接线原 FileMatch 与全部派生类的 worker 依赖；首次结果直接消费已有匹配，自动更新及替换后的单行重算沿同一快照 worker。变更／重新绑定／释放取消旧计算，模型关闭仍能完成最后一份快照；替换后的单行计算取消此前排队的全模型刷新，避免自己的结果刷新被抢先取消。
 
 `editorGroupTransform.mjs` 为原 IEditorOptions 增加可选 sourceGroup 和单次 sideBySideDirection，交原 finder 确定普通／侧开起点及方向；不复制锁定、复用和焦点算法。业务入口不自行查找相邻组。缺失发起组明确拒绝；未传选项的原生调用保持原行为。构建、Vite 和转换源码类型检查共用同一接缝。
+
+产品品牌在构建与 Vite 的资源解析阶段统一替换：标题栏／欢迎页的 code-icon 和四种主题的空编辑器 letterpress 均使用 `resources/branding/icon.png`；不修改固定 upstream 的 SVG 或 CSS 原件。

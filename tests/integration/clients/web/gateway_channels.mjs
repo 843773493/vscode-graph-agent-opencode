@@ -49,7 +49,7 @@ async function initialize(page) {
 }
 async function openChannels(page) {
   await command(page, 'boxteam.settings.openTarget', { ...gatewayTarget, name: '本机', connection_kind: 'local' },
-    { source_layer: 'user' }, { settingsCategory: 'plugins', managementPage: 'channels' });
+    { source_scope: 'default' }, { settingsCategory: 'plugins', managementPage: 'channels' });
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
 }

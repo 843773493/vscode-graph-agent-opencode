@@ -12,7 +12,7 @@ import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../
 import { gateway } from '../agentApi.js';
 import { createManagementTargetLifecycle, managementGateway, managementTargetDisplayName } from '../managementTarget.js';
 import { workspaceContext } from '../workspaceContext.js';
-import { ConfigurationSourceOwner, sourceBaseline, sourceDocumentPath, sourceStatus, type SourceDocument } from './sourceOwner.js';
+import { ConfigurationSourceOwner, settingsSourceScope, sourceBaseline, sourceDocumentPath, sourceStatus, type SourceDocument } from './sourceOwner.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 
 export type Scope = 'gateway' | 'workspace' | 'defaults';
@@ -112,16 +112,17 @@ function privateParameterStatus(document: ConfigDocument, binding: Configuration
     + t('plugins.privateRevisionsStatus', document.active_revision ?? t('plugins.none'), document.status?.pending_revision ?? t('plugins.none'));
 }
 
-async function chooseSource(quickInput: IQuickInputService, sources: Source[], scope: Scope, title: string,
+async function chooseSource(quickInput: IQuickInputService, sources: Source[], scope: Scope, target: GatewayRequestTarget, title: string,
   token?: CancellationToken): Promise<Source | undefined> {
   // 范围开关只能修改该范围；跨工作区的用户配置仍从正式设置来源编辑器管理。
   // 目录只公布来源层；是否可写仍读取所选文档的权威 writable，不猜测缺失字段。
-  const candidates = sources.filter(source => source.source_key
-    && (scope === 'workspace' ? source.layer === 'workspace' : source.layer === 'user' || source.layer === 'user_local'));
+  const candidates = sources.filter(source => source.source_key && source.layer !== 'inline' && source.layer !== 'runtime_override'
+    && settingsSourceScope(target, source) === (scope === 'workspace' ? 'workspace' : 'gateway'));
   if (!candidates.length) throw new Error(t('plugins.noWritableScopeSource'));
   if (candidates.length === 1) return candidates[0];
   const selected = await quickInput.pick(candidates.map(source => ({
-    label: source.layer === 'user_local' ? t('plugins.source.localOverride') : t('plugins.source.gateway'),
+    label: source.layer === 'user_local' ? t('plugins.source.localOverride') : source.layer === 'user'
+      ? t('plugins.source.gateway') : source.layer === 'workspace' ? t('workbench.settings.workspaceSettings') : t('plugins.source.custom'),
     description: source.presence === 'absent' ? t('plugins.source.createOnSave') : undefined,
     detail: source.uri ?? source.source_key!, source,
   })), { title, placeHolder: t('plugins.chooseConfigurationSource'), canPickMany: false }, token);
@@ -148,8 +149,11 @@ async function saveSourceEdit(owner: ConfigurationSourceOwner,
 
 export async function readPluginBindings(scope: Scope, target: GatewayRequestTarget): Promise<PluginBinding[]> {
   const owner = new ConfigurationSourceOwner(target);
-  // 任一正式来源文档都返回完整的来源合并值；无需先列目录再猜选最高层。
-  const document = await owner.read(target.workspace_id ? 'inline' : 'inline:0');
+  // 任一正式来源文档都返回完整合并值；使用目录中的实际身份，不要求内置来源参与父链。
+  const listed = await owner.list();
+  const source = listed.sources.filter(source => source.source_key).sort((a, b) => b.precedence - a.precedence)[0];
+  if (!source?.source_key) throw new Error(t('plugins.noConfigurationSource'));
+  const document = await owner.read(source.source_key);
   return bindingsAt(document.source_effective, ['plugins', scope === 'defaults' ? 'workspace_defaults' : 'runtime', 'entries'])
     .map(binding => target.workspace_id ? { ...binding, workspace_id: target.workspace_id } : binding);
 }
@@ -164,7 +168,7 @@ export async function setPluginBindings(scope: Scope, target: ReturnType<typeof 
   try {
     const listed = await owner.list(signal);
     check();
-    selected = await chooseSource(quickInput, listed.sources, scope,
+    selected = await chooseSource(quickInput, listed.sources, scope, owner.target,
       scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource'), token);
     check();
   } catch (error) {
@@ -214,7 +218,7 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
   const owner = new ConfigurationSourceOwner(scope === 'workspace' ? workspaceTarget! : gatewayTarget);
   const listed = await owner.list(signal);
   check();
-  const selected = await chooseSource(quickInput, listed.sources, scope, scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource'), token);
+  const selected = await chooseSource(quickInput, listed.sources, scope, owner.target, scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource'), token);
   check();
   if (!selected) return;
   const source = selected;

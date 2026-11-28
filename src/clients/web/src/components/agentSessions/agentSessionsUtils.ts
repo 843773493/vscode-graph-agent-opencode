@@ -1,7 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { GatewayWorkspace, Session, SessionCatalogNode } from '../../types/backend';
-import { formatDateTime, formatTime } from '../../utils/format';
+import { formatDateTime } from '../../utils/format';
 
 export type SessionFilterMode = 'all' | 'current' | 'attachments' | 'agent' | 'named';
 export type SessionSortMode = 'created' | 'updated';
@@ -31,24 +31,14 @@ export interface WorkspaceStatusPresentation {
   title: string;
 }
 
-export interface SessionCatalogTimePresentation {
-  label: string;
-  title: string;
-}
-
 export const WORKSPACE_SECTION_RECENT_LIMIT = 10;
 const RECENT_SECTION_DAYS = 7;
 
-export function sessionCatalogTimePresentation(
-  node: Pick<SessionCatalogNode, "created_at" | "updated_at">,
-): SessionCatalogTimePresentation | null {
-  const timestamp = node.updated_at ?? node.created_at;
-  if (!timestamp) {
-    return null;
-  }
-  const label = formatTime(timestamp);
-  const title = formatDateTime(timestamp);
-  return label && title ? { label, title } : null;
+export function sessionCatalogHoverTitle(
+  node: Pick<SessionCatalogNode, "name" | "created_at" | "updated_at">,
+): string {
+  const timestamp = formatDateTime(node.updated_at ?? node.created_at);
+  return timestamp ? `${node.name}\n${t('navigation.catalog.updatedAt', timestamp)}` : node.name;
 }
 
 export function workspaceHoverTitle(workspace: GatewayWorkspace): string {

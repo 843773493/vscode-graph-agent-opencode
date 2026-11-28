@@ -31,6 +31,7 @@ from app.agents.tool_invocation_context import ToolInvocationContext
 if TYPE_CHECKING:
     from app.services.business.browser_resources.owner import BrowserResourceOwner
     from app.services.business.terminal_resources.owner import TerminalResourceOwner
+    from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
     from app.services.infrastructure.mcp.connection_service import McpConnectionService
     from app.services.infrastructure.node_debug.service import NodeDebugService
 
@@ -53,6 +54,7 @@ class CustomToolFactoryContext:
     browser_resource_owner: BrowserResourceOwner
     invocation_context: ToolInvocationContext
     session_communication_service: SessionCommunicationProtocol | None = None
+    gateway_channel_client: GatewayChannelClient | None = None
     tool_options: Mapping[str, object] = field(default_factory=dict)
     node_debug_service: NodeDebugService | None = None
     mcp_connection_service: McpConnectionService | None = None

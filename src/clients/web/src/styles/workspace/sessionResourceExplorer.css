@@ -173,14 +173,6 @@
   font-weight: 650;
 }
 
-.session-resource-time {
-  flex: 0 0 auto;
-  color: var(--bt-text-subtle);
-  font-size: var(--bt-font-size-small);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .session-activity-indicator {
   display: inline-grid;
   width: 16px;

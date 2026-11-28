@@ -182,7 +182,7 @@ class ChannelRegistrationFlowDTO(_message.Message):
     def __init__(self, flow_id: _Optional[str] = ..., provider: _Optional[_Union[ChannelProviderIdentity, _Mapping]] = ..., registration_method: _Optional[str] = ..., status: _Optional[str] = ..., next_action: _Optional[str] = ..., authorization_uri: _Optional[str] = ..., qr_code_data: _Optional[str] = ..., next_poll_at: _Optional[str] = ..., expires_at: _Optional[str] = ..., candidate: _Optional[_Union[ChannelRegistrationCandidateDTO, _Mapping]] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ...) -> None: ...
 
 class ChannelDeliveryDTO(_message.Message):
-    __slots__ = ("source_message_id", "chat", "operation_id", "turn_id", "status", "sent_segments", "total_segments", "updated_at", "failure")
+    __slots__ = ("source_message_id", "chat", "operation_id", "turn_id", "status", "sent_segments", "total_segments", "updated_at", "failure", "platform_message_ids")
     SOURCE_MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     CHAT_FIELD_NUMBER: _ClassVar[int]
     OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -192,6 +192,7 @@ class ChannelDeliveryDTO(_message.Message):
     TOTAL_SEGMENTS_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
+    PLATFORM_MESSAGE_IDS_FIELD_NUMBER: _ClassVar[int]
     source_message_id: str
     chat: ChannelChatIdentity
     operation_id: str
@@ -201,7 +202,8 @@ class ChannelDeliveryDTO(_message.Message):
     total_segments: int
     updated_at: str
     failure: ChannelFailureDTO
-    def __init__(self, source_message_id: _Optional[str] = ..., chat: _Optional[_Union[ChannelChatIdentity, _Mapping]] = ..., operation_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., status: _Optional[str] = ..., sent_segments: _Optional[int] = ..., total_segments: _Optional[int] = ..., updated_at: _Optional[str] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ...) -> None: ...
+    platform_message_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, source_message_id: _Optional[str] = ..., chat: _Optional[_Union[ChannelChatIdentity, _Mapping]] = ..., operation_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., status: _Optional[str] = ..., sent_segments: _Optional[int] = ..., total_segments: _Optional[int] = ..., updated_at: _Optional[str] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ..., platform_message_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class ChannelSnapshotDTO(_message.Message):
     __slots__ = ("gateway_id", "revision", "configuration_revision", "writable_source_keys", "providers", "accounts", "chats", "bindings", "deliveries", "flows")
@@ -308,14 +310,10 @@ class ChannelBindingMutationRequest(_message.Message):
     def __init__(self, target: _Optional[_Union[ChannelGatewayTarget, _Mapping]] = ..., action: _Optional[str] = ..., chat: _Optional[_Union[ChannelChatIdentity, _Mapping]] = ..., binding_target: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., expected_revision: _Optional[int] = ...) -> None: ...
 
 class ChannelTextLimits(_message.Message):
-    __slots__ = ("max_segment_characters", "max_reply_segments", "reply_window_seconds")
+    __slots__ = ("max_segment_characters",)
     MAX_SEGMENT_CHARACTERS_FIELD_NUMBER: _ClassVar[int]
-    MAX_REPLY_SEGMENTS_FIELD_NUMBER: _ClassVar[int]
-    REPLY_WINDOW_SECONDS_FIELD_NUMBER: _ClassVar[int]
     max_segment_characters: int
-    max_reply_segments: int
-    reply_window_seconds: int
-    def __init__(self, max_segment_characters: _Optional[int] = ..., max_reply_segments: _Optional[int] = ..., reply_window_seconds: _Optional[int] = ...) -> None: ...
+    def __init__(self, max_segment_characters: _Optional[int] = ...) -> None: ...
 
 class ChannelProviderRegistration(_message.Message):
     __slots__ = ("provider_id", "service_id", "registration_id", "registration_methods", "capabilities", "text_limits")
@@ -480,7 +478,7 @@ class ChannelRuntimeSender(_message.Message):
     def __init__(self, sender_id: _Optional[str] = ..., display_name: _Optional[str] = ..., is_self: _Optional[bool] = ..., is_bot: _Optional[bool] = ...) -> None: ...
 
 class ChannelInboundMessage(_message.Message):
-    __slots__ = ("source_message_id", "platform_event_type", "occurred_at", "conversation", "sender", "text", "trigger_kind", "mention_verified", "historical", "reply_deadline_at", "reply_budget")
+    __slots__ = ("source_message_id", "platform_event_type", "occurred_at", "conversation", "sender", "text", "trigger_kind", "mention_verified", "historical")
     SOURCE_MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     PLATFORM_EVENT_TYPE_FIELD_NUMBER: _ClassVar[int]
     OCCURRED_AT_FIELD_NUMBER: _ClassVar[int]
@@ -490,8 +488,6 @@ class ChannelInboundMessage(_message.Message):
     TRIGGER_KIND_FIELD_NUMBER: _ClassVar[int]
     MENTION_VERIFIED_FIELD_NUMBER: _ClassVar[int]
     HISTORICAL_FIELD_NUMBER: _ClassVar[int]
-    REPLY_DEADLINE_AT_FIELD_NUMBER: _ClassVar[int]
-    REPLY_BUDGET_FIELD_NUMBER: _ClassVar[int]
     source_message_id: str
     platform_event_type: str
     occurred_at: str
@@ -501,9 +497,7 @@ class ChannelInboundMessage(_message.Message):
     trigger_kind: str
     mention_verified: bool
     historical: bool
-    reply_deadline_at: str
-    reply_budget: int
-    def __init__(self, source_message_id: _Optional[str] = ..., platform_event_type: _Optional[str] = ..., occurred_at: _Optional[str] = ..., conversation: _Optional[_Union[ChannelRuntimeConversation, _Mapping]] = ..., sender: _Optional[_Union[ChannelRuntimeSender, _Mapping]] = ..., text: _Optional[str] = ..., trigger_kind: _Optional[str] = ..., mention_verified: _Optional[bool] = ..., historical: _Optional[bool] = ..., reply_deadline_at: _Optional[str] = ..., reply_budget: _Optional[int] = ...) -> None: ...
+    def __init__(self, source_message_id: _Optional[str] = ..., platform_event_type: _Optional[str] = ..., occurred_at: _Optional[str] = ..., conversation: _Optional[_Union[ChannelRuntimeConversation, _Mapping]] = ..., sender: _Optional[_Union[ChannelRuntimeSender, _Mapping]] = ..., text: _Optional[str] = ..., trigger_kind: _Optional[str] = ..., mention_verified: _Optional[bool] = ..., historical: _Optional[bool] = ...) -> None: ...
 
 class ChannelRuntimeEventDTO(_message.Message):
     __slots__ = ("instance_id", "registration_id", "provider_id", "stream_id", "sequence", "event_id", "occurred_at", "kind", "account_id", "message", "account_status")
@@ -542,20 +536,18 @@ class ChannelOutboundSegment(_message.Message):
     def __init__(self, delivery_id: _Optional[str] = ..., segment_index: _Optional[int] = ..., text: _Optional[str] = ...) -> None: ...
 
 class ChannelSendRequest(_message.Message):
-    __slots__ = ("target", "account_id", "conversation", "source_message_id", "segment", "reply_deadline_at")
+    __slots__ = ("target", "account_id", "conversation", "source_message_id", "segment")
     TARGET_FIELD_NUMBER: _ClassVar[int]
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     CONVERSATION_FIELD_NUMBER: _ClassVar[int]
     SOURCE_MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     SEGMENT_FIELD_NUMBER: _ClassVar[int]
-    REPLY_DEADLINE_AT_FIELD_NUMBER: _ClassVar[int]
     target: ChannelRuntimeTarget
     account_id: str
     conversation: ChannelRuntimeConversation
     source_message_id: str
     segment: ChannelOutboundSegment
-    reply_deadline_at: str
-    def __init__(self, target: _Optional[_Union[ChannelRuntimeTarget, _Mapping]] = ..., account_id: _Optional[str] = ..., conversation: _Optional[_Union[ChannelRuntimeConversation, _Mapping]] = ..., source_message_id: _Optional[str] = ..., segment: _Optional[_Union[ChannelOutboundSegment, _Mapping]] = ..., reply_deadline_at: _Optional[str] = ...) -> None: ...
+    def __init__(self, target: _Optional[_Union[ChannelRuntimeTarget, _Mapping]] = ..., account_id: _Optional[str] = ..., conversation: _Optional[_Union[ChannelRuntimeConversation, _Mapping]] = ..., source_message_id: _Optional[str] = ..., segment: _Optional[_Union[ChannelOutboundSegment, _Mapping]] = ...) -> None: ...
 
 class ChannelSendEventDTO(_message.Message):
     __slots__ = ("instance_id", "registration_id", "provider_id", "delivery_id", "request_id", "sequence", "kind", "platform_message_id", "failure")
@@ -578,3 +570,59 @@ class ChannelSendEventDTO(_message.Message):
     platform_message_id: str
     failure: ChannelFailureDTO
     def __init__(self, instance_id: _Optional[str] = ..., registration_id: _Optional[str] = ..., provider_id: _Optional[str] = ..., delivery_id: _Optional[str] = ..., request_id: _Optional[str] = ..., sequence: _Optional[int] = ..., kind: _Optional[str] = ..., platform_message_id: _Optional[str] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ...) -> None: ...
+
+class ChannelReplyTarget(_message.Message):
+    __slots__ = ("chat", "binding_revision")
+    CHAT_FIELD_NUMBER: _ClassVar[int]
+    BINDING_REVISION_FIELD_NUMBER: _ClassVar[int]
+    chat: ChannelChatIdentity
+    binding_revision: int
+    def __init__(self, chat: _Optional[_Union[ChannelChatIdentity, _Mapping]] = ..., binding_revision: _Optional[int] = ...) -> None: ...
+
+class ChannelThreadContextRequest(_message.Message):
+    __slots__ = ("owner", "source_operation_id")
+    OWNER_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    owner: ChannelBindingTarget
+    source_operation_id: str
+    def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., source_operation_id: _Optional[str] = ...) -> None: ...
+
+class ChannelThreadContextDTO(_message.Message):
+    __slots__ = ("owner", "bindings", "source", "source_message_id", "source_sender")
+    OWNER_FIELD_NUMBER: _ClassVar[int]
+    BINDINGS_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_SENDER_FIELD_NUMBER: _ClassVar[int]
+    owner: ChannelBindingTarget
+    bindings: _containers.RepeatedCompositeFieldContainer[ChannelBindingDTO]
+    source: ChannelReplyTarget
+    source_message_id: str
+    source_sender: ChannelRuntimeSender
+    def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., bindings: _Optional[_Iterable[_Union[ChannelBindingDTO, _Mapping]]] = ..., source: _Optional[_Union[ChannelReplyTarget, _Mapping]] = ..., source_message_id: _Optional[str] = ..., source_sender: _Optional[_Union[ChannelRuntimeSender, _Mapping]] = ...) -> None: ...
+
+class ChannelMessageSendRequest(_message.Message):
+    __slots__ = ("owner", "source_operation_id", "operation_id", "text", "target", "timeout_ms", "recovery")
+    OWNER_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    TIMEOUT_MS_FIELD_NUMBER: _ClassVar[int]
+    RECOVERY_FIELD_NUMBER: _ClassVar[int]
+    owner: ChannelBindingTarget
+    source_operation_id: str
+    operation_id: str
+    text: str
+    target: ChannelReplyTarget
+    timeout_ms: int
+    recovery: bool
+    def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., source_operation_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., text: _Optional[str] = ..., target: _Optional[_Union[ChannelReplyTarget, _Mapping]] = ..., timeout_ms: _Optional[int] = ..., recovery: _Optional[bool] = ...) -> None: ...
+
+class ChannelMessageSendResult(_message.Message):
+    __slots__ = ("binding", "delivery")
+    BINDING_FIELD_NUMBER: _ClassVar[int]
+    DELIVERY_FIELD_NUMBER: _ClassVar[int]
+    binding: ChannelBindingDTO
+    delivery: ChannelDeliveryDTO
+    def __init__(self, binding: _Optional[_Union[ChannelBindingDTO, _Mapping]] = ..., delivery: _Optional[_Union[ChannelDeliveryDTO, _Mapping]] = ...) -> None: ...

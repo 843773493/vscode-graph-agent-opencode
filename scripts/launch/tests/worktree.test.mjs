@@ -129,7 +129,7 @@ test("独立 CLI 进程从子目录创建并读取相同受管池", () => {
 
 test("真实打包和安装 CLI 在写产物前拒绝根 checkout 正式发布", () => {
   const root = fixture("source-guard");
-  for (const script of ["scripts/release/package-linux-x64.mjs", "scripts/release/package-windows-x64.mjs", "scripts/release/package-windows-x64-cross.mjs", "scripts/release/package-electron.mjs", "scripts/install/install-release.mjs"]) {
+  for (const script of ["scripts/release/package-runtime.mjs", "scripts/release/package-desktop.mjs", "scripts/install/install-release.mjs"]) {
     const result = spawnSync(process.execPath, [path.join(project, script)], { cwd: root, env: { ...process.env, BOXTEAM_PROJECT_ROOT: root }, timeout: 15000, encoding: "utf8" });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("正式发布必须从受管");
@@ -216,3 +216,173 @@ test.skipIf(process.platform === "win32")("拒绝复制经过符号链接的本�
   await expect(main(["create", "dev", "HEAD", "--no-setup"], root)).rejects.toThrow("符号链接");
   expect(existsSync(path.join(root, "out/worktrees/dev/.env"))).toBe(false);
 });
+
+test("按提交同步接管旧切片、快进 HEAD，并保留根草稿和目标无关内容", async () => {
+  const root = fixture("adopt-commit");
+  const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  const branch = gitText(target, ["symbolic-ref", "HEAD"]);
+  writeFileSync(path.join(root, "tracked.txt"), "selected snapshot\n");
+  writeFileSync(path.join(root, "new.bin"), Buffer.from([0, 255, 17]));
+  rmSync(path.join(root, "delete.txt"));
+  await main(["sync", "dev", "tracked.txt", "new.bin", "delete.txt"], root);
+  // 模拟本次部署：内容已经同步，目标 HEAD 和 index 仍处于旧提交。
+  writeFileSync(path.join(root, ".env.example"), "public committed template\n");
+  git(root, ["add", "-A"]);
+  git(root, ["add", "-f", ".env.example"]);
+  git(root, ["commit", "-qm", "complete selected snapshot"]);
+  const commit = gitText(root, ["rev-parse", "HEAD"]);
+  writeFileSync(path.join(root, "tracked.txt"), "later root draft\n");
+  writeFileSync(path.join(root, "root-index.txt"), "staged root work\n");
+  git(root, ["add", "root-index.txt"]);
+  const sourceIndex = readFileSync(path.join(root, ".git/index"));
+  writeFileSync(path.join(target, "package.json"), '{"name":"target-private"}\n');
+  writeFileSync(path.join(target, "unrelated.txt"), "another task\n");
+  writeFileSync(path.join(target, ".env"), "local fixture secret\n");
+  const homeFile = path.join(target, "out/development-runtime/boxteam-home/retained");
+  mkdirSync(path.dirname(homeFile), { recursive: true }); writeFileSync(homeFile, "existing business data\n");
+  const result = await main(["sync", "dev", "--ref", "HEAD"], target);
+  expect(result.mode).toBe("commit");
+  expect(result.source_commit).toBe(commit);
+  expect(result.target_commit).toBe(commit);
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(commit);
+  expect(gitText(target, ["symbolic-ref", "HEAD"])).toBe(branch);
+  expect(gitText(target, ["diff", "--cached", "--name-only"])).toBe("");
+  expect(readFileSync(path.join(target, "tracked.txt"), "utf8")).toBe("selected snapshot\n");
+  expect(readFileSync(path.join(target, "new.bin"))).toEqual(Buffer.from([0, 255, 17]));
+  expect(existsSync(path.join(target, "delete.txt"))).toBe(false);
+  expect(readFileSync(path.join(target, ".env.example"), "utf8")).toBe("public committed template\n");
+  expect(readFileSync(path.join(target, "package.json"), "utf8")).toContain("target-private");
+  expect(readFileSync(path.join(target, "unrelated.txt"), "utf8")).toBe("another task\n");
+  expect(readFileSync(path.join(target, ".env"), "utf8")).toBe("local fixture secret\n");
+  expect(readFileSync(homeFile, "utf8")).toBe("existing business data\n");
+  expect(readFileSync(path.join(root, ".git/index"))).toEqual(sourceIndex);
+  expect(readFileSync(path.join(root, "tracked.txt"), "utf8")).toBe("later root draft\n");
+  expect(readMetadata(target).synced_files).toBeUndefined();
+  expect((await main(["sync", "dev", "--ref", commit], root)).changed).toBe(false);
+  observations.push({ name: "adopt-commit", result, sourceIndexPreserved: true, homePreserved: true });
+}, 30000);
+
+test("按提交同步在覆盖前拒绝目标独有修改、暂存和分叉历史", async () => {
+  const root = fixture("commit-conflicts");
+  const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  const original = gitText(target, ["rev-parse", "HEAD"]);
+  writeFileSync(path.join(root, "tracked.txt"), "committed update\n");
+  writeFileSync(path.join(root, "incoming.txt"), "new file\n");
+  git(root, ["add", "-A"]); git(root, ["commit", "-qm", "incoming"]);
+  writeFileSync(path.join(target, "tracked.txt"), "target private edit\n");
+  await expect(main(["sync", "dev", "--ref", "HEAD"], root)).rejects.toThrow("重叠修改");
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(original);
+  expect(existsSync(path.join(target, "incoming.txt"))).toBe(false);
+  writeFileSync(path.join(target, "tracked.txt"), "base\n");
+  writeFileSync(path.join(target, "delete.txt"), "staged target work\n");
+  git(target, ["add", "delete.txt"]);
+  const indexPath = path.join(gitText(target, ["rev-parse", "--absolute-git-dir"]), "index");
+  const targetIndex = readFileSync(indexPath);
+  await expect(main(["sync", "dev", "--ref", "HEAD"], root)).rejects.toThrow("暂存改动");
+  expect(readFileSync(indexPath)).toEqual(targetIndex);
+  expect(existsSync(path.join(target, "incoming.txt"))).toBe(false);
+  git(target, ["commit", "-qm", "private target commit"]);
+  const privateCommit = gitText(target, ["rev-parse", "HEAD"]);
+  await expect(main(["sync", "dev", "--ref", "HEAD"], root)).rejects.toThrow("不能快进");
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(privateCommit);
+  await expect(main(["sync", "dev", "--ref", "HEAD", "tracked.txt"], root)).rejects.toThrow("不能混用");
+});
+
+test("文件清单走批量 stdin，保留目标无关暂存并按字面处理特殊文件名", async () => {
+  const root = fixture("files-from");
+  const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  const files = ["with space.txt", "literal[star]*.txt", "-leading.txt", "__proto__"];
+  for (const file of files) writeFileSync(path.join(root, file), file + "\n");
+  const list = path.join(artifacts, "selected-files.json"); writeFileSync(list, JSON.stringify(files));
+  writeFileSync(path.join(target, "delete.txt"), "unrelated staged\n"); git(target, ["add", "delete.txt"]);
+  const indexPath = path.join(gitText(target, ["rev-parse", "--absolute-git-dir"]), "index");
+  const index = readFileSync(indexPath);
+  const result = await main(["sync", "dev", "--files-from", list], root);
+  expect(result.file_count).toBe(files.length);
+  for (const file of files) expect(readFileSync(path.join(target, file), "utf8")).toBe(file + "\n");
+  expect(readFileSync(indexPath)).toEqual(index);
+  writeFileSync(path.join(root, "__proto__"), "next content\n");
+  await main(["sync", "dev", "__proto__"], root);
+  expect(readFileSync(path.join(target, "__proto__"), "utf8")).toBe("next content\n");
+  await expect(main(["sync", "dev", "--files-from", list, "tracked.txt"], root)).rejects.toThrow("不能混用");
+  writeFileSync(list, JSON.stringify(["../outside"]));
+  await expect(main(["sync", "dev", "--files-from", list], root)).rejects.toThrow("仓库内文件");
+});
+
+test("切片同步保护暂存改名的旧路径，失败不改 index 和工作文件", async () => {
+  const root = fixture("staged-rename");
+  const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  git(target, ["mv", "tracked.txt", "renamed.txt"]);
+  const indexPath = path.join(gitText(target, ["rev-parse", "--absolute-git-dir"]), "index");
+  const index = readFileSync(indexPath);
+  rmSync(path.join(root, "tracked.txt"));
+  await expect(main(["sync", "dev", "tracked.txt"], root)).rejects.toThrow("暂存改动");
+  expect(readFileSync(indexPath)).toEqual(index);
+  expect(existsSync(path.join(target, "tracked.txt"))).toBe(false);
+  expect(readFileSync(path.join(target, "renamed.txt"), "utf8")).toBe("base\n");
+});
+
+test("同步不依赖初始化配置，并拒绝其它命令的选项", async () => {
+  const root = fixture("sync-options");
+  const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  writeFileSync(path.join(root, "configs/worktree_local.jsonc"), "invalid JSONC");
+  writeFileSync(path.join(root, "tracked.txt"), "repair source\n");
+  const result = await main(["sync", "dev", "tracked.txt"], root);
+  expect(result.changed).toBe(true);
+  expect(readFileSync(path.join(target, "tracked.txt"), "utf8")).toBe("repair source\n");
+  for (const args of [["sync", "dev", "--ref", "HEAD", "--no-setup"], ["sync", "dev", "tracked.txt", "--scopes", "python"],
+    ["list", "--checked-references"], ["setup", "dev", "--ref", "HEAD"]]) {
+    await expect(main(args, root)).rejects.toThrow("不接受选项");
+  }
+});
+
+test("按提交同步在写入前拒绝未完成的 Git 合并", async () => {
+  const root = fixture("unfinished-merge");
+  const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  git(root, ["commit", "--allow-empty", "-qm", "empty merge source"]);
+  git(target, ["merge", "--no-commit", "--no-ff", gitText(root, ["rev-parse", "HEAD"])]);
+  writeFileSync(path.join(root, "tracked.txt"), "incoming source\n");
+  git(root, ["add", "tracked.txt"]); git(root, ["commit", "-qm", "incoming"]);
+  const directory = gitText(target, ["rev-parse", "--absolute-git-dir"]);
+  const index = readFileSync(path.join(directory, "index"));
+  const mergeHead = readFileSync(path.join(directory, "MERGE_HEAD"));
+  const head = gitText(target, ["rev-parse", "HEAD"]);
+  await expect(main(["sync", "dev", "--ref", "HEAD"], root)).rejects.toThrow("未完成的 Git 操作");
+  expect(readFileSync(path.join(directory, "index"))).toEqual(index);
+  expect(readFileSync(path.join(directory, "MERGE_HEAD"))).toEqual(mergeHead);
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(head);
+  expect(readFileSync(path.join(target, "tracked.txt"), "utf8")).toBe("base\n");
+});
+
+test("三千文件真实 CLI 同步不传路径长参数、不逐文件启动 Git，回执为完整小 JSON", async () => {
+  const root = fixture("large-sync");
+  const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  const files = Array.from({ length: 3000 }, (_, index) => `${String(index).padStart(4, "0")}-${"long-path-".repeat(16)}.txt`);
+  for (const file of files) writeFileSync(path.join(root, file), `payload ${file}\n`);
+  const list = path.join(artifacts, "large-files.json"); writeFileSync(list, JSON.stringify(files));
+  const trace = path.join(artifacts, "large-files.git-trace.log");
+  const cli = [path.join(project, "scripts/launch/worktree.mjs"), "sync", "dev", "--files-from", list];
+  const slice = spawnSync(process.execPath, cli, { cwd: root, encoding: "utf8", timeout: 30000, env: { ...process.env, GIT_TRACE: trace } });
+  writeFileSync(path.join(artifacts, "large-slice-cli.json"), JSON.stringify({ status: slice.status, stdout: slice.stdout, stderr: slice.stderr }));
+  expect(slice.status).toBe(0);
+  expect(JSON.parse(slice.stdout).file_count).toBe(3000);
+  expect(Buffer.byteLength(slice.stdout)).toBeLessThan(2048);
+  const sliceGitCalls = (readFileSync(trace, "utf8").match(/built-in: git /g) ?? []).length;
+  expect(sliceGitCalls).toBeLessThan(80);
+  git(root, ["add", "-A"]); git(root, ["commit", "-qm", "large committed snapshot"]);
+  const commit = gitText(root, ["rev-parse", "HEAD"]);
+  writeFileSync(path.join(root, files[0]), "later root draft\n");
+  const commitTrace = path.join(artifacts, "large-commit.git-trace.log");
+  const adopted = spawnSync(process.execPath, [cli[0], "sync", "dev", "--ref", commit], { cwd: root, encoding: "utf8", timeout: 30000, env: { ...process.env, GIT_TRACE: commitTrace } });
+  writeFileSync(path.join(artifacts, "large-commit-cli.json"), JSON.stringify({ status: adopted.status, stdout: adopted.stdout, stderr: adopted.stderr }));
+  expect(adopted.status).toBe(0);
+  const receipt = JSON.parse(adopted.stdout);
+  expect(receipt.target_commit).toBe(commit);
+  expect(Buffer.byteLength(adopted.stdout)).toBeLessThan(2048);
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(commit);
+  expect(gitText(target, ["status", "--porcelain"])).toBe("");
+  expect(readFileSync(path.join(target, files[0]), "utf8")).toBe(`payload ${files[0]}\n`);
+  const commitGitCalls = (readFileSync(commitTrace, "utf8").match(/built-in: git /g) ?? []).length;
+  expect(commitGitCalls).toBeLessThan(80);
+  observations.push({ name: "large-sync", fileCount: files.length, sliceGitCalls, commitGitCalls, receipt });
+}, 60000);

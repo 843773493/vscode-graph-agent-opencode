@@ -115,21 +115,22 @@ export interface ChannelRegistrationFlowDTO {
 }
 
 export interface ChannelDeliveryDTO {
-  source_message_id: string;
+  source_message_id?: string | undefined;
   chat: ChannelChatIdentity | undefined;
   operation_id: string;
   turn_id?:
     | string
     | undefined;
   /**
-   * preparing | forwarding | accepted | not_received | waiting_reply | sending |
-   * sent | partial | failed | cancelled | empty | unknown
+   * preparing | forwarding | accepted | not_received | sending |
+   * sent | partial | failed | cancelled | unknown
    */
   status: string;
   sent_segments: number;
   total_segments: number;
   updated_at: string;
   failure?: ChannelFailureDTO | undefined;
+  platform_message_ids: string[];
 }
 
 export interface ChannelSnapshotDTO {
@@ -198,8 +199,6 @@ export interface ChannelBindingMutationRequest {
 
 export interface ChannelTextLimits {
   max_segment_characters: number;
-  max_reply_segments: number;
-  reply_window_seconds: number;
 }
 
 export interface ChannelProviderRegistration {
@@ -316,8 +315,6 @@ export interface ChannelInboundMessage {
   trigger_kind: string;
   mention_verified: boolean;
   historical: boolean;
-  reply_deadline_at?: string | undefined;
-  reply_budget?: number | undefined;
 }
 
 /** GET /internal/plugin/channels/events 的每行 JSON；同一 stream_id 的 sequence 从 1 连续递增。 */
@@ -347,9 +344,8 @@ export interface ChannelSendRequest {
   target: ChannelRuntimeTarget | undefined;
   account_id: string;
   conversation: ChannelRuntimeConversation | undefined;
-  source_message_id: string;
+  source_message_id?: string | undefined;
   segment: ChannelOutboundSegment | undefined;
-  reply_deadline_at?: string | undefined;
 }
 
 /**
@@ -367,6 +363,40 @@ export interface ChannelSendEventDTO {
   kind: string;
   platform_message_id?: string | undefined;
   failure?: ChannelFailureDTO | undefined;
+}
+
+/** 模型只选择本 Thread 的完整聊天身份与当前绑定 revision，不接受平台裸地址。 */
+export interface ChannelReplyTarget {
+  chat: ChannelChatIdentity | undefined;
+  binding_revision: number;
+}
+
+export interface ChannelThreadContextRequest {
+  owner: ChannelBindingTarget | undefined;
+  source_operation_id: string;
+}
+
+export interface ChannelThreadContextDTO {
+  owner: ChannelBindingTarget | undefined;
+  bindings: ChannelBindingDTO[];
+  source?: ChannelReplyTarget | undefined;
+  source_message_id?: string | undefined;
+  source_sender?: ChannelRuntimeSender | undefined;
+}
+
+export interface ChannelMessageSendRequest {
+  owner: ChannelBindingTarget | undefined;
+  source_operation_id: string;
+  operation_id: string;
+  text: string;
+  target?: ChannelReplyTarget | undefined;
+  timeout_ms?: number | undefined;
+  recovery: boolean;
+}
+
+export interface ChannelMessageSendResult {
+  binding: ChannelBindingDTO | undefined;
+  delivery: ChannelDeliveryDTO | undefined;
 }
 
 function createBaseChannelGatewayTarget(): ChannelGatewayTarget {
@@ -1041,7 +1071,7 @@ export const ChannelRegistrationFlowDTO: MessageFns<ChannelRegistrationFlowDTO> 
 
 function createBaseChannelDeliveryDTO(): ChannelDeliveryDTO {
   return {
-    source_message_id: "",
+    source_message_id: undefined,
     chat: undefined,
     operation_id: "",
     turn_id: undefined,
@@ -1050,13 +1080,14 @@ function createBaseChannelDeliveryDTO(): ChannelDeliveryDTO {
     total_segments: 0,
     updated_at: "",
     failure: undefined,
+    platform_message_ids: [],
   };
 }
 
 export const ChannelDeliveryDTO: MessageFns<ChannelDeliveryDTO> = {
   fromJSON(object: any): ChannelDeliveryDTO {
     return {
-      source_message_id: isSet(object.source_message_id) ? globalThis.String(object.source_message_id) : "",
+      source_message_id: isSet(object.source_message_id) ? globalThis.String(object.source_message_id) : undefined,
       chat: isSet(object.chat) ? ChannelChatIdentity.fromJSON(object.chat) : undefined,
       operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
@@ -1065,12 +1096,15 @@ export const ChannelDeliveryDTO: MessageFns<ChannelDeliveryDTO> = {
       total_segments: isSet(object.total_segments) ? globalThis.Number(object.total_segments) : 0,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : "",
       failure: isSet(object.failure) ? ChannelFailureDTO.fromJSON(object.failure) : undefined,
+      platform_message_ids: globalThis.Array.isArray(object?.platform_message_ids)
+        ? object.platform_message_ids.map((e: any) => globalThis.String(e))
+        : [],
     };
   },
 
   toJSON(message: ChannelDeliveryDTO): unknown {
     const obj: any = {};
-    if (message.source_message_id !== "") {
+    if (message.source_message_id !== undefined) {
       obj.source_message_id = message.source_message_id;
     }
     if (message.chat !== undefined) {
@@ -1097,6 +1131,9 @@ export const ChannelDeliveryDTO: MessageFns<ChannelDeliveryDTO> = {
     if (message.failure !== undefined) {
       obj.failure = ChannelFailureDTO.toJSON(message.failure);
     }
+    if (message.platform_message_ids?.length) {
+      obj.platform_message_ids = message.platform_message_ids;
+    }
     return obj;
   },
 
@@ -1105,7 +1142,7 @@ export const ChannelDeliveryDTO: MessageFns<ChannelDeliveryDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<ChannelDeliveryDTO>, I>>(object: I): ChannelDeliveryDTO {
     const message = createBaseChannelDeliveryDTO();
-    message.source_message_id = object.source_message_id ?? "";
+    message.source_message_id = object.source_message_id ?? undefined;
     message.chat = (object.chat !== undefined && object.chat !== null)
       ? ChannelChatIdentity.fromPartial(object.chat)
       : undefined;
@@ -1118,6 +1155,7 @@ export const ChannelDeliveryDTO: MessageFns<ChannelDeliveryDTO> = {
     message.failure = (object.failure !== undefined && object.failure !== null)
       ? ChannelFailureDTO.fromPartial(object.failure)
       : undefined;
+    message.platform_message_ids = object.platform_message_ids?.map((e) => e) || [];
     return message;
   },
 };
@@ -1560,7 +1598,7 @@ export const ChannelBindingMutationRequest: MessageFns<ChannelBindingMutationReq
 };
 
 function createBaseChannelTextLimits(): ChannelTextLimits {
-  return { max_segment_characters: 0, max_reply_segments: 0, reply_window_seconds: 0 };
+  return { max_segment_characters: 0 };
 }
 
 export const ChannelTextLimits: MessageFns<ChannelTextLimits> = {
@@ -1569,8 +1607,6 @@ export const ChannelTextLimits: MessageFns<ChannelTextLimits> = {
       max_segment_characters: isSet(object.max_segment_characters)
         ? globalThis.Number(object.max_segment_characters)
         : 0,
-      max_reply_segments: isSet(object.max_reply_segments) ? globalThis.Number(object.max_reply_segments) : 0,
-      reply_window_seconds: isSet(object.reply_window_seconds) ? globalThis.Number(object.reply_window_seconds) : 0,
     };
   },
 
@@ -1578,12 +1614,6 @@ export const ChannelTextLimits: MessageFns<ChannelTextLimits> = {
     const obj: any = {};
     if (message.max_segment_characters !== 0) {
       obj.max_segment_characters = Math.round(message.max_segment_characters);
-    }
-    if (message.max_reply_segments !== 0) {
-      obj.max_reply_segments = Math.round(message.max_reply_segments);
-    }
-    if (message.reply_window_seconds !== 0) {
-      obj.reply_window_seconds = Math.round(message.reply_window_seconds);
     }
     return obj;
   },
@@ -1594,8 +1624,6 @@ export const ChannelTextLimits: MessageFns<ChannelTextLimits> = {
   fromPartial<I extends Exact<DeepPartial<ChannelTextLimits>, I>>(object: I): ChannelTextLimits {
     const message = createBaseChannelTextLimits();
     message.max_segment_characters = object.max_segment_characters ?? 0;
-    message.max_reply_segments = object.max_reply_segments ?? 0;
-    message.reply_window_seconds = object.reply_window_seconds ?? 0;
     return message;
   },
 };
@@ -2275,8 +2303,6 @@ function createBaseChannelInboundMessage(): ChannelInboundMessage {
     trigger_kind: "",
     mention_verified: false,
     historical: false,
-    reply_deadline_at: undefined,
-    reply_budget: undefined,
   };
 }
 
@@ -2292,8 +2318,6 @@ export const ChannelInboundMessage: MessageFns<ChannelInboundMessage> = {
       trigger_kind: isSet(object.trigger_kind) ? globalThis.String(object.trigger_kind) : "",
       mention_verified: isSet(object.mention_verified) ? globalThis.Boolean(object.mention_verified) : false,
       historical: isSet(object.historical) ? globalThis.Boolean(object.historical) : false,
-      reply_deadline_at: isSet(object.reply_deadline_at) ? globalThis.String(object.reply_deadline_at) : undefined,
-      reply_budget: isSet(object.reply_budget) ? globalThis.Number(object.reply_budget) : undefined,
     };
   },
 
@@ -2326,12 +2350,6 @@ export const ChannelInboundMessage: MessageFns<ChannelInboundMessage> = {
     if (message.historical !== false) {
       obj.historical = message.historical;
     }
-    if (message.reply_deadline_at !== undefined) {
-      obj.reply_deadline_at = message.reply_deadline_at;
-    }
-    if (message.reply_budget !== undefined) {
-      obj.reply_budget = Math.round(message.reply_budget);
-    }
     return obj;
   },
 
@@ -2353,8 +2371,6 @@ export const ChannelInboundMessage: MessageFns<ChannelInboundMessage> = {
     message.trigger_kind = object.trigger_kind ?? "";
     message.mention_verified = object.mention_verified ?? false;
     message.historical = object.historical ?? false;
-    message.reply_deadline_at = object.reply_deadline_at ?? undefined;
-    message.reply_budget = object.reply_budget ?? undefined;
     return message;
   },
 };
@@ -2500,9 +2516,8 @@ function createBaseChannelSendRequest(): ChannelSendRequest {
     target: undefined,
     account_id: "",
     conversation: undefined,
-    source_message_id: "",
+    source_message_id: undefined,
     segment: undefined,
-    reply_deadline_at: undefined,
   };
 }
 
@@ -2512,9 +2527,8 @@ export const ChannelSendRequest: MessageFns<ChannelSendRequest> = {
       target: isSet(object.target) ? ChannelRuntimeTarget.fromJSON(object.target) : undefined,
       account_id: isSet(object.account_id) ? globalThis.String(object.account_id) : "",
       conversation: isSet(object.conversation) ? ChannelRuntimeConversation.fromJSON(object.conversation) : undefined,
-      source_message_id: isSet(object.source_message_id) ? globalThis.String(object.source_message_id) : "",
+      source_message_id: isSet(object.source_message_id) ? globalThis.String(object.source_message_id) : undefined,
       segment: isSet(object.segment) ? ChannelOutboundSegment.fromJSON(object.segment) : undefined,
-      reply_deadline_at: isSet(object.reply_deadline_at) ? globalThis.String(object.reply_deadline_at) : undefined,
     };
   },
 
@@ -2529,14 +2543,11 @@ export const ChannelSendRequest: MessageFns<ChannelSendRequest> = {
     if (message.conversation !== undefined) {
       obj.conversation = ChannelRuntimeConversation.toJSON(message.conversation);
     }
-    if (message.source_message_id !== "") {
+    if (message.source_message_id !== undefined) {
       obj.source_message_id = message.source_message_id;
     }
     if (message.segment !== undefined) {
       obj.segment = ChannelOutboundSegment.toJSON(message.segment);
-    }
-    if (message.reply_deadline_at !== undefined) {
-      obj.reply_deadline_at = message.reply_deadline_at;
     }
     return obj;
   },
@@ -2553,11 +2564,10 @@ export const ChannelSendRequest: MessageFns<ChannelSendRequest> = {
     message.conversation = (object.conversation !== undefined && object.conversation !== null)
       ? ChannelRuntimeConversation.fromPartial(object.conversation)
       : undefined;
-    message.source_message_id = object.source_message_id ?? "";
+    message.source_message_id = object.source_message_id ?? undefined;
     message.segment = (object.segment !== undefined && object.segment !== null)
       ? ChannelOutboundSegment.fromPartial(object.segment)
       : undefined;
-    message.reply_deadline_at = object.reply_deadline_at ?? undefined;
     return message;
   },
 };
@@ -2640,6 +2650,244 @@ export const ChannelSendEventDTO: MessageFns<ChannelSendEventDTO> = {
     message.platform_message_id = object.platform_message_id ?? undefined;
     message.failure = (object.failure !== undefined && object.failure !== null)
       ? ChannelFailureDTO.fromPartial(object.failure)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseChannelReplyTarget(): ChannelReplyTarget {
+  return { chat: undefined, binding_revision: 0 };
+}
+
+export const ChannelReplyTarget: MessageFns<ChannelReplyTarget> = {
+  fromJSON(object: any): ChannelReplyTarget {
+    return {
+      chat: isSet(object.chat) ? ChannelChatIdentity.fromJSON(object.chat) : undefined,
+      binding_revision: isSet(object.binding_revision) ? globalThis.Number(object.binding_revision) : 0,
+    };
+  },
+
+  toJSON(message: ChannelReplyTarget): unknown {
+    const obj: any = {};
+    if (message.chat !== undefined) {
+      obj.chat = ChannelChatIdentity.toJSON(message.chat);
+    }
+    if (message.binding_revision !== 0) {
+      obj.binding_revision = Math.round(message.binding_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelReplyTarget>, I>>(base?: I): ChannelReplyTarget {
+    return ChannelReplyTarget.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelReplyTarget>, I>>(object: I): ChannelReplyTarget {
+    const message = createBaseChannelReplyTarget();
+    message.chat = (object.chat !== undefined && object.chat !== null)
+      ? ChannelChatIdentity.fromPartial(object.chat)
+      : undefined;
+    message.binding_revision = object.binding_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseChannelThreadContextRequest(): ChannelThreadContextRequest {
+  return { owner: undefined, source_operation_id: "" };
+}
+
+export const ChannelThreadContextRequest: MessageFns<ChannelThreadContextRequest> = {
+  fromJSON(object: any): ChannelThreadContextRequest {
+    return {
+      owner: isSet(object.owner) ? ChannelBindingTarget.fromJSON(object.owner) : undefined,
+      source_operation_id: isSet(object.source_operation_id) ? globalThis.String(object.source_operation_id) : "",
+    };
+  },
+
+  toJSON(message: ChannelThreadContextRequest): unknown {
+    const obj: any = {};
+    if (message.owner !== undefined) {
+      obj.owner = ChannelBindingTarget.toJSON(message.owner);
+    }
+    if (message.source_operation_id !== "") {
+      obj.source_operation_id = message.source_operation_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelThreadContextRequest>, I>>(base?: I): ChannelThreadContextRequest {
+    return ChannelThreadContextRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelThreadContextRequest>, I>>(object: I): ChannelThreadContextRequest {
+    const message = createBaseChannelThreadContextRequest();
+    message.owner = (object.owner !== undefined && object.owner !== null)
+      ? ChannelBindingTarget.fromPartial(object.owner)
+      : undefined;
+    message.source_operation_id = object.source_operation_id ?? "";
+    return message;
+  },
+};
+
+function createBaseChannelThreadContextDTO(): ChannelThreadContextDTO {
+  return { owner: undefined, bindings: [], source: undefined, source_message_id: undefined, source_sender: undefined };
+}
+
+export const ChannelThreadContextDTO: MessageFns<ChannelThreadContextDTO> = {
+  fromJSON(object: any): ChannelThreadContextDTO {
+    return {
+      owner: isSet(object.owner) ? ChannelBindingTarget.fromJSON(object.owner) : undefined,
+      bindings: globalThis.Array.isArray(object?.bindings)
+        ? object.bindings.map((e: any) => ChannelBindingDTO.fromJSON(e))
+        : [],
+      source: isSet(object.source) ? ChannelReplyTarget.fromJSON(object.source) : undefined,
+      source_message_id: isSet(object.source_message_id) ? globalThis.String(object.source_message_id) : undefined,
+      source_sender: isSet(object.source_sender) ? ChannelRuntimeSender.fromJSON(object.source_sender) : undefined,
+    };
+  },
+
+  toJSON(message: ChannelThreadContextDTO): unknown {
+    const obj: any = {};
+    if (message.owner !== undefined) {
+      obj.owner = ChannelBindingTarget.toJSON(message.owner);
+    }
+    if (message.bindings?.length) {
+      obj.bindings = message.bindings.map((e) => ChannelBindingDTO.toJSON(e));
+    }
+    if (message.source !== undefined) {
+      obj.source = ChannelReplyTarget.toJSON(message.source);
+    }
+    if (message.source_message_id !== undefined) {
+      obj.source_message_id = message.source_message_id;
+    }
+    if (message.source_sender !== undefined) {
+      obj.source_sender = ChannelRuntimeSender.toJSON(message.source_sender);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelThreadContextDTO>, I>>(base?: I): ChannelThreadContextDTO {
+    return ChannelThreadContextDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelThreadContextDTO>, I>>(object: I): ChannelThreadContextDTO {
+    const message = createBaseChannelThreadContextDTO();
+    message.owner = (object.owner !== undefined && object.owner !== null)
+      ? ChannelBindingTarget.fromPartial(object.owner)
+      : undefined;
+    message.bindings = object.bindings?.map((e) => ChannelBindingDTO.fromPartial(e)) || [];
+    message.source = (object.source !== undefined && object.source !== null)
+      ? ChannelReplyTarget.fromPartial(object.source)
+      : undefined;
+    message.source_message_id = object.source_message_id ?? undefined;
+    message.source_sender = (object.source_sender !== undefined && object.source_sender !== null)
+      ? ChannelRuntimeSender.fromPartial(object.source_sender)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseChannelMessageSendRequest(): ChannelMessageSendRequest {
+  return {
+    owner: undefined,
+    source_operation_id: "",
+    operation_id: "",
+    text: "",
+    target: undefined,
+    timeout_ms: undefined,
+    recovery: false,
+  };
+}
+
+export const ChannelMessageSendRequest: MessageFns<ChannelMessageSendRequest> = {
+  fromJSON(object: any): ChannelMessageSendRequest {
+    return {
+      owner: isSet(object.owner) ? ChannelBindingTarget.fromJSON(object.owner) : undefined,
+      source_operation_id: isSet(object.source_operation_id) ? globalThis.String(object.source_operation_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      text: isSet(object.text) ? globalThis.String(object.text) : "",
+      target: isSet(object.target) ? ChannelReplyTarget.fromJSON(object.target) : undefined,
+      timeout_ms: isSet(object.timeout_ms) ? globalThis.Number(object.timeout_ms) : undefined,
+      recovery: isSet(object.recovery) ? globalThis.Boolean(object.recovery) : false,
+    };
+  },
+
+  toJSON(message: ChannelMessageSendRequest): unknown {
+    const obj: any = {};
+    if (message.owner !== undefined) {
+      obj.owner = ChannelBindingTarget.toJSON(message.owner);
+    }
+    if (message.source_operation_id !== "") {
+      obj.source_operation_id = message.source_operation_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.text !== "") {
+      obj.text = message.text;
+    }
+    if (message.target !== undefined) {
+      obj.target = ChannelReplyTarget.toJSON(message.target);
+    }
+    if (message.timeout_ms !== undefined) {
+      obj.timeout_ms = Math.round(message.timeout_ms);
+    }
+    if (message.recovery !== false) {
+      obj.recovery = message.recovery;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelMessageSendRequest>, I>>(base?: I): ChannelMessageSendRequest {
+    return ChannelMessageSendRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelMessageSendRequest>, I>>(object: I): ChannelMessageSendRequest {
+    const message = createBaseChannelMessageSendRequest();
+    message.owner = (object.owner !== undefined && object.owner !== null)
+      ? ChannelBindingTarget.fromPartial(object.owner)
+      : undefined;
+    message.source_operation_id = object.source_operation_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.text = object.text ?? "";
+    message.target = (object.target !== undefined && object.target !== null)
+      ? ChannelReplyTarget.fromPartial(object.target)
+      : undefined;
+    message.timeout_ms = object.timeout_ms ?? undefined;
+    message.recovery = object.recovery ?? false;
+    return message;
+  },
+};
+
+function createBaseChannelMessageSendResult(): ChannelMessageSendResult {
+  return { binding: undefined, delivery: undefined };
+}
+
+export const ChannelMessageSendResult: MessageFns<ChannelMessageSendResult> = {
+  fromJSON(object: any): ChannelMessageSendResult {
+    return {
+      binding: isSet(object.binding) ? ChannelBindingDTO.fromJSON(object.binding) : undefined,
+      delivery: isSet(object.delivery) ? ChannelDeliveryDTO.fromJSON(object.delivery) : undefined,
+    };
+  },
+
+  toJSON(message: ChannelMessageSendResult): unknown {
+    const obj: any = {};
+    if (message.binding !== undefined) {
+      obj.binding = ChannelBindingDTO.toJSON(message.binding);
+    }
+    if (message.delivery !== undefined) {
+      obj.delivery = ChannelDeliveryDTO.toJSON(message.delivery);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelMessageSendResult>, I>>(base?: I): ChannelMessageSendResult {
+    return ChannelMessageSendResult.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelMessageSendResult>, I>>(object: I): ChannelMessageSendResult {
+    const message = createBaseChannelMessageSendResult();
+    message.binding = (object.binding !== undefined && object.binding !== null)
+      ? ChannelBindingDTO.fromPartial(object.binding)
+      : undefined;
+    message.delivery = (object.delivery !== undefined && object.delivery !== null)
+      ? ChannelDeliveryDTO.fromPartial(object.delivery)
       : undefined;
     return message;
   },

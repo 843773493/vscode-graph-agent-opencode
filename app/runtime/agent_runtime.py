@@ -22,6 +22,7 @@ from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogOwner
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.node_debug.service import NodeDebugService
@@ -195,6 +196,8 @@ class AgentRuntimeDependencyProvider(Protocol):
 
     def get_mcp_tools(self) -> list[BaseTool]: ...
 
+    def get_gateway_channel_client(self) -> GatewayChannelClient: ...
+
     def get_mcp_catalog_owner(self) -> McpCatalogOwner: ...
 
     def get_mcp_connection_service(self) -> McpConnectionService: ...
@@ -320,6 +323,7 @@ def assemble_agent(
         session_communication_service=session_communication_service,
         mcp_tools=mcp_tools,
         mcp_catalog_owner=mcp_catalog_owner,
+        gateway_channel_client=dependency_provider.get_gateway_channel_client(),
         mcp_connection_service=mcp_connection_service,
         tool_timeout_seconds=tool_timeout_seconds,
         workspace_file_resource_registry=workspace_file_resource_registry,

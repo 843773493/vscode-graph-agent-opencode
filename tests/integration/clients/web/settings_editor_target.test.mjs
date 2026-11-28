@@ -2,6 +2,7 @@ import { t } from '../../../../src/clients/shared/core/i18n/index.js';
 import { settingsCategories, settingsCategory, settingsGroupLabel } from '../../../../src/clients/workbench/src/settings/categories.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
+import { errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
 import { afterAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -99,7 +100,7 @@ const modelEnvironment = { EditorModel, SettingMatchType: {}, Emitter, Event, Di
   IConfigurationService, Extensions: { Configuration: 'configuration' }, Registry };
 const { Settings2EditorModel, DefaultSettings } = evaluate(modelParsed,
   ['AbstractSettingsModel', 'Settings2EditorModel', 'DefaultSettings'], modelEnvironment);
-const { sourceDocumentPath } = evaluate(await source('src/settings/sourceOwner.ts', true), ['sourceDocumentPath'], {});
+const { sourceDocumentPath, settingsSourceScope, sourceFanoutStatus } = evaluate(await source('src/settings/sourceOwner.ts', true), ['sourceDocumentPath', 'settingsSourceScope', 'sourceFanoutStatus'], {});
 const { settingsEditorIdentity, settingsHistoryLocation, parseSettingsLocation, SourceSettings } =
   evaluate(await source('src/settings/editor.ts', true),
     ['object', 'at', 'settingsEditorIdentity', 'settingsHistoryLocation', 'parseSettingsLocation', 'SourceDefaults', 'SourceSettings'], {
@@ -122,6 +123,7 @@ class HeaderElement {
   get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
 }
 const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts', true), ['SettingsContextHeader'], {
+  errorSummary,
   Disposable, DisposableStore, ITargetSettingsContext, ICommandService: serviceIdentifier(), INotificationService: serviceIdentifier(),
   IContextViewService: serviceIdentifier(), IInstantiationService: serviceIdentifier(), IEditorService: serviceIdentifier(),
   IEditorGroupsService: serviceIdentifier(), IQuickInputService: serviceIdentifier(), ILogService: serviceIdentifier(),
@@ -160,7 +162,7 @@ const { ConfigurationEntityView } = evaluate(await source('src/settings/entities
   { Disposable, definitionObject, definitionValue, generateUuid: () => '00000000-0000-4000-8000-000000000001',
     localProfilePath: () => undefined, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
   ['create', 'input', 'addModel', 'createModelNode', 'copyNode', 'setSecret', 'check', 'nodeKey', 'rememberNode',
-    'nodeReady', 'editNode', 'editNodeFields']);
+    'nodeReady', 'editNode', 'editNodeFields', 'selectProvider']);
 const parseSearchQuery = evaluate(await source('workbench/contrib/preferences/browser/settingsTreeModels.ts'),
   ['tagRegex', 'extensionRegex', 'featureRegex', 'idRegex', 'languageRegex', 'parseQuery'], {
     MODIFIED_SETTING_TAG, POLICY_SETTING_TAG, AGENTS_WINDOW_SETTING_TAG, ENABLE_LANGUAGE_FILTER,
@@ -229,7 +231,7 @@ function scenario(name, callback) {
   test(name, async () => { executed.push(name); await callback(); passed.push(name); });
 }
 
-function sourceSelectionFixture(layers = [{ source_key: 'workspace_user', layer: 'user', presence: 'present', precedence: 1 }]) {
+function sourceSelectionFixture(layers = [{ source_key: 'workspace_user', layer: 'user', presence: 'present', precedence: 1 }], readable = layers) {
   const auth = new Emitter(), context = new Emitter(), requests = [], picks = [], refreshes = [];
   let snapshot = { gatewayId: 'entry-A', workspaces: [
     { gateway_id: 'gateway-B', workspace_id: 'workspace-B', name: 'B', status: 'ready' },
@@ -247,11 +249,16 @@ function sourceSelectionFixture(layers = [{ source_key: 'workspace_user', layer:
       requests.push({ operation: 'list', owner: this.target, signal });
       return { sources: layers };
     }
-    async read(source, _key, signal) { requests.push({ operation: 'read', owner: this.target, source, signal }); return document; }
+    async read(source, _key, signal) {
+      requests.push({ operation: 'read', owner: this.target, source, signal });
+      const detail = readable.find(item => item.source_key === source);
+      if (!detail) throw new Error('原 owner 拒绝未知来源');
+      return Object.assign(document, { source_key: source, layer: detail.layer, source_baseline: {} });
+    }
   }
   const capture = evaluate(sources.get('local:src/settings/editor.ts'), ['captureSettingsLocation'], {
     CancellationTokenSource, CancellationError, IQuickInputService: {}, ConfigurationSourceOwner: SourceOwnerBoundary,
-    requireGatewayWorkspaceRequestTarget,
+    requireGatewayWorkspaceRequestTarget, settingsSourceScope,
     managementGateway: () => target,
     workspaceContext: { getSnapshot: () => snapshot, subscribe: listener => {
       const subscription = context.event(listener); return () => subscription.dispose();
@@ -298,10 +305,32 @@ scenario('两种设置入口共用来源选择，目标冻结且不重复读取�
 scenario('后端表单切换内置来源时，来源名称准确显示只读来源而不沿用默认设置名称', async () => {
   const f = sourceSelectionFixture([{ source_key: 'workspace_inline', layer: 'inline', presence: 'present', precedence: 0 }]);
   try {
-    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_key: 'workspace_inline', source_layer: 'user' });
+    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_key: 'workspace_inline', source_scope: 'backend' });
     expect(captured.location.name).toBe(t('workbench.settings.builtInSource'));
     expect(captured.location).toMatchObject({ gateway_id: 'gateway-B', workspace_id: 'workspace-B', source_key: 'workspace_inline' });
   } finally { f.dispose(); }
+});
+
+scenario('明确来源身份与 JSONC 共用 owner 读取，允许目录之外合法的只读父来源，未知来源仍由 owner 拒绝', async () => {
+  const root = { source_key: 'root', layer: 'workspace', precedence: 0 };
+  const f = sourceSelectionFixture([root], [root, { source_key: 'parent', layer: 'inline', precedence: 0 }]);
+  try {
+    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_key: 'parent' });
+    expect(captured.location).toMatchObject({ source_key: 'parent', name: t('workbench.settings.builtInSource') });
+    expect(f.requests.map(item => item.operation)).toEqual(['read']);
+    await expect(f.capture(undefined, { workspace_id: 'workspace-B', source_key: 'unknown' })).rejects.toThrow('原 owner 拒绝未知来源');
+    expect(f.requests.map(item => item.source)).toEqual(['parent', 'unknown']);
+    expect(f.picks).toEqual([]);
+  } finally { f.dispose(); }
+});
+
+scenario('来源共享提示仅消费 owner 的 fanout 回执，不根据层名推测共享状态', () => {
+  for (const layer of ['user', 'user_local', 'source', 'workspace']) {
+    expect(sourceFanoutStatus({ workspace_id: 'workspace-B', layer })).toBe('');
+  }
+  expect(sourceFanoutStatus({ workspace_id: 'workspace-B', layer: 'workspace', fanout: {
+    source_generation: 1, fanout_id: 'fanout-owner', result: 'applied', workspaces: [],
+  } })).toContain('fanout-owner');
 });
 
 scenario('Backend 未就绪时设置来源入口显错且不读取或打开虚假空配置', async () => {
@@ -318,14 +347,44 @@ scenario('Backend 未就绪时设置来源入口显错且不读取或打开虚�
 scenario('配置菜单明确指定层时直接打开原 owner 来源，不弹目标或文件选择且不回退到其它层', async () => {
   const f = sourceSelectionFixture();
   try {
-    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_layer: 'user' });
+    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'backend' });
     expect(captured.location).toEqual({ version: 2, gateway_id: 'gateway-B', gateway_connection_id: 'route-B',
       workspace_id: 'workspace-B', source_key: 'workspace_user', name: t('workbench.settings.backendSettings') });
     expect(f.picks).toEqual([]);
     expect(f.requests.map(item => item.operation)).toEqual(['list', 'read']);
-    await expect(f.capture(undefined, { workspace_id: 'workspace-B', source_layer: 'workspace' })).rejects.toThrow(t('settings.editor.selectedSourceIdentityMissing'));
+    await expect(f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'workspace' })).rejects.toThrow(t('settings.editor.selectedSourceIdentityMissing', 'workspace'));
     expect(f.requests.map(item => item.operation)).toEqual(['list', 'read', 'list']);
     expect(f.picks).toEqual([]);
+  } finally { f.dispose(); }
+});
+
+scenario('Provider 默认入口按实际父链打开工作区来源；明确指定缺失后端范围时拒绝切换', async () => {
+  const f = sourceSelectionFixture([{ source_key: 'workspace_root', layer: 'workspace', presence: 'present', precedence: 0 }]);
+  try {
+    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'default' });
+    expect(captured.location).toMatchObject({ workspace_id: 'workspace-B', source_key: 'workspace_root', name: 'B' });
+    expect(f.picks).toEqual([]);
+    await expect(f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'backend' }))
+      .rejects.toThrow(t('settings.editor.selectedSourceIdentityMissing', 'backend'));
+    expect(f.requests.map(item => item.operation)).toEqual(['list', 'read', 'list']);
+  } finally { f.dispose(); }
+});
+
+scenario('后端默认入口选择实际父链最高优先级来源；Gateway 不依赖 user 层名', async () => {
+  const f = sourceSelectionFixture([
+    { source_key: 'root', layer: 'workspace', precedence: 3 },
+    { source_key: 'user', layer: 'user', precedence: 1 },
+    { source_key: 'local', layer: 'user_local', precedence: 2 },
+    { source_key: 'inline', layer: 'inline', precedence: 0 },
+  ]);
+  try {
+    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'default' });
+    expect(captured.location.source_key).toBe('local');
+    const gateway = await f.capture(undefined, { source_scope: 'gateway' });
+    expect(gateway.location.workspace_id).toBeUndefined();
+    expect(gateway.location.source_key).toBe('root');
+    expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'boxteam://workspace/workspace-B/resources/config/custom' })).toBe('workspace');
+    expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'boxteam://user/user-B/resources/config/custom' })).toBe('backend');
   } finally { f.dispose(); }
 });
 
@@ -540,7 +599,7 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
   const remote = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-remote', connection_kind: 'remote_gateway', name: '远端' };
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['SettingsCategoryNavigation'], {
-    Disposable, MutableDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, settingsCategories, settingsCategory,
+    Disposable, MutableDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, settingsCategories, settingsCategory, settingsSourceScope,
     IInstantiationService: serviceIdentifier(), IEditorService: serviceIdentifier(), IEditorGroupsService: serviceIdentifier(),
     IContextViewService: serviceIdentifier(), INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
     SettingsEditor2Input: class { constructor(location) { this.location = location; } }, EditorsOrder: { MOST_RECENTLY_ACTIVE: 0 },
@@ -567,7 +626,8 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
   const createPane = target => {
     const context = { target };
     return new SettingsCategoryNavigation(new HeaderElement(), async () => {}, () => { changed++; },
-      async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location, document: { layer: location.source_layer === 'workspace' ? 'workspace' : 'user' } } : undefined; },
+      async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
+        document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] } } : undefined; },
       context, {}, {}, { error: error => errors.push(error) }, { show: () => ({ done() {} }) });
   };
   const pane = createPane(undefined);
@@ -575,7 +635,7 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
     const pending = pane.openCategory('providers');
     await Promise.resolve(); expect(captures).toHaveLength(0);
     finishReady(); await pending;
-    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_layer: 'user' } });
+    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_scope: 'default' } });
     expect(pane.selected).toBe('providers');
     expect(opens).toHaveLength(1);
     // 模拟来源切换前后的真实分组：TOC 只保留导航结构，字段模型不跨来源存活。
@@ -612,22 +672,25 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
     expect(opens).toHaveLength(1);
     expect(pane.selected).toBe('agents');
     await pane.open('providers', remote, 'workspace', 'remote-workspace');
-    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: 'remote-workspace', source_key: undefined, source_layer: 'workspace' } });
+    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: 'remote-workspace', source_key: undefined, source_scope: 'workspace' } });
     expect(selections.at(-1)).toEqual(['settings', remote, 'remote-workspace']);
     await pane.openGatewayConfiguration(remote);
     expect(pane.selected).toBe('observability');
-    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_layer: 'user' } });
+    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } });
     await pane.openCategory('connections');
-    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_layer: 'user' } });
+    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } });
     await pane.openCategory('client');
     expect(opens.at(-1)).toEqual({ location: undefined });
     expect(pane.selected).toBe('client');
     expect(changed).toBeGreaterThan(0);
-    const restored = createPane({ location: { ...alternate, workspace_id: 'remote-workspace' }, document: { layer: 'workspace' } });
+    const restored = createPane({ location: { ...alternate, workspace_id: 'remote-workspace' }, document: { layer: 'workspace',
+      layers: [{ layer: 'workspace', writable: true }, { layer: 'user', writable: false }] } });
     try {
       await restored.ready;
       expect(restored.currentTarget()).toEqual(alternate);
       expect(restored.targetSelector.selected).toBe(2);
+      restored.setCategory('providers');
+      expect(restored.scopeSelector.options.map(item => item.text)).toEqual([t('workbench.settings.scope.workspace')]);
     } finally { restored.dispose(); }
     expect(errors).toEqual([]);
   } finally { pane.dispose(); }
@@ -754,12 +817,37 @@ scenario('新 Provider 只建立独立 profile 与目录引用，不请求凭据
     const [profile, provider] = edits[0];
     expect(profile.path[0]).toBe('profiles');
     const profileId = profile.path[1];
-    expect(profile.value).toEqual({ extends: 'context:workspace', settings: { model_options: { api_mode: { protocol: 'chat_completions' } } } });
+    expect(profile.value).toEqual({ extends: 'context:workspace', settings: {} });
     expect(provider.path.slice(0, 4)).toEqual(['settings', 'workspace', 'llm', 'providers']);
     expect(typeof provider.path[4]).toBe('string');
     expect(provider.value).toEqual({ name: t('configuration.catalog.newProvider'), config_ref: `#/profiles/${profileId}`, models: {} });
     expect(credentialRequests).toBe(0);
   } finally { view.dispose(); }
+});
+
+scenario('服务模板只补缺失字段，手填不猜协议，协议编辑不改适配器', () => {
+  const template = { id: 'anthropic', label: 'anthropic', endpoint: 'https://api.anthropic.com', protocol: 'anthropic_messages' };
+  for (const { local, inherited, choice, expected } of [
+    { local: {}, inherited: {}, choice: template, expected: { custom_llm_provider: 'anthropic', endpoint: template.endpoint, 'api_mode.protocol': template.protocol } },
+    { local: { endpoint: 'https://proxy.example/v1', api_mode: { protocol: 'responses', streaming: false, supports_reasoning: { reasoning_items: true } } },
+      inherited: {}, choice: template, expected: { custom_llm_provider: 'anthropic' } },
+    { local: {}, inherited: { endpoint: 'https://inherited.example', api_mode: { protocol: 'responses' } }, choice: template, expected: { custom_llm_provider: 'anthropic' } },
+    { local: { endpoint: 'https://proxy.example/v1' }, inherited: {}, choice: { id: 'custom_adapter', label: 'custom_adapter' }, expected: { custom_llm_provider: 'custom_adapter' } },
+  ]) {
+    let version = 1;
+    const edits = [];
+    const source = { readDraft: () => ({ profiles: { provider: { settings: { model_options: local } } } }),
+      model: { textEditorModel: { getVersionId: () => version } },
+      editDocumentPaths: values => { edits.push(values); version++; } };
+    const view = Object.assign(new ConfigurationEntityView(), { source, check() {}, render() {}, nodeTargets: new Map(), connectionEdits: new Map() });
+    view.rememberNode({ provider_id: 'team' }, ['profiles', 'provider'], inherited);
+    try {
+      view.selectProvider('team', choice);
+      expect(edits).toEqual([Object.entries(expected).map(([key, value]) => ({ path: ['profiles', 'provider', 'settings', 'model_options', ...key.split('.')], value }))]);
+      view.editNode({ provider_id: 'team' }, ['model_options', 'api_mode'], { protocol: 'chat_completions', supports_reasoning: {} });
+      expect(edits[1]).toEqual([{ path: ['profiles', 'provider', 'settings', 'model_options', 'api_mode'], value: { protocol: 'chat_completions', supports_reasoning: {} } }]);
+    } finally { view.dispose(); }
+  }
 });
 
 scenario('凭据选择只向原脏草稿写公开引用，零保存且拒绝选择期间的并发编辑', async () => {

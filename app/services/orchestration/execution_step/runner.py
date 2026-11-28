@@ -8,6 +8,7 @@ from collections.abc import Callable
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import HumanMessage
 
+from app.agents.channel_context import prepare_channel_context
 from app.agents.checkpoint_recovery import (
     CheckpointRecoveryRejectedError,
     pending_tool_checkpoint,
@@ -45,6 +46,7 @@ from app.core.phase_observer import observe_phase
 from app.core.session_interrupt_state import SessionInterruptState
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.trace_middleware import get_current_gateway_id
 from app.core.turn_execution_scope import (
     AgentControlInbox,
     AgentLoopControlCoordinator,
@@ -64,6 +66,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
 from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
 from app.schemas.event import ModelTokenUsagePayload
+from app.schemas.gateway.channels import ChannelThreadContextRequest
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.message_display import DISPLAY_CONTENT_METADATA_KEY
@@ -365,6 +368,7 @@ class StepRunner:
         )
         settled = protected_operations_settled or asyncio.Event()
         admission: ExecutionAdmission | None = None
+        channel_source_request = None
         message_stream_writer: MessageStreamWriter | None = None
         message_stream_runtime: MessageStreamRuntime | None = None
         input_checkpoint_task: asyncio.Task[AcceptedExecutionInput] | None = None
@@ -462,6 +466,28 @@ class StepRunner:
             admission = accepted_input.admission
             next_input_messages = [accepted_input.message]
             validate_admission(admission)
+            with self.ports.config_service.use_snapshot(config_snapshot):
+                tool_config = self.ports.config_service.get_agent_tool_config(resolved_agent_id)
+                policy_resolver = self.ports.config_service.get_tool_policy_resolver(resolved_agent_id)
+                policy_enabled_custom_tool_names = {
+                    spec.name
+                    for spec in parse_custom_tool_specs(
+                        tool_config.get("custom", []),
+                        context=f"agent {resolved_agent_id} 的 tools.custom",
+                    )
+                    if policy_resolver.resolve(metadata_for_custom_tool(spec)).execution_enabled
+                }
+            # 未启用发送能力或独立 Backend 执行，不读取无关 Gateway 状态。
+            if self.ports.gateway_channel_client is not None and get_current_gateway_id() is not None:
+                channel_request = ChannelThreadContextRequest(
+                    owner=self.ports.gateway_channel_client.owner(admission.session_id, admission.thread_id),
+                    source_operation_id=admission.admission_idempotency_key)
+                # 先登记原输入的释放句柄，查询绑定期间取消也不能遗留活动来源。
+                if channel_request.source_operation_id.startswith("channel_"):
+                    channel_source_request = channel_request
+                if "send_channel_message" in policy_enabled_custom_tool_names:
+                    await prepare_channel_context(client=self.ports.gateway_channel_client,
+                        checkpointer=checkpointer, admission=admission, request=channel_request)
 
             if admission.execution_origin == "internal":
                 interrupt = await asyncio.to_thread(checkpointer.internal_execution_interrupt, admission)
@@ -529,17 +555,6 @@ class StepRunner:
             message_delta_token = set_current_model_delta_sink(message_stream_runtime)
             final_text = ""
             turn_token_usage_parts: list[ModelTokenUsagePayload] = []
-            with self.ports.config_service.use_snapshot(config_snapshot):
-                tool_config = self.ports.config_service.get_agent_tool_config(resolved_agent_id)
-                policy_resolver = self.ports.config_service.get_tool_policy_resolver(resolved_agent_id)
-                policy_enabled_custom_tool_names = {
-                    spec.name
-                    for spec in parse_custom_tool_specs(
-                        tool_config.get("custom", []),
-                        context=f"agent {resolved_agent_id} 的 tools.custom",
-                    )
-                    if policy_resolver.resolve(metadata_for_custom_tool(spec)).execution_enabled
-                }
             tool_selection = self.ports.tool_selection_store.snapshot(resolved_agent_id)
             execution_overrides = tool_selection.execution_overrides
             model_visibility_overrides = tool_selection.model_visibility_overrides
@@ -826,6 +841,8 @@ class StepRunner:
                     # 执行任务已排空；Turn 清理错误仍传播，但不得遗失 thread 使用权。
                     if runtime_lease is not None:
                         runtime_lease.release()
+                    if channel_source_request is not None:
+                        await self.ports.gateway_channel_client.release_source(channel_source_request)
 
             await run_cleanup_shielded(release_resources)
             SessionInterruptState.clear(session_id, thread_id=thread_id)
