@@ -454,6 +454,7 @@ class ConfigSourceLayersMixin:
                 source_generation=owner_record.source_generation,
                 expected_layer_revision=source_record.layer_revision,
                 expected_layer_digest=source_record.layer_digest,
+                expected_source_generation=source_record.source_generation,
             )
             source_owner.prepare_fanout(
                 workspace_id=workspace_id,

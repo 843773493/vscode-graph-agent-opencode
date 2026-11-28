@@ -273,6 +273,7 @@ class WorkspaceConfigSourceLayerMixin:
         source_generation: int,
         expected_layer_revision: int,
         expected_layer_digest: str | None,
+        expected_source_generation: int,
     ) -> ConfigSourceLayerRecord:
         """把本地 materialized layer 绑定到共享 source owner 的 generation。"""
 
@@ -300,16 +301,14 @@ class WorkspaceConfigSourceLayerMixin:
             if (
                 current_revision != expected_layer_revision
                 or current_digest != expected_layer_digest
+                or int(row[6]) != expected_source_generation
             ):
                 raise ConfigConflictError(
                     "source layer generation 绑定 CAS 冲突: "
                     f"key={config_key}, revision={current_revision}, digest={current_digest}"
                 )
-            if int(row[6]) > source_generation:
-                raise ConfigConflictError(
-                    "source layer generation 不能回退: "
-                    f"key={config_key}, current={row[6]}, requested={source_generation}"
-                )
+            # 本地物化次数与共享来源代次不是同一计数；以正文和修订 CAS
+            # 核实本次物化后，绑定共享 owner 的真实代次，不能比较两个计数。
             connection.execute(
                 """
                 UPDATE config_source_layers
