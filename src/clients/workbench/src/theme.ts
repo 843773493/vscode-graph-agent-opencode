@@ -7,13 +7,16 @@ import { Disposable, MutableDisposable, toDisposable } from '../upstream/src/vs/
 import { Color } from '../upstream/src/vs/base/common/color.js';
 import { IWorkbenchThemeService, type IColorMap } from '../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
 import { resolvePluginTheme, pluginThemeBackgroundUrl } from './extensions/pluginThemes.js';
+import { watchPluginInventory } from '../../web/src/api/pluginInventory.js';
+import type { PluginInventoryResultDTO } from '../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { upgradeAppearanceSelection } from '../../web/src/theme/migrations/v1_json_to_v2_json.js';
 import { workspaceContext } from './workspaceContext.js';
 import { onGatewayTokenInvalidated } from '../../web/src/api/http.js';
 import './pluginTheme.css';
 import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, resolveSurfaceMaterial, surfaceRoles, ornamentRoles, loadComposerOrnament } from '../../web/src/theme/appearance.js';
 import { Registry } from '../upstream/src/vs/platform/registry/common/platform.js';
 import { ConfigurationScope, Extensions, type IConfigurationRegistry } from '../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
-import { IConfigurationService } from '../upstream/src/vs/platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../upstream/src/vs/platform/configuration/common/configuration.js';
 import { INotificationService } from '../upstream/src/vs/platform/notification/common/notification.js';
 import { IWorkbenchLayoutService } from '../upstream/src/vs/workbench/services/layout/browser/layoutService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../upstream/src/vs/workbench/common/contributions.js';
@@ -72,8 +75,8 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
       properties: {
         theme: {
           type: ['object', 'null'], default: null, additionalProperties: false,
-          required: ['gateway_id', 'package_id', 'package_version', 'plugin_id', 'theme_id'],
-          properties: Object.fromEntries(['gateway_id', 'package_id', 'package_version', 'plugin_id', 'theme_id'].map(key => [key, { type: 'string', minLength: 1 }])),
+          required: ['gateway_id', 'package_id', 'plugin_id', 'theme_id'],
+          properties: Object.fromEntries(['gateway_id', 'package_id', 'plugin_id', 'theme_id'].map(key => [key, { type: 'string', minLength: 1 }])),
         },
         overrides: {
           type: 'object', default: {}, additionalProperties: false,
@@ -146,6 +149,8 @@ export function readWorkbenchBackground(value: unknown) {
 /** 唯一背景监听与预载；新建的 React ShadowRoot 直接继承 Workbench 变量。 */
 class AppearanceContribution extends Disposable {
   private load?: AbortController;
+  private readonly inventoryWatch = this._register(new MutableDisposable());
+  private inventory?: PluginInventoryResultDTO;
   private readonly overlay = this._register(new MutableDisposable());
   private readonly materialLayers = this._register(new MutableDisposable());
   private gatewayId: string | null = null;
@@ -157,14 +162,26 @@ class AppearanceContribution extends Disposable {
     @IWorkbenchThemeService private readonly themes: IWorkbenchThemeService,
   ) {
     super();
-    this._register(configuration.onDidChangeConfiguration(event => {
+    void this.initialize().catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)));
+  }
+  private async initialize(): Promise<void> {
+    const upgraded = upgradeAppearanceSelection(this.configuration.getValue(APPEARANCE_SETTING));
+    if (upgraded) await this.configuration.updateValue(APPEARANCE_SETTING, upgraded, ConfigurationTarget.USER);
+    if (this._store.isDisposed) return;
+    this._register(this.configuration.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration(APPEARANCE_SETTING)) this.apply();
     }));
     this._register(toDisposable(workspaceContext.subscribe(() => {
       const gatewayId = workspaceContext.getSnapshot().gatewayId;
-      if (this.gatewayId !== gatewayId) { this.gatewayId = gatewayId; this.apply(); }
+      if (this.gatewayId !== gatewayId) {
+        this.gatewayId = gatewayId;
+        this.inventoryWatch.clear(); this.inventory = undefined;
+        this.apply();
+      }
     })));
-    this._register(toDisposable(onGatewayTokenInvalidated(0, () => this.apply())));
+    this._register(toDisposable(onGatewayTokenInvalidated(0, () => {
+      this.inventoryWatch.clear(); this.inventory = undefined; this.apply();
+    })));
     this.apply();
   }
   private apply(): void {
@@ -175,6 +192,20 @@ class AppearanceContribution extends Disposable {
       this.clearPluginTheme();
       applyBackground(DEFAULT_BACKGROUND, this.layout.mainContainer);
       this.notifications.error(cause instanceof Error ? cause : errorMessage(cause));
+    });
+  }
+  private observeInventory(gatewayId: string): void {
+    if (this.inventoryWatch.value) return;
+    const controller = new AbortController();
+    this.inventoryWatch.value = toDisposable(() => controller.abort());
+    void watchPluginInventory({ gateway_id: gatewayId }, controller.signal, inventory => {
+      this.inventory = inventory;
+      this.apply();
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      this.inventory = undefined;
+      this.notifications.error(error instanceof Error ? error : errorMessage(error));
+      this.apply();
     });
   }
   private clearPluginTheme(): void {
@@ -193,23 +224,30 @@ class AppearanceContribution extends Disposable {
     const settings = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));
     let background = DEFAULT_BACKGROUND;
     const selection = settings.theme;
-    // 初始化尚未取得入口身份时，等原 workspaceContext 发布，不额外发发现请求。
-    if (selection && !workspaceContext.getSnapshot().gatewayId) return;
-    let theme = selection ? await resolvePluginTheme(selection, signal).catch(error => {
-      signal.throwIfAborted();
-      this.notifications.error(error instanceof Error ? error : errorMessage(error));
-      return null;
-    }) : null;
-    if (theme?.background && selection) background = { ...background, image: pluginThemeBackgroundUrl(selection),
+    const gatewayId = workspaceContext.getSnapshot().gatewayId;
+    let resolved: ReturnType<typeof resolvePluginTheme> | null = null;
+    if (selection && selection.gateway_id === gatewayId) {
+      this.observeInventory(selection.gateway_id);
+      if (this.inventory) {
+        try { resolved = resolvePluginTheme(selection, this.inventory); }
+        catch (error) { this.notifications.error(error instanceof Error ? error : errorMessage(error)); }
+      }
+    } else {
+      this.inventoryWatch.clear(); this.inventory = undefined;
+      if (selection && gatewayId) this.notifications.error(t('appearance.themeGatewayChanged'));
+    }
+    // 等待身份或库存时也撤销旧主题，用户覆盖始终沿同一外观链路应用。
+    let theme = resolved?.theme ?? null;
+    if (theme?.background && resolved) background = { ...background, image: pluginThemeBackgroundUrl(resolved.selection, resolved.version),
       position: theme.background.position ?? background.position, size: theme.background.size ?? background.size,
       overlay: theme.background.overlay ?? background.overlay };
     background = readWorkbenchBackground({ ...background, ...settings.overrides.background });
     const result = await loadAndApplyBackground(background, { root: this.layout.mainContainer, signal });
     signal.throwIfAborted();
     const themeSurfaces = { ...theme?.surfaces };
-    if (selection && themeSurfaces.composer?.ornament) {
+    if (resolved && themeSurfaces.composer?.ornament) {
       themeSurfaces.composer = { ...themeSurfaces.composer,
-        ornament: Object.fromEntries(Object.keys(themeSurfaces.composer.ornament).map(role => [role, pluginThemeBackgroundUrl(selection, role)])) };
+        ornament: Object.fromEntries(Object.keys(themeSurfaces.composer.ornament).map(role => [role, pluginThemeBackgroundUrl(resolved.selection, resolved.version, role)])) };
     }
     const surfaces = mergeAppearanceSurfaces(result.backgroundWarning ? {} : themeSurfaces, settings.overrides.surfaces);
     const ornament = await loadComposerOrnament(surfaces.composer?.ornament ?? {}, signal);

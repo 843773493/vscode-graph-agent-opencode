@@ -108,6 +108,7 @@ class PluginEditorPane extends EditorPane {
       if (!manifest || !plugin) throw new Error(t('plugins.versionUnavailable', input.packageId, input.pluginId, input.version));
       await state.load();
       if (token.isCancellationRequested || this.input !== input) return;
+      state.observeInventory(inventory);
       clearNode(this.container);
       this.container.dataset.packageId = input.packageId;
       this.container.dataset.pluginId = input.pluginId;
@@ -180,7 +181,7 @@ class PluginEditorPane extends EditorPane {
           .catch(error => { if (!state.lifecycle.signal.aborted) this.notifications.error(error instanceof Error ? error : String(error)); })
           .finally(() => { if (!state.lifecycle.signal.aborted) logButton.enabled = true; });
       }));
-      const themeVersion = !plugin.runtime && plugin.contributes?.themes.length ? manifest.version : undefined;
+      const themeIds = !plugin.runtime && plugin.contributes?.themes.length ? plugin.contributes.themes.map(theme => theme.id) : undefined;
       let actionKey: string | undefined;
       const update = () => {
         const status = state.slot(input.packageId, input.pluginId), binding = state.binding(input.packageId, input.pluginId);
@@ -188,9 +189,9 @@ class PluginEditorPane extends EditorPane {
         const fullStatus = input.scope === 'defaults'
           ? t('plugins.defaultRuntimeValue', binding?.enabled ? t('plugins.enabledOnCreate') : binding ? t('plugins.disabledOnCreate') : t('plugins.notInDefaults'), binding ? ` @${binding.package_version}` : '')
           : `${t('plugins.configurationPrefix', state.configurationLabel(input.packageId, input.pluginId))}${state.actualLabel(status, Boolean(plugin.runtime))}`;
-        versions.title = themeVersion ? state.summary(input.packageId, input.pluginId, false, themeVersion) : failureSummary(fullStatus);
-        versions.textContent = !themeVersion && binding && binding.package_version !== input.version
-          ? t('plugins.otherVersion', binding.package_version) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime), themeVersion);
+        versions.title = themeIds ? state.summary(input.packageId, input.pluginId, false, themeIds) : failureSummary(fullStatus);
+        versions.textContent = !themeIds && binding && binding.package_version !== input.version
+          ? t('plugins.otherVersion', binding.package_version) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime), themeIds);
         failure.hidden = !(status?.error || state.error);
         failure.textContent = status?.error || state.error ? errorSummary(status?.error ?? state.error) : '';
         failureDetail.hidden = failure.hidden;
@@ -199,7 +200,7 @@ class PluginEditorPane extends EditorPane {
         const handoffState = state.runtime?.workspace_configurations.find(item => item.workspace_id === input.workspace?.workspace_id);
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
-        const key = JSON.stringify([state.theme, binding?.enabled, binding?.package_version, status?.revision, status?.error,
+        const key = JSON.stringify([state.theme, state.themes(input.packageId, input.pluginId).map(item => item.selection.theme_id), binding?.enabled, binding?.package_version, status?.revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();

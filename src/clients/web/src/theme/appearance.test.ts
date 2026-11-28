@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { mergeAppearanceSurfaces, readAppearanceSettings, resolveSurfaceMaterial, loadComposerOrnament, ornamentRoles } from './appearance';
 
-const selection = { gateway_id: 'gateway', package_id: 'theme', package_version: '1.0.0', plugin_id: 'lake', theme_id: 'lake' };
+const selection = { gateway_id: 'gateway', package_id: 'theme', plugin_id: 'lake', theme_id: 'lake' };
 describe('单一外观设置', () => {
   test('局部用户覆盖保留主题其它属性，零值可明确关闭效果', () => {
     const appearance = readAppearanceSettings({ theme: selection, overrides: { surfaces: { composer: { radius: 0, blur: 0 } } } });

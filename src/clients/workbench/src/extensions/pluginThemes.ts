@@ -4,9 +4,10 @@ import { ConfigurationTarget, IConfigurationService } from '../../upstream/src/v
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import type { PluginInventoryResultDTO, PluginThemeContribution } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import { gateway } from '../agentApi.js';
 import { workspaceContext } from '../workspaceContext.js';
+import { installedThemes } from './pluginInventory.js';
 
 import { APPEARANCE_SETTING } from '../../../web/src/theme/theme.js';
 import { readAppearanceSettings, themeSelectionKeys, type PluginThemeSelection } from '../../../web/src/theme/appearance.js';
@@ -19,21 +20,17 @@ export function selectPluginTheme(configuration: IConfigurationService, selectio
   }, ConfigurationTarget.USER);
 }
 
-export function pluginThemeBackgroundUrl(selection: PluginThemeSelection, ornament?: string): string {
-  return new URL('/api/gateway/theme-packages/' + themeSelectionKeys.map(key => encodeURIComponent(selection[key])).join('/') + (ornament ? '/ornament/' + encodeURIComponent(ornament) : '/background'), location.href).href;
+export function pluginThemeBackgroundUrl(selection: PluginThemeSelection, version: string, ornament?: string): string {
+  return new URL('/api/gateway/theme-packages/' + [selection.gateway_id, selection.package_id, version, selection.plugin_id, selection.theme_id].map(encodeURIComponent).join('/') + (ornament ? '/ornament/' + encodeURIComponent(ornament) : '/background'), location.href).href;
 }
 
 /** 每次应用解析原安装库存，不复制主题正文到 profile 或另建主题目录。 */
-export async function resolvePluginTheme(selection: PluginThemeSelection, signal: AbortSignal): Promise<PluginThemeContribution> {
+export function resolvePluginTheme(selection: PluginThemeSelection, inventory: PluginInventoryResultDTO) {
   if (workspaceContext.getSnapshot().gatewayId !== selection.gateway_id) throw new Error(t('appearance.themeGatewayChanged'));
-  const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
-    method: 'POST', body: JSON.stringify({ gateway_id: selection.gateway_id }), signal,
-  });
-  signal.throwIfAborted();
-  const theme = inventory.packages.find(pkg => pkg.manifest?.package_id === selection.package_id && pkg.manifest.version === selection.package_version)
-    ?.manifest?.plugins.find(plugin => plugin.id === selection.plugin_id)?.contributes?.themes.find(theme => theme.id === selection.theme_id);
-  if (!theme) throw new Error(t('appearance.themeUnavailable', selection.package_id, selection.package_version, selection.theme_id));
-  return theme;
+  const resolved = installedThemes(inventory, selection.gateway_id).find(item =>
+    themeSelectionKeys.every(key => item.selection[key] === selection[key]));
+  if (!resolved) throw new Error(t('appearance.themeUnavailable', selection.package_id, selection.theme_id));
+  return resolved;
 }
 
 registerAction2(class extends Action2 {
@@ -43,7 +40,7 @@ registerAction2(class extends Action2 {
   }
   async run(accessor: ServicesAccessor): Promise<void> {
     const configuration = accessor.get(IConfigurationService), quickInput = accessor.get(IQuickInputService);
-    const gatewayId = workspaceContext.getSnapshot().gatewayId;
+    const { gatewayId } = await workspaceContext.ensureReady();
     if (!gatewayId) throw new Error(t('appearance.themeGatewayChanged'));
     const abort = new AbortController();
     const unsubscribe = workspaceContext.subscribe(() => {
@@ -56,11 +53,9 @@ registerAction2(class extends Action2 {
       });
       const items: { label: string; description?: string; selection: PluginThemeSelection | null }[] = [
         { label: t('appearance.disablePluginTheme'), selection: null },
-        ...inventory.packages.flatMap(pkg => pkg.manifest!.plugins.flatMap(plugin => (plugin.contributes?.themes ?? []).map(theme => ({
-          label: theme.name, description: `${pkg.manifest!.name} · ${pkg.manifest!.version}`,
-          selection: { gateway_id: gatewayId, package_id: pkg.manifest!.package_id, package_version: pkg.manifest!.version,
-            plugin_id: plugin.id, theme_id: theme.id },
-        })))),
+        ...installedThemes(inventory, gatewayId).map(({ selection, theme, version, packageName }) => ({
+          label: theme.name, description: `${packageName} · ${version}`, selection,
+        })),
       ];
       abort.signal.throwIfAborted();
       const selected = await quickInput.pick(items, { placeHolder: t('appearance.selectPluginTheme'), matchOnDescription: true });

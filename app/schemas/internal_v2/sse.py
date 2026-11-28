@@ -15,6 +15,7 @@ from app.schemas.gateway.management_targets import GatewayManagementDirectoryDTO
 from app.schemas.gateway.plugin_commands import (
     PluginCommandSnapshotDTO,
 )
+from app.schemas.gateway.plugin_installation import PluginInventoryResultDTO
 from app.schemas.gateway.service_plugin import (
     PluginConfigurationSchemasDTO,
     PluginRuntimeStatusDTO,
@@ -77,6 +78,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         LlmTestResultDTO,
         PluginCommandSnapshotDTO,
         PluginConfigurationSchemasDTO,
+        PluginInventoryResultDTO,
         PluginRuntimeStatusDTO,
     )
 }

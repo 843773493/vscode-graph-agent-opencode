@@ -320,14 +320,37 @@ async def configuration_schema_events(payload: PluginConfigurationSchemasRequest
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
 ) -> StreamingResponse:
+    return await _installed_package_events(payload, request, auth, owner)
+
+
+@router.post("/api/gateway/service-plugins/inventory/events", response_class=StreamingResponse,
+    responses=event_responses("目标安装域的完整插件库存", {"snapshot": PluginInventoryResultDTO}))
+async def inventory_events(payload: PluginTarget, request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
+) -> StreamingResponse:
+    return await _installed_package_events(payload, request, auth, owner)
+
+
+async def _installed_package_events(payload: PluginConfigurationSchemasRequest | PluginTarget,
+    request: Request, auth: GatewayAuthContext, owner: GatewayPluginRuntime,
+) -> StreamingResponse:
+    capability = "configuration_read" if isinstance(payload, PluginConfigurationSchemasRequest) else "service_plugin_installation_manage"
+
+    def check_access() -> None:
+        if isinstance(payload, PluginConfigurationSchemasRequest):
+            _configuration_schema_access(payload, request, auth)
+        else:
+            require_federation_capability(request, auth, capability)
+
     references = ExitStack()
     body: UpstreamResponseBody | None = None
     handed_off = False
     try:
         remote = references.enter_context(plugin_gateway_route(request, payload, auth))
-        require_federation_capability(request, auth, "configuration_read")
+        require_federation_capability(request, auth, capability)
         if remote is None:
-            _configuration_schema_access(payload, request, auth)
+            check_access()
             stopped, changed = asyncio.Event(), asyncio.Event()
             loop = asyncio.get_running_loop()
 
@@ -336,7 +359,7 @@ async def configuration_schema_events(payload: PluginConfigurationSchemasRequest
 
             def registered() -> None:
                 try:
-                    _configuration_schema_access(payload, request, auth)
+                    check_access()
                 except (HTTPException, LookupError):
                     loop.call_soon_threadsafe(stopped.set)
 
@@ -354,9 +377,11 @@ async def configuration_schema_events(payload: PluginConfigurationSchemasRequest
                     # 先清唤醒再读原库存，读取期间提交的发布不会丢失。
                     changed.clear()
                     policy_changed = request.app.state.federation_policy_store.changed
-                    if not federation_capability_allowed(request, auth, "configuration_read"):
+                    if not federation_capability_allowed(request, auth, capability):
                         return
-                    snapshot = await _configuration_schema_snapshot(payload, request, auth, owner)
+                    snapshot = (await _configuration_schema_snapshot(payload, request, auth, owner)
+                                if isinstance(payload, PluginConfigurationSchemasRequest)
+                                else await _inventory_snapshot(request, auth, owner))
                     if stopped.is_set():
                         return
                     yield encode_event('snapshot', snapshot)
@@ -376,10 +401,10 @@ async def configuration_schema_events(payload: PluginConfigurationSchemasRequest
                 raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
                 or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
-                raise ValueError("配置声明事件的请求身份或协议不符")
+                raise ValueError("插件安装事件的请求身份或协议不符")
             source, stopped = body, remote.stopped
         result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,
-            close=references.close, body=body, capabilities=("configuration_read",))
+            close=references.close, body=body, capabilities=(capability,))
         handed_off = True
         return result
     except LookupError as error:
@@ -407,12 +432,19 @@ async def inventory(payload: PluginTarget, request: Request,
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginInventoryResultDTO].model_validate(response.json())
+    data = await _inventory_snapshot(request, auth, owner)
+    return APIResponse[PluginInventoryResultDTO](data=data, request_id=get_request_id(request))
+
+
+async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
+    owner: GatewayPluginRuntime,
+) -> PluginInventoryResultDTO:
     require_federation_capability(request, auth, "service_plugin_installation_manage")
     packages = await asyncio.to_thread(owner.packages.inventory)
     require_federation_capability(request, auth, "service_plugin_installation_manage")
     data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate(package.model_dump()) for package in packages],
         sources=source_status(request.app.state.gateway_config_reload.config.payload))
-    return APIResponse[PluginInventoryResultDTO](data=data, request_id=get_request_id(request))
+    return data
 
 
 @router.post("/api/gateway/service-plugins/install")

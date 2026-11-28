@@ -19,6 +19,8 @@ import type { IConfigurationService } from '../../upstream/src/vs/platform/confi
 import { APPEARANCE_SETTING } from '../../../web/src/theme/theme.js';
 import { readAppearanceSettings, themeSelectionKeys } from '../../../web/src/theme/appearance.js';
 import { selectPluginTheme } from './pluginThemes.js';
+import { installedThemes } from './pluginInventory.js';
+import { watchPluginInventory } from '../../../web/src/api/pluginInventory.js';
 
 export type PackageManifest = NonNullable<PluginInventoryResultDTO['packages'][number]['manifest']>;
 export type PackagePlugin = PackageManifest['plugins'][number];
@@ -62,6 +64,7 @@ export class PluginScope extends Disposable {
   private revision = 0;
   bindings: readonly PluginBinding[] = [];
   runtime: PluginRuntimeStatusDTO | undefined;
+  inventory: PluginInventoryResultDTO | undefined;
   error: unknown;
   constructor(readonly scope: Scope, readonly target: PluginTarget, readonly workspace: GatewayWorkspaceRequestTarget | undefined, readonly configuration: IConfigurationService) {
     super();
@@ -107,6 +110,19 @@ export class PluginScope extends Disposable {
     this.bindings = bindings;
     this.changed.fire();
   }
+  observeInventory(inventory: PluginInventoryResultDTO): void {
+    this.inventory = inventory;
+    void watchPluginInventory(this.target, this.controller.signal, snapshot => {
+      this.inventory = snapshot;
+      this.changed.fire();
+    }).catch(error => {
+      if (!this.controller.signal.aborted) { this.error = error; this.changed.fire(); }
+    });
+  }
+  themes(packageId: string, pluginId: string) {
+    return this.scope === 'gateway' && this.inventory ? installedThemes(this.inventory, this.target.gateway_id).filter(item =>
+      item.selection.package_id === packageId && item.selection.plugin_id === pluginId) : [];
+  }
   binding(packageId: string, pluginId: string): PluginBinding | undefined {
     return this.bindings.find(item => item.package_id === packageId && item.plugin_id === pluginId && (item.workspace_id ?? undefined) === this.workspace?.workspace_id);
   }
@@ -126,11 +142,11 @@ export class PluginScope extends Disposable {
     return `${this.configurationLabel(packageId, pluginId)} · ${this.actualLabel(this.slot(packageId, pluginId), runtime)}`;
   }
   get theme() { return readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING)).theme; }
-  summary(packageId: string, pluginId: string, runtime: boolean, themeVersion?: string): string {
-    if (themeVersion) {
+  summary(packageId: string, pluginId: string, runtime: boolean, themeIds?: readonly string[]): string {
+    if (themeIds) {
       const theme = this.theme;
-      return t(theme?.gateway_id === this.target.gateway_id && theme.package_id === packageId && theme.plugin_id === pluginId
-        && theme.package_version === themeVersion ? 'appearance.currentPluginTheme' : 'appearance.pluginThemeNotSelected');
+      return t(theme && themeIds.includes(theme.theme_id) && this.themes(packageId, pluginId).some(item => themeSelectionKeys.every(key => item.selection[key] === theme[key]))
+        ? 'appearance.currentPluginTheme' : 'appearance.pluginThemeNotSelected');
     }
     const binding = this.binding(packageId, pluginId), status = this.slot(packageId, pluginId);
     if (this.scope === 'defaults') return t(binding ? binding.enabled ? 'plugins.enabledOnCreate' : 'plugins.disabledOnCreate' : 'plugins.notInDefaults');
@@ -168,8 +184,8 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
     actions.push(item);
   };
   const themes = plugin.contributes?.themes ?? [];
-  for (const theme of themes) {
-    const selection = { gateway_id: target.gateway_id, package_id: manifest.package_id, package_version: manifest.version,
+  for (const { theme } of state.themes(manifest.package_id, plugin.id).filter(item => themes.some(theme => theme.id === item.theme.id))) {
+    const selection = { gateway_id: target.gateway_id, package_id: manifest.package_id,
       plugin_id: plugin.id, theme_id: theme.id };
     const current = state.theme;
     const selected = current && themeSelectionKeys.every(key => current[key] === selection[key]);

@@ -67,6 +67,24 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         assert sorted(archive.namelist()) == sorted(expected_files)
         for name in archive.namelist():
             assert archive.read(name) == (Path.cwd() / "resources/plugins/alpine-lake" / name).read_bytes()
+    updates = []
+    for offset in (1, 2):
+        manifest = json.loads((Path.cwd() / "resources/plugins/alpine-lake/plugin.jsonc").read_text())
+        major, minor, patch = version.split(".")
+        manifest["version"] = f"{major}.{minor}.{int(patch) + offset}"
+        theme = manifest["plugins"][0]["contributes"]["themes"][0]
+        theme["surfaces"]["composer"]["blur"] = 6
+        if offset == 2:
+            theme["id"] = "replacement"
+            theme["name"] = "替代主题"
+        updated_archive = context.artifacts_dir / f"boxteam.alpine-lake-{manifest['version']}.zip"
+        with ZipFile(updated_archive, "w") as archive:
+            for name in expected_files:
+                if name == "plugin.jsonc":
+                    archive.writestr(name, json.dumps(manifest))
+                else:
+                    archive.write(Path.cwd() / "resources/plugins/alpine-lake" / name, name)
+        updates.append({"path": str(updated_archive), "version": manifest["version"]})
     home = context.boxteam_home_for_node(request.node.nodeid)
     packages = [{"package_id": "boxteam.alpine-lake", "package_version": version, "archive": str(archive_path)}]
     assert install_bundled_plugins(boxteam_home=home, packages=packages) == [f"boxteam.alpine-lake@{version}"]
@@ -99,10 +117,10 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         driver = ["bun", "tests/integration/clients/web/plugin_themes.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
             result = await asyncio.to_thread(subprocess.run, driver, cwd=Path.cwd(), check=False,
-                capture_output=True, text=True, timeout=180, env={**os.environ, **temporary, **replay.environment,
+                capture_output=True, text=True, timeout=240, env={**os.environ, **temporary, **replay.environment,
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                 "BOXTEAM_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
-                    "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir),
+                    "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir), "updates": updates, "initialVersion": version,
                     "modelUrl": f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions"})})
         (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)

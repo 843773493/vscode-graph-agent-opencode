@@ -1,5 +1,6 @@
 import { rcompare } from '../../upstream/src/vs/base/common/semver/semver.js';
 import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, ServicePluginManifest } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginThemeSelection } from '../../../web/src/theme/appearance.js';
 
 export interface InstalledPlugin {
   manifest: PluginPackageManifest;
@@ -28,4 +29,13 @@ export function installedPluginGroups(inventory: PluginInventoryResultDTO, bindi
     }
     return { manifest: versions[0], versions, plugins };
   });
+}
+
+/** 先确定每个包的最新版本，再枚举贡献；不从旧包复活已删除的主题。 */
+export function installedThemes(inventory: PluginInventoryResultDTO, gatewayId: string) {
+  return installedPluginGroups(inventory, [], 'gateway').flatMap(({ manifest }) => manifest.plugins.flatMap(plugin =>
+    (plugin.instance_scope === 'gateway' ? plugin.contributes?.themes ?? [] : []).map(theme => ({
+      selection: { gateway_id: gatewayId, package_id: manifest.package_id, plugin_id: plugin.id, theme_id: theme.id } satisfies PluginThemeSelection,
+      version: manifest.version, packageName: manifest.name, theme,
+    }))));
 }

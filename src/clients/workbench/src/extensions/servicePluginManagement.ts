@@ -285,9 +285,10 @@ export class ServicePluginPackagesView extends ViewPane {
       if (!packageId || !pluginId) continue;
       const status = this.state.slot(packageId, pluginId);
       const output = row.querySelector<HTMLElement>('[data-plugin-runtime-value]');
-      row.title = row.dataset.themeVersion ? this.state.summary(packageId, pluginId, false, row.dataset.themeVersion)
+      const themeIds: string[] | undefined = row.dataset.themeIds ? JSON.parse(row.dataset.themeIds) : undefined;
+      row.title = themeIds ? this.state.summary(packageId, pluginId, false, themeIds)
         : this.state.label(packageId, pluginId, row.dataset.runtime === 'true');
-      if (output) output.textContent = this.state.summary(packageId, pluginId, row.dataset.runtime === 'true', row.dataset.themeVersion);
+      if (output) output.textContent = this.state.summary(packageId, pluginId, row.dataset.runtime === 'true', themeIds);
       const failure = row.querySelector<HTMLElement>('[data-plugin-runtime-error]');
       if (failure) {
         failure.hidden = !(status?.error || this.state.error);
@@ -348,12 +349,16 @@ export class ServicePluginPackagesView extends ViewPane {
       state.load(),
     ]);
     if (this.content !== container || revision !== this.refreshRevision) return;
+    const packageVersions = (value: PluginInventoryResultDTO) => JSON.stringify(value.packages.map(item =>
+      [item.manifest?.package_id, item.manifest?.version, item.digest]));
+    const renderedPackages = packageVersions(inventory);
+    state.observeInventory(inventory);
     const runtime = state.runtime, scopeBindings = state.bindings;
     const boundVersions = () => JSON.stringify(state.bindings.map(item => [item.package_id, item.plugin_id, item.package_version]));
     const renderedVersions = boundVersions();
     state.onDidChange(() => {
       if (state !== this.state) return;
-      if (boundVersions() !== renderedVersions) void this.refresh();
+      if (boundVersions() !== renderedVersions || (state.inventory && packageVersions(state.inventory) !== renderedPackages)) void this.refresh();
       else this.updateRuntimeStatusPresentation();
     });
     const scrollTop = container.scrollTop;
@@ -478,9 +483,9 @@ export class ServicePluginPackagesView extends ViewPane {
             row.dataset.packageId = manifest.package_id;
             row.dataset.pluginId = plugin.id;
             row.dataset.packageVersion = manifest.version;
-            const themeVersion = !plugin.runtime && plugin.contributes?.themes.length ? manifest.version : undefined;
-            if (themeVersion) row.dataset.themeVersion = themeVersion;
-            row.title = themeVersion ? state.summary(manifest.package_id, plugin.id, false, themeVersion)
+            const themeIds = !plugin.runtime && plugin.contributes?.themes.length ? plugin.contributes.themes.map(theme => theme.id) : undefined;
+            if (themeIds) row.dataset.themeIds = JSON.stringify(themeIds);
+            row.title = themeIds ? state.summary(manifest.package_id, plugin.id, false, themeIds)
               : state.label(manifest.package_id, plugin.id, Boolean(plugin.runtime));
             row.dataset.workspaceId = scope === 'workspace' ? workspace?.workspace_id ?? '' : '';
             row.dataset.scope = scope;
@@ -502,7 +507,7 @@ export class ServicePluginPackagesView extends ViewPane {
             gearBar.push(gear, { icon: true, label: false });
             const runtimeValue = append(publisher, $('span.publisher-name'));
             runtimeValue.dataset.pluginRuntimeValue = 'true';
-            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime), themeVersion);
+            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime), themeIds);
             const failure = append(body, $('span'));
             failure.dataset.pluginRuntimeError = 'true';
             failure.setAttribute('role', 'alert');

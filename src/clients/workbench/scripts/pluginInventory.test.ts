@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { PluginBinding, PluginInventoryResultDTO } from '../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import { installedPluginGroups } from '../src/extensions/pluginInventory.js';
+import { installedPluginGroups, installedThemes } from '../src/extensions/pluginInventory.js';
 
 function inventory(versions: string[]) {
   return PluginInventoryResultDTO.fromPartial({ packages: versions.map(version => ({ manifest: {
@@ -34,4 +34,17 @@ test('新版本已移除的插件仍从原绑定声明展示，不被最新版�
   source.packages[1].manifest!.plugins = source.packages[1].manifest!.plugins.filter(plugin => plugin.id !== 'terminal');
   const groups = installedPluginGroups(source, [binding('terminal', '0.1.0')], 'workspace');
   expect(groups[0].plugins.find(item => item.plugin.id === 'terminal')?.manifest.version).toBe('0.1.0');
+});
+
+test('主题按最新包合并，数字版本排序，删除贡献不从历史包回退', () => {
+  const source = PluginInventoryResultDTO.fromPartial({ packages: ['1.0.9', '1.0.12', '1.0.11'].map(version => ({
+    manifest: { package_id: 'lake', version, plugins: [{ id: 'lake', instance_scope: 'gateway',
+      contributes: { themes: [{ id: 'light', name: 'Lake' }, ...(version === '1.0.12' ? [] : [{ id: 'retired', name: 'Old' }])] } }] },
+  })) });
+  const themes = installedThemes(source, 'gateway-a');
+  expect(themes).toHaveLength(1);
+  expect(themes[0].version).toBe('1.0.12');
+  expect(themes[0].selection).toEqual({ gateway_id: 'gateway-a', package_id: 'lake', plugin_id: 'lake', theme_id: 'light' });
+  source.packages.find(item => item.manifest?.version === '1.0.12')!.manifest!.plugins = [];
+  expect(installedThemes(source, 'gateway-a')).toEqual([]);
 });

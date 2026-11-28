@@ -14,10 +14,10 @@ const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_C
 let page, root;
 const choose = async enabled => {
   await page.waitForFunction(() => !!globalThis.workbench?.commands);
-  await expect(page.locator(`button[data-session-id="${result.sessionId}"]`)).toBeVisible();
   await page.evaluate(() => { globalThis.themeSelectionTask = globalThis.workbench.commands.executeCommand('boxteam.appearance.selectPluginTheme'); });
   const picker = page.locator('.quick-input-widget');
   await expect(picker).toBeVisible();
+  if (enabled) await expect(picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: '雪山湖泊 · Alpine Lake' })).toHaveCount(1);
   await picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: enabled ? '雪山湖泊 · Alpine Lake' : /关闭插件主题|Disable Plugin Theme/ }).click();
   await expect(picker).toBeHidden();
   await page.evaluate(async () => { await globalThis.themeSelectionTask; });
@@ -127,6 +127,7 @@ try {
   await expect(root).toHaveClass(/boxteam-plugin-theme/);
   const active = await state();
   assert(active.background.includes('/theme-packages/' + input.gatewayId + '/'));
+  await expect(root).toHaveCSS('background-position', '50% 50%, 0% 50%');
   assert.notEqual(active.sidebar, initial.sidebar);
   assert(active.chat.includes('102a39') || active.chat.includes('16, 42, 57'));
   await expect(root.locator(':scope > .monaco-grid-view')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -163,7 +164,7 @@ try {
   await expect(page.locator('.native-session-navigation .agent-sessions-panel')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('.part.sidebar .pane').first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('.part.activitybar')).toHaveCSS('background-image', 'none');
-  await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(12px) saturate(1.1)');
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.2)');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -247,11 +248,11 @@ try {
     surfaces: { composer: { radius: 4, saturation: 0, tint: { middle: '#ffffff00' } } } } }));
   await expect.poll(() => root.evaluate(node => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-radius'))).toBe('4px');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '4px');
-  await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(12px) saturate(0)');
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(0)');
   await expect.poll(() => root.evaluate(node => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-tint')))
-    .toBe('linear-gradient(180deg, #e7f3e7dc 0%, #ffffff00 50%, #b9ddd5cc 100%)');
+    .toBe('linear-gradient(180deg, #eef8f018 0%, #ffffff00 50%, #cee8de14 100%)');
   await saveAppearance(current => ({ ...current, overrides: { ...current.overrides, surfaces: { composer: { radius: 4 } } } }));
-  await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(12px) saturate(1.1)');
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.2)');
   await saveAppearance(current => ({ ...current, overrides: { ...current.overrides, background: { image: '' } } }));
   await expect.poll(async () => (await state()).background.includes('url(')).toBe(false);
   const missingUrl = new URL('/api/gateway/ui-assets/' + '0'.repeat(64), input.baseUrl).href;
@@ -379,6 +380,7 @@ try {
     await independent.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
     await independent.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
     await expect(independent.locator('.monaco-workbench')).not.toHaveClass(/boxteam-plugin-theme/);
+    await page.keyboard.press('Escape');
     await themeRow.locator('.name').dblclick();
     const details = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
     await expect(details.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
@@ -395,6 +397,82 @@ try {
     await expect(details.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);
     result.pluginEntryActions = { listApply: true, detailsCloseAndApply: true, listClose: true, independentProfile: true };
   } finally { await independent.close(); }
+  result.phase = 'profile-upgrade';
+  await page.getByRole('tab', { name: /雪山湖泊主题预览/ }).click();
+  await choose(true);
+  await saveAppearance(current => ({ ...current, theme: { ...current.theme, package_version: '1.0.9' },
+    overrides: { surfaces: { composer: { radius: 7, tint: { middle: '#ffffff00' } } } } }));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(root).toHaveClass(/boxteam-plugin-theme/);
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '7px');
+  await saveAppearance(current => {
+    assert(!Object.hasOwn(current.theme, 'package_version'));
+    result.upgradedProfile = current;
+    return current;
+  });
+  await saveAppearance(current => ({ ...current, theme: { ...current.theme, gateway_id: 'other-gateway' } }));
+  await expect(root).not.toHaveClass(/boxteam-theme-composer-ornament/);
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '7px');
+  await saveAppearance(current => ({ ...current, theme: { ...current.theme, gateway_id: input.gatewayId } }));
+  await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
+  const install = async update => page.evaluate(async ({ update, gatewayId }) => {
+    const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
+    const headers = { 'Content-Type': 'application/json', 'X-Local-Token': token };
+    const operation_id = 'theme-upgrade-' + crypto.randomUUID();
+    const post = async (path, payload) => {
+      const response = await fetch(path, { method: 'POST', headers, body: JSON.stringify(payload) });
+      const body = await response.json();
+      if (!response.ok || body.code !== 0 || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(body));
+      return body.data;
+    };
+    let operation = await post('/api/gateway/service-plugins/install', { gateway_id: gatewayId, operation_id, path: update.path });
+    const deadline = performance.now() + 30000;
+    while (['pending', 'running'].includes(operation.status) && performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      operation = await post('/api/gateway/service-plugins/install-operation', { gateway_id: gatewayId, operation_id });
+    }
+    if (operation.status !== 'succeeded') throw new Error(JSON.stringify(operation));
+    return operation;
+  }, { update, gatewayId: input.gatewayId });
+  result.phase = 'installed-theme-update';
+  result.updatedInstallation = await install(input.updates[0]);
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(6px) saturate(1.2)');
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '7px');
+  await expect.poll(() => root.evaluate(node => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-tint')))
+    .toContain('#ffffff00 50%');
+  const resourceVersions = await root.evaluate(node => ['--bt-background-image', '--boxteam-theme-composer-ornament-center',
+    '--boxteam-theme-composer-ornament-cap', '--boxteam-theme-composer-ornament-body', '--boxteam-theme-composer-ornament-corner',
+    '--boxteam-theme-composer-ornament-edging'].map(key => getComputedStyle(node).getPropertyValue(key)));
+  assert(resourceVersions.every(value => value.includes('/' + input.updates[0].version + '/')), JSON.stringify(resourceVersions));
+  await choose(true);
+  await page.screenshot({ path: path.join(input.artifacts, 'theme-installed-update.png') });
+  result.phase = 'removed-theme-no-old-version-fallback';
+  result.removedInstallation = await install(input.updates[1]);
+  await expect(root).not.toHaveClass(/boxteam-theme-composer-ornament/);
+  await expect(page.locator('.notifications-toasts')).toContainText(/不可用|unavailable/);
+  await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '7px');
+  await expect.poll(() => state().then(value => value.background.includes('/theme-packages/'))).toBe(false);
+  await page.evaluate(() => { globalThis.themeSelectionTask = globalThis.workbench.commands.executeCommand('boxteam.appearance.selectPluginTheme'); });
+  const remainingThemes = page.locator('.quick-input-widget');
+  await expect(remainingThemes).toBeVisible();
+  await expect(remainingThemes.locator('.quick-input-list').getByText('雪山湖泊 · Alpine Lake', { exact: true })).toHaveCount(0);
+  await expect(remainingThemes.locator('.quick-input-list').getByText('替代主题', { exact: true })).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => globalThis.themeSelectionTask);
+  // 历史包仍可查看，但不能将其已退休主题冒充当前可用主题。
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
+  await pluginsView.getByRole('combobox', { name: /插件管理范围|Plugin Management Scope/, exact: true }).selectOption({ label: '当前 Gateway' });
+  await packageSection.locator('h3').getByRole('button').click();
+  await page.getByRole('menuitem', { name: /已安装版本|Installed Versions/ }).click({ delay: 160 });
+  const versionsPicker = page.locator('.quick-input-widget');
+  await expect(versionsPicker).toBeVisible();
+  await versionsPicker.locator('input').fill(input.initialVersion);
+  await page.keyboard.press('Enter');
+  const retiredDetails = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
+  await expect(retiredDetails).toBeVisible();
+  await expect(retiredDetails.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);
+  await expect(retiredDetails.getByRole('button', { name: /应用主题：|Apply Theme:|关闭插件主题|Disable Plugin Theme/ })).toHaveCount(0);
+  assert.deepEqual(result.pageErrors, []);
   result.phase = 'complete';
 } catch (error) {
   result.error = String(error.stack ?? error);

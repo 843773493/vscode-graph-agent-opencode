@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "package_id": "boxteam.alpine-lake",
-  "version": "1.0.9",
+  "version": "1.0.12",
   "name": "雪山湖泊 · Alpine Lake",
   "description": "雪山湖泊背景、局部毛玻璃与五组绿植输入框装饰。",
   "extension_contract_version": 1,
@@ -129,6 +129,7 @@
             },
             "background": {
               "image": "alpine-lake.webp",
+              "position": "left",
               "overlay": "none"
             },
             "surfaces": {
@@ -147,15 +148,15 @@
               },
               "composer": {
                 "radius": 25,
-                "blur": 12,
+                "blur": 3,
                 "border_width": 2,
                 "border_color": "#c9dfb7",
                 "shadow": "subtle",
-                "saturation": 110,
+                "saturation": 120,
                 "tint": {
-                  "top": "#e7f3e7dc",
-                  "middle": "#d0e8decc",
-                  "bottom": "#b9ddd5cc"
+                  "top": "#eef8f018",
+                  "middle": "#e0f1e908",
+                  "bottom": "#cee8de14"
                 },
                 "ornament": {
                   "center": "foliage-center.png",

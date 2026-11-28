@@ -248,6 +248,7 @@ HTTP_JSON_DESCRIPTORS = dict(HTTP_JSON_DESCRIPTORS) | {
 }
 
 SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
+    "PluginInventoryResultDTO": service_plugin_pb2.DESCRIPTOR.message_types_by_name["PluginInventoryResultDTO"],
     "ChannelSnapshotDTO": channels_pb2.DESCRIPTOR.message_types_by_name["ChannelSnapshotDTO"],
     "UserQuestionSummaryDTO": public_pb2.DESCRIPTOR.message_types_by_name["UserQuestionSummaryDTO"],
     "PluginCommandSnapshotDTO": plugin_commands_pb2.DESCRIPTOR.message_types_by_name["PluginCommandSnapshotDTO"],
