@@ -67,6 +67,39 @@ def test_initialize_current_workspace_reenters_without_rewriting_it(
     assert {path: path.read_bytes() for path in config.rglob("*") if path.is_file()} == after
 
 
+@pytest.mark.parametrize("status", ["pending", "failed"])
+@pytest.mark.parametrize("upgrade_gateway", [False, True])
+def test_current_configuration_fanout_only_blocks_an_actual_migration(
+    startup_home: Path, capsys: pytest.CaptureFixture[str], status: str, upgrade_gateway: bool,
+) -> None:
+    from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
+
+    main()
+    capsys.readouterr()
+    owner = WorkspaceSourceOwner(path=startup_home / "config/workspace-source.sqlite")
+    event = owner.observe(uri=None, presence="present", layer_digest="current-source", origin="test")
+    owner.prepare_fanout(workspace_id="workspace_awaiting")
+    receipt = owner.record_fanout(
+        source_generation=event.source_generation, workspace_id="workspace_awaiting",
+        status=status, error="原投递失败" if status == "failed" else None,
+    )
+    if upgrade_gateway:
+        (startup_home / "config/gateway.jsonc").write_text(json.dumps({"config_version": 4}))
+    files = {path: path.read_bytes() for path in (startup_home / "config").glob("*.jsonc")}
+
+    if upgrade_gateway:
+        with pytest.raises(ValueError, match="自动升级需要用户决定配置取舍或结算未完成操作"):
+            main()
+    else:
+        main()
+        assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert owner.get_fanout(
+        source_key=event.source_key, source_generation=event.source_generation, workspace_id="workspace_awaiting",
+    ) == receipt
+    assert {path: path.read_bytes() for path in files} == files
+    assert not (startup_home / "config/.runtime-logging-migration.json").exists()
+
+
 def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configuration(
     startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:

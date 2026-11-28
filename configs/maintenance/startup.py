@@ -194,7 +194,8 @@ def prepare_startup_migrations(
         )
         # 升级器在停旧前做只读预检；存活运行代仍由原停止流程结算，写入时必须重新取得 ownership。
         blockers = tuple(item for item in plan.unsettled if not (preview and item["kind"] == "runtime"))
-        if needs_upgrade or plan.recoveries or blockers:
+        # 共享配置投递由各 Workspace 处理；当前格式不为投递回执迁移，未结算控制面操作仍须阻断。
+        if needs_upgrade or plan.recoveries or any(item["kind"] != "source_fanout" for item in blockers):
             if plan.conflicts or blockers:
                 raise ValueError(
                     "自动升级需要用户决定配置取舍或结算未完成操作；请运行 "
