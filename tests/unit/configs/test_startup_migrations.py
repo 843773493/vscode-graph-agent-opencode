@@ -69,8 +69,10 @@ def test_initialize_current_workspace_reenters_without_rewriting_it(
 
 @pytest.mark.parametrize("status", ["pending", "failed"])
 @pytest.mark.parametrize("upgrade_gateway", [False, True])
+@pytest.mark.parametrize("recover_candidate", [False, True])
 def test_current_configuration_fanout_only_blocks_an_actual_migration(
-    startup_home: Path, capsys: pytest.CaptureFixture[str], status: str, upgrade_gateway: bool,
+    startup_home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    status: str, upgrade_gateway: bool, recover_candidate: bool,
 ) -> None:
     from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 
@@ -83,6 +85,25 @@ def test_current_configuration_fanout_only_blocks_an_actual_migration(
         source_generation=event.source_generation, workspace_id="workspace_awaiting",
         status=status, error="原投递失败" if status == "failed" else None,
     )
+    workspace = startup_home / "workspace"
+    if recover_candidate:
+        workspace.mkdir()
+        monkeypatch.setattr("sys.argv", [
+            "boxteam", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
+        ])
+        inline = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+        payload = {"config_version": 4, **inline["settings"]["workspace"], "network": inline["settings"]["network"]}
+        with WorkspaceStateStore(workspace_root=workspace) as store:
+            store.create_pending_config_candidate(
+                config_domain="workspace", candidate_id="obsolete", idempotency_key="obsolete",
+                payload={"config_version": 4}, source_baseline={}, candidate_digest="obsolete",
+                effective_digest="obsolete", target_generation=None, fencing_token=None, state="candidate_validated",
+            )
+            store.ensure_active_config_snapshot(
+                config_domain="workspace", payload=payload, source_baseline={}, source_generation=0,
+                layer_revisions={}, layer_digests={}, effective_digest=config_revision(payload),
+                secret_bindings={}, schema_version=4,
+            )
     if upgrade_gateway:
         (startup_home / "config/gateway.jsonc").write_text(json.dumps({"config_version": 4}))
     files = {path: path.read_bytes() for path in (startup_home / "config").glob("*.jsonc")}
@@ -92,12 +113,20 @@ def test_current_configuration_fanout_only_blocks_an_actual_migration(
             main()
     else:
         main()
-        assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+        upgrades = json.loads(capsys.readouterr().out)["upgrades"]
+        if recover_candidate:
+            assert upgrades["configuration"]["state"] == "completed"
+            with WorkspaceStateStore(workspace_root=workspace) as store:
+                assert store.get_pending_config_candidate(config_domain="workspace", candidate_id="obsolete").state == "discarded"
+            main()
+            assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+        else:
+            assert upgrades == {}
     assert owner.get_fanout(
         source_key=event.source_key, source_generation=event.source_generation, workspace_id="workspace_awaiting",
     ) == receipt
     assert {path: path.read_bytes() for path in files} == files
-    assert not (startup_home / "config/.runtime-logging-migration.json").exists()
+    assert (startup_home / "config/.runtime-logging-migration.json").exists() == (recover_candidate and not upgrade_gateway)
 
 
 def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configuration(

@@ -378,7 +378,7 @@ def commit_runtime_logging_migration(
                 boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
                 project_root=project_root, gateway_sqlite_path=gateway_sqlite_path,
             )
-            if plan.conflicts or plan.unsettled:
+            if plan.conflicts or plan.blockers:
                 raise ValueError("日志迁移有冲突或未结算配置；先用 --preview 查看并显式结算／选择")
             paths = [path for _, path in plan.databases]
             connections = _lock_databases(paths, stack)

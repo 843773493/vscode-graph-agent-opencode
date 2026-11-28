@@ -148,6 +148,28 @@ class RuntimeLoggingMigrationPlan:
     databases: tuple[tuple[ConfigDomain, Path], ...] = ()
     recoveries: tuple[dict[str, str], ...] = ()
 
+    @property
+    def requires_upgrade(self) -> bool:
+        return self.settings is not None or any(
+            (item.payload is not None or item.kind == "source_layer") and (
+                item.config_version != item.target_version
+                or item.payload is not None and (
+                    item.domain == "workspace" and "logger" in item.payload
+                    or item.domain == "workspace" and isinstance(item.payload.get("runtime"), dict)
+                    and "auxiliary_services" in item.payload["runtime"]
+                    or item.domain == "gateway" and isinstance(item.payload.get("features"), dict)
+                    and "session_generators" in item.payload["features"]
+                )
+            ) for item in self.inputs
+        )
+
+    @property
+    def blockers(self) -> tuple[dict[str, str], ...]:
+        # 当前格式的离线事务结算不改变共享来源，投递回执留给各 Workspace 处理。
+        if self.requires_upgrade or not self.recoveries:
+            return self.unsettled
+        return tuple(item for item in self.unsettled if item["kind"] != "source_fanout")
+
     def report(self) -> dict[str, object]:
         # 只输出日志字段与来源身份，不能把模型密钥或完整业务配置带入预览。
         return {
