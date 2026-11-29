@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
-from app.core.atomic_fs import fsync_directory
+from app.core.atomic_fs import fsync_directory, fsync_file
+from app.core.path_utils import build_session_catalog_components
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_catalog_store.migrations.v11_sqlite_to_v12_sqlite import (
     upgrade_catalog_v11,
@@ -24,6 +25,8 @@ from app.core.session_catalog_store.migrations.v13_sqlite_to_v14_sqlite import (
     upgrade_catalog_v13,
 )
 from app.core.session_catalog_store.validators import validate_session_storage_identity
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
     upgrade_control_v18,
     validate_control_v18,
@@ -35,6 +38,7 @@ from app.core.session_control_store.migrations.v20_sqlite_to_v21_sqlite import (
 from app.core.session_control_store.migrations.v22_sqlite_to_v23_sqlite import (
     upgrade_control_v22,
 )
+from app.core.session_control_thread_catalog.thread_catalog import read_fence_row
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.rollout_context.storage.migrations.v26_sqlite_to_v28_sqlite import (
@@ -45,6 +49,9 @@ from app.services.infrastructure.rollout_context.storage.migrations.v34_sqlite_t
     upgrade_rollout_v34,
     validate_rollout_v34,
 )
+from app.services.infrastructure.rollout_context.storage.schema import (
+    ROLLOUT_SCHEMA_VERSION,
+)
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
     convert_trace_v1,
@@ -54,6 +61,7 @@ from configs.installer import atomic_write
 from configs.maintenance.runtime_logging_commit import (
     MigrationAsset,
     MigrationJournal,
+    _backup_database,
     _digest,
     _json_bytes,
     _lock_databases,
@@ -311,6 +319,95 @@ def migrate_session_history(
                 "source_commit": journal["source_commit"], "discarded_trace_events": journal["discarded_trace_events"]}
 
 
+def _require_settled_graph_binding(
+    control: sqlite3.Connection, control_path: Path, index: Path, *, session_id: str, thread_id: str,
+) -> None:
+    if (read_fence_row(control, database_path=control_path)[0] != "active"
+            or control.execute(
+                "SELECT 1 FROM session_operation_leases WHERE state IN ('active','settling') "
+                "UNION ALL SELECT 1 FROM thread_execution_intents WHERE thread_id=? AND state='pending' "
+                "UNION ALL SELECT 1 FROM background_tasks WHERE thread_id=? "
+                "AND (status IN ('pending','running','reconcile_required') OR external_effect_pending=1) LIMIT 1",
+                (thread_id, thread_id),
+            ).fetchone()):
+        raise ValueError(f"会话操作或后台任务尚未结算，须用原运行时处理: {session_id}/{thread_id}")
+    if index.resolve() != index:
+        raise ValueError(f"rollout 索引路径已被替换: {session_id}/{thread_id}")
+    if not index.exists():
+        if index.with_name("rollout.jsonl").exists() or index.with_name("index.sqlite-wal").exists():
+            raise ValueError(f"rollout 索引缺失，无法确认执行已结算: {session_id}/{thread_id}")
+        return
+    with closing(_readonly(index)) as history:
+        owner = history.execute(
+            "SELECT session_id,thread_id,schema_version,database_state FROM database_meta WHERE singleton_id=1"
+        ).fetchone()
+        if owner is None or tuple(owner) != (session_id, thread_id, ROLLOUT_SCHEMA_VERSION, "active"):
+            raise ValueError(f"rollout 归属、结构版本或状态不匹配: {session_id}/{thread_id}")
+        if history.execute(
+            "SELECT 1 FROM execution_queue WHERE phase<>'terminal' "
+            "UNION ALL SELECT 1 FROM executions WHERE outcome='unknown' "
+            "UNION ALL SELECT 1 FROM runtime_execution_wakeups WHERE state='pending' "
+            "UNION ALL SELECT 1 FROM model_calls WHERE outcome='unknown' "
+            "UNION ALL SELECT 1 FROM tool_calls WHERE status='pending' LIMIT 1"
+        ).fetchone():
+            raise ValueError(f"存在未结算执行或调用，须用原 Graph 处理: {session_id}/{thread_id}")
+
+
+def migrate_thread_graph_binding(
+    workspace: Path, session_id: str, *, preview: bool = False,
+) -> dict[str, object]:
+    """显式升级指定会话的主 Thread，复用 Workspace 停写锁和原控制库事务。"""
+    from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY, GraphBinding
+    from app.core.session_control_thread_catalog.migrations import (
+        v18_sqlite_to_v19_sqlite as graph_binding_migration,
+    )
+
+    workspace = workspace.expanduser().resolve(strict=True)
+    box = workspace / ".boxteam"
+    workspace_id = read_workspace_id(workspace)
+    with ExitStack() as stack:
+        if not preview:
+            _lock_databases([box / "state/workspace.sqlite"], stack)
+        catalog = build_session_catalog_components(box / "sessions", workspace_id, read_only=True)
+        stack.callback(catalog.close)
+        paths = catalog.resolver
+        if paths.get_node(session_id).state != "active":
+            raise ValueError(f"会话尚未就绪或正在删除: {session_id}")
+        thread_id = paths.main_thread_id(session_id)
+        index = paths.resolve_thread_node(session_id, thread_id) / "rollout/index.sqlite"
+        control_path = paths.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+        control = (stack.enter_context(closing(_readonly(control_path))) if preview
+                   else _lock_databases([control_path], stack)[control_path])
+        SessionControlStore.require_schema_version(
+            control, database_path=control_path, expected_version=graph_binding_migration.CONTROL_SCHEMA_VERSION,
+        )
+        report = {"session_id": session_id, "thread_id": thread_id, "source_commit": graph_binding_migration.SOURCE_GRAPH_COMMIT,
+                  "control_schema_version": graph_binding_migration.CONTROL_SCHEMA_VERSION,
+                  "from_graph_revision": graph_binding_migration.SOURCE_BINDING[1],
+                  "to_graph_revision": graph_binding_migration.TARGET_BINDING[1]}
+        if not graph_binding_migration.needs_upgrade(control, thread_id):
+            return {**report, "state": "already_migrated"}
+        GRAPH_FACTORY_REGISTRY.resolve(GraphBinding(*graph_binding_migration.TARGET_BINDING))
+        _require_settled_graph_binding(control, control_path, index, session_id=session_id, thread_id=thread_id)
+        if preview:
+            return {**report, "state": "preview"}
+
+        backup_dir = box / "session-history-migrations" / uuid4().hex
+        backup_dir.mkdir(parents=True, mode=0o700)
+        backup = backup_dir / "session-control.before.sqlite"
+        _backup_database(control_path, backup)
+        with closing(_readonly(backup)) as original:
+            if (original.execute("PRAGMA quick_check").fetchone()[0] != "ok"
+                    or not graph_binding_migration.needs_upgrade(original, thread_id)):
+                raise RuntimeError(f"Graph 绑定迁移备份校验失败: {backup}")
+        fsync_file(backup)
+        for directory in (backup_dir, backup_dir.parent, box):
+            fsync_directory(directory)
+        graph_binding_migration.upgrade_graph_binding(control, thread_id)
+        control.commit()
+        return {**report, "state": "completed", "backup": str(backup)}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
@@ -320,8 +417,13 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--queue-dispatch", action="store_true", help="显式转换已授权的 dev 控制库 v20／历史索引 v34")
     source.add_argument("--thread-selection", action="store_true", help="显式转换已授权的 dev catalog v13／控制库 v22")
+    source.add_argument("--graph-binding", metavar="SESSION_ID", help="升级指定会话的主 Thread Graph 绑定 18→19")
     args = parser.parse_args()
-    if args.preview:
+    if args.graph_binding is not None:
+        if args.restore:
+            parser.error("--restore 适用于存在原发布 journal 的历史迁移")
+        result = migrate_thread_graph_binding(args.workspace, args.graph_binding, preview=args.preview)
+    elif args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
         if args.thread_selection:
             plan = preview_thread_selection(workspace)

@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 
+from app.agents.graph_binding import (
+    GRAPH_FACTORY_REGISTRY,
+    GraphBinding,
+    GraphBindingUnavailableError,
+)
 from app.core.checkpoint_config import build_checkpoint_config
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.execution_admission import ExecutionAdmission
@@ -23,6 +29,12 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.orchestration.event_stream.contracts import AgentEventSource
 
+GRAPH_EXECUTION_METADATA = "boxteam_graph_execution"
+GRAPH_RECOVERY_SHAPE_METADATA = "boxteam_graph_recovery_shape"
+RECOVERABLE_TOOL_NAMES = frozenset({
+    "send_message_to_session", "read_context", "wait_for_session", "send_channel_message",
+})
+
 
 class CheckpointRecoveryRejectedError(RuntimeError):
     """原 execution 缺少完整恢复证据，只能明确收敛为 execution_lost。"""
@@ -34,6 +46,32 @@ class PendingToolCheckpoint:
     assistant: AIMessage
     model_call: ModelCallRecord
     assembly_id: str
+
+
+def graph_execution_metadata(admission: ExecutionAdmission, binding: GraphBinding) -> str:
+    # LangGraph saver 只自动从 RunnableConfig 复制标量 metadata。
+    return json.dumps([admission.execution_id, *binding.selector_fields()])
+
+
+async def read_graph_recovery(
+    checkpointer: RolloutCheckpointSaver, admission: ExecutionAdmission, checkpoint_id: str,
+) -> tuple[GraphBinding, str]:
+    frozen = await checkpointer.aget_tuple(build_checkpoint_config(admission.thread_id, checkpoint_id=checkpoint_id))
+    if frozen is None:
+        raise CheckpointRecoveryRejectedError("原执行的固定 Graph checkpoint 已不存在")
+    execution = frozen.metadata.get(GRAPH_EXECUTION_METADATA)
+    shape = frozen.metadata.get(GRAPH_RECOVERY_SHAPE_METADATA)
+    if frozen.metadata.get("source") != "loop" or not isinstance(execution, str) or not isinstance(shape, str):
+        raise CheckpointRecoveryRejectedError("原 checkpoint 缺少可验证的执行 Graph 与调度结构")
+    try:
+        fields = json.loads(execution)
+        if not isinstance(fields, list) or len(fields) != 5 or fields[0] != admission.execution_id:
+            raise ValueError("Graph checkpoint 与原 execution identity 不一致")
+        binding = GraphBinding(*fields[1:])
+        GRAPH_FACTORY_REGISTRY.resolve(binding)
+    except (TypeError, ValueError, GraphBindingUnavailableError) as error:
+        raise CheckpointRecoveryRejectedError(f"原 checkpoint 的 Graph 无法恢复: {error}") from error
+    return binding, shape
 
 
 def pending_tool_assistant(messages: object) -> AIMessage | None:
@@ -48,7 +86,7 @@ def pending_tool_assistant(messages: object) -> AIMessage | None:
         arguments = call.get("args")
         if name == "invoke_extension_tool" and isinstance(arguments, dict):
             name = arguments.get("tool_name")
-        if name not in {"send_message_to_session", "read_context", "wait_for_session", "send_channel_message"}:
+        if name not in RECOVERABLE_TOOL_NAMES:
             return None
     return assistant
 
@@ -67,7 +105,10 @@ async def persisted_pending_tool_candidate(
     assistant = pending_tool_assistant(await acheckpoint_messages(checkpointer, frozen))
     if assistant is None:
         return None
-    return await _registered_candidate(checkpointer, admission, assistant, frozen.config)
+    candidate = await _registered_candidate(checkpointer, admission, assistant, frozen.config)
+    if candidate is not None:
+        await read_graph_recovery(checkpointer, admission, candidate.checkpoint_id)
+    return candidate
 
 
 async def _registered_candidate(
