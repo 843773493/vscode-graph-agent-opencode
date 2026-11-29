@@ -104,8 +104,9 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
     }
     removeEventListener(name: string, callback: (event: { deltaY: number }) => void) { this.listeners.get(name)?.delete(callback); }
     getBoundingClientRect() { return { top: 0, bottom: this.clientHeight, right: 800, left: 0 }; }
-    querySelectorAll(): HTMLElement[] {
-      if (measuredNodes) return measuredNodes;
+    querySelectorAll(selector: string): HTMLElement[] {
+      if (selector === "mark[data-message-item-id]") return measuredNodes?.filter(node => node.dataset.messageItemId) ?? [];
+      if (measuredNodes) return measuredNodes.filter(node => node.dataset.transcriptNode);
       const itemIndex = items.findIndex((item) => item.key === this.mountedId);
       if (itemIndex < 0) return [];
       return [{ dataset: {transcriptNode: encodeNode(nodeKey({kind:"turn",id:this.mountedId!},"header"))}, animate: turnAnimation, getAttribute: () => null, querySelectorAll: () => [], getBoundingClientRect: () => {
@@ -380,6 +381,22 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.state().navigation?.phase).not.toBe("error");
     h.scroller.mountedId="two";act(()=>h.state().scheduleAnchorAlignment());h.flush();
     expect(h.state().navigation?.phase).toBe("located");
+  });
+  test("消息搜索等待原文命中挂载，定位后不保存临时原文坐标", async () => {
+    const reference = {item_id: "user-item", content_hash: "hash", start_codepoint: 0, end_codepoint: 2};
+    const h = navigationHarness([turn("one", 1), turn("two", 2), turn("three", 3)], async () => ({
+      turn_id: "two", role: "user", content: "你好", reference,
+    }));
+    act(() => h.state().navigateToTurn("two", false, reference));
+    await act(async () => {}); h.settle();
+    expect(h.state().navigation?.phase).toBe("positioning");
+    expect(h.scroller.mountedId).toBe("two");
+    h.setNodes([{dataset: {messageItemId: "user-item"}, querySelectorAll: () => [],
+      getBoundingClientRect: () => ({top: 240 - h.scroller.scrollTop, height: 20})} as unknown as HTMLElement]);
+    act(() => h.state().scheduleAnchorAlignment()); h.settle();
+    expect(h.state().navigation?.message).toBe("已定位消息原文");
+    expect(h.scroller.scrollTop).toBe(240);
+    expect(h.positions).toEqual([]);
   });
   test.each([false, true])("折叠后的阅读位置使用所属标题，显式 Item 搜索仍须命中正文，显式搜索=%s", async explicit => {
     const pending = deferred();

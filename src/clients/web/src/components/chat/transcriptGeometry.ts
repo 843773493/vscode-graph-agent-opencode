@@ -23,6 +23,18 @@ export function anchorContentPoint(element: HTMLElement, position: ReadingAnchor
   return block.getBoundingClientRect().top + Math.min(Math.max(0, position.offset_px), block.getBoundingClientRect().height);
 }
 
+/** 工具详情可以嵌套在多个独立滚动的折叠区内；逐层露出目标，再由 transcript 对齐外层。 */
+export function revealNestedTranscriptNode(scroller: HTMLElement, element: HTMLElement): void {
+  for (let pane = element.parentElement; pane && pane !== scroller; pane = pane.parentElement) {
+    if (pane.scrollHeight <= pane.clientHeight || !/^(auto|scroll)$/.test(getComputedStyle(pane).overflowY)) continue;
+    const viewportTop = pane.getBoundingClientRect().top + pane.clientTop;
+    const { top, height } = element.getBoundingClientRect();
+    const lastVisibleTop = viewportTop + pane.clientHeight - Math.min(height, pane.clientHeight);
+    const delta = top - Math.min(lastVisibleTop, Math.max(top, viewportTop));
+    if (Math.abs(delta) > 0.5) pane.scrollTop += delta;
+  }
+}
+
 export function captureReadingAnchor(scroller: HTMLElement): ReadingAnchor | null {
   const viewport = scroller.getBoundingClientRect();
   const visible = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")].filter(element => {

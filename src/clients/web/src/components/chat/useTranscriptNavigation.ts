@@ -1,4 +1,4 @@
-import { anchorContentPoint, captureReadingAnchor, findTranscriptNode, persistentReadingAnchor } from "./transcriptGeometry";
+import { anchorContentPoint, captureReadingAnchor, findTranscriptNode, persistentReadingAnchor, revealNestedTranscriptNode } from "./transcriptGeometry";
 import type { LoadAroundTurn, TurnNavigationTarget, TurnItemNavigation } from "../../api/session/sessionTurnHistory";
 import { StaleTurnReferenceHttpError } from "../../api/session/sessionTurnHistory";
 import { HttpRequestError } from "../../api/http";
@@ -18,6 +18,7 @@ interface AnchorTask {
   scopeKey: string; anchor: ReadingAnchor; controller: AbortController; restoring: boolean;
   loading: boolean; located: boolean; preservingViewport?: true;
   itemTarget?: string;
+  messageTarget?: string;
   fallback?: ReadingAnchor | null;
   sourceLoaded?: boolean;
 }
@@ -130,7 +131,10 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
         current.current.onViewStateRestoreStatus?.(t("chat.process.positionLost"));
       }
     }
-    const node = findTranscriptNode(scroller, task.anchor.node_key);
+    // 搜索命中的原文是临时视图。以实际标记测量位置，避免滚到普通消息正文或折叠标题。
+    const mark = task.messageTarget ? [...scroller.querySelectorAll<HTMLElement>("mark[data-message-item-id]")]
+      .find(element => element.dataset.messageItemId === task.messageTarget && element.getBoundingClientRect().height > 0) : undefined;
+    const node = task.messageTarget ? mark && {element:mark, ancestor:false} : findTranscriptNode(scroller, task.anchor.node_key);
     if (!node) {
       // 空执行后来产生分段后，原通用标题已被投影明确替换；不能一直等待它重新挂载。
       if (task.sourceLoaded && source.kind === "execution" && task.anchor.node_key.slot === "header"
@@ -168,6 +172,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     // 折叠隐藏的阅读内容移到真实可见标题，不把标题冒充显式 Item 命中。
     if (node.ancestor && task.itemTarget) return;
     if (node.ancestor) task.anchor = { node_key: JSON.parse(node.element.dataset.transcriptNode!), content_position:{block:0,offset_px:0}, viewport_offset_px: task.anchor.viewport_offset_px };
+    if (task.messageTarget || task.itemTarget) revealNestedTranscriptNode(scroller, node.element);
     const point = anchorContentPoint(node.element, task.anchor.content_position);
     const delta = point - scroller.getBoundingClientRect().top - task.anchor.viewport_offset_px;
     const next = Math.max(0, Math.min(Math.max(0, scroller.scrollHeight-scroller.clientHeight), scroller.scrollTop+delta));
@@ -177,9 +182,12 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     if (task.located) return;
     task.located=true;
     if (!task.restoring && !task.preservingViewport) {
-      node.element.animate?.([{backgroundColor:"var(--vscode-editor-findMatchBackground)"},{backgroundColor:"transparent"}],{duration:1200});
-      setNavigation({scopeKey:task.scopeKey, turnId:task.anchor.node_key.source_ref.id,phase:"located",message:t("chat.turnNavigation.locatedTurn")});
-      current.current.onViewStateChange?.({reading_anchor:task.anchor,follow_latest:false},"navigation");
+      setNavigation({scopeKey:task.scopeKey, turnId:source.id,phase:"located",
+        message:t(task.messageTarget ? "chat.turnNavigation.locatedMessage" : "chat.turnNavigation.locatedTurn")});
+      if (!task.messageTarget) {
+        node.element.animate?.([{backgroundColor:"var(--vscode-editor-findMatchBackground)"},{backgroundColor:"transparent"}],{duration:1200});
+        current.current.onViewStateChange?.({reading_anchor:task.anchor,follow_latest:false},"navigation");
+      }
     }
   }, [cancelAnchor, fail, scrollerRef, streamRef]);
   const scheduleAnchorAlignment = React.useCallback(() => {
@@ -193,7 +201,8 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     const source=anchor.node_key.source_ref;
     const loaded=current.current.items.some(item=>itemContains(item,anchor) && !(item.kind === "turn" && item.conversation.bodyEvicted)
       && !(item.kind === "execution_response" && item.bodyEvicted && source.kind !== "execution"));
-    task.itemTarget = !restoring ? selection?.item?.item_id ?? selection?.tool?.item_id ?? selection?.message?.item_id : undefined;
+    task.itemTarget = !restoring ? selection?.item?.item_id ?? selection?.tool?.item_id : undefined;
+    task.messageTarget = selection?.message?.item_id;
     if (loaded && !selection && (source.kind !== "item" || scrollerRef.current && findTranscriptNode(scrollerRef.current,anchor.node_key))) {
       setNavigation({scopeKey,turnId:source.id,phase:"positioning",message:t("chat.turnNavigation.positioning")});
       scheduleAnchorAlignment(); return;
@@ -236,7 +245,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     },cause=>fail(task,cause));
   }, [cancelAnchor, fail, followsLatestRef, onLoadAroundTurn, scheduleAnchorAlignment, scopeKey, scrollerRef]);
   const navigateToTurn = React.useCallback((turnId:string,restoring=false,message?:TurnMessageReferenceDTO,tool?:TurnToolResultDTO,item?:TurnItemNavigation)=>{
-    const source=item?.item_id??tool?.item_id??message?.item_id;
+    const source=item?.item_id??tool?.item_id;
     start({node_key:source?nodeKey({kind:"item",id:source}):nodeKey({kind:"turn",id:turnId},"header"),content_position:{block:0,offset_px:0},viewport_offset_px:0},restoring, message||tool||item?{turnId,message,tool,item}:undefined);
   }, [start]);
   const preserveViewport = React.useCallback(() => {

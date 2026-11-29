@@ -681,8 +681,8 @@
 }
 
 .chat-message-location mark {
-  color: inherit;
-  background: transparent;
+  color: var(--vscode-editor-findMatchForeground, inherit);
+  background: var(--vscode-editor-findMatchBackground);
 }
 
 .chat-markdown {
