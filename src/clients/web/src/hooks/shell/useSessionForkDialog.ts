@@ -1,6 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { useEffect, useRef, useState } from "react";
 import { getSessionForkSourcePoint } from "../../api/session/sessions";
+import { HttpRequestError } from "../../api/http";
 import type {
   SessionForkMode,
   SessionForkRequest,
@@ -24,6 +25,7 @@ export interface SessionForkDialogState {
   loading: boolean;
   submitting: boolean;
   error: string | null;
+  targetAgentError?: string;
 }
 
 export type SessionForkDialogSelection = Pick<SessionForkDialogState, "mode" | "anchorMode" | "targetContainerUri">;
@@ -100,6 +102,10 @@ export function useSessionForkDialog({
 
   const updateForkDialogSelection = async (selectionChange: Partial<SessionForkDialogSelection>) => {
     if (!forkDialog?.sourcePoint || forkDialog.submitting || forkDialog.frozenRequest) return;
+    if (selectionChange.mode === undefined && selectionChange.anchorMode === undefined) {
+      setForkDialog({ ...forkDialog, ...selectionChange });
+      return;
+    }
     const frozenSourcePoint = forkDialog.sourcePoint;
     const previousDialog = forkDialog;
     const nextDialog = { ...previousDialog, ...selectionChange, loading: true, error: null };
@@ -151,7 +157,7 @@ export function useSessionForkDialog({
     try {
       command.current?.assertAccess?.();
       frozenRequest ??= request;
-      setForkDialog({ ...submittedDialog, frozenRequest, submitting: true, error: null });
+      setForkDialog({ ...submittedDialog, frozenRequest, submitting: true, error: null, targetAgentError: undefined });
       const forkOperation = forkSessionContext(submittedDialog.sourceWorkspaceId, submittedDialog.sourceSessionId, frozenRequest);
       const selectionIntent = readSessionSelectionIntent();
       const forkResult = await forkOperation;
@@ -169,7 +175,12 @@ export function useSessionForkDialog({
         command.current = undefined;
       }
     } catch (error) {
-      setForkDialog({ ...submittedDialog, frozenRequest, submitting: false, error: errorMessage(error) });
+      const selectionRejected = error instanceof HttpRequestError && error.status === 409
+        && typeof error.detail === "object" && error.detail !== null && "code" in error.detail
+        && error.detail.code === "fork_target_agent_unavailable";
+      setForkDialog({ ...submittedDialog, frozenRequest: selectionRejected ? null : frozenRequest,
+        submitting: false, error: selectionRejected ? null : errorMessage(error),
+        targetAgentError: selectionRejected ? errorMessage(error) : undefined });
     }
   };
 

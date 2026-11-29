@@ -66,7 +66,7 @@ class ResourceOwnerSessionsFake:
         return SessionDTO(session_id=session_id, workspace_id=WORKSPACE_ID,
                           resource_identity=session_resource_identity(WORKSPACE_ID, session_id),
                           uri=session_resource_uri(WORKSPACE_ID, session_id), scope="workspace",
-                          title="测试会话", current_agent_id="default",
+                          title="测试会话",
                           created_at=datetime(2026, 10, 5, tzinfo=UTC),
                           updated_at=datetime(2026, 10, 5, tzinfo=UTC),
                           thread_id=self.thread_ids_by_session[session_id][0])

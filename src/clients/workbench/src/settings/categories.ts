@@ -2,11 +2,13 @@ import type { GatewaySettingsPage } from '../../../web/src/components/workspace/
 import { t } from '../../../shared/core/i18n/index.js';
 
 export type SettingsScope = 'gateway' | 'backend' | 'workspace';
+export const agentSharedGroups = ['tooling', 'mcp', 'resources'] as const;
+export type AgentSharedGroup = typeof agentSharedGroups[number];
 export const settingsCategories = [
   { id: 'client', label: 'settings.category.client', scopes: [], groups: [] },
-  { id: 'providers', label: 'workbench.settings.modelsProviders', scopes: ['backend', 'workspace'], groups: ['llm'] },
-  { id: 'agents', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent'] },
-  { id: 'tools', label: 'settings.category.tools', scopes: ['backend', 'workspace', 'gateway'], groups: ['tooling', 'mcp', 'resources'] },
+  { id: 'providers', label: 'workbench.settings.modelsProviders', scopes: ['backend', 'workspace'], groups: [] },
+  { id: 'modelPlans', label: 'workbench.settings.modelPlans', scopes: ['backend', 'workspace'], groups: [] },
+  { id: 'agents', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent', ...agentSharedGroups] },
   { id: 'plugins', label: 'settings.category.plugins', scopes: ['gateway', 'workspace'], groups: ['plugins'] },
   { id: 'connections', label: 'settings.category.connections', scopes: ['gateway'], groups: ['workspaces'] },
   { id: 'network', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },
@@ -14,7 +16,7 @@ export const settingsCategories = [
   { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: [] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
-export interface SettingsCategoryOptions { settingsCategory?: SettingsCategory; managementPage?: GatewaySettingsPage }
+export interface SettingsCategoryOptions { settingsCategory?: SettingsCategory; settingsGroup?: AgentSharedGroup; managementPage?: GatewaySettingsPage }
 
 export function settingsCategory(id: string | undefined) {
   return settingsCategories.find(category => `boxteam.settings.category.${category.id}` === id);

@@ -146,17 +146,22 @@ class RecoveryCase:
             }
 
 
-@pytest.fixture
-def recovery_case(request: pytest.FixtureRequest) -> Iterator[RecoveryCase]:
+def prepare_recovery_workspace(request: pytest.FixtureRequest) -> tuple[TestRunContext, MountedWorkspace]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     root = prepare_default_test_workspace(
         workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
     (root / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+    return context, MountedWorkspace(load_or_create_workspace_id(root), root)
+
+
+@pytest.fixture
+def recovery_case(request: pytest.FixtureRequest) -> Iterator[RecoveryCase]:
+    context, mount = prepare_recovery_workspace(request)
+    root = mount.workspace_root
     home = context.boxteam_home_for_node(request.node.nodeid)
     install_user_configuration(config_root=home / "config", profile="default", project_root=Path.cwd(), force=True)
-    mount = MountedWorkspace(load_or_create_workspace_id(root), root)
     gateway = start_gateway_process(
         workspace_root=root, default_backend_url=None,
         port=integration_ports_for_file(Path(request.node.path)).port("mcp-gateway"),
@@ -188,7 +193,7 @@ async def test_real_retirement_failure_keeps_committed_config_and_reports_cleanu
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         new.definitions.write_text(json.dumps({"probe": {"type": "object"}, "new_connection": {"type": "object"}}))
         path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
+        payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
             "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
         }}}
         servers = payload["settings"]["workspace"]["mcp"]["servers"]
@@ -254,7 +259,7 @@ async def test_real_process_exit_recovers_commit_boundary_and_replays_http_event
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         new.definitions.write_text(json.dumps({"probe": {"type": "object"}, "new_connection": {"type": "object"}}))
         path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
+        payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
             "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
         }}}
         servers = payload["settings"]["workspace"]["mcp"]["servers"]

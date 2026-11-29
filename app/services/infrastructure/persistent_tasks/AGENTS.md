@@ -6,7 +6,7 @@
 
 任务、计划游标及运行的事务、revision、幂等和恢复索引读取。
 
-`goals.py`使用同一任务表保存Goal应用状态和不可变定义；main归属来自catalog，通用生命周期列只是同事务派生的展示索引。`goal_import.py`只负责显式一次性导入旧文件，指纹与目标写入同事务提交，生产读写不得回读goal.json。fork准备记录在原catalog发布前不可调度；撤销和Session删除只退休原任务，不复活历史身份。
+`goals.py`使用同一任务表保存Goal应用状态和不可变定义；main归属来自catalog，通用生命周期列只是同事务派生的展示索引。`goal_import.py`只在显式停机维护中导入旧文件，先逐字备份，指纹与目标写入同事务提交。普通启动仅检查旧文件是否存在。`goal_import --workspace ... --preview`用于核对已登记的来源。fork准备记录在原catalog发布前不可调度；撤销和Session删除只退休原任务，不复活历史身份。
 
 # 不可修改内容
 

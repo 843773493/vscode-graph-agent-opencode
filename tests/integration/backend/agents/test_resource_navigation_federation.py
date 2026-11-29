@@ -11,13 +11,14 @@ from uuid import uuid4
 
 import commentjson
 import pytest
+from langchain_core.messages import ToolMessage
 
 from app.core.resource_uri import resource_display_uri
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.errors import (
     FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_TARGET_OWNER_REJECTED,
 )
+from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from tests.integration.backend.agents.test_resource_navigation import _tracking_counts
 from tests.integration.backend.sessions.test_session_communication_pipeline import (
     _completed,
@@ -117,15 +118,14 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
         limited = await source.client.post("/api/v1/resources/navigation", json={
             "uri": address, "operation": "list", "scan_limit": 1,
         })
-        assert limited.status_code == 409, limited.text
-        error = limited.json()["detail"]
-        assert error["code"] == FEDERATION_TARGET_OWNER_REJECTED
-        assert error["detail"]["owner"] == "resource_file_operations"
-        assert error["detail"]["reason"] == "scan_limit"
+        assert limited.status_code == 200, limited.text
+        assert limited.json()["data"]["coverage"] == "partial"
+        assert limited.json()["data"]["truncation_reason"] == "scan_limit"
     # canonical remote route 也必须使用同一 read grant；不能依赖对端 HTTP 凭据直读。
     local_root = uri("files", "root", "src", authority=None)
     canonical_path = f"/api/v1/workspaces/{target.workspace_id}/resources/navigation"
-    canonical = await hub.client.post(canonical_path, json={"uri": local_root, "operation": "list"})
+    canonical = await hub.client.post(canonical_path, json={"uri": local_root, "operation": "list"},
+        headers={TARGET_GATEWAY_ID_HEADER: target.gateway_id})
     assert canonical.status_code == 200, canonical.text
     assert canonical.json()["data"] == direct
     assert canonical.headers["X-Request-ID"] == canonical.json()["request_id"]
@@ -172,7 +172,7 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     for address, code in (
         (uri("files", "root", workspace_id=str(uuid4())), "target_not_resolvable"),
         (uri("files", "root", ".boxteam", "workspace-identity.json"), "target_not_resolvable"),
-        (uri("files", "root", authority="gateway_unknown"), "federation-unknown-peer"),
+        (uri("files", "root", authority="gateway_" + "d" * 32), "federation-unknown-peer"),
     ):
         response = await source.client.post("/api/v1/resources/navigation", json={"uri": address, "operation": "read"})
         assert response.status_code == 409, response.text
@@ -195,17 +195,22 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
     (target.workspace / "src/remote-model.txt").write_text("needle TARGET OWNER\n")
     (source.workspace / "src/remote-model.txt").write_text("SOURCE DECOY\n")
     (source.workspace / "src/missing-remote.txt").write_text("LOCAL FALLBACK MUST NOT BE READ\n")
+    bounded_directory = target.workspace / 'src/search-response-budget'
+    bounded_directory.mkdir()
+    for index in range(80):
+        (bounded_directory / (f'{index:03}-' + '长' * 20 + '.txt')).write_text('针' + '长' * 1000)
     root = resource_display_uri(scope="workspace", scope_id=target.workspace_id, kind="files",
         tail_segments=("root", "src"), gateway_authority=target.gateway_id)
     file_uri, missing_uri = root + "/remote-model.txt", root + "/missing-remote.txt"
     session = await create_session(source.client, "模型远端文件导航")
     before = _tracking_counts(target.workspace / ".boxteam")
     calls = await case.plan(source, session, [
-        _tool("ls", {"path": root}, "call_remote_ls"),
+        _tool("glob", {"path": root}, "call_remote_ls"),
         _tool("glob", {"path": root, "pattern": "remote-model.txt"}, "call_remote_glob"),
         _tool("grep", {"path": file_uri, "pattern": "needle", "output_mode": "content"}, "call_remote_grep"),
         _tool("read_file", {"path": file_uri}, "call_remote_read"),
         _tool("read_file", {"path": missing_uri}, "call_remote_missing"),
+        _tool("grep", {"path": root + "/search-response-budget", "pattern": "针", "output_mode": "content", "limit": 1000}, "call_remote_bounded"),
         {"content": "远端文件工具完成"},
     ])
     accepted = await source.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
@@ -216,13 +221,22 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
     wire_messages = case.request(calls[-1])["messages"]
     assert any(message["role"] == "user" and "federated-file-trigger" in str(message["content"]) for message in wire_messages)
     tool_results = [message for message in wire_messages if message["role"] == "tool"]
-    assert len(tool_results) == 5
+    assert len(tool_results) == 6
     assert file_uri in {entry["uri"] for entry in json.loads(tool_results[0]["content"])["entries"]}
     assert [entry["uri"] for entry in json.loads(tool_results[1]["content"])["entries"]] == [file_uri]
     assert file_uri in tool_results[2]["content"] and "TARGET OWNER" in tool_results[2]["content"]
     assert "1\tneedle TARGET OWNER" in tool_results[3]["content"]
     assert "sha256:" not in tool_results[3]["content"]
-    assert json.loads(tool_results[4]["content"])["code"] == "target_not_resolvable"
+    missing = json.loads(tool_results[4]["content"])
+    assert missing['owner'] == 'resource_file_operations'
+    assert missing['code'] == 'file_not_found' and missing['reason'] == 'not_found'
+    bounded = json.loads(tool_results[5]['content'])
+    assert bounded['coverage'] == 'partial' and bounded['truncation_reason'] == 'response_byte_limit'
+    assert bounded['matches'] and bounded['next_cursor']
+    assert all(hit['uri'].startswith(root + '/search-response-budget/') for hit in bounded['matches'])
+    receipt = ToolMessage(content=tool_results[5]['content'], name='grep',
+        tool_call_id=tool_results[5]['tool_call_id'], status='success')
+    assert len(receipt.model_dump_json().encode()) <= 32768
     assert "SOURCE DECOY" not in json.dumps(tool_results) and "LOCAL FALLBACK" not in json.dumps(tool_results)
     assert (source.workspace / "src/remote-model.txt").read_text() == "SOURCE DECOY\n"
     assert _tracking_counts(target.workspace / ".boxteam") == before

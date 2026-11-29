@@ -75,7 +75,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     install_user_configuration(config_root=home / "config", profile="default", project_root=Path.cwd())
     user_source = home / "config/workspace.jsonc"
     user_source.write_text(json.dumps({
-        "config_version": 4, "extends": "builtin:workspace",
+        "config_version": 5, "extends": "builtin:workspace",
         "settings": {"workspace": {"llm": {"providers": providers}}},
         "profiles": {"catalog-base": {"extends": "context:workspace", "settings": {"model_options": options}}},
     }, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -90,10 +90,11 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
         "extends": "context:provider/primary",
         "settings": {"model_options": {"request_options": {"parameters": {"temperature": 0}}}},
     }
-    for agent_id, agent in workspace_settings["agents"].items():
-        agent["model"]["primary"] = {"provider_id": "primary", "model_id": "default"}
-        agent["model"]["fallbacks"] = ([{"provider_id": "primary", "model_id": "backup"}]
-                                         if agent_id == "default" else [])
+    workspace_settings["llm"]["model_plans"] = {
+        "default": {"name": "日常方案", "primary": {"provider_id": "primary", "model_id": "default"},
+                    "fallbacks": [{"provider_id": "primary", "model_id": "backup"}]},
+        "backup": {"name": "备用方案", "primary": {"provider_id": "primary", "model_id": "backup"}},
+    }
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
     source.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     original_source = source.read_bytes()
@@ -111,7 +112,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
                 created.raise_for_status()
                 gateway_id = created.json()["data"]["gateway_id"]
                 owner_headers = {"X-BoxTeam-Target-Gateway-Id": gateway_id, "X-BoxTeam-Workspace-Id": read_workspace_id(workspace)}
-                for path in ("/api/v1/agents", "/api/v1/config/sources", "/api/v1/config/sources/workspace_root_mutable_override"):
+                for path in (f"/api/v1/workspaces/{read_workspace_id(workspace)}/model-plans", "/api/v1/config/sources", "/api/v1/config/sources/workspace_root_mutable_override"):
                     started = time.perf_counter()
                     response = await client.get(path, headers=owner_headers)
                     response.raise_for_status()

@@ -31,6 +31,7 @@ from tests.integration.gateway.test_gateway_channels import (
     channel_gateway_case,
     prepared_channel_provider_package,
 )
+from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -137,11 +138,7 @@ async def _create_bound_chat(
     response.raise_for_status()
     session = cast(dict[str, object], response.json()["data"])
     session_id = cast(str, session["session_id"])
-    response = await case.client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"model": {"provider_id": "primary", "model_id": "default"}},
-        headers=workspace_headers,
-    )
+    response = await patch_main_thread_selection(case.client, session_id, model_plan_id="default", headers=workspace_headers)
     response.raise_for_status()
     response = await case.client.get(
         f"/api/v1/sessions/{session_id}/main-thread",

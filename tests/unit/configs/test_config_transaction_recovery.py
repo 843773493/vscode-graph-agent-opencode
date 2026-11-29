@@ -51,6 +51,9 @@ def recovery_case(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: p
     if domain == "gateway":
         payload = {"config_version": payload["config_version"], **payload["settings"]["gateway"],
                    "network": payload["settings"]["network"]}
+    else:
+        payload = {"config_version": payload["config_version"], **payload["settings"]["workspace"],
+                   "network": payload["settings"]["network"]}
     store.ensure_active_config_snapshot(
         config_domain=domain, payload=payload, source_baseline={}, source_generation=0,
         layer_revisions={}, layer_digests={}, effective_digest=config_revision(payload), secret_bindings={},
@@ -64,6 +67,7 @@ def _candidate(case: RecoveryCase, *, legacy: bool = False) -> str:
     payload = json.loads(json.dumps(case.payload))
     if legacy:
         if case.domain == "workspace":
+            payload["config_version"] = 3
             payload["logger"] = {"level": "info"}
         else:
             payload["config_version"] = 4
@@ -107,31 +111,25 @@ def test_pending_configuration_preserves_identity_and_requires_frozen_sources(re
         config_domain=case.domain, candidate_id=candidate_id, expected_state="candidate_validated", state="pending_restart",
     )
     before = _dump(case.store.path)
+    if case.domain == "workspace":
+        with pytest.raises(ValueError, match="缺少已验收升级基线"):
+            case.startup(preview=True)
+        case.store.close()
+        with pytest.raises(ValueError, match="缺少已验收升级基线"):
+            case.startup()
+        assert _dump(case.store.path) == before
+        assert not (case.home / "config/.runtime-logging-migration.json").exists()
+        return
     preview = preview_runtime_logging_migration(boxteam_home=case.home, workspaces=(case.workspace,))
     assert preview.unsettled == ()
     assert _dump(case.store.path) == before
     case.store.close()
-    if case.domain == "gateway":
-        originals = {path: path.read_bytes() for root in (case.home, case.workspace)
-                     for path in root.rglob("*") if path.is_file() and not path.name.endswith(("-wal", "-shm"))}
-        with pytest.raises(ValueError, match="Gateway 旧 active/pending 快照缺少可恢复的逐层来源文档"):
-            case.startup()
-        assert {path: path.read_bytes() for root in (case.home, case.workspace)
-                for path in root.rglob("*") if path.is_file() and not path.name.endswith(("-wal", "-shm"))} == originals
-        return
-    report = case.startup()
-    assert report["configuration"]["state"] == "completed"
-    with closing(sqlite3.connect(case.store.path)) as connection:
-        row = connection.execute(
-            "SELECT candidate_id,state,payload_json,candidate_digest,base_active_revision,pending_revision "
-            "FROM config_pending_candidate WHERE candidate_id=?", (candidate_id,),
-        ).fetchone()
-        active = connection.execute("SELECT active_revision,candidate_id FROM config_active_snapshot").fetchone()
-    assert row[0:2] == (candidate_id, "pending_restart")
-    assert "logger" not in json.loads(row[2]) and "session_generators" not in json.loads(row[2]).get("features", {})
-    assert row[3] == config_revision(json.loads(row[2]))
-    assert row[4] == active[0] and row[5] > active[0]
-    assert active[1] != candidate_id
+    originals = {path: path.read_bytes() for root in (case.home, case.workspace)
+                 for path in root.rglob("*") if path.is_file() and not path.name.endswith(("-wal", "-shm"))}
+    with pytest.raises(ValueError, match="Gateway 旧 active/pending 快照缺少可恢复的逐层来源文档"):
+        case.startup()
+    assert {path: path.read_bytes() for root in (case.home, case.workspace)
+            for path in root.rglob("*") if path.is_file() and not path.name.endswith(("-wal", "-shm"))} == originals
 
 
 def test_startup_recovers_empty_attempt_without_schema_upgrade_and_is_idempotent(recovery_case: RecoveryCase) -> None:
@@ -232,3 +230,23 @@ def test_recovery_publication_interruption_replays_same_plan(recovery_case: Reco
     assert case.startup()["configuration"]["state"] == "completed"
     with closing(sqlite3.connect(case.store.path)) as connection:
         assert connection.execute("SELECT state FROM config_apply_journal WHERE apply_id='apply'").fetchone()[0] == "failed"
+
+
+def test_interrupted_restore_resumes_in_original_direction(recovery_case: RecoveryCase, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = recovery_case
+    _apply(case)
+    before = _dump(case.store.path)
+    case.store.close()
+    assert case.startup()["configuration"]["state"] == "completed"
+
+    def interrupt(_connection: sqlite3.Connection, _source: sqlite3.Connection) -> None:
+        raise RuntimeError("模拟回退中断")
+
+    defaults = publisher._publish.__kwdefaults__.copy()
+    with monkeypatch.context() as patch:
+        patch.setattr(publisher._publish, "__kwdefaults__", {**defaults, "replace_database": interrupt})
+        with pytest.raises(RuntimeError, match="模拟回退中断"):
+            publisher.commit_runtime_logging_migration(boxteam_home=case.home, restore=True)
+    result = publisher.commit_runtime_logging_migration(boxteam_home=case.home)
+    assert result["state"] == "restored"
+    assert _dump(case.store.path) == before

@@ -21,7 +21,7 @@ export async function verifyDefaultAccess({ page, command, api, result, fileUri,
     body: JSON.stringify({ title: `quickdiscover ${owner === ownerA ? 'A' : 'B'} 会话` }) })).data;
   const sessionA = await create(ownerA), sessionB = await create(ownerB);
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
-  const symbolsUnavailable = '工作区符号不可用：Error: 文件编辑器资源缺少稳定身份，或包含旧临时路由；请从原文件入口重新打开';
+  const symbolsUnavailable = '工作区符号不可用：文件编辑器资源缺少稳定身份，或包含旧临时路由；请从原文件入口重新打开';
   await searchFault(page, 'quickdiscover', 'delay', ['thread']);
   try {
     await command('_workbench.open', await fileUri(ownerA), [undefined, { pinned: true }]);

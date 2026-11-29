@@ -40,7 +40,7 @@ export async function configureWorkspaceMcpServer(accessor: ServicesAccessor, se
     await commands.executeCommand('boxteam.settings.openTarget', { gateway_id: target.gateway_id,
       gateway_connection_id: target.gateway_connection_id, name: target.gateway_id,
       connection_kind: target.gateway_id === workspaceContext.getSnapshot().gatewayId ? 'local' : 'remote_gateway' },
-    { workspace_id: target.workspace_id, source_scope: 'workspace' }, { settingsCategory: 'tools' });
+    { workspace_id: target.workspace_id, source_scope: 'workspace' }, { settingsCategory: 'agents', settingsGroup: 'mcp' });
   }
 }
 
@@ -78,7 +78,7 @@ for (const kind of ['configure', 'plugins'] as const) registerAction2(class exte
     }
     const target = managementGateway('panel'), workspace = managementWorkspace('panel', target);
     await accessor.get(ICommandService).executeCommand('boxteam.settings.openTarget', target,
-      { workspace_id: workspace.workspace_id, source_scope: 'workspace' }, { settingsCategory: 'tools' });
+      { workspace_id: workspace.workspace_id, source_scope: 'workspace' }, { settingsCategory: 'agents', settingsGroup: 'mcp' });
   }
 });
 

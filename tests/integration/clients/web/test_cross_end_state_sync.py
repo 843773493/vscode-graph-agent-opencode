@@ -47,9 +47,7 @@ def _prepare_workspace(context: TestRunContext, model_port: int, gateway_port: i
     config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {"endpoint": f"http://127.0.0.1:{model_port}/v1", "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}"})
     provider["models"]["default"]["model"] = "e2e-stub-model"
-    for agent in workspace_settings["agents"].values():
-        agent["model"]["primary"] = {"provider_id": "primary", "model_id": "default"}
-        agent["model"]["fallbacks"] = []
+    workspace_settings["llm"]["model_plans"]["default"].update(primary={"provider_id": "primary", "model_id": "default"}, fallbacks=[])
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return workspace
 

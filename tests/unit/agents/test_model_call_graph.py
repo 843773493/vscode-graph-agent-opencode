@@ -16,6 +16,7 @@ from langgraph.types import Command
 
 from app.agents.model_call_execution import DerivedModelResult
 from app.agents.model_call_graph import create_model_call_agent, run_derived_agent
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.agents.tool_invocation_context import (
     ToolInvocationContext,
@@ -134,7 +135,9 @@ class GraphDerivedRequest:
     reference: DerivedExecutionReference
     checkpoint_ns: str = ""
     model_call_attempt: int = 1
-    plan: SimpleNamespace = field(default_factory=lambda: SimpleNamespace(refs=(), contributions=()))
+    plan: SimpleNamespace = field(default_factory=lambda: SimpleNamespace(plan_id="frozen", refs=(), contributions=()))
+    preparation: object = None
+    model_call_id: str | None = None
     request_only_content: dict[str, object] = field(default_factory=dict)
 
 
@@ -194,11 +197,15 @@ async def test_derived_graph_isolates_execution_and_enforces_tool_policy_through
                                tool_message.name, tool_message.tool_call_id, tool_message.status, tool_message.content))
                 return initial
 
-            async def aexecute_derived(self, request, *, publish=None):
+            def project_derived_target(self, plan, preparation, selected, *, plan_id):
+                assert selected is model
+                return plan, preparation
+
+            async def aexecute_derived(self, request, *, publish, before_dispatch, accept_response):
                 assert_isolated()
                 call_number = sum(event[0] == "model" for event in events) + 1
                 assert request.admission == admission and request.reference is reference
-                assert request.model_call_attempt == call_number
+                assert before_dispatch() == call_number
                 assert not any(event[0] == "converge" for event in events)
                 events.append(("model", call_number))
                 if call_number == 1:
@@ -207,6 +214,7 @@ async def test_derived_graph_isolates_execution_and_enforces_tool_policy_through
                 else:
                     response = ModelResponse(result=[AIMessage(content="完整回答")])
                     refs = (SimpleNamespace(ref_id="derived-final-item"),)
+                accept_response(response.result[0])
                 return DerivedModelResult(
                     response=response,
                     dispatch_ref=SimpleNamespace(assembly_id=f"assembly-{call_number}"),
@@ -217,6 +225,7 @@ async def test_derived_graph_isolates_execution_and_enforces_tool_policy_through
             with bind_execution_pause(pause):
                 result = await asyncio.wait_for(run_derived_agent(
                 initial, execution=Execution(), max_model_calls=2,
+                candidates=(ProviderModelCandidate("fixture", "fixture", model, frozenset()),),
                 tools=tools, allowed_tool_ids=allowed_tool_ids,
                 trace_sink=TraceSink(),
             ), timeout=3)

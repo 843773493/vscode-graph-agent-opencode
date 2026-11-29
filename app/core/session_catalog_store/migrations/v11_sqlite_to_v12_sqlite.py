@@ -13,7 +13,6 @@ from app.core.session_catalog_store._schema import (
     _IDX_NODES_WORKSPACE_DDL,
     _NAVIGATION_REVISION_TRIGGER_DDLS,
     _NODE_COLUMNS,
-    _NODES_TABLE_DDL,
 )
 from app.core.session_catalog_store.contracts import SessionCreationRecord
 from app.core.session_catalog_store.creation_envelope import (
@@ -28,7 +27,12 @@ from app.core.session_catalog_store.schema_validation import require_catalog_sch
 from app.core.session_catalog_store.sqlite_integrity import (
     verify_catalog_sqlite_integrity,
 )
+from app.core.sqlite_state import load_sql
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+
+_V12_NODE_COLUMNS = _NODE_COLUMNS.replace("session_kind, ", "session_kind, current_agent_id, current_model_json, ")
+_V12_NODES_DDL = load_sql("app.core.session_catalog_store", "migrations/nodes_v12.sql")
+_V12_UPDATE_TRIGGER = load_sql("app.core.session_catalog_store", "migrations/nodes_navigation_revision_update_v12.sql")
 
 
 def _model(provider: str | None) -> str | None:
@@ -54,7 +58,7 @@ def _converted_creation(row: sqlite3.Row) -> SessionCreationRecord:
         raise ValueError("catalog v11 原创建意图 preimage 不一致，保留原件")
     metadata["current_model_json"] = _model(metadata.pop("current_provider_id"))
     converted = replace(record, session_metadata_json=canonical(metadata), preimage_hash=preimage(metadata))
-    validate_session_creation_envelope(converted)
+    validate_session_creation_envelope(converted, model_field="current_model_json")
     return converted
 
 
@@ -84,15 +88,15 @@ def upgrade_catalog_v11(connection: sqlite3.Connection) -> None:
     try:
         for name in ("insert", "update", "delete"):
             connection.execute(f"DROP TRIGGER nodes_navigation_revision_{name}")
-        connection.execute(_NODES_TABLE_DDL.replace("nodes (", "nodes_v12 (", 1))
+        connection.execute(_V12_NODES_DDL.replace("nodes (", "nodes_v12 (", 1))
         for row in connection.execute("SELECT * FROM nodes"):
             values = [row[name] if name != "current_model_json" else _model(row["current_provider_id"])
-                      for name in _NODE_COLUMNS.split(", ")]
-            connection.execute(f"INSERT INTO nodes_v12({_NODE_COLUMNS}) VALUES ({','.join('?' for _ in values)})", values)
+                      for name in _V12_NODE_COLUMNS.split(", ")]
+            connection.execute(f"INSERT INTO nodes_v12({_V12_NODE_COLUMNS}) VALUES ({','.join('?' for _ in values)})", values)
         connection.execute("DROP TABLE nodes")
         connection.execute("ALTER TABLE nodes_v12 RENAME TO nodes")
         for ddl in (_IDX_NODES_PARENT_DDL, _IDX_NODES_WORKSPACE_DDL, _IDX_NODES_SESSION_LIST_DDL, *_NAVIGATION_REVISION_TRIGGER_DDLS):
-            connection.execute(ddl)
+            connection.execute(_V12_UPDATE_TRIGGER if "CREATE TRIGGER IF NOT EXISTS nodes_navigation_revision_update" in ddl else ddl)
         for row in connection.execute("SELECT * FROM session_creation_records").fetchall():
             record = _converted_creation(row)
             connection.execute("UPDATE session_creation_records SET session_metadata_json=?,preimage_hash=? "

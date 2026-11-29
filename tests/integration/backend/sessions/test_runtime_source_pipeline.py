@@ -234,8 +234,10 @@ def _prepare_source_workspace(
         }
         provider["models"]["default"]["model"] = "e2e-stub-model"
     workspace_settings.setdefault("runtime", {}).setdefault("agent", {}).setdefault("run", {})["mode"] = "team"
+    workspace_settings["llm"]["model_plans"]["default"].update(
+        primary={"provider_id": "primary", "model_id": "default"}, fallbacks=[])
     for agent in workspace_settings["agents"].values():
-        agent["model"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+        agent["model_plan_id"] = "default"
         agent.setdefault("execution", {})["require_delegated_report"] = delegated_report
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return workspace
@@ -785,7 +787,7 @@ def _assert_generated_notice(
     assert private_result not in canonical_json_bytes(notice.extensions).decode()
     assert notice.content_hash == content_hash(notice.payload_kind, notice.payload)
     annotations = notice.extensions["boxteam.checkpoint.annotations"]["value"]
-    assert set(annotations) == {"structured_prompt_kind", "structured_prompt_schema_version", "boxteam_session_model"}
+    assert set(annotations) == {"structured_prompt_kind", "structured_prompt_schema_version", "boxteam_model_plan_id"}
     # 从权威持久 item 构造全新 codec 冷投影，再核对封存 selection 和 hash。
     assemblies = storage.assemblies.list_context_assemblies(session_id, thread_id)
     report_assemblies = tuple(a for a in assemblies if a.execution_id == notice.producer_ref["invocation_id"])

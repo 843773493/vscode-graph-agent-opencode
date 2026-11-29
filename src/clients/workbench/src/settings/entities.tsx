@@ -1,9 +1,10 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { ConfigurationEntities, definitionObject, definitionValue, localProfilePath, type ConfigurationSelector, type DefinitionKind } from '../../../web/src/components/settings/ConfigurationEntities.js';
+import { ConfigurationEntities, definitionObject, definitionValue, localProfilePath, type ConfigurationSelector } from '../../../web/src/components/settings/ConfigurationEntities.js';
 import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ModelConnectionProbe } from '../../../web/src/components/settings/ModelConnectionProbe.js';
 import type { CatalogChoice } from '../../../web/src/components/settings/ModelCatalogSelect.js';
 import styles from '../../../web/src/components/settings/configurationEntities.css?text';
+import toolStyles from '../../../web/src/components/settings/agentTools.css?text';
 import { Action, toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { generateUuid } from '../../upstream/src/vs/base/common/uuid.js';
@@ -24,21 +25,40 @@ import { ThreadInput } from '../threadInput.js';
 import { ThreadPane } from '../threadPane.js';
 import { ReactSurface } from '../react/surface.js';
 import { createManagementTargetLifecycle } from '../managementTarget.js';
-import { defaultAgentSourceCommand } from './commands.js';
-import { listAgents, setWorkspaceDefaultAgent, setWorkspaceDefaultModel } from '../../../web/src/api/workspace.js';
 import type { ModelReference } from '../../../web/src/types/backend.js';
+import { ModelPlanSettings, modelPlansPath, sourcePlanChoices, sourceModelChoices } from './modelPlans.js';
+import { AgentSettings, agentDraftPath, sourceAgentEntries, type AgentSettingChoice } from './agents.js';
+import { parse } from '../../upstream/src/vs/base/common/json.js';
+import { settingsSourceScope } from './sourceOwner.js';
 import type { SourceSettings } from './editor.js';
 import { SecretsClient, observeSecretMetadata } from '../../../web/src/api/secrets.js';
 import { chooseProviderCredential, manageSecrets } from './secrets.js';
-import type { SettingsCategoryOptions } from './categories.js';
+import type { AgentSharedGroup, SettingsCategoryOptions } from './categories.js';
+import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
+import { workspaceFileUri } from '../workspaceFiles.js';
 
-export interface DefinitionEditorOptions extends SettingsCategoryOptions { definitionKind?: DefinitionKind; definitionId?: string; definitionModelId?: string }
+type SettingsDefinitionKind = 'providers' | 'agents' | 'modelPlans';
+export interface DefinitionEditorOptions extends SettingsCategoryOptions {
+  definitionKind?: SettingsDefinitionKind;
+  definitionId?: string;
+  definitionModelId?: string;
+  revealAgentTools?: boolean;
+}
+type NodeInspection = ConfigProviderInspectionDTO | ConfigModelInspectionDTO;
+type NodeTarget = {
+  version: number;
+  path: string[];
+  resolved?: NodeInspection['options'];
+  connectionDefaults?: Record<string, unknown>;
+  create?: { path: string[]; value: unknown }[];
+};
 
 /** 原 Settings Pane 的业务内容；所有字段直接编辑原来源模型。 */
 export class ConfigurationEntityView extends Disposable {
   private readonly surface: ReactSurface;
   private readonly toolbar: ToolBar;
   private readonly heading: HTMLElement;
+  private readonly agentSaveStatus: HTMLElement;
   private readonly addAction = this._register(new Action('settings.definition.add', '', ThemeIcon.asClassName(Codicon.add), false, () => this.run(() => this.create())));
   private readonly saveAction = this._register(new Action('settings.definition.save', t('configuration.entities.save'), ThemeIcon.asClassName(Codicon.save), false, () => this.run(async () => {
     // 原文本文件保存链负责报告错误；取消或失败时保留草稿，不再弹出第二条笼统提示。
@@ -49,20 +69,22 @@ export class ConfigurationEntityView extends Disposable {
     () => this.run(() => manageSecrets(this.source.location, this.quick, this.dialogs, this.storage))));
   private readonly openSourceAction = this._register(new Action('settings.definition.source', t('configuration.entities.openJsonc'), '', true, () => this.run(() => this.openSource())));
   private readonly sessionAction = this._register(new Action('settings.definition.session', t('configuration.entities.openSessionSelection'), '', true, () => this.run(() => this.openSessionSelection())));
-  private readonly defaultsAction = this._register(new Action('settings.definition.defaults', t('configuration.entities.manageSessionDefaults'), '', true, () => this.run(() => this.manageSessionDefaults())));
+  private observingSecrets = false;
   private toolbarMode?: string;
   private credentialNames: Record<string, string> = {};
   private searchQuery = '';
   private readonly lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
-  private kind: DefinitionKind = 'providers';
+  private kind: SettingsDefinitionKind = 'providers';
   private selectedId?: string;
   private selectedModelId?: string;
+  private toolReveal = 0;
   private visible = true;
   private readonly connectionEdits = new Map<string, number>();
   private readonly connectionCommits = new Map<string, number>();
-  private readonly nodeTargets = new Map<string, { version: number; path: string[]; options: Record<string, unknown>; create?: { path: string[]; value: unknown }[] }>();
+  private readonly nodeTargets = new Map<string, NodeTarget>();
   private editingNode = false;
   constructor(private readonly element: HTMLElement, private readonly source: SourceSettings, private readonly groupId: number,
+    private readonly openAgentSharedGroup: (group: AgentSharedGroup) => void,
     @IQuickInputService private readonly quick: IQuickInputService,
     @IDialogService private readonly dialogs: IDialogService,
     @INotificationService private readonly notifications: INotificationService,
@@ -81,11 +103,15 @@ export class ConfigurationEntityView extends Disposable {
     this.heading = document.createElement('h2');
     this.heading.className = 'settings-group-title-label settings-group-level-1';
     this.heading.style.cssText = 'min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
-    const actions = document.createElement('div'); actions.style.flexShrink = '0'; header.append(this.heading, actions);
+    const actions = document.createElement('div'); actions.style.flexShrink = '0';
+    this.agentSaveStatus = document.createElement('small');
+    this.agentSaveStatus.style.cssText = 'flex:0 0 auto;margin-inline-start:auto;max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--vscode-descriptionForeground)';
+    this.agentSaveStatus.setAttribute('role', 'status');
+    header.append(this.heading, this.agentSaveStatus, actions);
     this.toolbar = this._register(new ToolBar(actions, this.menus));
     const body = document.createElement('div'); body.style.cssText = 'flex:1;min-height:0';
     container.append(header, body); element.replaceChildren(container);
-    this.surface = this._register(new ReactSurface(body, [styles], diagnostic => this.log.error(diagnostic)));
+    this.surface = this._register(new ReactSurface(body, [styles, toolStyles], diagnostic => this.log.error(diagnostic)));
     let observedDocument = source.document;
     this._register(source.onDidChange(() => {
       if (this.editingNode) return;
@@ -96,6 +122,11 @@ export class ConfigurationEntityView extends Disposable {
       observedDocument = current;
       this.render();
     }));
+  }
+  private observeSecrets(): void {
+    if (this.observingSecrets) return;
+    this.observingSecrets = true;
+    const source = this.source;
     const receive = (snapshot: Awaited<ReturnType<SecretsClient['list']>>) => {
       this.credentialNames = Object.fromEntries(snapshot.items.map(item => [item.id, item.name])); this.render();
     };
@@ -108,12 +139,19 @@ export class ConfigurationEntityView extends Disposable {
     });
   }
   get selection(): DefinitionEditorOptions { return { definitionKind: this.kind, definitionId: this.selectedId, definitionModelId: this.selectedModelId }; }
-  show(kind: DefinitionKind, selectedId?: string, selectedModelId?: string, searchQuery = ''): void { this.searchQuery = searchQuery; this.kind = kind; this.selectedId = selectedId; this.selectedModelId = selectedModelId; this.setVisible(true); }
+  show(kind: SettingsDefinitionKind, selectedId?: string, selectedModelId?: string, searchQuery = '', revealAgentTools = false): void {
+    if (kind !== this.kind || selectedId !== this.selectedId) this.toolReveal = 0;
+    if (revealAgentTools) this.toolReveal++;
+    this.searchQuery = searchQuery; this.kind = kind; this.selectedId = selectedId; this.selectedModelId = selectedModelId; this.setVisible(true);
+  }
   setVisible(visible: boolean): void {
     this.visible = visible;
     if (visible) this.render(); else this.surface.render(null);
   }
-  focus(): void { if (!this.surface.focus('.configuration-entity-columns nav button')) this.toolbar.focus(); }
+  focus(): void {
+    if (this.kind === 'agents' && this.toolReveal && this.surface.focus('.configuration-agent-tools > summary')) return;
+    if (!this.surface.focus('.configuration-entity-columns nav button')) this.toolbar.focus();
+  }
   private run(action: () => void | Promise<void>): void {
     const report = (error: unknown) => { if (!this._store.isDisposed) this.notifications.error(error instanceof Error ? error : String(error)); };
     try { this.check(); Promise.resolve(action()).catch(report); } catch (error) { report(error); }
@@ -126,22 +164,72 @@ export class ConfigurationEntityView extends Disposable {
     let draft: Record<string, unknown> | undefined, error: string | undefined;
     try { draft = this.source.readDraft(); } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
     this.element.dataset.definitionKind = this.kind;
-    this.heading.textContent = t(this.kind === 'providers' ? 'workbench.settings.modelsProviders' : 'configuration.entities.agentsTitle');
+    this.heading.textContent = t(this.kind === 'providers' ? 'workbench.settings.modelsProviders' : this.kind === 'agents' ? 'configuration.entities.agentsTitle' : 'workbench.settings.modelPlans');
     this.heading.title = `${this.heading.textContent}\n${t('configuration.entities.sourceBoundary', document.source_key)}`;
-    this.addAction.label = t(this.kind === 'providers' ? 'configuration.entities.addProvider' : 'configuration.entities.addAgent');
+    const agentStatus = this.kind === 'agents' && (this.source.model.isDirty() ? 'configuration.plan.unsaved'
+      : document.status?.restart_required ? 'configuration.plan.pending' : undefined);
+    this.agentSaveStatus.textContent = this.agentSaveStatus.title = agentStatus ? t(agentStatus) : '';
+    this.agentSaveStatus.hidden = !agentStatus;
+    this.addAction.label = t(this.kind === 'providers' ? 'configuration.entities.addProvider' : this.kind === 'agents' ? 'configuration.entities.addAgent' : 'configuration.plan.add');
     this.addAction.enabled = this.saveAction.enabled = document.writable && Boolean(draft);
     this.restoreAction.enabled = this.addAction.enabled;
     const localProviders = Object.keys(definitionObject(definitionValue(draft, ['settings', 'workspace', 'llm', 'providers']))).length > 0;
     const toolbarMode = `${this.kind}:${localProviders}`;
     if (this.toolbarMode !== toolbarMode) {
       this.toolbarMode = toolbarMode;
-      this.toolbar.setActions([this.addAction, this.saveAction], [this.openSourceAction, this.sessionAction, this.defaultsAction,
+      this.toolbar.setActions([this.addAction, this.saveAction], [this.openSourceAction, ...(this.kind === 'modelPlans' ? [] : [this.sessionAction]),
         ...(this.kind === 'providers' ? [this.secretsAction] : []),
         ...(this.kind === 'providers' && localProviders ? [this.restoreAction] : [])]);
     }
-    this.surface.render(<ConfigurationEntities kind={this.kind} selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} searchQuery={this.searchQuery} credentialNames={this.credentialNames} dirty={this.source.model.isDirty()}
+    if (this.kind === 'modelPlans') {
+      this.surface.render(<ModelPlanSettings document={document} draft={draft} error={error}
+        dirty={this.source.model.isDirty()} selectedId={this.selectedId} search={this.searchQuery}
+        onSelect={id => { this.selectedId = id; this.render(); }}
+        onEdit={(id, field, value) => this.run(() => this.source.editPath([...modelPlansPath, id, field], value))}
+        onChoose={(excluded, apply) => this.run(async () => { const reference = await this.chooseModel(excluded); if (reference) apply(reference); })}
+        onMore={(id, anchor) => this.run(() => this.showPlanActions(id, anchor))}
+        onProviders={() => this.run(() => this.commands.executeCommand('boxteam.settings.modelsProviders', this.source.location))} />);
+      return;
+    }
+    const target = { gateway_id: this.source.location.gateway_id, workspace_id: document.workspace_id,
+      gateway_connection_id: this.source.location.gateway_connection_id };
+    if (this.kind === 'agents') {
+      this.surface.render(<AgentSettings document={document} draft={draft} error={error}
+        target={target} workspaceScope={settingsSourceScope(this.source.location, {
+          layer: document.layer, uri: document.source_baseline[document.source_key]?.uri,
+        }) === 'workspace'} selectedId={this.selectedId} toolReveal={this.toolReveal} search={this.searchQuery}
+        pendingSubmission={this.source.pendingSubmission} onQuerySubmission={() => this.run(() => this.source.querySubmission())}
+        onSelect={id => { if (this.selectedId !== id) this.toolReveal = 0; this.selectedId = id; this.render(); }}
+        onEdit={(path, value) => this.run(() => this.source.editPath(path, value))}
+        onChoose={(title, items, selected, apply) => this.run(async () => {
+          const chosen = await this.chooseAgentSetting(title, items, selected);
+          if (chosen !== undefined) apply(chosen);
+        })}
+        onMore={(id, anchor) => this.run(() => this.showAgentActions(id, anchor))}
+        onFieldActions={(anchor, actions) => this.menus.showContextMenu({
+          getAnchor: () => anchor,
+          getActions: () => actions.map(({ id, label, run }) => toAction({ id: `settings.agent.field.${id}`, label, run: () => this.run(run) })),
+        })}
+        onOpenInstructionFile={uri => this.run(async () => {
+          const root = resourceFileRootUri(uri);
+          if (!root) throw new Error(t('workbench.fileMenu.rootMissing'));
+          const group = this.groups.getGroup(this.groupId);
+          if (!group) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
+          const resource = workspaceFileUri({ gatewayId: target.gateway_id, workspaceId: target.workspace_id }, uri, root);
+          await this.editors.openEditor({ resource, options: { pinned: true, sourceGroup: group.id } }, group);
+        })}
+        onOpenPlan={id => this.run(() => this.commands.executeCommand('boxteam.settings.modelPlans', this.source.location, id))}
+        onOpenSharedGroup={this.openAgentSharedGroup} />);
+      return;
+    }
+    this.observeSecrets();
+    this.surface.render(<ConfigurationEntities selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} searchQuery={this.searchQuery} credentialNames={this.credentialNames} dirty={this.source.model.isDirty()}
       draftVersion={this.source.model.textEditorModel!.getVersionId()}
       isNodeReady={selector => this.nodeReady(selector)}
+      readPreparedConnection={providerId => {
+        const selector = { provider_id: providerId };
+        return this.nodeReady(selector) ? this.nodeTargets.get(this.nodeKey(selector))?.connectionDefaults : undefined;
+      }}
       onPrepareOptions={(selector, signal) => this.prepareNodes(selector, signal)}
       onInspectModel={async (modelRef, signal) => {
         this.check();
@@ -163,7 +251,7 @@ export class ConfigurationEntityView extends Disposable {
       onAddModel={(id, model) => this.run(() => this.addModel(id, model))}
       onShowActions={(id, modelId, anchor) => this.run(() => this.showDefinitionActions(id, modelId, anchor))}
       onConnectionCommit={id => this.run(() => this.commitConnection(id))}
-      renderModelProbe={(id, models, selectedModelId) => <ModelConnectionProbe key={id} providerId={id} models={models}
+      renderModelProbe={(id, models, selectedModelId, content) => <ModelConnectionProbe key={id} providerId={id} models={models} content={content}
         selectedModelId={selectedModelId} document={document} editor={{
           target: { gateway_id: this.source.location.gateway_id, workspace_id: document.workspace_id,
             gateway_connection_id: this.source.location.gateway_connection_id },
@@ -189,16 +277,9 @@ export class ConfigurationEntityView extends Disposable {
         onOpenSource={() => this.run(() => this.openSource())} />}
       onEdit={(id, path, value) => this.run(() => {
         const targets = path.at(-1) === 'config_ref' ? [] : [...this.nodeTargets];
-        this.source.editPath([...(this.kind === 'agents' ? ['agents', id] : ['llm', 'providers', id]), ...path], value);
+        this.source.editPath(['llm', 'providers', id, ...path], value);
         for (const [key, target] of targets) this.nodeTargets.set(key, { ...target, version: this.source.model.textEditorModel!.getVersionId() });
       })}
-      onSetDefaultAgent={id => this.run(() => this.source.editPath(['default_agent'], id))}
-      onRestoreDefaultAgent={() => this.run(() => this.source.editPath(['default_agent'], undefined))}
-      onInspectDefaultAgent={() => this.run(() => this.commands.executeCommand(defaultAgentSourceCommand, this.source.location))}
-      onManageAgentTools={id => this.run(() => this.commands.executeCommand('boxteam.tools.revealAgent', {
-        gateway_id: this.source.location.gateway_id, workspace_id: this.source.location.workspace_id,
-        gateway_connection_id: this.source.location.gateway_connection_id, agent_id: id,
-      }))}
       onOpenSource={(sourceKey, definitionPath) => this.run(() => this.openSource(sourceKey, definitionPath))} />);
   }
   private commitConnection(id: string): void {
@@ -207,8 +288,8 @@ export class ConfigurationEntityView extends Disposable {
     this.connectionCommits.set(id, edit); this.render();
   }
   private nodeKey(selector: ConfigurationSelector): string { return JSON.stringify([selector.provider_id, selector.model_id]); }
-  private rememberNode(selector: ConfigurationSelector, path: string[], options: Record<string, unknown>): void {
-    this.nodeTargets.set(this.nodeKey(selector), { version: this.source.model.textEditorModel!.getVersionId(), path, options });
+  private rememberNode(selector: ConfigurationSelector, node: Omit<NodeTarget, 'version'>): void {
+    this.nodeTargets.set(this.nodeKey(selector), { ...node, version: this.source.model.textEditorModel!.getVersionId() });
   }
   private nodeReady(selector: ConfigurationSelector): boolean {
     return this.nodeTargets.get(this.nodeKey(selector))?.version === this.source.model.textEditorModel!.getVersionId();
@@ -225,7 +306,7 @@ export class ConfigurationEntityView extends Disposable {
     if (selector.model_id !== undefined && result.model_options) this.prepareNode(selector, result.model_options);
     this.render();
   }
-  private prepareNode(selector: ConfigurationSelector, inspection: ConfigProviderInspectionDTO | ConfigModelInspectionDTO): void {
+  private prepareNode(selector: ConfigurationSelector, inspection: NodeInspection): void {
     if (this.nodeReady(selector)) return;
     const selected = inspection.chain.find(node => node.node_id === inspection.node_id);
     if (!selected) throw new Error(t('configuration.inspect.missing'));
@@ -234,12 +315,14 @@ export class ConfigurationEntityView extends Disposable {
     const document = this.source.document;
     if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
     const localPath = localProfilePath(definitionValue(this.source.readDraft(), referencePath), document.source_baseline[document.source_key]?.uri);
-    const options = definitionObject(inspection.options);
+    const resolved = inspection.options;
+    const connectionDefaults = selector.model_id === undefined
+      ? definitionObject(localPath ? inspection.inherited_settings?.model_options : resolved) : undefined;
     if (localPath && selected.source_key === document.source_key && !inspection.shared) {
-      this.rememberNode(selector, localPath, options);
+      this.rememberNode(selector, { path: localPath, resolved, connectionDefaults });
     } else {
       const profile = `private-${generateUuid()}`, path = ['profiles', profile];
-      this.nodeTargets.set(this.nodeKey(selector), { version: this.source.model.textEditorModel!.getVersionId(), path, options,
+      this.rememberNode(selector, { path, resolved, connectionDefaults,
         create: [{ path, value: { extends: selected.reference, settings: {} } }, { path: referencePath, value: `#/profiles/${profile}` }] });
     }
   }
@@ -252,14 +335,15 @@ export class ConfigurationEntityView extends Disposable {
     const target = this.nodeTargets.get(this.nodeKey(selector));
     if (!target) throw new Error(t('configuration.inspect.missing'));
     const options = definitionObject(definitionValue(this.source.readDraft(), [...target.path, 'settings', 'model_options']));
+    const inherited = target.resolved;
     const changes = [{ path: ['model_options', 'custom_llm_provider'], value: choice.id }];
     // 模板只补缺失字段；手填或无模板的目录项不改地址、协议、推理与流式设置。
-    if (choice.endpoint && !(options.endpoint ?? target.options.endpoint)) changes.push({ path: ['model_options', 'endpoint'], value: choice.endpoint });
-    const mode = definitionObject(options.api_mode), inheritedMode = definitionObject(target.options.api_mode);
-    if (choice.protocol && !(mode.protocol ?? inheritedMode.protocol)) changes.push({ path: ['model_options', 'api_mode', 'protocol'], value: choice.protocol });
+    if (choice.endpoint && !(options.endpoint ?? inherited?.endpoint)) changes.push({ path: ['model_options', 'endpoint'], value: choice.endpoint });
+    const mode = definitionObject(options.api_mode), inheritedMode = inherited?.api_mode;
+    if (choice.protocol && !(mode.protocol ?? inheritedMode?.protocol)) changes.push({ path: ['model_options', 'api_mode', 'protocol'], value: choice.protocol });
     this.editNodeFields(selector, changes);
     // 首次选服务商只填模板；存在明确凭据后才自动发现目录。
-    if ((options.api_key ?? target.options.api_key) || (options.auth ?? target.options.auth)) this.commitConnection(id);
+    if ((options.api_key ?? inherited?.api_key) || (options.auth ?? inherited?.auth)) this.commitConnection(id);
     else this.connectionEdits.set(id, before);
   }
   private editNodeFields(selector: ConfigurationSelector, changes: { path: (string | number)[]; value: unknown }[]): void {
@@ -276,7 +360,10 @@ export class ConfigurationEntityView extends Disposable {
     const provider = selector.model_id === undefined ? undefined : this.nodeTargets.get(this.nodeKey({ provider_id: selector.provider_id }));
     this.nodeTargets.clear();
     if (provider) this.nodeTargets.set(this.nodeKey({ provider_id: selector.provider_id }), { ...provider, version: this.source.model.textEditorModel!.getVersionId() });
-    this.rememberNode(selector, target.path, changes.some(change => change.path[0] === 'extends') ? {} : target.options);
+    if (!changes.some(change => change.path[0] === 'extends')) {
+      this.rememberNode(selector, { path: target.path, resolved: target.resolved,
+        connectionDefaults: target.create && selector.model_id === undefined ? definitionObject(target.resolved) : target.connectionDefaults });
+    }
     // 目录只消费连接信息；采样、流式及能力声明变化不触发额外联网。
     if (selector.model_id === undefined && changes.some(({ path }) => path[0] === 'extends' || path[0] === 'network'
       || path[0] === 'model_options' && (['endpoint', 'custom_llm_provider', 'api_key', 'auth'].includes(String(path[1]))
@@ -293,19 +380,22 @@ export class ConfigurationEntityView extends Disposable {
     this.source.editDocumentPaths([{ path: ['profiles', profile], value: node },
       { path: ['settings', 'workspace', 'llm', 'providers', providerId, 'models', modelId], value: { ...definition, config_ref: `#/profiles/${profile}` } }]);
     if (provider) this.nodeTargets.set(providerKey, { ...provider, version: this.source.model.textEditorModel!.getVersionId() });
-    this.rememberNode({ provider_id: providerId, model_id: modelId }, ['profiles', profile], {});
+    this.rememberNode({ provider_id: providerId, model_id: modelId }, { path: ['profiles', profile] });
   }
   private showDefinitionActions(id: string, modelId: string | undefined, anchor: HTMLElement): void {
     const draft = this.source.readDraft();
     const enabled = this.source.document.writable;
-    const path = this.kind === 'agents' ? ['agents', id] : ['llm', 'providers', id, ...(modelId === undefined ? [] : ['models', modelId])];
-    const actions = modelId === undefined ? this.kind === 'providers' ? [toAction({ id: 'settings.provider.copy',
-      label: t('configuration.node.copyProvider'), enabled, run: () => this.run(() => this.copyProvider(id)) })] : [] : [toAction({ id: 'settings.model.copy',
+    const path = ['llm', 'providers', id, ...(modelId === undefined ? [] : ['models', modelId])];
+    const actions = modelId === undefined ? [toAction({ id: 'settings.provider.copy',
+      label: t('configuration.node.copyProvider'), enabled, run: () => this.run(() => this.copyProvider(id)) })] : [toAction({ id: 'settings.model.copy',
       label: t('configuration.entities.copyModel'), enabled, run: () => this.run(() => this.addModel(id, undefined, modelId)) })];
+    if (modelId !== undefined) actions.unshift(toAction({
+      id: 'settings.model.createPlan', label: t('configuration.plan.fromModel'), enabled,
+      run: () => this.run(() => this.createPlan({ provider_id: id, model_id: modelId })),
+    }));
     if (definitionValue(draft, ['settings', 'workspace', ...path]) !== undefined) actions.push(toAction({ id: 'settings.definition.remove', enabled,
-      label: t(modelId !== undefined ? 'configuration.entities.removeModel' : this.kind === 'providers'
-        ? 'configuration.entities.removeProvider' : 'configuration.entities.removeAgent'),
-      run: () => this.run(() => modelId === undefined ? this.remove(id) : this.removeModel(id, modelId)) }));
+      label: t(modelId !== undefined ? 'configuration.entities.removeModel' : 'configuration.entities.removeProvider'),
+      run: () => this.run(() => modelId === undefined ? this.removeDefinition('providers', id) : this.removeModel(id, modelId)) }));
     this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
   }
   private async openSource(sourceKey?: string, definitionPath?: string): Promise<void> {
@@ -314,47 +404,125 @@ export class ConfigurationEntityView extends Disposable {
     });
   }
 
-  private async manageSessionDefaults(): Promise<void> {
-    // 新会话默认值属于 SessionDefaults，与本来源尚未保存的定义分开操作。
-    const { gateway_id, workspace_id, gateway_connection_id } = this.source.location;
-    if (!workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
-    const target = { gateway_id, workspace_id, gateway_connection_id };
-    const agents = await listAgents(0, target, this.lifetime.signal);
+  private async chooseAgentSetting(title: string, choices: AgentSettingChoice[], current?: string): Promise<string | undefined> {
+    const items = choices.map(item => ({ ...item, description: item.description ?? item.id }));
+    const selected = await this.quick.pick(items, {
+      title, matchOnDescription: true, activeItem: items.find(item => item.id === current),
+    }, this.lifetime.token);
     this.check();
-    const selected = await this.quick.pick(agents.map(agent => ({ label: agent.name, description: agent.agent_id,
-      detail: t('configuration.entities.sessionDefaultsSummary', agent.model,
-        agent.models.find(model => model.workspace_default)?.model_ref?.model_id ?? '',
-        agent.workspace_default ? t('configuration.entities.workspaceDefaultAgent') : ''), agent })),
-      { title: t('configuration.entities.manageSessionDefaults'),
-        placeHolder: t('configuration.entities.sessionDefaultsBoundary', gateway_id, workspace_id) }, this.lifetime.token);
-    this.check(); if (!selected) return;
-    const { agent } = selected;
-    const action = await this.quick.pick([
-      { label: t('configuration.entities.useWorkspaceDefaultAgent'), description: agent.agent_id, model: undefined as ModelReference | undefined },
-      ...agent.models.map(model => ({ label: `${model.model_ref.provider_id} / ${model.model_ref.model_id}`, description: model.model,
-        detail: t('configuration.entities.useWorkspaceDefaultProvider', agent.agent_id), model: model.model_ref })),
-    ], { title: t('configuration.entities.manageSessionDefaults'),
-      placeHolder: t('configuration.entities.sessionDefaultsBoundary', gateway_id, workspace_id) }, this.lifetime.token);
-    this.check(); if (!action) return;
-    const confirmed = await this.dialogs.confirm({ type: 'question', message: action.model === undefined
-      ? t('configuration.entities.useWorkspaceDefaultAgent') : t('configuration.entities.useWorkspaceDefaultProvider', agent.agent_id),
-      detail: `${gateway_id} · ${workspace_id} · ${agent.agent_id}${action.model === undefined ? '' : ` · ${action.model.provider_id} / ${action.model.model_id}`}\n`
-        + t('configuration.entities.sessionDefaultsSaveBoundary'), primaryButton: t('configuration.entities.confirmSessionDefault') });
-    this.check(); if (!confirmed.confirmed) return;
-    const summary = (value: Awaited<ReturnType<typeof listAgents>>) => t('configuration.entities.sessionDefaultsCurrent',
-      value.find(item => item.workspace_default)?.agent_id ?? '', agent.agent_id,
-      value.find(item => item.agent_id === agent.agent_id)?.models.find(item => item.workspace_default)?.model_ref?.model_id ?? '');
-    try {
-      const updated = action.model === undefined ? await setWorkspaceDefaultAgent(0, agent.agent_id, target)
-        : await setWorkspaceDefaultModel(0, agent.agent_id, action.model, target);
-      this.notifications.info(summary(updated));
-    } catch (error) {
-      // 失败仅重读原 owner，不重放写入；原回执和重读错误都保留。
-      const latest = await listAgents(0, target).catch(readError => { throw new AggregateError([error, readError],
-        [error, readError].map(cause => cause instanceof Error ? cause.message : String(cause)).join('\n')); });
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\n${summary(latest)}`, { cause: error });
-    }
+    if (this.kind === 'agents' && this.visible) return selected?.id;
+    return undefined;
   }
+  private showAgentActions(id: string, anchor: HTMLElement): void {
+    const document = this.source.document;
+    if (!('workspace_id' in document)) return;
+    const entry = sourceAgentEntries(this.source.readDraft(), document).find(agent => agent.id === id);
+    if (!entry) return;
+    const actions = [toAction({ id: 'settings.agent.copy', label: t('configuration.agent.copy'),
+      enabled: document.writable, run: () => this.run(() => this.createAgent(id)) })];
+    if (entry.own) actions.push(toAction({ id: 'settings.agent.remove', label: t('configuration.entities.removeAgent'),
+      enabled: document.writable, run: () => this.run(() => this.removeDefinition('agents', id)) }));
+    if (entry.sourceKey) actions.push(toAction({ id: 'settings.agent.source', label: t('configuration.entities.openJsonc'),
+      run: () => this.run(() => this.openSource(entry.sourceKey, '/settings/workspace/agents/' + id.replace(/~/g, '~0').replace(/\//g, '~1'))) }));
+    this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
+  }
+  private async createAgent(copyId?: string): Promise<void> {
+    const document = this.source.document;
+    if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
+    this.assertDraftParent();
+    const draft = this.source.readDraft();
+    const entries = sourceAgentEntries(draft, document);
+    const version = this.source.model.textEditorModel!.getVersionId();
+    const label = copyId ? t('configuration.agent.copy') : t('configuration.entities.name');
+    const name = await this.input(label);
+    if (!name) return;
+    const id = `agent-${generateUuid()}`;
+    let definition: Record<string, unknown>;
+    if (copyId) {
+      const preview = await this.source.preflightDraft(this.lifetime.signal);
+      const original = definitionValue(preview?.candidate, ['agents', copyId]);
+      if (!original) throw new Error(t('configuration.entities.definitionChanged', copyId));
+      definition = { ...definitionObject(original), name };
+    } else {
+      const plans = sourcePlanChoices(draft, document);
+      const modelPlan = await this.chooseAgentSetting(t('configuration.plan.agentDefault'),
+        plans.map(plan => ({ id: plan.id, label: plan.name })));
+      if (!modelPlan) return;
+      const prompt = await this.input(t('configuration.entities.systemPrompt'));
+      if (!prompt) return;
+      definition = { name, model_plan_id: modelPlan, instructions: { system_prompt: prompt } };
+    }
+    this.check();
+    if (this.kind !== 'agents' || this.source.model.textEditorModel!.getVersionId() !== version || entries.some(entry => entry.id === id)) {
+      throw new Error(t('configuration.entities.definitionChanged', copyId ?? id));
+    }
+    this.source.editDocumentPaths([{ path: [...agentDraftPath, id], value: definition }]);
+    this.selectedId = id;
+    this.render();
+  }
+
+  private assertDraftParent(): void {
+    const current = this.source.readDraft();
+    const saved = parse(this.source.document.jsonc);
+    if (current.extends !== saved.extends) throw new Error(t('configuration.plan.parentChanged'));
+  }
+
+  private async chooseModel(excluded: unknown[] = []): Promise<ModelReference | undefined> {
+    const document = this.source.document;
+    if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
+    this.assertDraftParent();
+    const version = this.source.model.textEditorModel!.getVersionId();
+    const choices = sourceModelChoices(this.source.readDraft(), document).filter(({ reference }) =>
+      !excluded.some(value => definitionValue(value, ['provider_id']) === reference.provider_id
+        && definitionValue(value, ['model_id']) === reference.model_id));
+    if (!choices.length) throw new Error(t('configuration.plan.noModels'));
+    const selected = await this.quick.pick(choices, { title: t('configuration.catalog.chooseModel'),
+      matchOnDescription: true, matchOnDetail: true }, this.lifetime.token);
+    this.check();
+    if (version !== this.source.model.textEditorModel!.getVersionId() || document !== this.source.document) {
+      throw new Error(t('configuration.plan.definitionChanged'));
+    }
+    return selected?.reference;
+  }
+
+  private async createPlan(primary?: ModelReference, copyId?: string): Promise<void> {
+    const document = this.source.document;
+    if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
+    this.assertDraftParent();
+    const version = this.source.model.textEditorModel!.getVersionId();
+    const plans = sourcePlanChoices(this.source.readDraft(), document);
+    const copy = plans.find(plan => plan.id === copyId);
+    const name = await this.quick.input({ title: t('configuration.plan.add'), prompt: t('configuration.entities.name'),
+      value: copy ? `${copy.name} (copy)` : undefined,
+      validateInput: async value => value.trim() ? undefined : t('configuration.entities.required') }, this.lifetime.token);
+    if (!name) return;
+    const reference = copy?.local.primary ?? copy?.inherited.primary ?? primary ?? await this.chooseModel();
+    if (!reference) return;
+    this.check();
+    if (version !== this.source.model.textEditorModel!.getVersionId() || document !== this.source.document) {
+      throw new Error(t('configuration.plan.definitionChanged'));
+    }
+    const id = `plan-${generateUuid()}`;
+    this.source.editPath([...modelPlansPath, id], { name: name.trim(), primary: reference,
+      fallbacks: copy?.local.fallbacks ?? copy?.inherited.fallbacks ?? [] });
+    if (this.kind === 'modelPlans') { this.selectedId = id; this.render(); }
+    else await this.commands.executeCommand('boxteam.settings.modelPlans', this.source.location, id);
+  }
+
+  private showPlanActions(id: string, anchor: HTMLElement): void {
+    const enabled = this.source.document.writable;
+    const path = [...modelPlansPath, id];
+    const actions = [
+      toAction({ id: 'settings.plan.copy', label: t('configuration.plan.copy'), enabled, run: () => this.run(() => this.createPlan(undefined, id)) }),
+      toAction({ id: 'settings.plan.source', label: t('configuration.entities.openJsonc'), run: () => this.run(() => this.openSource(undefined, path.join('/'))) }),
+    ];
+    if (definitionValue(this.source.readDraft(), ['settings', 'workspace', ...path]) !== undefined) {
+      actions.push(toAction({ id: 'settings.plan.remove', label: t('configuration.plan.remove'), enabled,
+        run: () => this.run(() => this.source.editPath(path, undefined)) }));
+    }
+    this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
+  }
+
   private async setSecret(id: string, modelId?: string): Promise<void> {
     if (this.source.pendingSubmission) { await this.source.querySubmission(); return; }
     const version = this.source.model.textEditorModel!.getVersionId();
@@ -383,7 +551,7 @@ export class ConfigurationEntityView extends Disposable {
     if (!group?.contains(selected.editor)) throw new Error(t('workbench.composer.recipientChanged'));
     const pane = await this.editors.openEditor(selected.editor, { pinned: true }, selected.groupId);
     if (!(pane instanceof ThreadPane) || pane.threadTarget?.input !== selected.editor) throw new Error(t('workbench.composer.recipientChanged'));
-    pane.threadTarget.conversation.focusConfigurationControl(kind);
+    if (kind !== "modelPlans") pane.threadTarget.conversation.focusConfigurationControl(kind);
   }
   private async input(prompt: string, validate?: (value: string) => string | undefined, initialValue?: string): Promise<string | undefined> {
     const value = await this.quick.input({ title: t(this.kind === 'providers' ? 'configuration.entities.addProvider' : 'configuration.entities.addAgent'),
@@ -392,44 +560,14 @@ export class ConfigurationEntityView extends Disposable {
     return value?.trim();
   }
   private async create(): Promise<void> {
-    const kind = this.kind;
-    const version = this.source.model.textEditorModel!.getVersionId();
-    const label = kind === 'providers' ? t('configuration.catalog.newProvider') : await this.input(t('configuration.entities.newId'),
-      value => /^[a-zA-Z0-9._-]{2,64}$/.test(value) ? undefined : t('configuration.entities.invalidId'), `agent-${generateUuid().slice(0, 8)}`);
-    if (label === undefined) return;
-    const id = kind === 'providers' ? `provider-${generateUuid()}` : label;
-    if (kind === 'providers') {
-      const profile = `provider-${generateUuid()}`;
-      this.source.editDocumentPaths([{ path: ['profiles', profile], value: { extends: 'context:workspace', settings: {} } },
-        { path: ['settings', 'workspace', 'llm', 'providers', id], value: { name: label, config_ref: `#/profiles/${profile}`, models: {} } }]);
-      this.rememberNode({ provider_id: id }, ['profiles', profile], {});
-      this.selectedModelId = undefined;
-    } else {
-      const name = await this.input(t('configuration.entities.name')); if (name === undefined) return;
-      const prompt = await this.input(t('configuration.entities.systemPrompt')); if (prompt === undefined) return;
-      const activeProviders = definitionObject(definitionValue(this.source.document.source_effective, ['llm', 'providers']));
-      const localProviders = definitionObject(definitionValue(this.source.readDraft(), ['settings', 'workspace', 'llm', 'providers']));
-      const choices = Object.keys({ ...activeProviders, ...localProviders }).flatMap(providerId => {
-        const saved = definitionObject(definitionObject(activeProviders[providerId]).models);
-        const local = definitionObject(definitionObject(localProviders[providerId]).models);
-        return Object.keys({ ...saved, ...local }).map(modelId => ({ label: `${providerId} / ${modelId}`,
-          model: { provider_id: providerId, model_id: modelId } }));
-      });
-      const provider = await this.quick.pick(choices, { title: t('configuration.entities.primaryModel') }, this.lifetime.token);
-      this.check(); if (!provider) return;
-      if (this.source.model.textEditorModel!.getVersionId() !== version) throw new Error(t('configuration.entities.definitionChanged', id));
-      const agents = definitionObject(definitionValue(this.source.readDraft(), ['settings', 'workspace', 'agents']));
-      if (Object.hasOwn(agents, id)) throw new Error(t('configuration.entities.duplicateId', id));
-      const inherited = Object.hasOwn(definitionObject(definitionValue(this.source.document.source_inherited, ['agents'])), id);
-      if (inherited) {
-        const confirmed = await this.dialogs.confirm({ type: 'warning', message: t('configuration.entities.overrideInheritedAgent', id),
-          detail: t('configuration.entities.overrideAgentBoundary'), primaryButton: t('configuration.entities.addAgent') });
-        this.check(); if (!confirmed.confirmed) return;
-        if (this.source.model.textEditorModel!.getVersionId() !== version) throw new Error(t('configuration.entities.definitionChanged', id));
-      }
-      this.source.editPath(['agents', id], { name, instructions: { system_prompt: prompt, ...(inherited ? { system_prompt_file: null } : {}) },
-        model: { primary: provider.model, fallbacks: [] } });
-    }
+    if (this.kind === 'modelPlans') return this.createPlan();
+    if (this.kind === 'agents') return this.createAgent();
+    const id = `provider-${generateUuid()}`;
+    const profile = `provider-${generateUuid()}`;
+    this.source.editDocumentPaths([{ path: ['profiles', profile], value: { extends: 'context:workspace', settings: {} } },
+      { path: ['settings', 'workspace', 'llm', 'providers', id], value: { name: t('configuration.catalog.newProvider'), config_ref: `#/profiles/${profile}`, models: {} } }]);
+    this.rememberNode({ provider_id: id }, { path: ['profiles', profile] });
+    this.selectedModelId = undefined;
     this.selectedId = id; this.render();
   }
   private async addModel(providerId: string, modelName?: string, copyId?: string): Promise<void> {
@@ -503,13 +641,14 @@ export class ConfigurationEntityView extends Disposable {
       detail: t('configuration.entities.removeModelBoundary'), primaryButton: t('configuration.entities.removeModel') });
     this.check(); if (confirmed.confirmed) this.source.editPath(['llm', 'providers', providerId, 'models', modelId], undefined);
   }
-  private async remove(id: string): Promise<void> {
-    const kind = this.kind;
+  private async removeDefinition(kind: 'providers' | 'agents', id: string): Promise<void> {
     const result = await this.dialogs.confirm({ type: 'warning', message: t('configuration.entities.confirmRemove', id),
       detail: t(kind === 'providers' ? 'configuration.entities.removeProviderBoundary' : 'configuration.entities.removeAgentBoundary'),
       primaryButton: t(kind === 'providers' ? 'configuration.entities.removeProvider' : 'configuration.entities.removeAgent') });
     this.check(); if (!result.confirmed) return;
     this.source.editPath(kind === 'agents' ? ['agents', id] : ['llm', 'providers', id], undefined);
+    this.selectedId = undefined;
+    this.render();
   }
   private async restoreProviders(): Promise<void> {
     const result = await this.dialogs.confirm({ type: 'warning', message: t('configuration.entities.restoreProviders'),

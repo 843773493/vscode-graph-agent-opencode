@@ -25,27 +25,9 @@ const agent = (agentId: string, extra: Partial<Agent> = {}): Agent => ({
   agent_id: agentId,
   name: agentId,
   description: null,
-  model: "primary",
+  default_model_plan_id: "default",
   tools: [],
   capabilities: [],
-  models: [
-    {
-      model_ref: { provider_id: "provider_a", model_id: "default" },
-      model: "model-a",
-      custom_llm_provider: "openai",
-      available: true,
-      workspace_default: false,
-      configuration_error: null,
-    },
-    {
-      model_ref: { provider_id: "provider_b", model_id: "default" },
-      model: "model-b",
-      custom_llm_provider: "openai",
-      available: true,
-      workspace_default: false,
-      configuration_error: null,
-    },
-  ],
   workspace_default: false,
   ...extra,
 }) as unknown as Agent;
@@ -58,7 +40,6 @@ function appState(agents: Agent[]): AppState {
       session_id: SESSION_ID,
       workspace_id: WORKSPACE_ID,
       title: "失败可见性",
-      current_agent_id: "default",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
       revision: 0,
@@ -98,10 +79,10 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
     updateGoal: async () => undefined,
     clearGoal: async () => undefined,
     switchAgent: async () => undefined,
-    switchModel: async () => undefined,
+    switchModelPlan: async () => undefined,
     refreshAgents: async () => [agent("default"), agent("reviewer")],
     setWorkspaceDefaultAgent: async () => undefined,
-    setWorkspaceDefaultModel: async () => undefined,
+    setWorkspaceDefaultModelPlan: async () => undefined,
     switchContentView: () => undefined,
     createSession: async () => undefined,
     renameSession: async () => undefined,
@@ -111,7 +92,7 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
 }
 
 function mountComposer(state: AppState, actions: Actions, report: (message: string) => void = () => {}, tasks?: ComposerTasks,
-  pick: (request: ModelPickerRequest) => Promise<void> = async request => request.onSelect((await request.loadModels())[1].model_ref)): ReactTestRenderer {
+  pick: (request: ModelPickerRequest) => Promise<void> = async request => request.onSelect("alternate")): ReactTestRenderer {
   let renderer: ReactTestRenderer | undefined;
   function Boundary({ children }: { children: React.ReactNode }) {
     const ref = useRef<ComposerStateSnapshot | null>(null);
@@ -245,7 +226,7 @@ describe("Composer 切换类动作失败必须可见", () => {
     act(() => renderer.unmount());
   });
 
-  test("四类切换动作的失败文案都能落到可见错误区", async () => {
+  test("三类切换动作的失败文案都能落到可见错误区", async () => {
     installComposerEnvironment();
 
     const cases: Array<{
@@ -292,10 +273,10 @@ describe("Composer 切换类动作失败必须可见", () => {
         },
       },
       {
-        name: "switchModel",
-        expected: "模型切换失败：model 挂了",
+        name: "switchModelPlan",
+        expected: "无法切换模型方案：model 挂了",
         actions: {
-          switchModel: async () => {
+          switchModelPlan: async () => {
             throw new Error("model 挂了");
           },
         },
@@ -303,20 +284,6 @@ describe("Composer 切换类动作失败必须可见", () => {
           renderer.root.findByProps({ className: "composer-model-pill" }).props.onClick({ currentTarget: {}, shiftKey: false });
         },
         select: () => {},
-      },
-      {
-        name: "setWorkspaceDefaultModel",
-        expected: "设置工作区默认模型失败：provider pin 挂了",
-        actions: {
-          setWorkspaceDefaultModel: async () => {
-            throw new Error("provider pin 挂了");
-          },
-        },
-        open: (renderer) => {
-          renderer.root.findByProps({ className: "composer-model-pill" }).props.onClick({ currentTarget: {}, shiftKey: false });
-        },
-        select: () => {},
-        pick: async request => request.onSetWorkspaceDefault((await request.loadModels())[0].model_ref),
       },
     ];
 
@@ -385,12 +352,12 @@ describe("Composer 切换类动作失败必须可见", () => {
     act(() => renderer.unmount());
   });
 
-  test("switchModel 失败后界面出现错误文本", async () => {
+  test("switchModelPlan 失败后界面出现错误文本", async () => {
     installComposerEnvironment();
     const renderer = mountComposer(
       appState([agent("default")]),
       baseActions({
-        switchModel: async () => {
+        switchModelPlan: async () => {
           throw new Error("请求失败 400 : provider 未注册");
         },
       }),
@@ -403,7 +370,7 @@ describe("Composer 切换类动作失败必须可见", () => {
     });
 
     expect(JSON.stringify(renderer.toJSON())).toContain(
-      "模型切换失败：请求失败 400 : provider 未注册",
+      "无法切换模型方案：请求失败 400 : provider 未注册",
     );
     act(() => renderer.unmount());
   });
@@ -413,10 +380,14 @@ describe("Composer 切换类动作失败必须可见", () => {
     const state = appState([agent("default")]);
     state.activeJobIdsBySession.set(SCOPE_KEY, "job_running");
     state.currentSession!.thread_id = "main";
-    const read = spyOn(executionApi, "getThreadExecutionControl").mockResolvedValue({ session_id: SESSION_ID,
-      thread_id: "main", job_id: "job_running", execution_id: "execution_running", state: "running", advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 });
+    const snapshot = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
+      state: "running" as const, advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 };
+    const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {
+      listener.control?.(snapshot);
+    });
+    const read = spyOn(executionApi, "getThreadExecutionControl").mockResolvedValue(snapshot);
     const control = spyOn(executionApi, "controlThreadExecution").mockRejectedValue(new Error("暂停执行器崩溃"));
-    executionMocks.push(() => read.mockRestore(), () => control.mockRestore());
+    executionMocks.push(() => observe.mockRestore(), () => read.mockRestore(), () => control.mockRestore());
     let rejectionSeen: unknown = null;
     const onUnhandled = (event: unknown) => {
       rejectionSeen = (event as { reason?: unknown })?.reason ?? event;
@@ -449,9 +420,11 @@ describe("Composer 切换类动作失败必须可见", () => {
     state.currentSession!.thread_id = "main";
     const paused = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
       state: "paused" as const, advancement_paused: true, can_resume: true, pending_steers: [], steer_revision: 0 };
-    const read = spyOn(executionApi, "getThreadExecutionControl").mockResolvedValue(paused);
+    const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {
+      listener.control?.(paused);
+    });
     const control = spyOn(executionApi, "controlThreadExecution").mockResolvedValue({ ...paused, state: "running", advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 });
-    executionMocks.push(() => read.mockRestore(), () => control.mockRestore());
+    executionMocks.push(() => observe.mockRestore(), () => control.mockRestore());
     const sent: string[] = [];
     const renderer = mountComposer(state, baseActions({ sendMessage: async content => { sent.push(content); } }));
     await act(async () => { await Promise.resolve(); });

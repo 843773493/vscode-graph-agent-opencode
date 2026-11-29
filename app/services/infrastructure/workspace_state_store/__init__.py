@@ -20,7 +20,6 @@ from app.core.sqlite_state import (
     utc_now_text,
 )
 from app.services.infrastructure.config.state import (
-    build_snapshot_secret_binding_summary,
     dump_json,
     load_json_object,
     migrate_legacy_secret_payload,
@@ -173,12 +172,13 @@ class WorkspaceStateStore(
     WorkspaceStateStorePendingMixin,
     WorkspaceStateStoreRestartMixin,
 ):
-    def __init__(self, *, workspace_root: Path) -> None:
+    def __init__(self, *, workspace_root: Path, require_current: bool = False) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self._database = SQLiteStateDatabase(
             path=self.workspace_root / ".boxteam" / "state" / "workspace.sqlite",
             schema_version=len(_WORKSPACE_MIGRATIONS),
             migrations=_WORKSPACE_MIGRATIONS,
+            require_current=require_current,
         )
 
     @property
@@ -246,52 +246,6 @@ class WorkspaceStateStore(
         finally:
             connection.close()
         return tuple(sorted(blocked))
-
-    def migrate_legacy_active_snapshot_secrets(
-        self,
-        *,
-        config_domain: str,
-    ) -> tuple[str, ...]:
-        """升级旧 active payload，并对无法恢复的旧摘要秘密建立恢复态。"""
-
-        connection = self._database.connection()
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT payload_json, source_baseline_json FROM config_active_snapshot WHERE config_domain = ?",
-                (config_domain,),
-            ).fetchone()
-            if row is None:
-                connection.execute("COMMIT")
-                return ()
-            original = load_json_object(str(row[0]), field="active config payload")
-            migrated, blocked = migrate_legacy_secret_payload(original)
-            if migrated != original or blocked:
-                source_baseline = load_json_object(str(row[1]), field="active config source baseline")
-                connection.execute(
-                    """
-                    UPDATE config_active_snapshot
-                    SET payload_json = ?, secret_bindings_json = ?,
-                        state = CASE WHEN ? = 1 THEN 'recovery_required' ELSE state END,
-                        last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END
-                    WHERE config_domain = ?
-                    """,
-                    (
-                        dump_json(migrated),
-                        dump_json(build_snapshot_secret_binding_summary(migrated, source_baseline)),
-                        int(bool(blocked)),
-                        int(bool(blocked)),
-                        "旧 active snapshot 含无法恢复的秘密摘要，需重新导入引用",
-                        config_domain,
-                    ),
-                )
-            connection.execute("COMMIT")
-            return blocked
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
 
     def _next_config_revision(
         self,

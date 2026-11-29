@@ -14,6 +14,7 @@ from app.abstractions.internal_message import (
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_service import JobServiceProtocol
 from app.core.job_event_bus import EventType
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import get_current_gateway_id
@@ -22,7 +23,6 @@ from app.core.turn_execution_scope import (
     TurnExecutionScopeRegistry,
 )
 from app.domain.itemized.execution_admission import (
-    ExecutionBinding,
     UserExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
@@ -45,7 +45,6 @@ from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.services.business.message_display import project_message_for_display
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
-from app.services.infrastructure.config_service import ConfigService
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 _RESERVED_INTERNAL_METADATA_KEYS = frozenset(
@@ -66,7 +65,6 @@ class SessionMessageOrchestrator:
         *,
         message_service: MessageService,
         session_service: SessionService,
-        config_service: ConfigService,
         job_service: JobServiceProtocol,
         job_event_bus: JobEventBusProtocol,
         attachment_holder: OperationHolderGate,
@@ -75,7 +73,6 @@ class SessionMessageOrchestrator:
     ) -> None:
         self._message_service = message_service
         self._session_service = session_service
-        self._config_service = config_service
         self._job_service = job_service
         self._job_event_bus = job_event_bus
         self._attachment_holder = attachment_holder
@@ -155,19 +152,18 @@ class SessionMessageOrchestrator:
         session_id: str,
         message: MessageDTO,
         *,
-        execution_binding: ExecutionBinding,
-        reserved_job_id: str | None = None,
+        execution_binding: UserExecutionIdentity,
+        selection: ThreadSelection | None = None,
         background: bool = False,
     ) -> MessageRunAccepted:
         """派发已经持久化的消息；重启恢复时保持同一个 message_id。"""
         async def dispatch() -> MessageRunAccepted:
-            session = await self._session_service.get(session_id)
             return await self.dispatch_prepared_message(
                 session_id,
                 message,
-                requested_agent_id=session.current_agent_id,
                 execution_binding=execution_binding,
-                reserved_job_id=reserved_job_id, background=background,
+                selection=selection,
+                background=background,
             )
 
         return await self._job_service.run_session_preparation(
@@ -183,18 +179,21 @@ class SessionMessageOrchestrator:
         async def submit() -> MessageRunAccepted:
             target = thread_id if thread_id is not None else await self.resolve_main_thread(session_id)
             self._session_service.path_resolver.resolve_thread_node(session_id, target)
-            async with (self._job_service.thread_input_admission(session_id, target),
-                        self._attachment_holder.lock_for(session_id, exclusive=False)):
+            async with (self._attachment_holder.lock_for(session_id, exclusive=False),
+                        self._job_service.thread_input_admission(session_id, target)):
                 record = await run_sync_shielded(
                     self._message_service.message_submission, session_id, target, payload.operation_id,
                     submission_hash=submission_hash,
                 )
                 if record is not None:
                     return await self._accepted_submission(record)
+                selection = await self._session_service.resolve_thread_input_selection(
+                    session_id, target, expected_revision=payload.selection_revision, agent_id=payload.run.agent_id,
+                )
                 message = await self._message_service.create(session_id, payload.message, thread_id=target)
                 identity = replace(self.reserve_user_execution_identity(), admission_idempotency_key=payload.operation_id)
                 return await self.dispatch_prepared_message(
-                    session_id, message, requested_agent_id=payload.run.agent_id,
+                    session_id, message, selection=selection,
                     queue_dispatch_policy=payload.run.queue_dispatch_policy, execution_binding=identity,
                     thread_id=target, submission_hash=submission_hash,
                 )
@@ -212,8 +211,8 @@ class SessionMessageOrchestrator:
 
         async def submit() -> ExecutionSteerReceipt:
             self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
-            async with (self._job_service.thread_input_admission(session_id, thread_id),
-                        self._attachment_holder.lock_for(session_id, exclusive=False)):
+            async with (self._attachment_holder.lock_for(session_id, exclusive=False),
+                        self._job_service.thread_input_admission(session_id, thread_id)):
                 original = await run_sync_shielded(
                     self._message_service.execution_steer, session_id, thread_id, execution_id,
                     payload.operation_id, submission_hash=submission_hash,
@@ -285,10 +284,9 @@ class SessionMessageOrchestrator:
         session_id: str,
         message: MessageDTO,
         *,
-        requested_agent_id: str | None,
+        selection: ThreadSelection | None = None,
         queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
-        execution_binding: ExecutionBinding | None = None,
-        reserved_job_id: str | None = None,
+        execution_binding: UserExecutionIdentity | None = None,
         thread_id: str | None = None,
         submission_hash: str | None = None,
         background: bool = False,
@@ -300,7 +298,6 @@ class SessionMessageOrchestrator:
             self._attachment_holder.lock_for(session_id, exclusive=False),
             self._job_service.thread_input_admission(session_id, message.thread_id),
         ):
-            session = await self._session_service.get(session_id)
             if message.session_id != session_id:
                 raise ValueError(
                     f"消息派发 Session 与持久 owner 不一致: requested={session_id} "
@@ -313,41 +310,36 @@ class SessionMessageOrchestrator:
                 )
             # prepare 阶段已冻结消息 owner；恢复和生成器派发只消费该身份。
             thread_id = message.thread_id
-            self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
-            if requested_agent_id is None:
-                requested_agent_id = session.current_agent_id
-            effective_agent_id = self._config_service.validate_agent_id(requested_agent_id)
+            if selection is None:
+                selection = await self._session_service.resolve_thread_input_selection(session_id, thread_id)
+            effective_agent_id = selection.agent_id
 
             logger.info("[session_orchestrator] message created: session_id=%s message_id=%s", session_id, message.message_id)
             job_message_metadata = {
                 **message.metadata,
-                "boxteam_session_model": session.current_model.model_dump(mode="json") if session.current_model is not None else None,
+                "boxteam_model_plan_id": selection.model_plan_id,
             }
             if execution_binding is None:
-                if reserved_job_id is not None:
-                    raise ValueError("未预留 execution binding 时不得单独预留 Job ID")
                 execution_binding = self._job_service.reserve_user_execution_identity()
-            if isinstance(execution_binding, UserExecutionIdentity):
-                record = await run_sync_shielded(
-                    self._message_service.accept_user_message,
-                    message,
-                    execution_identity=execution_binding,
-                    queue_input=ExecutionQueueInput(
-                        execution_binding=execution_binding, message_id=message.message_id,
-                        agent_id=effective_agent_id, model=session.current_model.model_dump(mode="json") if session.current_model is not None else None,
-                        queue_dispatch_policy=queue_dispatch_policy, gateway_id=get_current_gateway_id(),
-                        request_id=get_current_request_id(), created_at=message.created_at.isoformat(),
-                        submission_hash=submission_hash, background=background,
-                    ),
-                )
-                if submission_hash is not None and record.input.message_id != message.message_id:
-                    return await self._accepted_submission(record)
+            record = await run_sync_shielded(
+                self._message_service.accept_user_message,
+                message,
+                execution_identity=execution_binding,
+                queue_input=ExecutionQueueInput(
+                    execution_binding=execution_binding, message_id=message.message_id,
+                    agent_id=effective_agent_id, model_plan_id=selection.model_plan_id,
+                    queue_dispatch_policy=queue_dispatch_policy, gateway_id=get_current_gateway_id(),
+                    request_id=get_current_request_id(), created_at=message.created_at.isoformat(),
+                    submission_hash=submission_hash, background=background,
+                ),
+            )
+            if submission_hash is not None and record.input.message_id != message.message_id:
+                return await self._accepted_submission(record)
             dispatch = await self._job_service.start_job(
                 session_id,
                 message.content,
                 thread_id=thread_id,
                 execution_binding=execution_binding,
-                reserved_job_id=reserved_job_id,
                 agent_id=effective_agent_id,
                 message_id=message.message_id,
                 attachments=message.attachments,
@@ -384,7 +376,7 @@ class SessionMessageOrchestrator:
                 operation_id=execution_binding.admission_idempotency_key if submission_hash is not None else None,
                 message_id=message.message_id,
                 job_id=job_id,
-                turn_id=(execution_binding.turn_id if isinstance(execution_binding, UserExecutionIdentity) else None),
+                turn_id=execution_binding.turn_id,
                 status=dispatch.job_status,
                 dispatch=dispatch,
                 thread_id=thread_id,

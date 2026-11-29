@@ -1,8 +1,10 @@
-import { useCallback, useEffect } from "react";
-import { MessageSubmissionUnknownError, reconcileMessageSubmissions, sendExecutionSteer } from "../../api/session/sessionMessages";
+import { getThreadSelection } from "../../api/session/sessions";
+import { useCallback, useEffect, useRef } from "react";
+import { MessageSubmissionUnknownError, ThreadSelectionChangedError, reconcileMessageSubmissions, sendExecutionSteer } from "../../api/session/sessionMessages";
 import { loadMessageSubmissions, messageSubmissionKey } from "../../state/messageSubmissions/storage";
 import { mergeSubmissionConversation, submissionConversation } from "../../state/messageSubmissions/projection";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
+import { UnconfirmedPlanSelectionError, withPlanSelection } from "../../state/modelPicker";
 import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import {
   compactSessionContext as apiCompactSessionContext,
@@ -17,6 +19,7 @@ import type {
   QueueDispatchPolicy,
   Session,
   SessionCompactResult,
+  ThreadSelectionDTO,
 } from "../../types/backend";
 import type { ExecutionSteerReceiptDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { AppState, ConversationContentView, ConversationView } from "../../types/frontend";
@@ -51,6 +54,7 @@ export function useSessionRunActions({
   apiPort,
   currentSession,
   currentThreadId,
+  threadSelection,
   activeGatewayWorkspaceId,
   currentSessionGatewayWorkspaceId,
   currentSessionCacheKey,
@@ -66,6 +70,7 @@ export function useSessionRunActions({
   apiPort: number;
   currentSession: Session | null;
   currentThreadId?: string;
+  threadSelection?: ThreadSelectionDTO | null;
   activeGatewayWorkspaceId: string | null;
   currentSessionGatewayWorkspaceId: string | null;
   currentSessionCacheKey: string | null;
@@ -158,12 +163,14 @@ export function useSessionRunActions({
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState, receiveExecutionSteer]);
+  const pendingCreation = useRef<{ workspace: string; agent?: string; key: string }>();
   const sendMessage = useCallback(
     async (
       content: string,
       attachments: AttachmentRef[] = [],
       queueDispatchPolicy: QueueDispatchPolicy = "after_execution",
       executionId?: string,
+      newSessionAgentId?: string,
     ) => {
       if (executionId !== undefined) {
         if (!currentSession || !currentSessionGatewayWorkspaceId || !submissionThread) throw new Error("补充输入缺少精确执行归属");
@@ -172,15 +179,30 @@ export function useSessionRunActions({
         receiveExecutionSteer(receipt);
         return;
       }
-      const activeSession = currentSession ?? await createSession(
-        DEFAULT_SESSION_TITLE, activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId,
-      );
-      const targetThreadId = currentThreadId ?? activeSession.thread_id;
-      if (!targetThreadId) throw new Error(`发送消息缺少 catalog 主线程身份: ${activeSession.session_id}`);
-      const activeSessionGatewayWorkspaceId =
-        currentSessionGatewayWorkspaceId ??
-        activeGatewayWorkspaceId ??
-        defaultGatewayWorkspaceId;
+      const activeSessionGatewayWorkspaceId = currentSessionGatewayWorkspaceId ??
+        activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId;
+      if (!activeSessionGatewayWorkspaceId) throw new Error("发送消息缺少工作区");
+      let activeSession: Session;
+      let selection: ThreadSelectionDTO | null | undefined;
+      if (currentSession) {
+        activeSession = currentSession;
+        selection = threadSelection;
+      } else {
+        if (pendingCreation.current?.workspace !== activeSessionGatewayWorkspaceId
+          || pendingCreation.current.agent !== newSessionAgentId) {
+          pendingCreation.current = { workspace: activeSessionGatewayWorkspaceId, agent: newSessionAgentId, key: crypto.randomUUID() };
+        }
+        const created = await createSession(DEFAULT_SESSION_TITLE, activeSessionGatewayWorkspaceId, undefined,
+          { agent_id: newSessionAgentId, operation_id: pendingCreation.current.key });
+        activeSession = created;
+        selection = created.initial_thread_selection;
+        pendingCreation.current = undefined;
+      }
+      const targetThreadId = currentSession ? currentThreadId ?? activeSession.thread_id : activeSession.thread_id;
+      if (!targetThreadId) throw new Error("发送消息缺少 catalog 主线程身份");
+      if (selection?.session_id !== activeSession.session_id || selection.thread_id !== targetThreadId) {
+        throw new Error("发送前需确认当前 Thread 的 Agent 和模型方案");
+      }
       const activeSessionCacheKey =
         currentSession && currentSessionCacheKey
           ? currentSessionCacheKey
@@ -250,12 +272,13 @@ export function useSessionRunActions({
           apiPort,
           activeSession.session_id,
           content,
-          activeSession.current_agent_id,
+          undefined,
           attachments,
           activeSessionGatewayWorkspaceId,
           queueDispatchPolicy,
           targetThreadId,
           pendingSubmissionId,
+          selection.revision,
         );
         if (currentThreadId !== undefined && accepted.thread_id !== targetThreadId) throw new Error("消息接受结果的 Thread 归属不一致");
       } catch (error) {
@@ -268,7 +291,8 @@ export function useSessionRunActions({
             activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
           };
           const pendingList = next.pendingConversations.get(activeSessionCacheKey) ?? [];
-          next.pendingConversations.set(activeSessionCacheKey, pendingList.map(conversation =>
+          next.pendingConversations.set(activeSessionCacheKey, error instanceof ThreadSelectionChangedError
+            ? pendingList.filter(conversation => conversation.pendingSubmissionId !== pendingSubmissionId) : pendingList.map(conversation =>
             conversation.pendingSubmissionId === pendingSubmissionId
               ? { ...conversation, status: "error", pending: error instanceof MessageSubmissionUnknownError,
                   userMessage: conversation.userMessage ? { ...conversation.userMessage,
@@ -289,6 +313,17 @@ export function useSessionRunActions({
           }
           return next;
         });
+        if (error instanceof ThreadSelectionChangedError) {
+          await withPlanSelection(activeSessionCacheKey, async () => {
+            const refreshed = await getThreadSelection(apiPort, activeSessionGatewayWorkspaceId, activeSession.session_id, targetThreadId)
+              .catch((cause: unknown) => {
+                throw new UnconfirmedPlanSelectionError(`${message}；选择状态未确认：${errorMessage(cause)}`, { cause });
+              });
+            setState(prev => isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId)
+              && prev.threadSelection?.thread_id === targetThreadId && prev.threadSelection.revision < refreshed.revision
+              ? { ...prev, threadSelection: refreshed } : prev);
+          });
+        }
         throw error;
       }
       const messageId = accepted.message_id;
@@ -366,6 +401,7 @@ export function useSessionRunActions({
       apiPort,
       currentSession,
       currentThreadId,
+      threadSelection,
       currentSessionCacheKey,
       currentSessionGatewayWorkspaceId,
       createSession,
@@ -461,6 +497,7 @@ export function useSessionRunActions({
     contentView,
     currentSession,
     currentThreadId,
+    threadSelection,
     currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
     refreshAgentStateSnapshot,
@@ -492,6 +529,7 @@ export function useSessionRunActions({
     try {
       // TODO: 回放 API 当前只支持主线程，接通精确 Thread 合同后移除此限制。
       if (currentThreadId && currentThreadId !== session.thread_id) throw new Error("子线程轮次回放尚未接入");
+      if (!threadSelection || threadSelection.thread_id !== session.thread_id) throw new Error("回放前需确认主 Thread 的选择");
       const accepted = await apiReplayMessageTurn(
         apiPort,
         session.session_id,
@@ -500,6 +538,7 @@ export function useSessionRunActions({
           action,
           content: action === "edit_and_continue" ? content : undefined,
           acknowledge_context_only: true,
+          selection_revision: threadSelection.revision,
         },
         workspaceId,
       );
@@ -593,6 +632,7 @@ export function useSessionRunActions({
     apiPort,
     currentSession,
     currentThreadId,
+    threadSelection,
     currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
     setState,

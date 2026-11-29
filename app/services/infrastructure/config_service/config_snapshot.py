@@ -25,7 +25,6 @@ from app.services.infrastructure.config.state import (
     ConfigActiveSnapshotRecord,
     ConfigConflictError,
     ConfigPendingCandidateRecord,
-    SecretReferenceRequiredError,
     build_snapshot_secret_binding_summary,
     prepare_config_for_persistence,
     restore_environment_secret_references,
@@ -36,6 +35,7 @@ from app.services.infrastructure.config.workspace_plugins import (
 from app.services.infrastructure.resource_platform.sources.skill_source_config import (
     validate_skill_sources,
 )
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.plugin_parameters import bound_plugin_configuration
 from configs.runtime import require_current_workspace_config, validate_config_payload
 
@@ -83,7 +83,7 @@ class ConfigSnapshotMixin:
                 instruction_paths = (self._instruction_inputs.load if import_sources else self._instruction_inputs.preview)(config, schema=schema)
             if validate_schema:
                 validate_config_payload(config, schema=schema)
-            return build_config_snapshot(
+            snapshot = build_config_snapshot(
                 config,
                 graph=graph,
                 source_paths=tuple(dict.fromkeys((*source_paths, *instruction_paths))),
@@ -91,6 +91,9 @@ class ConfigSnapshotMixin:
                 schema_path=schema_path,
                 origins=self._graph_origins(graph),
             )
+            if validate_schema:
+                self._validate_agent_definition_references(snapshot)
+            return snapshot
         except Exception as error:
             if import_sources:
                 cast("ConfigService", self)._record_shared_source_application(
@@ -133,14 +136,6 @@ class ConfigSnapshotMixin:
                     self._build_startup_pending_snapshot(candidate_ref),
                 )
             elif self._workspace_state_store is not None:
-                blocked = self._workspace_state_store.migrate_legacy_active_snapshot_secrets(
-                    config_domain=self._CONFIG_DOMAIN
-                )
-                if blocked:
-                    raise SecretReferenceRequiredError(
-                        "旧 active snapshot 含无法恢复的秘密摘要，必须重新导入: "
-                        + ", ".join(blocked)
-                    )
                 active = self._workspace_state_store.get_active_config_snapshot(
                     self._CONFIG_DOMAIN
                 )
@@ -203,7 +198,7 @@ class ConfigSnapshotMixin:
     ) -> ConfigSnapshot:
         if not isinstance(record, (ConfigActiveSnapshotRecord, ConfigPendingCandidateRecord)):
             raise TypeError("持久化配置记录类型无效")
-        if isinstance(record, ConfigActiveSnapshotRecord) and record.schema_version != 4:
+        if isinstance(record, ConfigActiveSnapshotRecord) and record.schema_version != WORKSPACE_CONFIG_VERSION:
             raise ConfigConflictError("Workspace active 配置版本不受支持；原件保持不变，不能读取当前文件补齐旧快照")
         prepare_config_for_persistence(
             record.payload,
@@ -423,11 +418,10 @@ class ConfigSnapshotMixin:
 
         service = cast("ConfigService", self)
         store = service._workspace_state_store
+        candidate = None
         if store is not None:
             pending = store.load_pending_config_candidate(candidate_ref=candidate_ref, allow_recovery=True)
-            service._verify_snapshot_sources(service._build_persisted_snapshot(pending, loaded_source="pending"))
-            if pending.source_edit is not None:
-                service._validate_agent_definition_references(service._build_persisted_snapshot(pending, loaded_source="pending"))
+            candidate = service._build_persisted_snapshot(pending, loaded_source="pending")
 
         def after_promotion(payload: dict[str, object]) -> None:
             if store is None:
@@ -441,11 +435,15 @@ class ConfigSnapshotMixin:
             finally:
                 service._remove_released_plugin_private_inputs(payload)
 
-        return self._pending_restart.resolve_pending_restart(
-            candidate_ref=candidate_ref,
-            health_proof=health_proof,
-            after_promotion=after_promotion,
-        )
+        with service.publication_lock:
+            if candidate is not None:
+                service._verify_snapshot_sources(candidate)
+                service._validate_workspace_session_defaults(candidate)
+            return self._pending_restart.resolve_pending_restart(
+                candidate_ref=candidate_ref,
+                health_proof=health_proof,
+                after_promotion=after_promotion,
+            )
 
     def discard_pending_restart(
         self,

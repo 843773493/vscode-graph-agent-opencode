@@ -735,7 +735,9 @@ async def _lease(case: RuntimeCase, admission: ExecutionAdmission, **overrides):
         agent_id="default",
         execution_overrides=overrides,
         model_visibility_overrides={},
-        preferred_model=None,
+        model_plan=case.runner.container.config_service.freeze_model_plan(
+            "default", case.runner.container.config_service.get_workspace_default_model_plan_id("default"),
+        ),
         include_team_tools=False,
     )
 
@@ -905,7 +907,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     assert (f"{call_id}:tool-call:runtime-file-read", "canonical.tool_result.before_commit") in phases, events
 
 
-async def test_real_child_runtime_default_and_explicit_same_model_share_generation(
+async def test_real_child_runtime_internal_and_user_same_plan_share_generation(
     runtime_case: RuntimeCase,
 ) -> None:
     """initial 默认模型和直接 Turn 的同一显式模型不能重新编译 child。"""
@@ -913,13 +915,14 @@ async def test_real_child_runtime_default_and_explicit_same_model_share_generati
     session_id, _main = await _session(case.runner)
     child_id = await _child(case, session_id)
     service = case.runner.container.agent_execution_service
-    model = case.runner.container.config_service.resolve_agent_model("default")
+    config = case.runner.container.config_service
+    plan_id = config.get_workspace_default_model_plan_id("default")
     generations = []
-    for origin, preference in (("internal", None), ("user", model)):
+    for origin in ("internal", "user"):
         lease = await service._acquire_step_agent(
             admission=_admit(case.runner, session_id, child_id, origin),
             agent_id="default", execution_overrides={}, model_visibility_overrides={},
-            preferred_model=preference, include_team_tools=False,
+            model_plan=config.freeze_model_plan("default", plan_id), include_team_tools=False,
         )
         generations.append(lease.generation)
         lease.release()

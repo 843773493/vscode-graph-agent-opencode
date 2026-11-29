@@ -56,25 +56,24 @@ def _initialize_workspace_config(workspace_root: Path) -> Path:
 
 def _base_config() -> dict:
     return {
-        "config_version": 4,
+        "config_version": 5,
         "extends": "builtin:workspace",
         "settings": {"workspace": {
             "llm": {"providers": {"primary": {
                 "config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}},
-            }}},
+            }}, "model_plans": {
+                "default": {"name": "默认测试方案", "primary": PRIMARY_MODEL.model_dump(), "fallbacks": []},
+            }},
             "mcp": {"supervision": {"sealed_call_timeout_seconds": 1800}, "servers": {}},
             "default_agent": "default",
             "agents": {
-                **{name: {"model": {"primary": PRIMARY_MODEL.model_dump(), "fallbacks": []}}
+                **{name: {"model_plan_id": "default"}
                    for name in ("coder", "reviewer", "researcher")},
                 "default": {
                     "name": "Default Agent",
                     "instructions": {"system_prompt": "hello"},
-                    "model": {
-                        "primary": PRIMARY_MODEL.model_dump(),
-                        "fallbacks": [],
-                    },
+                    "model_plan_id": "default",
                 },
             },
         }},
@@ -483,7 +482,7 @@ def test_source_message_grouping_uses_workspace_layers(tmp_path: Path, grouping:
         config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, config),
     )
     assert service.get_source_message_grouping() == (grouping or "aggregate")
-    assert service.get_snapshot().to_dict()["config_version"] == 4
+    assert service.get_snapshot().to_dict()["config_version"] == 5
 
 
 def test_source_message_grouping_rejects_unknown_mode(tmp_path: Path) -> None:
@@ -690,7 +689,7 @@ def test_workspace_parent_chain_applies_local_then_workspace_values(
     config_path = _write_workspace_config(tmp_path, config)
     local_path = tmp_path / "workspace_local.jsonc"
     local_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace",
+        "config_version": 5, "extends": "user:workspace",
         "settings": {"workspace": {
             "mcp": {"supervision": {"sealed_call_timeout_seconds": 2000}},
             "agents": {"default": {"name": "Local Agent"}},
@@ -700,7 +699,7 @@ def test_workspace_parent_chain_applies_local_then_workspace_values(
     workspace_path = workspace_root / ".boxteam" / "workspace.jsonc"
     _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Workspace Agent"}}}},
     }), encoding="utf-8")
 
@@ -737,14 +736,14 @@ def test_workspace_config_syncs_reachable_sources_to_sqlite(
     config_path = _write_workspace_config(tmp_path, config)
     local_path = tmp_path / "workspace_local.jsonc"
     local_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace",
+        "config_version": 5, "extends": "user:workspace",
         "settings": {"workspace": {"mcp": {"supervision": {"sealed_call_timeout_seconds": 2000}}}},
     }), encoding="utf-8")
     workspace_root = tmp_path / "workspace"
     workspace_path = workspace_root / ".boxteam" / "workspace.jsonc"
     _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Workspace Agent"}}}},
     }), encoding="utf-8")
     store = WorkspaceStateStore(workspace_root=workspace_root)
@@ -1064,7 +1063,7 @@ async def test_get_public_config_fails_when_default_agent_provider_is_missing(
     tmp_path: Path,
 ):
     config = _base_config()
-    config["settings"]["workspace"]["agents"]["default"]["model"]["primary"] = {"provider_id": "missing", "model_id": "default"}
+    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["primary"] = {"provider_id": "missing", "model_id": "default"}
     config_path = _write_workspace_config(tmp_path, config)
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
 
@@ -1178,6 +1177,8 @@ def test_extension_selector_can_restore_one_custom_tool(
     policy = service.resolve_agent_tool_policy("default")
 
     assert policy.enabled_extension_names == frozenset({"web_search"})
+    assert {"list_terminal_sessions", "kill_terminal"} <= policy.disabled_names
+    assert {"exec_command", "write_stdin"} <= policy.enabled_names
 
 
 def test_config_service_normalizes_custom_tool_specs(
@@ -1245,7 +1246,7 @@ def test_workspace_config_overrides_user_global_config(
     _initialize_workspace_config(workspace_root)
     workspace_config = workspace_root / ".boxteam" / "workspace.jsonc"
     workspace_config.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {
             "agents": {"default": {"name": "Workspace Override"}},
             "development": {"test_tools": True},
@@ -1259,7 +1260,7 @@ def test_workspace_config_overrides_user_global_config(
     )
 
     assert service.list_agents()["default"]["name"] == "Workspace Override"
-    assert service.list_agents()["default"]["model"]["primary"] == PRIMARY_MODEL.model_dump()
+    assert service.list_agents()["default"]["model_plan_id"] == "default"
     assert service.development_test_tools_enabled() is True
 
 
@@ -1385,7 +1386,10 @@ def runtime_provider_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         }},
     }
     config["profiles"]["backup"] = {"extends": "context:workspace", "settings": {"model_options": options.copy()}}
-    config["settings"]["workspace"]["agents"]["default"]["model"]["fallbacks"] = [BACKUP_MODEL.model_dump()]
+    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = [BACKUP_MODEL.model_dump()]
+    config["settings"]["workspace"]["llm"]["model_plans"]["backup"] = {
+        "name": "备用优先", "primary": BACKUP_MODEL.model_dump(), "fallbacks": [PRIMARY_MODEL.model_dump()],
+    }
     service = ConfigService(config_dir=Path.cwd() / "configs",
                             config_path=_write_workspace_config(tmp_path, config))
     service.get_revision()
@@ -1407,27 +1411,26 @@ def test_runtime_provider_resolution_reuses_snapshot_and_keeps_results_isolated(
         return decode(snapshot)
 
     monkeypatch.setattr(ConfigSnapshot, "to_dict", observe)
-    preferred_model = BACKUP_MODEL if preferred else None
-    with service.use_llm_credentials({}):
-        first = service.get_agent_runtime_config(agent_id, preferred_model=preferred_model)
+    plan_id = preferred or "default"
+    first = service.get_agent_runtime_config(agent_id, plan_id)
     assert reads == []
     expected_order = ["backup", "primary"] if preferred else ["primary", "backup"]
     assert [model["provider_id"] for model in first["models"]] == expected_order
     assert all(model["model_id"] == "default" for model in first["models"])
     assert first["system_prompt"] == "hello"
-    assert all(model["api_key"] == "initial-key" for model in first["models"])
+    assert all(model["api_key"] == "${TEST_API_KEY}" for model in first["models"])
     first["models"][0]["request_options"]["default_headers"]["x-runtime"] = "caller mutation"
 
     # 不缓存展开后的凭据或可变配置；同一 revision 的下一次读取仍反映环境变化。
     monkeypatch.setenv("TEST_API_KEY", "updated-key")
-    with service.use_llm_credentials({}):
-        second = service.get_agent_runtime_config(agent_id, preferred_model=preferred_model)
+    second = service.get_agent_runtime_config(agent_id, plan_id)
     assert reads == []
     assert [model["provider_id"] for model in second["models"]] == expected_order
-    assert all(model["api_key"] == "updated-key" for model in second["models"])
+    assert all(model["api_key"] == "${TEST_API_KEY}" for model in second["models"])
     assert second["models"][0]["request_options"]["default_headers"]["x-runtime"] == "original"
     with service.use_llm_credentials({}):
-        assert service.get_llm_model(PRIMARY_MODEL)["api_key"] == "updated-key"
+        assert all(service.expand_llm_model(model)["api_key"] == "updated-key" for model in second["models"])
+        assert service.expand_llm_model(service.get_llm_model(PRIMARY_MODEL))["api_key"] == "updated-key"
 
 
 def test_model_catalog_warm_reads_do_not_read_sources_or_copy_workspace(
@@ -1535,7 +1538,7 @@ def test_agent_runtime_can_require_delegated_report(
     assert runtime["require_delegated_report"] is True
 
 
-def test_agent_runtime_places_session_model_first(
+def test_agent_runtime_preserves_selected_plan_order(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1548,25 +1551,28 @@ def test_agent_runtime_places_session_model_first(
     }
     config["profiles"]["backup"] = {"extends": "context:workspace", "settings": {"model_options":
         config["profiles"]["primary"]["settings"]["model_options"].copy()}}
-    config["settings"]["workspace"]["agents"]["default"]["model"]["fallbacks"] = [BACKUP_MODEL.model_dump()]
+    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = [BACKUP_MODEL.model_dump()]
+    config["settings"]["workspace"]["llm"]["model_plans"]["backup"] = {
+        "name": "备用优先", "primary": BACKUP_MODEL.model_dump(), "fallbacks": [PRIMARY_MODEL.model_dump()],
+    }
     config_path = _write_workspace_config(tmp_path, config)
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
 
     runtime = service.get_agent_runtime_config(
         "default",
-        preferred_model=BACKUP_MODEL,
+        model_plan_id="backup",
     )
 
     assert [model["provider_id"] for model in runtime["models"]] == [
         "backup",
         "primary",
     ]
-    assert service.resolve_agent_model("default", BACKUP_MODEL) == BACKUP_MODEL
+    assert service.resolve_agent_model_plan_id("default", "backup") == "backup"
 
-    with pytest.raises(ValueError, match="不允许使用模型"):
+    with pytest.raises(ValueError, match="模型方案不存在"):
         service.get_agent_runtime_config(
             "default",
-            preferred_model=ModelReferenceDTO(provider_id="backup", model_id="unknown"),
+            model_plan_id="unknown",
         )
 
 
@@ -1613,19 +1619,19 @@ def test_workspace_session_defaults_file_guards_reject_corrupt_and_stale_files(
 
     # 模型映射不是对象必须报错
     defaults_path.write_text(
-        json.dumps({"schema_version": 2, "model_by_agent": "nope"}),
+        json.dumps({"schema_version": 3, "model_plan_by_agent": "nope"}),
         encoding="utf-8",
     )
     with pytest.raises(TypeError, match="映射必须是对象"):
-        _service().get_workspace_default_model("default")
+        _service().get_workspace_default_model_plan_id("default")
 
     # 写回必须带 schema_version，且未绑定工作区时明确报错
     defaults_path.write_text(
-        json.dumps({"schema_version": 2}), encoding="utf-8"
+        json.dumps({"schema_version": 3}), encoding="utf-8"
     )
     _service().set_workspace_default_agent("default")
     persisted = json.loads(defaults_path.read_text(encoding="utf-8"))
-    assert persisted["schema_version"] == 2
+    assert persisted["schema_version"] == 3
     assert persisted["default_agent_id"] == "default"
 
     unbound = ConfigService(
@@ -1648,14 +1654,14 @@ def test_workspace_session_defaults_are_persisted_without_changing_static_config
     }
     config["profiles"]["backup"] = {"extends": "context:workspace", "settings": {"model_options":
         config["profiles"]["primary"]["settings"]["model_options"].copy()}}
-    config["settings"]["workspace"]["agents"]["default"]["model"]["fallbacks"] = [BACKUP_MODEL.model_dump()]
+    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = [BACKUP_MODEL.model_dump()]
+    config["settings"]["workspace"]["llm"]["model_plans"]["backup"] = {
+        "name": "备用优先", "primary": BACKUP_MODEL.model_dump(), "fallbacks": [PRIMARY_MODEL.model_dump()],
+    }
     config["settings"]["workspace"]["agents"]["coder"] = {
         "name": "Coder",
         "instructions": {"system_prompt": "code"},
-        "model": {
-            "primary": PRIMARY_MODEL.model_dump(),
-            "fallbacks": [BACKUP_MODEL.model_dump()],
-        },
+        "model_plan_id": "default",
     }
     config_path = _write_workspace_config(tmp_path, config)
     workspace_root = tmp_path / "workspace"
@@ -1667,7 +1673,7 @@ def test_workspace_session_defaults_are_persisted_without_changing_static_config
     )
 
     service.set_workspace_default_agent("coder")
-    service.set_workspace_default_model("coder", BACKUP_MODEL)
+    service.set_workspace_default_model_plan("coder", "backup")
 
     restored = ConfigService(
         config_dir=Path.cwd() / "configs",
@@ -1675,17 +1681,17 @@ def test_workspace_session_defaults_are_persisted_without_changing_static_config
         workspace_root=workspace_root,
     )
     assert restored.get_workspace_default_agent_id() == "coder"
-    assert restored.get_workspace_default_model("coder") == BACKUP_MODEL
+    assert restored.get_workspace_default_model_plan_id("coder") == "backup"
     assert restored.get_default_agent_id() == "default"
-    assert restored.resolve_agent_model("coder") == PRIMARY_MODEL
+    assert restored.resolve_agent_model_plan_id("coder") == "default"
     persisted = json.loads(
         (workspace_root / ".boxteam" / "settings" / "session_defaults.json").read_text(
             encoding="utf-8"
         )
     )
     assert persisted == {
-        "schema_version": 2,
-        "model_by_agent": {"coder": BACKUP_MODEL.model_dump()},
+        "schema_version": 3,
+        "model_plan_by_agent": {"coder": "backup"},
         "default_agent_id": "coder",
     }
 
@@ -1764,7 +1770,7 @@ async def test_reload_ignores_shadowed_lower_priority_change(tmp_path: Path) -> 
     workspace_root = tmp_path / "workspace"
     workspace_config_path = _initialize_workspace_config(workspace_root)
     workspace_config_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {"mcp": {"supervision": {"sealed_call_timeout_seconds": 1900}}}},
     }), encoding="utf-8")
     service = ConfigService(
@@ -1796,7 +1802,7 @@ async def test_same_revision_reload_refreshes_active_source_paths(
     original_revision = service.get_revision()
 
     workspace_config_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace", "settings": {},
+        "config_version": 5, "extends": "user:workspace", "settings": {},
     }), encoding="utf-8")
 
     assert await service.reload() is False
@@ -1819,7 +1825,7 @@ async def test_reload_workspace_config_deletion_keeps_last_active_snapshot(
     workspace_root = tmp_path / "workspace"
     workspace_config_path = _initialize_workspace_config(workspace_root)
     workspace_config_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {
             "instructions": {"system_prompt": "workspace"},
         }}}},
@@ -1936,7 +1942,7 @@ async def test_reload_rejects_missing_custom_factory_and_retains_snapshot(
     assert "扩展工具预检失败" in status.last_error
     assert "missing_package.tools:create_missing_tool" in caplog.text
     rejected = json.loads(config_path.read_text(encoding="utf-8"))
-    assert rejected["config_version"] == 4
+    assert rejected["config_version"] == 5
     assert rejected["settings"]["workspace"]["agents"]["default"]["tools"]["custom"][0]["factory"] == (
         "missing_package.tools:create_missing_tool"
     )
@@ -1991,7 +1997,7 @@ async def test_plugin_binding_candidate_is_validated_after_pending_and_before_pu
     workspace_config_path = get_workspace_config_path(workspace_root)
     workspace_config_path.parent.mkdir(parents=True, exist_ok=True)
     workspace_config_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {"plugins": {"runtime": {"entries": [{
             "package_id": "sample", "plugin_id": "sample-tool",
             "package_version": "1.0.0", "enabled": True,
@@ -2446,7 +2452,7 @@ async def test_watcher_detects_workspace_config_edit(
     await service.start_watching()
     try:
         workspace_config_path.write_text(json.dumps({
-            "config_version": 4, "extends": "user:workspace_local",
+            "config_version": 5, "extends": "user:workspace_local",
             "settings": {"workspace": {"agents": {"default": {
                 "instructions": {"system_prompt": "hot"},
             }}}},
@@ -2614,7 +2620,7 @@ async def test_jsonc_rename_to_temp_rejects_candidate_then_restores_source(
     workspace_root = tmp_path / "workspace"
     workspace_path = _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {
             "instructions": {"system_prompt": "before"},
         }}}},
@@ -2640,7 +2646,7 @@ async def test_jsonc_rename_to_temp_rejects_candidate_then_restores_source(
         assert not list(tmp_path.rglob("*.deleted.bak"))
 
         temporary_path.write_text(json.dumps({
-            "config_version": 4, "extends": "user:workspace_local",
+            "config_version": 5, "extends": "user:workspace_local",
             "settings": {"workspace": {"agents": {"default": {
                 "instructions": {"system_prompt": "after"},
             }}}},
@@ -3095,7 +3101,7 @@ def test_workspace_pending_candidate_loader_rejects_wrong_generation_or_token(
             config_domain="workspace",
             candidate_id="candidate-1",
             idempotency_key="reload-1",
-            payload={"config_version": 4},
+            payload={"config_version": 5},
             source_baseline={},
             candidate_digest="digest",
             effective_digest="digest",
@@ -3316,7 +3322,7 @@ async def test_workspace_bound_parameters_are_checked_before_source_write(
         binding = {"package_id": "proof", "plugin_id": "probe", "package_version": "1.0.0", "enabled": False}
         settings = {"plugins": {"runtime": {"entries": [binding]},
             "configuration": {"values": {"proof": {"probe": {"label": "before"}}}}}}
-        payload = {"config_version": 4, "extends": "user:workspace_local",
+        payload = {"config_version": 5, "extends": "user:workspace_local",
             "settings": {"workspace": settings}}
         if not with_parameters:
             del settings["plugins"]["configuration"]

@@ -12,12 +12,18 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
 from app.abstractions.trace_event_sink import TraceEventSinkProtocol
 from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecution
 from app.agents.model_call_graph import run_derived_agent
+from app.agents.model_capability_routing import (
+    ProviderCapabilityError,
+    ProviderModelCandidate,
+    RejectedModelResponse,
+    require_provider_capabilities,
+)
+from app.agents.model_retry_policy import allows_external_model_retry
 from app.agents.summarization.retry import (
     build_summary_instruction,
     validate_summary_text,
@@ -25,14 +31,13 @@ from app.agents.summarization.retry import (
 from app.agents.summarization.state import (
     CompactionReductionError,
     SummaryGenerationError,
+    SummaryTextError,
 )
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.failures import is_provider_failure
 from app.core.identifier import create_uuid_hex
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.context_compaction import (
-    ContextBudget,
     ContextCapacityError,
     ModelCapacity,
 )
@@ -109,7 +114,7 @@ class _PlannedSummary:
     plan: ContextRequestPlan
     preparation: ContextSealPreparation
     bodies: dict[str, object]
-    budget: ContextBudget
+    candidate: ProviderModelCandidate
     stage: Literal["chunk", "merge"]
 
 
@@ -117,25 +122,21 @@ class CompactionGenerator:
     """只生成候选，不切 view；后台和阻断入口使用相同冻结模型与累计预算。"""
 
     def __init__(
-        self, *, saver: RolloutCheckpointSaver, model: BaseChatModel,
+        self, *, saver: RolloutCheckpointSaver, candidates: Sequence[ProviderModelCandidate],
         activation: ResourceActivationCoordinator, provider_wait: Callable[[bool], None] | None = None,
         initial_sources: Sequence[ContextContribution] = (), initial_tool_set: ToolSetSnapshot | None = None,
         trace_sink: TraceEventSinkProtocol | None = None,
         target_constraint: Mapping[str, object] | None = None,
     ) -> None:
-        if getattr(model, "invocation_purpose", None) != "compaction":
+        if not candidates or any(getattr(candidate.model, "invocation_purpose", None) != "compaction" for candidate in candidates):
             raise ValueError("摘要生成必须使用已冻结的 compaction 模型，禁用隐藏 SDK 重试")
         self._saver = saver
-        self._model = model
+        self._candidates = tuple(candidates)
         self._activation = activation
         self._provider_wait = provider_wait
         self._trace_sink = trace_sink
         self._target_constraint = target_constraint
         self._initial_sources, self._initial_tool_set = tuple(initial_sources), initial_tool_set
-        self._capacity = ModelCapacity(
-            max_input_tokens=(model.profile or {}).get("max_input_tokens"),
-            context_window=(model.profile or {}).get("context_window"),
-        )
 
     async def generate(
         self, frozen: FrozenCompactionRange, *, budget: SummaryCallBudget,
@@ -201,8 +202,6 @@ class CompactionGenerator:
                     next_results.append(request.sources.summaries[0])
                     continue
                 result = await self._invoke(frozen, owner, request, budget, allow_external_retry)
-                if len(result.text.encode("utf-8")) >= sum(len(source.text.encode("utf-8")) for source in request.sources.summaries):
-                    raise CompactionReductionError("compaction-merge-did-not-reduce: 合并结果没有缩短输入摘要")
                 next_results.append(result)
             results = next_results
         if len(results) != 1:
@@ -235,6 +234,7 @@ class CompactionGenerator:
     def _plan(
         self, frozen: FrozenCompactionRange, owner: ModelCallExecution, sources: _Sources,
         *, stage: Literal["chunk", "merge"], level: int, ordinal: int,
+        candidates: Sequence[ProviderModelCandidate],
     ) -> _PlannedSummary:
         identity = sha256_jcs({
             "candidate_id": frozen.candidate_id, "stage": stage, "level": level, "ordinal": ordinal,
@@ -244,17 +244,37 @@ class CompactionGenerator:
         }).rsplit(":", 1)[1]
         reference = DerivedExecutionReference(frozen.task_id, f"summary-{identity}")
         plan, preparation, bodies = owner.compile_summary_request(
-            reference=reference, checkpoint_ns=frozen.checkpoint_ns, model=self._model,
+            reference=reference, checkpoint_ns=frozen.checkpoint_ns, model=candidates[0].model,
             instruction=build_summary_instruction(stage, self._target_constraint).content, items=sources.items, source_refs=sources.refs,
             derived_summaries=sources.summaries, source_assembly_id=frozen.source_assembly_id,
             text_range=sources.text_range,
             initial_sources=self._initial_sources, initial_tool_set=self._initial_tool_set,
         )
-        request = owner.preview_summary_request(
-            plan=plan, preparation=preparation, bodies=bodies, items=sources.items, source_refs=sources.refs,
-            derived_summaries=sources.summaries, model=self._model, checkpoint_ns=frozen.checkpoint_ns,
-        )
-        return _PlannedSummary(reference, sources, plan, preparation, bodies, request.budget(self._capacity), stage)
+        last_error: ContextCapacityError | ProviderCapabilityError | None = None
+        for candidate in candidates:
+            model = candidate.model
+            projected_plan, projected_preparation = owner.project_derived_target(
+                plan, preparation, model, plan_id=plan.plan_id,
+            )
+            try:
+                request = owner.preview_summary_request(
+                    plan=projected_plan, preparation=projected_preparation, bodies=bodies,
+                    items=sources.items, source_refs=sources.refs, derived_summaries=sources.summaries,
+                    model=model, checkpoint_ns=frozen.checkpoint_ns,
+                )
+                require_provider_capabilities(model, request.semantic_messages, candidate=candidate)
+                profile = model.profile or {}
+                budget = request.budget(ModelCapacity(
+                    max_input_tokens=profile.get("max_input_tokens"), context_window=profile.get("context_window"),
+                ))
+                if budget.exceeds_capacity:
+                    raise ContextCapacityError(budget)
+            except (ContextCapacityError, ProviderCapabilityError) as error:
+                last_error = error
+                continue
+            return _PlannedSummary(reference, sources, projected_plan, projected_preparation, bodies, candidate, stage)
+        assert last_error is not None
+        raise last_error
 
     def _pack(
         self, frozen: FrozenCompactionRange, owner: ModelCallExecution, units: Sequence[_Sources],
@@ -264,42 +284,53 @@ class CompactionGenerator:
         requests = []
         start = 0
         while start < len(units):
-            left, right = start + 1, len(units)
-            best = None
-            while left <= right:
-                end = (left + right) // 2
-                request = self._plan(frozen, owner, self._combine(units[start:end]), stage=stage, level=level, ordinal=len(requests))
-                if request.budget.exceeds_capacity:
-                    right = end - 1
-                else:
-                    best = (end, request)
-                    left = end + 1
-            if best is None:
-                request = self._plan(frozen, owner, units[start], stage=stage, level=level, ordinal=len(requests))
+            coordinates = {"stage": stage, "level": level, "ordinal": len(requests)}
+            minimum = min(start + (2 if stage == "merge" else 1), len(units))
+            try:
+                request = self._plan(frozen, owner, self._combine(units[start:minimum]),
+                                     candidates=self._candidates, **coordinates)
+            except (ContextCapacityError, ProviderCapabilityError):
                 source = units[start]
+                if stage == "merge" and start + 1 < len(units):
+                    # 当前位置无法组成一对，保留本项并让后续相邻摘要尝试合并。
+                    requests.append(self._plan(frozen, owner, source, candidates=self._candidates, **coordinates))
+                    start += 1
+                    continue
                 if (stage != "chunk" or len(source.items) != 1 or source.summaries
                         or source.items[0].payload_kind != "text"
                         or source.items[0].semantic_kind not in {"user_input", "assistant_output"}
                         or source.refs[0].protection != "public" or not isinstance(source.items[0].payload, str)):
-                    raise ContextCapacityError(request.budget)
+                    raise
                 pending = [CanonicalTextRange(source.refs[0], 0, len(source.items[0].payload), len(source.items[0].payload))]
                 while pending:
                     part = pending.pop()
-                    # 复用冷读取相同的安全投影，禁止把 reasoning／工具 JSON 转成可切文本。
                     project_text_range(source.items[0], part)
-                    sliced = replace(source, text_range=part)
-                    request = self._plan(frozen, owner, sliced, stage=stage, level=level, ordinal=len(requests))
-                    if request.budget.exceeds_capacity:
+                    try:
+                        requests.append(self._plan(
+                            frozen, owner, replace(source, text_range=part),
+                            stage=stage, level=level, ordinal=len(requests), candidates=self._candidates,
+                        ))
+                    except ContextCapacityError:
                         if part.end - part.start == 1:
-                            raise ContextCapacityError(request.budget)
+                            raise
                         middle = (part.start + part.end) // 2
                         pending.extend((replace(part, start=middle), replace(part, end=middle)))
-                    else:
-                        requests.append(request)
                     if len(requests) + len(pending) > MAX_DERIVED_CALLS:
                         raise SummaryGenerationError("compaction-call-budget-exhausted: 完整分片预计超过32次派生调用")
                 start += 1
                 continue
+            best = (minimum, request)
+            left, right = minimum + 1, len(units)
+            while left <= right:
+                end = (left + right) // 2
+                try:
+                    packed = self._plan(frozen, owner, self._combine(units[start:end]),
+                                        candidates=(request.candidate,), **coordinates)
+                except (ContextCapacityError, ProviderCapabilityError):
+                    right = end - 1
+                else:
+                    best = (end, packed)
+                    left = end + 1
             start, request = best
             requests.append(request)
         return requests
@@ -319,7 +350,7 @@ class CompactionGenerator:
                 if outcome != "failed" or not allow_external_retry or budget.failure_retries_used:
                     raise SummaryGenerationError(f"compaction-prior-request-terminal: 原请求不可重放，outcome={outcome}")
                 budget.failure_retries_used += 1
-                request = await run_sync_shielded(self._retry_request, frozen, owner, request)
+                request = await run_sync_shielded(self._retry_request, owner, request)
                 continue
             budget.require_calls(1)
             admission = await run_sync_shielded(
@@ -336,34 +367,46 @@ class CompactionGenerator:
                     admission=admission, policy=ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={}),
                     checkpoint_ns=frozen.checkpoint_ns,
                 )
-                budget.calls_used += 1
+                def charge_dispatch() -> None:
+                    budget.require_calls(1)
+                    budget.calls_used += 1
+
+                def accept_output(output: AIMessage, planned: _PlannedSummary = request) -> None:
+                    if output.tool_calls:
+                        raise RejectedModelResponse("摘要模型返回了工具调用")
+                    try:
+                        validate_summary_text(output.text)
+                    except SummaryTextError as error:
+                        raise RejectedModelResponse(str(error)) from error
+                    if planned.stage == "merge" and len(output.text.encode("utf-8")) >= sum(
+                        len(source.text.encode("utf-8")) for source in planned.sources.summaries
+                    ):
+                        raise RejectedModelResponse("合并结果没有缩短输入摘要")
+
                 try:
                     response = await run_derived_agent(DerivedModelRequest(
-                        reference, admission, frozen.checkpoint_ns, self._model, request.plan, request.preparation,
+                        reference, admission, frozen.checkpoint_ns, request.candidate.model, request.plan, request.preparation,
                         request.bodies, activation, str(UUID(hex=create_uuid_hex(namespace=f"model_call/{frozen.session_id}/{frozen.thread_id}"))),
                         provider_wait=self._provider_wait,
-                    ), execution=owner, max_model_calls=1, completion_deadline=datetime.fromtimestamp(budget.deadline, UTC),
+                    ), execution=owner, max_model_calls=MAX_DERIVED_CALLS, candidates=self._candidates,
+                        charge_dispatch=charge_dispatch, accept_output=accept_output,
+                        completion_deadline=datetime.fromtimestamp(budget.deadline, UTC),
                         trace_sink=self._trace_sink)
                 except Exception as error:
-                    if not is_provider_failure(error) or not allow_external_retry or budget.failure_retries_used:
+                    if not allow_external_retry or budget.failure_retries_used or not allows_external_model_retry(error):
                         raise
                     budget.failure_retries_used += 1
-                    request = await run_sync_shielded(self._retry_request, frozen, owner, request)
+                    request = await run_sync_shielded(self._retry_request, owner, request)
                     continue
-            validate_summary_text(response.response.result[0].text)
             return await run_sync_shielded(
                 self._saver._storage.compactions.save_summary_result, frozen,
                 output_refs=response.output_refs, dispatch_ref=response.dispatch_ref,
             )
 
-    def _retry_request(self, frozen: FrozenCompactionRange, owner: ModelCallExecution, request: _PlannedSummary) -> _PlannedSummary:
+    def _retry_request(self, owner: ModelCallExecution, request: _PlannedSummary) -> _PlannedSummary:
         """补尝试保持模型、资料和指令，只使用唯一第二次请求身份。"""
         reference = replace(request.reference, plan_id=f"{request.reference.plan_id}-retry")
-        plan, preparation, bodies = owner.compile_summary_request(
-            reference=reference, checkpoint_ns=frozen.checkpoint_ns, model=self._model,
-            instruction=build_summary_instruction(request.stage, self._target_constraint).content, items=request.sources.items,
-            source_refs=request.sources.refs, derived_summaries=request.sources.summaries, source_assembly_id=frozen.source_assembly_id,
-            text_range=request.sources.text_range,
-            initial_sources=self._initial_sources, initial_tool_set=self._initial_tool_set,
+        plan, preparation = owner.project_derived_target(
+            request.plan, request.preparation, request.candidate.model, plan_id=reference.plan_id,
         )
-        return replace(request, reference=reference, plan=plan, preparation=preparation, bodies=bodies)
+        return replace(request, reference=reference, plan=plan, preparation=preparation)

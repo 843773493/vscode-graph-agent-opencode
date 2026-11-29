@@ -12,7 +12,7 @@ const React = await import(${JSON.stringify(import.meta.resolve('react'))});
 const { renderToStaticMarkup } = await import(${JSON.stringify(import.meta.resolve('react-dom/server'))});
 const { default: Actions } = await import(${JSON.stringify(new URL('./ComposerActionButtons.tsx', import.meta.url).href)});
 const { default: Model } = await import(${JSON.stringify(new URL('./ComposerModelControl.tsx', import.meta.url).href)});
-const { default: Tools } = await import(${JSON.stringify(new URL('./ComposerToolTree.tsx', import.meta.url).href)});
+const { default: Tools } = await import(${JSON.stringify(new URL('../settings/AgentToolTree.tsx', import.meta.url).href)});
 const { COMPOSER_SLASH_COMMANDS } = await import(${JSON.stringify(new URL('../../state/slashCommands.ts', import.meta.url).href)});
 const { GOAL_STATUS_LABELS } = await import(${JSON.stringify(new URL('../../state/sessionGoal.ts', import.meta.url).href)});
 const { default: Goal } = await import(${JSON.stringify(new URL('../cards/GoalManagerCard.tsx', import.meta.url).href)});
@@ -39,7 +39,6 @@ const model = renderToStaticMarkup(React.createElement(Model, {onOpen:noop,
   }));
 const tools = renderToStaticMarkup(React.createElement(Tools, {groups:[{id:'default', name:'用户工具组', kind:'default', items:[tool]}],
   loading:false, savingToolIds:new Set(), runs:new Map(), testingTools:new Set(), collapsedGroups:new Set(),
-  canRunTests:true,
   onToggleCollapsed:noop, onToggleGroupCapability:noop, onToggleToolExecution:noop, onToggleToolModelVisibility:noop, onRunTest:noop}));
 const goal = renderToStaticMarkup(React.createElement(WarmConfirm, null, React.createElement(Goal, {
   sessionId:'session-raw', goal:{objective:'用户目标 {0}', status:'active', tokens_used:12345,

@@ -1,210 +1,226 @@
 import { t } from '../../shared/core/i18n/index.js';
-import { EMPTY_MODEL_PREFERENCES, modelPickerGroups, modelPreferenceId, updateModelPreference,
-  type ModelPickerRequest, type ModelPreferences, type PickerModel } from '../../web/src/state/modelPicker.js';
-import type { ModelReference } from '../../web/src/types/backend.js';
-import { sameModel } from '../../web/src/utils/modelReference.js';
+import { AgentDirectory } from '../../web/src/state/agentDirectory.js';
+import { EMPTY_MODEL_PREFERENCES, modelPlanSearch, updateModelPreference,
+  type ModelPickerRequest, type ModelPreferences } from '../../web/src/state/modelPicker.js';
+import type { ModelPlan } from '../../web/src/types/backend.js';
+import { errorMessage } from '../../web/src/utils/errorMessage.js';
 import { Codicon } from '../upstream/src/vs/base/common/codicons.js';
-import { Action, toAction } from '../upstream/src/vs/base/common/actions.js';
+import { Action } from '../upstream/src/vs/base/common/actions.js';
 import { AnchorPosition } from '../upstream/src/vs/base/browser/ui/contextview/contextview.js';
 import { ActionListItemKind, type IActionListItem } from '../upstream/src/vs/platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../upstream/src/vs/platform/actionWidget/browser/actionWidget.js';
 import { Disposable, DisposableStore } from '../upstream/src/vs/base/common/lifecycle.js';
 import { ThemeIcon } from '../upstream/src/vs/base/common/themables.js';
-import { IQuickInputService, type IQuickInputButton, type IQuickPickItem } from '../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { IQuickInputService, type IQuickPickItem } from '../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../upstream/src/vs/platform/storage/common/storage.js';
 import { createManagementTargetLifecycle } from './managementTarget.js';
 import { workspaceContext } from './workspaceContext.js';
 
-interface ModelPick extends IQuickPickItem { model?: PickerModel }
-type Choice = { action: 'select' | 'default'; model: ModelReference; checked?: boolean; id?: string } | { action: 'manage'; model?: ModelReference } | { action: 'quick' };
-const button = (icon: ThemeIcon, tooltip: string): IQuickInputButton => ({ iconClass: ThemeIcon.asClassName(icon), tooltip });
+interface PlanPick extends IQuickPickItem { choice: Choice }
+type Choice = { action: 'select'; id: string } | { action: 'manage' | 'retry'; id: string };
+const describe = (model: ModelPlan['primary']) =>
+  [model.name ?? model.model, model.provider_name || model.model_ref.provider_id].join(' · ');
 
-/** 候选和写入回调属于发起 Thread；原版控件及存储仅管理展示偏好。 */
+function planHover(document: Document, plan: ModelPlan): HTMLElement {
+  const content = document.createElement('div');
+  content.style.width = '248px';
+  content.style.maxWidth = '100%';
+  content.style.overflowWrap = 'anywhere';
+  content.style.boxSizing = 'border-box';
+  const title = document.createElement('strong');
+  title.textContent = plan.name;
+  content.append(title);
+  const appendModels = (label: string, models: readonly ModelPlan['primary'][]) => {
+    const section = document.createElement('div');
+    section.style.marginTop = '6px';
+    const heading = document.createElement('strong');
+    heading.textContent = label;
+    section.append(heading);
+    for (const model of models) {
+      const row = document.createElement('div');
+      row.textContent = describe(model);
+      section.append(row);
+    }
+    content.append(section);
+  };
+  appendModels(t('configuration.entities.primaryModel'), [plan.primary]);
+  if (plan.fallbacks.length) appendModels(t('configuration.entities.fallbackModels'), plan.fallbacks);
+  return content;
+}
+
 export class ComposerModelPicker extends Disposable {
   private current?: { hide(): void };
+
   constructor(@IQuickInputService private readonly quick: IQuickInputService,
     @IStorageService private readonly storage: IStorageService,
     @IActionWidgetService private readonly widget: IActionWidgetService) { super(); }
 
   async show(owner: { gatewayId: string; workspaceId: string }, request: ModelPickerRequest): Promise<void> {
     await workspaceContext.ensureReady();
-    if (this._store.isDisposed || request.anchor && !request.anchor.checkVisibility()) throw new Error(t('composer.model.sourceGone'));
+    const anchor = request.anchor;
+    if (this._store.isDisposed || anchor && !anchor.checkVisibility()) throw new Error(t('composer.model.sourceGone'));
     this.hide();
-    const key = 'boxteam.modelPicker.' + JSON.stringify([owner.gatewayId, owner.workspaceId]);
+    const key = 'boxteam.modelPlanPicker.' + JSON.stringify([owner.gatewayId, owner.workspaceId]);
+    const agentDirectory = AgentDirectory.forWorkspace(0, { gateway_id: owner.gatewayId, workspace_id: owner.workspaceId });
     const lifetime = createManagementTargetLifecycle(t('composer.model.sourceGone'));
     const bindings = new DisposableStore();
-    const picker = request.anchor ? undefined : this.quick.createQuickPick<ModelPick>({ useSeparators: true });
-    let shown = false;
-    let loading = true;
-    let open = true;
-    let choose: (choice: Choice) => void;
+    const picker = anchor ? undefined : this.quick.createQuickPick<PlanPick>();
+    let open = true, shown = false, showHidden = false, submitting = false;
+    let selectionError: string | undefined;
+    let finish!: () => void;
     const current = this.current = { hide: () => {
       if (!open) return;
-      if (picker) picker.hide(); else this.widget.hide();
+      if (picker) picker.hide();
+      else this.widget.hide();
     } };
-    let showHidden = false;
-    let models: PickerModel[] = [];
     const load = () => this.storage.getObject<ModelPreferences>(key, StorageScope.WORKSPACE, EMPTY_MODEL_PREFERENCES);
-    const save = (model: ModelReference, action: 'favorite' | 'hide' | 'use') => {
+    const save = (id: string, action: 'favorite' | 'hide' | 'use') => {
       lifetime.check();
-      this.storage.store(key, updateModelPreference(load(), model, action), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+      this.storage.store(key, updateModelPreference(load(), id, action), StorageScope.WORKSPACE, StorageTarget.MACHINE);
     };
-    const favorite = button(Codicon.starEmpty, t('composer.model.favorite'));
-    const unfavorite = button(Codicon.starFull, t('composer.model.unfavorite'));
-    const hide = button(Codicon.eyeClosed, t('composer.model.hide'));
-    const unhide = button(Codicon.eye, t('composer.model.unhide'));
-    const defaults = button(Codicon.pin, t('composer.model.makeDefault'));
-    const settings = button(Codicon.settingsGear, t('workbench.settings.modelsProviders'));
-    const hiddenToggle = button(Codicon.eye, t('composer.model.showHidden'));
-    const visibleToggle = button(Codicon.eyeClosed, t('composer.model.hideHidden'));
-    const hiddenAction = bindings.add(new Action('hidden', t('composer.model.showHidden'), ThemeIcon.asClassName(Codicon.eye), true, async () => {
+    const changePreference = (id: string, action: 'favorite' | 'hide') => {
+      try {
+        save(id, action);
+        current.hide();
+      } catch (error) {
+        selectionError = errorMessage(error);
+        render();
+      }
+    };
+    const toggle = bindings.add(new Action('hidden', t('composer.model.showHidden'), ThemeIcon.asClassName(Codicon.eye), true, async () => {
       showHidden = !showHidden;
-      hiddenAction.label = t(showHidden ? 'composer.model.hideHidden' : 'composer.model.showHidden');
+      toggle.label = t(showHidden ? 'composer.model.hideHidden' : 'composer.model.showHidden');
       render();
     }));
+    const manage = { action: 'manage', id: 'manage' } as const;
+    const agentDefault = (agents = agentDirectory.getSnapshot().agents) =>
+      agents?.find(agent => agent.agent_id === request.agentId)?.default_model_plan_id;
+    const choose = async (choice: Choice) => {
+      if (!open || submitting) return;
+      if (choice.action === 'retry') { selectionError = undefined; await request.directory.refresh(); return; }
+      if (choice.action === 'manage') { current.hide(); request.onManage?.(); return; }
+      if (choice.id === request.currentPlanId) { current.hide(); return; }
+      if (!request.directory.getSnapshot().value?.plans.some(plan => plan.model_plan_id === choice.id)) return;
+      submitting = true;
+      selectionError = undefined;
+      render();
+      try {
+        lifetime.check();
+        const planId = choice.id === agentDefault() ? null : choice.id;
+        await request.onSelect(planId);
+        if (planId !== null) save(planId, 'use');
+        current.hide();
+      } catch (error) {
+        selectionError = errorMessage(error);
+      } finally {
+        submitting = false;
+        if (open) render();
+      }
+    };
+    const manageAction = request.onManage && bindings.add(new Action(
+      'manage', t('composer.plan.manage'), ThemeIcon.asClassName(Codicon.gear), true, () => choose(manage),
+    ));
     const render = () => {
+      if (!open) return;
+      const { value, error, loading } = request.directory.getSnapshot();
+      const { agents, error: agentsError } = agentDirectory.getSnapshot();
+      const agentsLoading = !agents && !agentsError;
+      const defaultId = agentDefault(agents);
+      const planLabel = (plan: ModelPlan) => plan.model_plan_id === defaultId ? t('composer.plan.default') : plan.name;
       const preferences = load();
-      const groups = modelPickerGroups(models, request.currentModel, preferences, showHidden);
-      if (!picker) {
-        const action = (id: string, label: string, run: () => void, icon?: ThemeIcon) => toAction({ id, label,
-          class: icon ? ThemeIcon.asClassName(icon) : undefined, run });
-        const items: IActionListItem<Choice>[] = groups.flatMap(group => [
-          { kind: ActionListItemKind.Header, label: group.kind === 'provider'
-            ? group.models[0].provider_name ?? group.providerId : t('composer.model.favorites') },
-          ...group.models.map(model => {
-            const reference = model.model_ref, id = modelPreferenceId(reference);
-            const checked = sameModel(reference, request.currentModel);
-            const selectable = model.available && !model.configuration_error;
-            const favorite = preferences.favorites.includes(id), hidden = preferences.hidden.includes(id);
-            return { kind: ActionListItemKind.Action,
-              item: { action: 'select', model: reference, checked, id } as Choice,
-              label: model.name ?? model.model, disabled: !selectable,
-              group: { title: '', icon: checked ? Codicon.check : Codicon.blank },
-              description: model.workspace_default ? t('composer.model.default') : undefined,
-              filterText: `${reference.provider_id} / ${reference.model_id} ${model.model} ${model.provider_name ?? ''}`,
-              tooltip: model.configuration_error || `${model.name ?? model.model}\n${reference.provider_id} / ${reference.model_id}`,
-              toolbarActions: [
-                action('favorite', t(favorite ? 'composer.model.unfavorite' : 'composer.model.favorite'), () => save(reference, 'favorite'), favorite ? Codicon.starFull : Codicon.starEmpty),
-                action('hide', t(hidden ? 'composer.model.unhide' : 'composer.model.hide'), () => save(reference, 'hide'), hidden ? Codicon.eye : Codicon.eyeClosed),
-                ...(selectable && !model.workspace_default ? [action('default', t('composer.model.makeDefault'), () => choose({ action: 'default', model: reference }), Codicon.pin)] : []),
-                ...(request.onManage ? [action('settings', t('workbench.settings.modelsProviders'), () => choose({ action: 'manage', model: reference }), Codicon.settingsGear)] : []),
-              ],
-            };
-          }),
-        ]);
-        if (!models.length) items.push({ kind: ActionListItemKind.Action, label: t(loading ? 'composer.model.loading' : 'composer.model.unavailable'), disabled: true });
-        if (request.onManage) items.push({ kind: ActionListItemKind.Separator }, { kind: ActionListItemKind.Action,
-          item: { action: 'manage' }, label: t('workbench.settings.modelsProviders'), group: { title: '', icon: Codicon.settingsGear } });
-        if (shown) {
-          const focused = this.widget.getFocusedElement<Choice>()?.item;
-          const id = focused && 'id' in focused ? focused.id : undefined;
-          // 列表重建会移除行内按钮；沿原接口恢复搜索焦点，避免更新被误判为失焦关闭。
-          const next = items.find(item => id !== undefined && item.item && 'id' in item.item && item.item.id === id)
-            ?? items.find(item => !item.disabled && item.item && 'id' in item.item);
-          this.widget.updateItems(items, next?.item && 'id' in next.item ? next.item.id : undefined,
-            { preserveScrollPosition: true, focusFilter: true });
-        }
-        else {
-          // 原生列表异步更新不重设外框宽度；两层使用同一有界宽度，避免候选超出可点击区域。
-          const width = Math.min(360, request.anchor!.ownerDocument.documentElement.clientWidth * 0.8 - 12);
-          this.widget.show('boxteam-model-picker', false, items, {
-            onSelect: choice => choose(choice),
-            onHide: () => { open = false; finish(); if (request.anchor?.isConnected) request.anchor.focus(); },
-          }, request.anchor!, undefined, undefined, { getWidgetAriaLabel: () => t('composer.model.search') }, {
-            showFilter: true, filterAsCombobox: true, filterPlaceholder: t('composer.model.search'), focusFilterOnOpen: true,
-            filterActions: [hiddenAction],
-            footerText: t('composer.model.quickPick'),
-            footerAction: action('quick', t('composer.model.quickPick'), () => choose({ action: 'quick' })),
-            preferredAnchorPosition: AnchorPosition.ABOVE, hideDefaultKeybindingTooltip: true,
-            minWidth: width, maxWidth: width, maxVisibleItems: 10,
-            stopToolbarPointerPropagation: true, tabThroughItemActions: true, multipleSelectionSupport: false,
-          });
-          shown = true;
-        }
+      const catalog = agentsLoading ? [] : value?.plans ?? [];
+      const defaultPlan = catalog.find(plan => plan.model_plan_id === defaultId);
+      const plans = catalog.filter(plan => plan.model_plan_id !== defaultId
+        && (showHidden || plan.model_plan_id === request.currentPlanId || !preferences.hidden.includes(plan.model_plan_id)));
+      if (defaultPlan) plans.unshift(defaultPlan);
+      const problem = selectionError ?? (error ? errorMessage(error) : undefined);
+      const retry: Choice = { action: 'retry', id: 'retry' };
+      if (picker) {
+        const active = picker.activeItems[0]?.id;
+        picker.busy = loading || agentsLoading || submitting;
+        picker.validationMessage = problem;
+        picker.buttons = [{ iconClass: ThemeIcon.asClassName(Codicon.eye), tooltip: toggle.label }];
+        picker.items = [
+          ...plans.map(plan => ({ id: plan.model_plan_id, label: planLabel(plan), description: describe(plan.primary),
+            detail: modelPlanSearch(plan), choice: { action: 'select', id: plan.model_plan_id } as const,
+            iconClass: ThemeIcon.asClassName(plan.model_plan_id === request.currentPlanId ? Codicon.check : Codicon.blank) })),
+          ...(error ? [{ id: 'retry', label: t('composer.plan.retry'), choice: retry }] : []),
+          ...(manageAction ? [{ id: manage.id, label: manageAction.label, choice: manage }] : []),
+        ];
+        const focused = picker.items.find(item => item.id === active);
+        if (focused) picker.activeItems = [focused];
         return;
       }
-      const active = picker.activeItems[0]?.id;
-      picker.buttons = [showHidden ? visibleToggle : hiddenToggle];
-      picker.items = groups.flatMap(group => [
-        { type: 'separator' as const, label: group.kind === 'provider'
-          ? group.models[0].provider_name ?? group.providerId : t(`composer.model.${group.kind}`) },
-        ...group.models.map(model => ({ id: modelPreferenceId(model.model_ref), label: model.name ?? model.model,
-          description: [`${model.model_ref.provider_id} / ${model.model_ref.model_id}`,
-            model.name ? model.model : '', model.provider_name ?? '', model.custom_llm_provider].filter(Boolean).join(' · '),
-          detail: [sameModel(model.model_ref, request.currentModel) ? t('composer.model.current') : '',
-            model.workspace_default ? t('composer.model.default') : '',
-            preferences.hidden.includes(modelPreferenceId(model.model_ref)) ? t('composer.model.hidden') : '',
-            model.configuration_error ?? ''].filter(Boolean).join(' · '),
-          model, buttons: [preferences.favorites.includes(modelPreferenceId(model.model_ref)) ? unfavorite : favorite,
-            preferences.hidden.includes(modelPreferenceId(model.model_ref)) ? unhide : hide,
-            ...(model.available && !model.configuration_error && !model.workspace_default ? [defaults] : []),
-            ...(request.onManage ? [settings] : [])],
-        })),
-      ]);
-      if (request.onManage) picker.items = [...picker.items, { label: t('workbench.settings.modelsProviders'), id: 'manage' }];
-      const focused = picker.items.find((item): item is ModelPick => item.type !== 'separator' && item.id === active);
-      if (focused) picker.activeItems = [focused];
+      const items: IActionListItem<Choice>[] = plans.map(plan => {
+        const id = plan.model_plan_id;
+        const favorite = preferences.favorites.includes(id);
+        const hidden = preferences.hidden.includes(id);
+        return { kind: ActionListItemKind.Action, item: { action: 'select', id }, label: planLabel(plan),
+          disabled: submitting, filterText: modelPlanSearch(plan),
+          group: { title: '', icon: id === request.currentPlanId ? Codicon.check : Codicon.blank },
+          hover: {
+            content: () => planHover(anchor!.ownerDocument, plan), expandable: true, tabThroughPanel: true,
+            actions: [
+              { commandId: 'boxteam.modelPlan.favorite', label: t(favorite ? 'composer.model.unfavorite' : 'composer.model.favorite'),
+                iconClass: ThemeIcon.asClassName(favorite ? Codicon.starFull : Codicon.starEmpty), run: () => changePreference(id, 'favorite') },
+              ...(id !== defaultId ? [{ commandId: 'boxteam.modelPlan.hide', label: t(hidden ? 'composer.model.unhide' : 'composer.model.hide'),
+                iconClass: ThemeIcon.asClassName(hidden ? Codicon.eye : Codicon.eyeClosed), run: () => changePreference(id, 'hide') }] : []),
+            ],
+          },
+        };
+      });
+      if (problem || !plans.length) items.unshift({ kind: ActionListItemKind.Action,
+        item: { ...retry, id: ':status' }, disabled: true, hideIcon: true,
+        label: problem ?? t(loading || agentsLoading ? 'composer.model.loading' : 'composer.plan.empty'), tooltip: problem });
+      if (error) items.push({ kind: ActionListItemKind.Action, item: retry, label: t('composer.plan.retry') });
+      if (shown) {
+        this.widget.updateItems(items, this.widget.getFocusedElement<Choice>()?.item?.id, { preserveScrollPosition: true });
+      } else {
+        const width = Math.min(246, anchor!.ownerDocument.documentElement.clientWidth * 0.8 - 12);
+        this.widget.show('boxteam-model-plan-picker', false, items, {
+          onSelect: choice => { void choose(choice); },
+          onHide: () => { open = false; finish(); if (anchor?.isConnected) anchor.focus(); },
+        }, anchor!, undefined, undefined, { getWidgetAriaLabel: () => t('composer.plan.search') }, {
+          showFilter: true, filterAsCombobox: true, filterPlaceholder: t('composer.plan.search'), focusFilterOnOpen: true,
+          filterActions: manageAction ? [toggle, manageAction] : [toggle],
+          preferredAnchorPosition: AnchorPosition.ABOVE, hideDefaultKeybindingTooltip: true,
+          minWidth: width, maxWidth: width, maxVisibleItems: 10,
+          multipleSelectionSupport: false,
+        });
+        shown = true;
+      }
     };
-    if (picker) {
-      picker.title = t('composer.model.search');
-      picker.placeholder = t('composer.model.search');
-      picker.matchOnDescription = true;
-      picker.matchOnDetail = true;
-      picker.sortByLabel = false;
-      picker.keepScrollPosition = true;
-    }
-    let finish: () => void;
+
     try {
-      const choice = await new Promise<Choice | undefined>((resolve, reject) => {
-        finish = () => resolve(undefined);
-        choose = (choice: Choice) => { resolve(choice); current.hide(); };
+      await new Promise<void>(resolve => {
+        finish = resolve;
         bindings.add(lifetime.token.onCancellationRequested(() => current.hide()));
         bindings.add(this.storage.onDidChangeValue(StorageScope.WORKSPACE, key, bindings)(render));
         if (picker) {
-          bindings.add(picker.onDidHide(() => { open = false; resolve(undefined); }));
-          bindings.add(picker.onDidTriggerButton(() => { showHidden = !showHidden; render(); }));
-          bindings.add(picker.onDidTriggerItemButton(event => {
-            const reference = event.item.model?.model_ref;
-            if (!reference) return;
-            try {
-              if (event.button === favorite || event.button === unfavorite) save(reference, 'favorite');
-              else if (event.button === hide || event.button === unhide) save(reference, 'hide');
-              else choose({ action: event.button === defaults ? 'default' : 'manage', model: reference });
-            } catch (error) { reject(error); picker.hide(); }
-          }));
+          picker.title = picker.placeholder = t('composer.plan.search');
+          picker.matchOnDescription = picker.matchOnDetail = true;
+          picker.sortByLabel = false;
+          picker.keepScrollPosition = true;
+          bindings.add(picker.onDidHide(() => { open = false; finish(); }));
+          bindings.add(picker.onDidTriggerButton(() => { void toggle.run(); }));
           bindings.add(picker.onDidAccept(() => {
             const item = picker.selectedItems[0];
-            if (!item) return;
-            if (!item.model) { choose({ action: 'manage' }); return; }
-            if (!item.model.available || item.model.configuration_error) {
-              picker.validationMessage = item.model.configuration_error || t('composer.model.unavailable'); return;
-            }
-            choose({ action: 'select', model: item.model.model_ref });
+            if (item) void choose(item.choice);
           }));
-          // 先建立原生控件生命周期，隐藏后不再呈现迟到的候选。
-          picker.busy = true;
           picker.show();
-        } else render();
-        void (async () => {
-          try {
-            const loaded = await request.loadModels();
-            if (!open) return;
-            lifetime.check();
-            models = loaded; loading = false; if (picker) picker.busy = false; render();
-          } catch (error) { if (open) { reject(error); current.hide(); } }
-        })();
+        }
+        bindings.add({ dispose: agentDirectory.subscribe(render) });
+        bindings.add({ dispose: request.directory.subscribe(render) });
+        render();
       });
-      if (!choice) return;
-      lifetime.check();
-      if (choice.action === 'quick') await this.show(owner, { ...request, anchor: undefined });
-      else if (choice.action === 'manage') request.onManage?.(choice.model);
-      else if (choice.action === 'default') await request.onSetWorkspaceDefault(choice.model);
-      else { await request.onSelect(choice.model); save(choice.model, 'use'); }
     } finally {
-      bindings.dispose(); picker?.dispose(); lifetime.dispose();
+      bindings.dispose();
+      picker?.dispose();
+      lifetime.dispose();
       if (this.current === current) this.current = undefined;
     }
   }
+
   hide(): void { this.current?.hide(); }
   override dispose(): void { this.hide(); super.dispose(); }
 }

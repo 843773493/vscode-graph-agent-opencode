@@ -140,6 +140,7 @@ registerAction2(class extends Action2 {
   async run(accessor: ServicesAccessor, request?: ConfigurationSourceOpenRequest): Promise<void> {
     const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService), files = accessor.get(IFileService);
     const groups = accessor.get(IEditorGroupsService);
+    const models = accessor.get(ITextModelService);
     const groupId = request?.editorOptions?.sourceGroup ?? request?.groupId ?? groups.activeGroup.id;
     const explicitLocation = request && parseSettingsLocation(request.location);
     const openToSide = request?.openToSide, editorOptions = { ...(request?.editorOptions ?? { pinned: true }), sourceGroup: groupId };
@@ -156,7 +157,7 @@ registerAction2(class extends Action2 {
       const group = openToSide ? SIDE_GROUP : request?.groupId ?? ACTIVE_GROUP;
       const resource = configSourceFiles(files).prepareEditor(location, location.source_key, document);
       if (request?.definitionPath) {
-        const reference = await accessor.get(ITextModelService).createModelReference(resource);
+        const reference = await models.createModelReference(resource);
         try {
           lifecycle.check();
           const model = reference.object.textEditorModel;
@@ -221,12 +222,12 @@ registerAction2(class extends Action2 {
   }
 });
 
-// 两个实体入口只选择原 Settings 输入的内容，不建立专用输入或另一份配置草稿。
-for (const kind of ['providers', 'agents'] as const) registerAction2(class extends Action2 {
-  constructor() { super({ id: kind === 'providers' ? 'boxteam.settings.modelsProviders' : 'boxteam.settings.agents',
-    title: kind === 'providers' ? commandTitle('workbench.settings.modelsProviders') : commandTitle('workbench.settings.agents'),
+// 实体入口只选择原 Settings 输入的内容，不建立专用输入或另一份配置草稿。
+for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerAction2(class extends Action2 {
+  constructor() { super({ id: kind === 'providers' ? 'boxteam.settings.modelsProviders' : `boxteam.settings.${kind}`,
+    title: commandTitle(kind === 'providers' ? 'workbench.settings.modelsProviders' : `workbench.settings.${kind}`),
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true }); }
-  async run(accessor: ServicesAccessor, location?: TargetSettingsLocation | WorkspaceOwner, definitionId?: string, definitionModelId?: string): Promise<void> {
+  async run(accessor: ServicesAccessor, location?: TargetSettingsLocation | WorkspaceOwner, definitionId?: string, definitionModelId?: string, revealAgentTools?: boolean): Promise<void> {
     const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService);
     const groups = accessor.get(IEditorGroupsService);
     const groupId = groups.activeGroup.id;
@@ -247,7 +248,7 @@ for (const kind of ['providers', 'agents'] as const) registerAction2(class exten
       lifecycle.check();
       if (!captured) return;
       if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));
-      const options: ISettingsEditorOptions & DefinitionEditorOptions = { pinned: true, sourceGroup: groupId, definitionKind: kind, definitionId, definitionModelId };
+      const options: ISettingsEditorOptions & DefinitionEditorOptions = { pinned: true, sourceGroup: groupId, definitionKind: kind, definitionId, definitionModelId, revealAgentTools };
       await editors.openEditor(parent.createInstance(SettingsEditor2Input, captured.location, captured.document),
         options);
     } finally { lifecycle.dispose(); }

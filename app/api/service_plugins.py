@@ -119,12 +119,13 @@ async def initialize_workspace_plugins(
     else:
         # 首次接入已有默认工作区时，保留其显式开关（包括空数组）；不覆盖用户选择。
         source = parse_source_text(document.jsonc)
-        plugins = cast(dict[str, dict[str, object]], source.get("plugins", {}))
+        workspace = source.get("settings", {}).get("workspace", {})
+        plugins = cast(dict[str, dict[str, object]], workspace.get("plugins", {}))
         if "entries" in plugins.get("runtime", {}):
             return APIResponse(data=True, request_id=request_id)
         entries = [binding.model_dump(mode="json", exclude={"workspace_id"}) for binding in payload.bindings]
         text = set_source_value(document.jsonc, ("config_version",), service.get_snapshot().to_dict()["config_version"])
-        text = set_source_value(text, ("plugins", "runtime", "entries"), entries)
+        text = set_source_value(text, ("settings", "workspace", "plugins", "runtime", "entries"), entries)
         saved = await service.save_source_edit(source_key=source_key, gateway_id=gateway_id,
             request=ConfigSourceEditRequest(
                 gateway_id=gateway_id, workspace_id=container.workspace_id, source_key=source_key,

@@ -111,7 +111,9 @@ class TerminalOperations(ResourceOperations):
         self, record: OwnedResourceRecord, call: Callable[[], Awaitable[TerminalSnapshot]],
     ) -> TerminalSnapshot:
         # 工作区命令完成与普通工具调用共用回执链；只有已核实终态才能结清受管cwd占用。
-        async with resource_operation_dispatch(self._owner, record, self._lease_refs[record.resource_id], operation=self):
+        async with resource_operation_dispatch(
+            self._owner, record, self._lease_refs[record.resource_id], operation=self, single_request=True,
+        ):
             result = await call()
             runtime = result.get("terminal", result)
             if not isinstance(runtime, dict):

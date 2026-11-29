@@ -10,14 +10,15 @@ from typing import Protocol
 from app.abstractions.workspace_resources import (
     ResourceChanges,
     ResourceRequestError,
+    ResourceRequestNotDispatched,
     ResourceTransport,
 )
 
 TerminalSnapshot = dict[str, object]
 
 
-class TerminalPluginDisabled(ValueError):
-    """当前配置未开启 Terminal，不能取得业务调用准入。"""
+class TerminalPluginDisabled(ResourceRequestNotDispatched):
+    """当前配置没有启用的 Terminal 绑定，本次请求未发出。"""
 
 
 class TerminalWorkingDirectories(Protocol):

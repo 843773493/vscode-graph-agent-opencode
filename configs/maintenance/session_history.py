@@ -15,9 +15,13 @@ from typing import Literal, cast
 from uuid import uuid4
 
 from app.core.atomic_fs import fsync_directory
+from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_catalog_store.migrations.v11_sqlite_to_v12_sqlite import (
     upgrade_catalog_v11,
     validate_catalog_v11,
+)
+from app.core.session_catalog_store.migrations.v13_sqlite_to_v14_sqlite import (
+    upgrade_catalog_v13,
 )
 from app.core.session_catalog_store.validators import validate_session_storage_identity
 from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
@@ -28,7 +32,11 @@ from app.core.session_control_store.migrations.v20_sqlite_to_v21_sqlite import (
     upgrade_control_v20,
     validate_control_v20,
 )
+from app.core.session_control_store.migrations.v22_sqlite_to_v23_sqlite import (
+    upgrade_control_v22,
+)
 from app.core.sqlite_state import sqlite_file_uri
+from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.rollout_context.storage.migrations.v26_sqlite_to_v28_sqlite import (
     upgrade_rollout_v26,
     validate_rollout_v26,
@@ -81,6 +89,29 @@ def _checkpoint(path: Path) -> None:
             raise RuntimeError(f"历史 SQLite 仍有活跃使用者，保留原件: {path}")
 
 
+def require_current_session_catalog(workspace: Path) -> None:
+    """启动只核对目录版本；固定历史转换是独立的离线操作。"""
+    catalog = workspace / ".boxteam/navigation/session-catalog.sqlite"
+    if not catalog.exists():
+        return
+    with closing(_readonly(catalog)) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version == SessionCatalogStore.SCHEMA_VERSION:
+        return
+    if version == 12:
+        raise ValueError(
+            f"会话目录 catalog v12 无通用升级链，保留原件: {catalog}。"
+            "已授权的 dev 模型方案来源请用 configs.maintenance.model_plans --preview 核对。"
+        )
+    if version == 11:
+        raise ValueError(
+            f"旧会话历史转换只到 catalog v12，缺少可用于当前版本的升级链，保留原件: {workspace}"
+        )
+    raise ValueError(
+        f"会话目录 catalog v{version} 缺少可用于当前 v{SessionCatalogStore.SCHEMA_VERSION} 的升级链，保留原件: {catalog}"
+    )
+
+
 def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
     """只从已登记的 catalog 及 main Thread 读取来源，不扫盘补身份。"""
     root = workspace / ".boxteam"
@@ -89,7 +120,7 @@ def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
         return None
     with closing(_readonly(catalog)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version == 12:
+        if version in {12, SessionCatalogStore.SCHEMA_VERSION}:
             return None
         validate_catalog_v11(connection)
         sessions = connection.execute("SELECT * FROM nodes WHERE kind='session'").fetchall()
@@ -168,30 +199,34 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
     assets: list[MigrationAsset] = []
     discarded: list[dict[str, object]] = []
 
-    def asset(path: Path, before: Path, after: Path, *, retire: bool = False) -> None:
-        if path.exists():
-            atomic_write(before, path.read_bytes(), 0o600)
+    def asset(path: Path, before: Path, after: Path) -> None:
         assets.append({"kind": "file", "path": str(path), "before": str(before), "after": str(after),
-                       "before_digest": _digest(before), "after_digest": None if retire else _digest(after)})
+                       "before_digest": _digest(before), "after_digest": _digest(after)})
 
     for index, (path, convert) in enumerate(plan.databases):
         _checkpoint(path)
         before, after = backup_root / f"db-{index}.before.sqlite", backup_root / f"db-{index}.after.sqlite"
-        atomic_write(after, path.read_bytes(), 0o600)
+        atomic_write(before, path.read_bytes(), 0o600)
+        atomic_write(after, before.read_bytes(), 0o600)
         with closing(sqlite3.connect(after)) as candidate:
             candidate.row_factory = sqlite3.Row
             convert(candidate)
         asset(path, before, after)
     for index, (directory, session_id, thread_id) in enumerate(plan.traces):
-        after = backup_root / f"trace-{index}.after.sqlite"
-        counts = convert_trace_v1(directory, after, session_id=session_id, main_thread_id=thread_id)
-        if counts:
-            discarded.append({"session_id": session_id, "counts": counts})
-        asset(directory / "trace.sqlite", backup_root / f"trace-{index}.absent", after)
+        before = backup_root / f"trace-{index}.before"
         for name in LEGACY_FILES:
             path = directory / name
             if path.exists():
-                asset(path, backup_root / f"trace-{index}.{name}.before", backup_root / "absent", retire=True)
+                atomic_write(before / name, path.read_bytes(), 0o600)
+        after = backup_root / f"trace-{index}.after.sqlite"
+        counts = convert_trace_v1(before, after, session_id=session_id, main_thread_id=thread_id)
+        if counts:
+            discarded.append({"session_id": session_id, "counts": counts})
+        asset(directory / "trace.sqlite", backup_root / "absent", after)
+        for name in LEGACY_FILES:
+            asset(directory / name, before / name, backup_root / "absent")
+    fsync_directory(backup_root)
+    fsync_directory(backup_root.parent)
     return {"format_version": 1, "action": "session-history", "state": "prepared", "workspaces": [str(plan.workspace)],
             "source_commit": plan.source_commit, "discarded_trace_events": discarded,
             "assets": assets, "backup_root": str(backup_root), "settings": None,
@@ -199,9 +234,52 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
             "databases": [], "format_notice": "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。"}
 
 
-def migrate_session_history(workspace: Path, *, restore: bool = False, queue_dispatch: bool = False) -> dict[str, object] | None:
+def preview_thread_selection(workspace: Path) -> SessionHistoryPlan:
+    box = workspace / ".boxteam"
+    catalog = box / "navigation/session-catalog.sqlite"
+    workspace_id = read_workspace_id(workspace)
+    databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
+    with closing(_readonly(catalog)) as connection:
+        if connection.execute("PRAGMA user_version").fetchone()[0] != 13:
+            raise ValueError(f"Thread 选择转换只接受 catalog v13: {catalog}")
+        if (connection.execute("SELECT 1 FROM nodes WHERE state<>'active'").fetchone()
+                or connection.execute("SELECT 1 FROM session_creation_records WHERE state='preparing'").fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM fork_source_captures WHERE state NOT IN ('materialized','aborted') "
+                    "OR export_release_state='pending'"
+                ).fetchone()):
+            raise ValueError(f"dev 会话创建、删除或 fork 尚未结算: {workspace}")
+        for row in connection.execute(
+            "SELECT node_id, main_thread_id, created_at, storage_relative_locator, workspace_id, "
+            "current_agent_id, current_model_plan_id FROM nodes WHERE kind='session'"
+        ):
+            session_id, thread_id, created, locator, owner, agent_id, model_plan_id = row
+            validate_session_storage_identity(session_id, datetime.fromisoformat(created), locator)
+            node = box / locator
+            path = node / "session-control.sqlite"
+            if owner != workspace_id or not path.is_file() or path.resolve() != path:
+                raise ValueError(f"会话控制库与登记来源不符: {path}")
+            if (node / "pending_requests.json").exists():
+                raise ValueError(f"旧待执行请求须由原运行时结算后再转换: {node}")
+            databases.append((path, partial(upgrade_control_v22, path=path, main_thread_id=thread_id,
+                                            agent_id=agent_id, model_plan_id=model_plan_id)))
+    databases.append((catalog, partial(upgrade_catalog_v13, path=catalog)))
+    return SessionHistoryPlan(workspace, tuple(databases), (), "436395bfd48c5558ea8acdd14d7cfdeb11292f69")
+
+
+def migrate_session_history(
+    workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
+) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
-    journal_path = workspace / ".boxteam" / (".session-queue-dispatch-migration.json" if queue_dispatch else ".session-history-migration.json")
+    journal_name = ".session-history-migration.json"
+    plan_builder = preview_session_history
+    if queue_dispatch:
+        journal_name = ".session-queue-dispatch-migration.json"
+        plan_builder = preview_queue_dispatch
+    if thread_selection:
+        journal_name = ".session-thread-selection-migration.json"
+        plan_builder = preview_thread_selection
+    journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
         _lock_databases([workspace / ".boxteam/state/workspace.sqlite"], stack)
@@ -215,18 +293,17 @@ def migrate_session_history(workspace: Path, *, restore: bool = False, queue_dis
         if journal is None:
             if restore:
                 raise ValueError("没有可恢复的会话历史迁移原件")
-            plan = preview_queue_dispatch(workspace) if queue_dispatch else preview_session_history(workspace)
+            plan = plan_builder(workspace)
             if plan is None:
                 return None
             journal = _prepare(plan)
             atomic_write(journal_path, _json_bytes(journal), 0o600)
-        elif restore or journal["state"] != "completed":
-            # 中断后及显式恢复同样先合入 WAL，防止 CAS 遗漏只存在于 WAL 的新事实。
+        if restore or journal["state"] != "completed":
+            # 发布时也先合入 WAL，再按冻结原件做 CAS，避免遗漏备份之后的已提交页。
             for entry in journal["assets"]:
                 path = Path(entry["path"])
                 if path.suffix == ".sqlite" and path.exists():
                     _checkpoint(path)
-        if restore or journal["state"] != "completed":
             _publish(journal_path, journal, {}, restore=restore or journal["state"] == "restoring")
             for directory in {Path(asset["path"]).parent for asset in journal["assets"]}:
                 fsync_directory(directory)
@@ -237,7 +314,26 @@ def migrate_session_history(workspace: Path, *, restore: bool = False, queue_dis
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
-    parser.add_argument("--restore", action="store_true")
-    parser.add_argument("--queue-dispatch", action="store_true", help="显式转换已授权的 dev 控制库 v20／历史索引 v34")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true")
+    mode.add_argument("--restore", action="store_true")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--queue-dispatch", action="store_true", help="显式转换已授权的 dev 控制库 v20／历史索引 v34")
+    source.add_argument("--thread-selection", action="store_true", help="显式转换已授权的 dev catalog v13／控制库 v22")
     args = parser.parse_args()
-    print(json.dumps(migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch), ensure_ascii=False))
+    if args.preview:
+        workspace = args.workspace.expanduser().resolve(strict=True)
+        if args.thread_selection:
+            plan = preview_thread_selection(workspace)
+            for path, convert in plan.databases:
+                with closing(_readonly(path)) as before, closing(sqlite3.connect(":memory:")) as after:
+                    before.backup(after)
+                    convert(after)
+        else:
+            plan = preview_queue_dispatch(workspace) if args.queue_dispatch else preview_session_history(workspace)
+        result = {"state": "preview", "databases": [str(path) for path, _ in plan.databases] if plan else [],
+                  "traces": [str(path) for path, _, _ in plan.traces] if plan else []}
+    else:
+        result = migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch,
+                                         thread_selection=args.thread_selection)
+    print(json.dumps(result, ensure_ascii=False))

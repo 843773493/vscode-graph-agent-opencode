@@ -1,5 +1,5 @@
-import type { Agent, APIResponse, ModelReference, WorkspaceInfo } from "../types/backend";
-import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
+import type { Agent, APIResponse, ModelPlans, WorkspaceInfo } from "../types/backend";
+import { workspaceOwnerFromKey, type GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
 import {
   gatewayWorkspaceRequestHeaders,
   requestJson,
@@ -41,7 +41,7 @@ export async function listAgents(
 
 export async function setWorkspaceDefaultAgent(
   port: number,
-  agentId: string,
+  agentId: string | null,
   workspaceId: AgentWorkspaceTarget,
 ): Promise<Agent[]> {
   return unwrapApiData(
@@ -49,29 +49,44 @@ export async function setWorkspaceDefaultAgent(
       port,
       "/api/v1/agents/workspace-default",
       {
-        method: "PUT",
+        method: agentId === null ? "DELETE" : "PUT",
         headers: agentHeaders(workspaceId),
-        body: JSON.stringify({ agent_id: agentId }),
+        body: agentId === null ? undefined : JSON.stringify({ agent_id: agentId }),
       },
     ),
   );
 }
 
-export async function setWorkspaceDefaultModel(
+export async function setWorkspaceDefaultModelPlan(
   port: number,
   agentId: string,
-  model: ModelReference,
+  modelPlanId: string | null,
   workspaceId: AgentWorkspaceTarget,
 ): Promise<Agent[]> {
   return unwrapApiData(
     await requestJson<APIResponse<Agent[]>>(
       port,
-      `/api/v1/agents/${encodeURIComponent(agentId)}/workspace-default-model`,
+      `/api/v1/agents/${encodeURIComponent(agentId)}/workspace-default-model-plan`,
       {
-        method: "PUT",
+        method: modelPlanId === null ? "DELETE" : "PUT",
         headers: agentHeaders(workspaceId),
-        body: JSON.stringify({ model }),
+        body: modelPlanId === null ? undefined : JSON.stringify({ model_plan_id: modelPlanId }),
       },
     ),
   );
+}
+
+export async function listModelPlans(
+  port: number,
+  target: AgentWorkspaceTarget,
+  includeModels = false,
+  signal?: AbortSignal,
+): Promise<ModelPlans> {
+  const workspaceId = typeof target === "string" ? workspaceOwnerFromKey(target).workspaceId : target.workspace_id;
+  const path = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/model-plans${includeModels ? "?include_models=true" : ""}`;
+  const result = unwrapApiData(await requestJson<APIResponse<ModelPlans>>(port, path, {
+    headers: agentHeaders(target), signal,
+  }));
+  if (result.workspace_id !== workspaceId) throw new Error("模型方案目录归属不匹配");
+  return result;
 }

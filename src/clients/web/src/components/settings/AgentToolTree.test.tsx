@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create } from "react-test-renderer";
 import type { ToolCatalogItem } from "../../types/toolTesting";
-import ComposerToolTree, { type ToolGroup } from "./ComposerToolTree";
+import AgentToolTree, { type ToolGroup } from "./AgentToolTree";
 
 function tool(
   toolId: string,
@@ -36,13 +36,12 @@ function renderTree(
   },
 ) {
   return create(
-    <ComposerToolTree
+    <AgentToolTree
       groups={[group]}
       loading={false}
       savingToolIds={new Set()}
       runs={new Map()}
       testingTools={new Set()}
-      canRunTests={true}
       collapsedGroups={new Set()}
       onToggleCollapsed={() => {}}
       onToggleGroupCapability={callbacks.onToggleGroupCapability}
@@ -53,7 +52,7 @@ function renderTree(
   );
 }
 
-describe("ComposerToolTree 工具能力按钮", () => {
+describe("AgentToolTree 工具能力按钮", () => {
   test("使用工具和眼睛两个图标按钮，不再渲染复选框", () => {
     const renderer = renderTree(
       {

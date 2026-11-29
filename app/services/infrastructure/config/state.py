@@ -344,6 +344,11 @@ def prepare_config_for_persistence(
                 key_text = str(key)
                 item_path = (*path, key_text)
                 if key_text in _SECRET_FIELD_NAMES and isinstance(item, str):
+                    if item.startswith(_LITERAL_SECRET_PREFIX):
+                        raise SecretReferenceRequiredError(
+                            "旧配置含不可逆秘密摘要，须从原配置重新导入有效引用: path="
+                            + "/".join(item_path)
+                        )
                     reference = normalize_secret_reference(item)
                     # 字面量自包含：无需也不能解析环境变量。
                     # 模型凭据在执行准入时按实际候选解析；配置恢复只核对其引用。

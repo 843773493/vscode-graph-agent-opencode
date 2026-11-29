@@ -140,10 +140,10 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         assert [row["phase"] for row in finished["queue"]] == ["terminal"] * 3
         assert [row["outcome"] for row in finished["outcomes"]] == ["completed"] * 3
         assert [row["status"] for row in finished["turns"]] == ["completed"] * 3
-        # 流 block、checkpoint 消息和替换后的 final_answer 可各有 canonical carrier。
-        # 一次执行由模型身份和唯一最终逻辑结果证明，不能把合法 carrier 当作重复回答。
+        # 最终 Item 由 Turn 记录指向现存消息组，流式块仍有自己的 Item。
+        final_item_ids = {row["final_item_id"] for row in finished["turns"]}
         final_outputs = [row for row in finished["outputs"]
-                         if json.loads(row["projection_manifest_json"])["projection_identity"].get("phase") == "final_answer"]
+                         if row["item_id"] in final_item_ids]
         assert len(final_outputs) == 3
         assert [row["item_id"] for row in final_outputs] == [row["final_item_id"] for row in finished["turns"]]
         assert all(row["status"] == "completed" for row in finished["outputs"])

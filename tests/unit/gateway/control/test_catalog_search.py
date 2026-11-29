@@ -146,7 +146,7 @@ def test_catalog_cache_round_trip_preserves_logical_search_without_locators(
     catalog_service._save_snapshot(catalog_snapshot)
     path = catalog_service._cache_path(OWNER)
     raw = path.read_text()
-    assert json.loads(raw)["schema_version"] == 3
+    assert json.loads(raw)["schema_version"] == 4
     assert "storage_relative_path" not in raw
     assert _offline_target().root_path not in raw
     loaded = catalog_service._load_snapshot(OWNER)
@@ -238,7 +238,7 @@ def test_mirror_search_uses_owner_creation_key_before_id_for_same_name(
     assert [item.node.node_id for item in matches] == ["session-z"]
 
 
-@pytest.mark.parametrize("schema_version", [1, 2, 3])
+@pytest.mark.parametrize("schema_version", [3, 4])
 def test_catalog_cache_rejects_old_locator_without_rewriting_or_echoing_it(
     catalog_service: GatewaySessionCatalogSearchService,
     catalog_snapshot: _CatalogSnapshot,
@@ -256,7 +256,7 @@ def test_catalog_cache_rejects_old_locator_without_rewriting_or_echoing_it(
         catalog_service._load_snapshot(OWNER)
     assert locator not in str(caught.value)
     assert str(path) not in str(caught.value)
-    if schema_version != 3:
+    if schema_version != 4:
         assert "版本不兼容" in str(caught.value)
     else:
         assert "storage_relative_path" in str(caught.value)
@@ -465,23 +465,22 @@ async def test_catalog_failures_preserve_target_and_snapshot_without_publishing_
         assert "catalog-search-marker" not in message
         assert "stage=session_catalog_sync" in message and target.workspace_id in message
         diagnostic, = [record for record in caplog.records if record.name == "app.core.failures"]
-        assert diagnostic.exc_info is not None
-        original = diagnostic.exc_info[1]
-        assert original is not None
+        assert diagnostic.exc_info is None
         failed_requests = [request for request in calls if request.url.host == "failed.test"]
         assert all(request.headers["X-Request-ID"] in diagnostic.getMessage() for request in failed_requests)
         expected_owners = {"failed.test": target.workspace_id, "healthy.test": healthy.workspace_id}
         assert len(calls) == (3 if failure == "cache" else 2) and {request.url.host for request in calls} == set(expected_owners)
         assert all(request.headers["X-BoxTeam-Workspace-Id"] == expected_owners[request.url.host] for request in calls)
         if failure == "transport":
-            assert original is native_error
+            assert "error=ReadError" in message and "ReadError: 目录传输失败" in caplog.text
         elif failure == "cache":
-            assert original is cache_error
             assert "errno=13" in message
+            assert "PermissionError:" in caplog.text
         elif failure == "validation":
-            assert isinstance(original, ValidationError) and original.errors()[0]["input"] == native_path
+            assert "error=ValidationError" in message and "catalog_revision" in caplog.text
+            assert "catalog-search-marker" not in caplog.text
         else:
-            assert isinstance(original, httpx.HTTPStatusError) and original.response.status_code == 503
+            assert "HTTPStatusError:" in caplog.text
             assert "status=503" in message
         if failure != "validation":
             assert "catalog-search-marker" in caplog.text
@@ -517,13 +516,16 @@ async def test_authoritative_access_rejection_removes_memory_and_restart_mirror(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("previously_confirmed", [False, True])
 async def test_warm_browse_and_periodic_sync_share_version_read_without_export_or_disk(
-    catalog_service, catalog_snapshot, monkeypatch,
+    catalog_service, catalog_snapshot, monkeypatch, previously_confirmed,
 ):
     import asyncio
     target = replace(_offline_target(), backend_url="http://workspace.test")
     catalog_service._registry.upsert(target)
     catalog_service._snapshots[OWNER] = catalog_snapshot
+    if previously_confirmed:
+        catalog_service._confirmed_at[OWNER] = catalog_snapshot.updated_at
     entered, release = asyncio.Event(), asyncio.Event()
     requests = []
     async def respond(request):
@@ -542,7 +544,9 @@ async def test_warm_browse_and_periodic_sync_share_version_read_without_export_o
         joined = asyncio.create_task(catalog_service._sync_workspace(target, request_id="req_request"))
         for index in range(20):
             page = catalog_service.browse_mirror(target, path=["session-catalog", "children"], query=httpx.QueryParams(), request_id=f"req_browse_{index}")
-            assert page.catalog_revision == 7 and page.sync.stale and page.sync.source == "gateway_mirror"
+            assert page.catalog_revision == 7 and page.sync.source == "gateway_mirror"
+            assert page.sync.stale is not previously_confirmed
+            assert page.sync.authoritative_confirmed_at == (catalog_snapshot.updated_at if previously_confirmed else None)
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending

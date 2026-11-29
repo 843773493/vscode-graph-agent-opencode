@@ -6,16 +6,17 @@ import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from inspect import getclosurevars
 from typing import Annotated, Any
+from uuid import UUID
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents import create_agent
 from langchain.agents.factory import _build_commands
 from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest
-from langchain_core.messages import AnyMessage
+from langchain_core.messages import AIMessage, AnyMessage
 from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool
 from langgraph._internal._runnable import RunnableCallable
@@ -30,6 +31,12 @@ from app.agents.model_call_execution import (
     DerivedModelResult,
     ModelCallExecution,
 )
+from app.agents.model_capability_routing import (
+    ProviderModelCandidate,
+    RejectedModelResponse,
+    route_model_candidates,
+)
+from app.agents.model_retry_policy import allows_external_model_retry
 from app.agents.providers.wire_finalize import chat_wire_profile
 from app.agents.tool_node_adapter import (
     DerivedToolPolicyMiddleware,
@@ -37,6 +44,7 @@ from app.agents.tool_node_adapter import (
 )
 from app.core.execution_pause import bind_execution_pause, execution_pause_boundary
 from app.core.failures import is_provider_failure, public_error
+from app.core.identifier import create_uuid_hex
 from app.core.job_event_bus import EVENT_FACTORY_REGISTRY, EventType
 from app.core.model_delta_context import (
     reset_current_model_delta_sink,
@@ -156,7 +164,9 @@ def create_model_call_agent(
 
 async def run_derived_agent(
     initial: DerivedModelRequest, *, execution: ModelCallExecution,
-    max_model_calls: int,
+    max_model_calls: int, candidates: Sequence[ProviderModelCandidate],
+    charge_dispatch: Callable[[], None] | None = None,
+    accept_output: Callable[[AIMessage], None] | None = None,
     tools: Sequence[BaseTool] = (), middleware: Sequence[AgentMiddleware] = (),
     allowed_tool_ids: tuple[str, ...] = (),
     derived_tool_permit: Callable[[str], bool] | None = None,
@@ -181,30 +191,24 @@ async def run_derived_agent(
             )
             await trace_sink.append(initial.admission.session_id, event)
 
-    async def request_for(request: ModelRequest) -> DerivedModelRequest:
-        nonlocal calls, last_request
-        if calls == 0:
-            planned = initial
-        else:
-            if last_result is None:
-                raise ValueError("派生执行没有后续工具循环请求绑定")
-            planned = await run_sync_shielded(
-                execution.continue_derived_request, last_request, last_result, request,
-            )
-            if planned.admission != initial.admission or planned.reference != initial.reference:
-                raise ValueError("source-mismatch: 派生工具循环改变了 execution 归属")
+    def before_dispatch() -> int:
+        nonlocal calls
+        if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
+            raise TimeoutError("派生任务已超过绝对期限")
         if calls >= max_model_calls:
             raise ValueError("derived-call-budget-exhausted: 派生模型调用次数已耗尽")
+        if charge_dispatch is not None:
+            charge_dispatch()
         calls += 1
-        last_request = replace(planned, model_call_attempt=calls)
-        return last_request
-
-    def receive(result: DerivedModelResult) -> None:
-        nonlocal last_result
-        last_result = result
+        return calls
 
     async def converge(outcome: str, error: BaseException | None = None) -> None:
         nonlocal completed
+        failure_code = "derived_execution_failed"
+        if error is not None and is_provider_failure(error):
+            failure_code = "provider_failure"
+            if initial.model.invocation_purpose == "compaction" and not allows_external_model_retry(error):
+                failure_code = "provider_retry_disallowed"
         with bind_execution_pause(None):
             delta_token = set_current_model_delta_sink(None)
             scope_token = set_current_turn_execution_scope(None)
@@ -216,8 +220,7 @@ async def run_derived_agent(
                     assembly_id=None if last_result is None else last_result.dispatch_ref.assembly_id,
                     checkpoint_ns=initial.checkpoint_ns,
                     completion_deadline=completion_deadline if outcome == "completed" else None,
-                    failure=None if error is None else public_error(error,
-                        code="provider_failure" if is_provider_failure(error) else "derived_execution_failed", stage="derived-execution"),
+                    failure=None if error is None else public_error(error, code=failure_code, stage="derived-execution"),
                 )
             finally:
                 reset_current_turn_execution_scope(scope_token)
@@ -225,9 +228,41 @@ async def run_derived_agent(
         completed = outcome == "completed"
 
     async def invoke_derived(request: ModelRequest):
-        result = await execution.aexecute_derived(await request_for(request), publish=publish)
-        receive(result)
-        return result.response
+        nonlocal last_request, last_result
+        planned = initial if last_result is None else await run_sync_shielded(
+            execution.continue_derived_request, last_request, last_result, request,
+        )
+        if planned.admission != initial.admission or planned.reference != initial.reference:
+            raise ValueError("source-mismatch: 派生工具循环改变了 execution 归属")
+
+        call_id = planned.model_call_id
+
+        async def attempt(candidate: ProviderModelCandidate, _last: bool) -> DerivedModelResult:
+            nonlocal call_id, last_request
+            if call_id is None:
+                call_id = str(UUID(hex=create_uuid_hex(namespace=f"model_call/{initial.admission.session_id}/{initial.admission.thread_id}")))
+            plan, preparation = execution.project_derived_target(
+                planned.plan, planned.preparation, candidate.model, plan_id=f"{planned.plan.plan_id}:{call_id}",
+            )
+            candidate_request = replace(planned, model=candidate.model, plan=plan,
+                                        preparation=preparation, model_call_id=call_id)
+            call_id = None
+            def accept(output: AIMessage) -> None:
+                if not output.tool_calls and not output.text.strip():
+                    raise RejectedModelResponse("派生模型没有可接纳的正文或工具调用")
+                if accept_output is not None:
+                    accept_output(output)
+
+            result = await execution.aexecute_derived(
+                candidate_request, publish=publish, before_dispatch=before_dispatch, accept_response=accept,
+            )
+            last_request = candidate_request
+            return result
+
+        last_result = await route_model_candidates(
+            candidates, attempt, lambda payload: publish(EventType.MODEL_FAILED, payload),
+        )
+        return last_result.response
 
     try:
         admission = initial.admission

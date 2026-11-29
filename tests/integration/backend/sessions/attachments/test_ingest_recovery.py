@@ -280,7 +280,7 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
         identity = UserExecutionIdentity(job_id="job_steer_target", turn_id="turn_steer_target",
                                          admission_idempotency_key="adm_steer_target")
         target = case.messages.accept_user_message(root, execution_identity=identity, queue_input=ExecutionQueueInput(
-            execution_binding=identity, message_id=root.message_id, agent_id="default", model=None,
+            execution_binding=identity, message_id=root.message_id, agent_id="default", model_plan_id="default",
             queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=root.created_at.isoformat(),
         ))
@@ -314,7 +314,7 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
             )
             case.messages.accept_user_message(message, execution_identity=queued_identity, queue_input=ExecutionQueueInput(
                 execution_binding=queued_identity, message_id=message.message_id, agent_id="default",
-                model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
                 created_at=message.created_at.isoformat(),
             ))
     (ref,) = tuple(case.store._catalog.connection.execute("SELECT attachment_id FROM attachment_directories"))
@@ -350,7 +350,7 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
             )
             record = case.messages.accept_job_input(job, queue_input=ExecutionQueueInput(
                 execution_binding=queued_identity, message_id=message.message_id, agent_id="default",
-                model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
                 created_at=message.created_at.isoformat(),
             ))
         assert record.cursor.admission.job_id == queued_identity.job_id
@@ -400,14 +400,14 @@ async def test_recovery_releases_only_unaccepted_message_reference(
             execution_binding=InternalExecutionIntent(message_id=message.message_id,
                 execution_id=create_prefixed_id("intr"), admission_idempotency_key=create_prefixed_id("adm")),
         )
-        case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
+        case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
     else:
         queued_identity = UserExecutionIdentity(
             job_id=create_prefixed_id("job"), turn_id=create_prefixed_id("turn"), admission_idempotency_key=create_prefixed_id("adm"),
         )
         case.messages.accept_user_message(message, execution_identity=queued_identity, queue_input=ExecutionQueueInput(
             execution_binding=queued_identity, message_id=message.message_id, agent_id="default",
-            model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+            model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=message.created_at.isoformat(),
         ))
     with closing(case.control()) as control:

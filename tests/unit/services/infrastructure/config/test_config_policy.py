@@ -62,6 +62,14 @@ def test_builtin_policies_cover_workspace_and_gateway_restart_boundaries():
     assert gateway_config_policy().restart_paths(("/logging/runtime/level",)) == ()
 
 
+def test_agent_directory_edits_publish_without_workspace_restart():
+    registry = workspace_config_policy()
+    paths = ("/agents/reviewer", "/agents/reviewer/name", "/agents/reviewer/tools/enabled")
+    assert registry.restart_paths(paths) == ()
+    assert registry.activation_scope_for(paths) == "next_job"
+    assert registry.activation_scope_for(("/default_agent",)) == "next_session"
+
+
 def test_activation_scope_exposes_mixed_and_restart_candidate_boundaries():
     assert workspace_config_policy().activation_scope_for(
         ("/runtime/agent/run/timeout_seconds",)

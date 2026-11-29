@@ -5,9 +5,7 @@ from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Protocol
 
-from langchain_core.tools import StructuredTool
-
-from app.agents.policy import parse_custom_tool_specs
+from app.agents.policy import resolve_agent_custom_tool_specs
 from app.services.infrastructure.config import ConfigSnapshot
 from app.services.infrastructure.config_service import ConfigService
 
@@ -90,6 +88,7 @@ class AgentToolCatalog:
         )
         from app.agents.tool_invocation_context import ToolInvocationContext
         from app.agents.tools.skill_loading import SKILL_LOAD_TOOL
+        from app.agents.tools.terminal import apply_terminal_tool_ui
         from app.agents.tools.tool_discovery import SEARCH_TOOLS_TOOL
         from app.agents.workspace_backend import build_workspace_backend
         from app.services.mapping.tool_catalog import tools_to_catalog_definitions
@@ -115,8 +114,8 @@ class AgentToolCatalog:
             mcp_connection_service=dependencies.get_mcp_connection_service(),
             gateway_channel_client=dependencies.get_gateway_channel_client(),
         )
-        specs = parse_custom_tool_specs(
-            self._config_service.get_agent_tool_config(agent_id).get("custom", []),
+        specs = resolve_agent_custom_tool_specs(
+            self._config_service.get_agent_tool_config(agent_id)["custom"],
             context=f"agent {agent_id} 的 tools.custom",
         )
         custom = build_custom_tools(specs, context=context)
@@ -134,12 +133,9 @@ class AgentToolCatalog:
             session_communication_service=context.session_communication_service,
             include_test_tools=self._config_service.development_test_tools_enabled(),
             include_team_tools=self._config_service.get_agent_run_mode() == "team",
+            agents=self._config_service.list_agents(),
         )
-        for tool in default:
-            if isinstance(tool, StructuredTool) and tool.coroutine is not None and tool.coroutine.__module__ == "app.agents.tools.terminal":
-                ui = self._config_service.get_plugin_tool_ui(tool.name, plugin_id="terminal", service_id="http")
-                if ui is not None:
-                    tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
+        apply_terminal_tool_ui([*default, *custom], self._config_service)
         middleware = build_deep_agent_tool_middleware(
             backend=build_workspace_backend(self._workspace_root),
             workspace_root=self._workspace_root,

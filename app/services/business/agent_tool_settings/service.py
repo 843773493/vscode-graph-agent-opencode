@@ -11,6 +11,7 @@ from app.agents.policy import (
     ToolPolicyResolver,
     validate_tool_dependencies,
 )
+from app.agents.policy.tool_groups import TERMINAL_TOOL_NAMES
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.schemas.internal_v2.tool import (
@@ -49,7 +50,7 @@ class AgentToolSettingsService:
 
     def derived_tools(self, agent_id: str, tool_ids: tuple[str, ...]) -> tuple[dict[str, ToolCapabilityPolicy], ToolSetSnapshot]:
         """派生无 Graph 工具只从原目录解析；执行前重新读取策略和用户撤销。"""
-        unsupported = set(tool_ids) - {"ls", "read_file", "glob", "grep"}
+        unsupported = set(tool_ids) - {"read_file", "glob", "grep"}
         if unsupported:
             raise ValueError(f"derived-tool-context-unsupported: {', '.join(sorted(unsupported))}")
         snapshot, definitions = self._tool_catalog.list_tool_definitions(agent_id)
@@ -123,6 +124,10 @@ class AgentToolSettingsService:
             execution_override=execution_overrides.get(tool_id),
             model_visibility_override=visibility_overrides.get(tool_id),
         )
+        # 设置目录的展示分组不能改写既有执行权限。
+        group_name = tool.get("group_name", DEFAULT_TOOL_GROUP.group_name)
+        if tool_id in TERMINAL_TOOL_NAMES:
+            group_id, group_name = "terminal", "终端"
         return ToolDTO(
             ui=tool.get("ui"),
             tool_id=tool_id,
@@ -132,7 +137,7 @@ class AgentToolSettingsService:
             parameters=tool["parameters"],
             category=tool.get("category", "general"),
             group_id=group_id,
-            group_name=tool.get("group_name", DEFAULT_TOOL_GROUP.group_name),
+            group_name=group_name,
             kind=kind,
             execution_enabled=policy.execution_enabled,
             model_visible=policy.model_visible,

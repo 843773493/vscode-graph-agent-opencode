@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import portalocker
 import pytest
 
 from app.core import sqlite_state
+from app.core.config_migration_guard import config_migration_marker
 from app.core.sqlite_state import SQLiteStateDatabase, utc_now_text
 
 
@@ -59,6 +61,20 @@ def test_sqlite_state_initializes_wal_and_migrations(tmp_path):
         database.close()
 
 
+def test_unversioned_existing_tables_are_not_adopted(tmp_path):
+    path = tmp_path / "state.sqlite"
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("CREATE TABLE sample(value TEXT NOT NULL)")
+        connection.execute("INSERT INTO sample VALUES ('已存在的数据')")
+    with pytest.raises(RuntimeError, match="SQLite 迁移来源未知"):
+        SQLiteStateDatabase(path=path, schema_version=1,
+                            migrations=("CREATE TABLE IF NOT EXISTS sample(value TEXT NOT NULL);",))
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("sample",)]
+        assert connection.execute("SELECT value FROM sample").fetchall() == [("已存在的数据",)]
+    assert not list(tmp_path.glob("*.bak"))
+
+
 def test_sqlite_state_rejects_second_owner_in_same_process(tmp_path):
     first = SQLiteStateDatabase(
         path=tmp_path / "state.sqlite",
@@ -74,6 +90,27 @@ def test_sqlite_state_rejects_second_owner_in_same_process(tmp_path):
             )
     finally:
         first.close()
+
+
+def test_sqlite_state_rechecks_migration_barrier_after_acquiring_owner(tmp_path, monkeypatch):
+    path = tmp_path / "state.sqlite"
+    journal = tmp_path / ".runtime-logging-migration.json"
+    marker = config_migration_marker(path)
+    acquire = sqlite_state.SQLiteProcessOwnership.acquire
+
+    def acquire_after_interrupted_migration(ownership):
+        journal.write_text('{"state":"applying"}', encoding="utf-8")
+        marker.write_text(json.dumps({"journal": str(journal)}), encoding="utf-8")
+        acquire(ownership)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite_state.SQLiteProcessOwnership, "acquire", acquire_after_interrupted_migration)
+        with pytest.raises(RuntimeError, match="迁移尚未完成"):
+            SQLiteStateDatabase(path=path, schema_version=1, migrations=("CREATE TABLE sample(value TEXT);",))
+    assert not path.exists()
+    journal.write_text('{"state":"completed"}', encoding="utf-8")
+    with SQLiteStateDatabase(path=path, schema_version=1, migrations=("CREATE TABLE sample(value TEXT);",)):
+        assert path.exists()
 
 
 def test_sqlite_state_rejects_owner_in_separate_process(tmp_path):

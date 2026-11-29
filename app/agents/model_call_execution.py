@@ -33,6 +33,10 @@ from app.agents.model_capability_routing import (
     current_selected_provider,
     require_provider_capabilities,
 )
+from app.agents.model_retry_policy import (
+    admit_model_attempt,
+    prepare_model_attempt_retry,
+)
 from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.providers.wire_finalize import (
     ChatWireProfile,
@@ -48,6 +52,7 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import report_failure
 from app.core.identifier import create_uuid_hex
+from app.core.job_context import get_current_model_plan
 from app.core.model_delta_context import get_current_model_delta_sink
 from app.core.phase_observer import observe_phase, observe_phase_sync
 from app.core.shielded_cleanup import run_sync_shielded
@@ -361,7 +366,7 @@ class _GraphRequestState:
     """节点内的采用回执，供同步桥接、fallback 与最终图更新共用。"""
 
     messages: tuple[BaseMessage, ...] | None = None
-    overflow_recovery: bool = False
+    overflow_model: BaseChatModel | None = None
     compaction_applied: bool = False
     steer_operation_id: str | None = None
 
@@ -381,7 +386,6 @@ class ModelCallExecution:
         extension_call_scope: Callable[[ResourceActivationSnapshotRef, str, str], AbstractContextManager[CallRetention]] | None = None,
         compaction_runtime: AgentSummarizationCompactor | None = None,
         agent_id: str | None = None,
-        compaction_model_recipe: Callable[[BaseChatModel], Mapping[str, object]] | None = None,
     ) -> None:
         if not session_id or not thread_id:
             raise ValueError("model-call execution 需要显式 SessionThread owner")
@@ -399,7 +403,6 @@ class ModelCallExecution:
         self._extension_call_scope = extension_call_scope
         self._compaction_runtime = compaction_runtime
         self._agent_id = agent_id
-        self._compaction_model_recipe = compaction_model_recipe
         self._graph_request: ContextVar[_GraphRequestState | None] = ContextVar("graph_request", default=None)
         self._graph_model_binding: Callable[[ModelRequest[Any]], tuple[Runnable[Any, AIMessage], ResponseFormat[Any] | None]] | None = None
         self._decode_output: Callable[..., Mapping[str, Any]] | None = None
@@ -486,7 +489,7 @@ class ModelCallExecution:
             suffix = ":steer:" + sha256_jcs({"operation_id": state.steer_operation_id})
             creation_key += suffix
             seal_key += suffix
-        if state is not None and state.overflow_recovery:
+        if state is not None and state.overflow_model is request.model:
             # 已失败的封存请求保持不变；补压缩后的重发有独立、可重建的身份。
             creation_key += ":overflow-recovery"
             seal_key += ":overflow-recovery"
@@ -755,6 +758,36 @@ class ModelCallExecution:
             wire_profile=profile, wire_params=params,
         )
 
+    @staticmethod
+    def project_derived_target(
+        plan: ContextRequestPlan, preparation: ContextSealPreparation, model: BaseChatModel, *, plan_id: str,
+    ) -> tuple[ContextRequestPlan, ContextSealPreparation]:
+        """冻结选择和正文不变，仅按实际候选重封存其 wire。"""
+        from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
+            request_ref,
+        )
+
+        target = _target_format(model)
+        profile = responses_wire_profile(model) if target == "responses" else chat_wire_profile(model)
+        provider_profile = f"{target}:{profile.identity()}"
+        tool_set = preparation.tool_set
+        projected = replace(plan, plan_id=plan_id, refs=(), tool_set_refs=())
+        contributions = {source.contribution_id: source for source in plan.contributions}
+        tool_ref = tool_set.bind(session_id=plan.session_id, thread_id=plan.thread_id, plan_id=plan_id)
+        refs = tuple(request_ref(projected, contributions[ref.ref_id]) if ref.ref_type == "request_only" else ref
+                     for ref in plan.refs)
+        tool_key = tool_set.compatibility_key(tool_ref)
+        state = preparation.prefix_state
+        frames = tuple(replace(frame, provider_profile=provider_profile) for frame in state.frames)
+        root = preparation.root
+        if root is not None:
+            root = replace(root, provider_profile=provider_profile, tool_compatibility_key=tool_key)
+            first = frames[0]
+            root_ref = replace(first.item_refs[0], source_revision=root.frame_hash())
+            frames = (replace(first, item_refs=(root_ref,)), *frames[1:])
+        state = replace(state, provider_profile=provider_profile, tool_compatibility_key=tool_key, frames=frames)
+        return replace(projected, refs=refs, tool_set_refs=(tool_ref,)), replace(preparation, prefix_state=state, root=root)
+
     def _derived_preparation(self, request: DerivedModelRequest) -> _ProviderPreparation:
         admission = require_current_execution_admission(langgraph_thread_id=self._thread_id)
         if admission != request.admission or (admission.session_id, admission.thread_id) != (self._session_id, self._thread_id):
@@ -994,12 +1027,13 @@ class ModelCallExecution:
         target_constraint: Mapping[str, object] | None = None,
         deadline: datetime | None = None,
     ):
-        if self._compaction_runtime is None or self._agent_id is None or self._compaction_model_recipe is None:
+        model_plan = get_current_model_plan()
+        if self._compaction_runtime is None or self._agent_id is None or model_plan is None:
             raise RuntimeError("compaction-model-unavailable: 执行装配未冻结实际模型的摘要配置")
         return await self._compaction_runtime.request(
             MutationIntentOwner(self._session_id, self._thread_id), agent_id=self._agent_id,
             checkpoint_ns=context.checkpoint_ns, foreground=foreground,
-            model_recipe=self._compaction_model_recipe(request.model),
+            model_plan=model_plan,
             predecessor_candidate_id=None if predecessor is None else predecessor.candidate_id,
             target_constraint=target_constraint,
             deadline=deadline,
@@ -1134,7 +1168,7 @@ class ModelCallExecution:
             if allow_compaction and self._compaction_runtime is not None:
                 decision = budget.decision(policy, auto_summarize=enabled)
                 state = self._graph_request.get()
-                if enabled and state is not None and state.overflow_recovery:
+                if enabled and state is not None and state.overflow_model is request.model:
                     decision = "compact"
                 ready = self._compaction_runtime.ready(
                     MutationIntentOwner(session_id, thread_id), checkpoint_ns=checkpoint_ns,
@@ -1199,12 +1233,13 @@ class ModelCallExecution:
         ):
             raise ValueError("source-mismatch: Saver assembly 与当前 prepared owner/plan 不一致")
         prepared["snapshot"] = snapshot
+        model_plan = get_current_model_plan()
         if (enabled and generation is not None and isinstance(frozen, PreparedProviderContext)
-                and self._agent_id is not None and self._compaction_model_recipe is not None):
+                and self._agent_id is not None and model_plan is not None):
             # 预算、策略和水位均来自同次冻结，不能混入 seal 期间的新配置或跳过稳定内容。
             self._compaction_runtime.seed_observation(
                 MutationIntentOwner(session_id, thread_id), budget, frozen.item_sequence, generation,
-                agent_id=self._agent_id, model_recipe=self._compaction_model_recipe(request.model),
+                agent_id=self._agent_id, model_plan=model_plan,
                 wire_profile=context.wire_profile,
                 reassess_sources=partial(frozen.reassess_sources, snapshot) if frozen.reassess_sources is not None else None,
             )
@@ -1259,6 +1294,7 @@ class ModelCallExecution:
         return ModelResponse(result=handled["messages"], structured_response=handled.get("structured_response"))
 
     def _invoke(self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]]) -> ModelResponse[Any]:
+        admit_model_attempt()
         output = self._dispatch_model(prepared, tools).invoke(messages)
         return self._response(output, prepared)
 
@@ -1268,6 +1304,7 @@ class ModelCallExecution:
         config: Mapping[str, object] | None = None,
         provider_wait: Callable[[bool], None] | None = None,
     ) -> ModelResponse[Any]:
+        admit_model_attempt()
         model = self._dispatch_model(prepared, tools)
         if provider_wait is not None:
             provider_wait(True)
@@ -1303,6 +1340,8 @@ class ModelCallExecution:
     async def aexecute_derived(
         self, request: DerivedModelRequest, *,
         publish: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        before_dispatch: Callable[[], int] | None = None,
+        accept_response: Callable[[AIMessage], None] | None = None,
     ) -> DerivedModelResult:
         # 使用独立 callback adapter，只登记本次 model-call；不触发聊天 finalization。
         from app.services.orchestration.execution_step.model_call import (
@@ -1312,7 +1351,7 @@ class ModelCallExecution:
         if get_current_model_delta_sink() is not None:
             raise RuntimeError("派生请求不得继承前台 model delta sink，请在独立任务上下文执行")
         prepared = None
-        completed = False
+        completed = registered = False
         try:
             # 取消后仍接住 worker 生成的唯一 receipt，才能结算并释放 pending handle。
             async def prepare_call() -> None:
@@ -1328,7 +1367,11 @@ class ModelCallExecution:
                 job_id=request.admission.job_id, checkpoint_ns=request.checkpoint_ns,
             )
             call_id = prepared["callback_model_call_id"]
-            await run_cleanup_shielded(lambda: adapter.register(call_id, request.model_call_attempt, prepared["snapshot"].provider_version))
+
+            admit_model_attempt()
+            attempt = before_dispatch() if before_dispatch is not None else request.model_call_attempt
+            await run_cleanup_shielded(lambda: adapter.register(call_id, attempt, prepared["snapshot"].provider_version))
+            registered = True
             if publish is not None:
                 await publish("llm_request", {
                     "model": prepared["model_name"],
@@ -1353,6 +1396,8 @@ class ModelCallExecution:
             output = response.result[0]
             if output.invalid_tool_calls:
                 raise ValueError("派生模型返回非法工具参数")
+            if accept_response is not None:
+                accept_response(output)
             response = _bind_response_model_call(response, model_call_id=call_id)
             output = response.result[0]
             items = LangChainMessageCodec().items_for_message(
@@ -1386,7 +1431,7 @@ class ModelCallExecution:
             if not completed:
                 outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
                 try:
-                    if prepared is not None:
+                    if registered and prepared is not None:
                         await run_cleanup_shielded(lambda: run_sync_shielded(
                             self._checkpointer.update_model_call_outcome, self._session_id,
                             model_call_id=prepared["callback_model_call_id"], thread_id=self._thread_id,
@@ -1429,16 +1474,17 @@ class ModelCallExecution:
         from app.runtime.provider_errors import is_context_overflow
 
         state = self._graph_request.get()
-        if state is None or state.compaction_applied or state.overflow_recovery or self._compaction_runtime is None:
+        if state is None or state.compaction_applied or state.overflow_model is not None or self._compaction_runtime is None:
             return False
         if not is_context_overflow(error):
             return False
         _policy, enabled = self._compaction_runtime.policy()
-        profile = request.model.profile or {}
-        if not enabled or profile.get("max_input_tokens") is not None or profile.get("context_window") is not None:
+        if not enabled:
             return False
-        # 保留上游失败事实；同一图节点只允许一次全覆盖补压缩，不学习准备阈值。
-        state.overflow_recovery = True
+        if not prepare_model_attempt_retry(error):
+            return False
+        # 本地估算通过后仍可能被上游拒绝。补压缩只影响失败模型的本次请求。
+        state.overflow_model = request.model
         return True
 
     async def aexecute(
@@ -1468,7 +1514,8 @@ class ModelCallExecution:
             await cast(Callable[..., Awaitable[None]], reconcile)(message, model_call_id=emitting_model_call_id)
         attempt = 0
         while True:
-            request, known_pending = await self._adopt_execution_steers(request)
+            async with self._context_read_admission():
+                request, known_pending = await self._adopt_execution_steers(request)
             try:
                 prepared, messages, tools = self._project_prepared(request, await self._aprepare(request))
             except SteerPendingError:
@@ -1569,6 +1616,7 @@ class ModelCallExecution:
                 scope.model_response_boundary = None
 
     async def _adopt_execution_steers(self, request: ModelRequest[Any]) -> tuple[ModelRequest[Any], frozenset[str]]:
+        """调用方已持同一 Session 的读或控制准入。"""
         scope = get_current_turn_execution_scope()
         if scope is None or scope.admission is None or scope.admission.execution_origin != "user_turn":
             return request, frozenset()
@@ -1576,11 +1624,10 @@ class ModelCallExecution:
         if state is None:
             raise RuntimeError("steer 请求必须属于原 Graph 节点")
         messages = state.messages if state.messages is not None else request.messages
-        async with self._context_read_admission():
-            pending, additions, operation = await run_sync_shielded(
-                self._checkpointer.steer_request_messages, scope.admission,
-                known_message_ids=frozenset(message.id for message in messages if message.id is not None),
-            )
+        pending, additions, operation = await run_sync_shielded(
+            self._checkpointer.steer_request_messages, scope.admission,
+            known_message_ids=frozenset(message.id for message in messages if message.id is not None),
+        )
         if additions:
             state.messages = (*messages, *additions)
         state.steer_operation_id = operation

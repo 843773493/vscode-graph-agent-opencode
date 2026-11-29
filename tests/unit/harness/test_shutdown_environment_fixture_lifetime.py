@@ -43,10 +43,12 @@ def shutdown_lifetime(
     original_config_bytes = b"// Preserve original formatting\n{}\n"
     config_path.write_bytes(original_config_bytes)
     config = {
-        "config_version": 4,
+        "config_version": 5,
         "settings": {"workspace": {
-            "llm": {"providers": {"primary": {"models": {"default": {"model": "chat-fixture"}}}}},
-            "agents": {"default": {"model": {"fallbacks": [{"provider_id": "backup_3", "model_id": "default"}]}}},
+            "llm": {
+                "providers": {"primary": {"models": {"default": {"model": "chat-fixture"}}}},
+                "model_plans": {"default": {"fallbacks": [{"provider_id": "backup_3", "model_id": "default"}]}},
+            },
         }},
         "profiles": {
             "provider.primary": {"settings": {"model_options": {"api_mode": {"protocol": "chat_completions"}}}},
@@ -101,7 +103,7 @@ def test_shutdown_environment_exposes_live_short_path_then_restores_exact_config
     )
     assert options["api_key"] == ""
     assert primary["models"]["default"]["model"] == ("gpt-5.6-luna" if options["api_mode"]["protocol"] == "responses" else "big-pickle")
-    assert config["settings"]["workspace"]["agents"]["default"]["model"]["fallbacks"] == []
+    assert config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] == []
 
     state.fixture.close()
 

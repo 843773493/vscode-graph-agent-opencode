@@ -254,15 +254,11 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
             "/api/v1/sessions", json={"title": "Channel handoff", "agent_id": "default"}
         )
         created.raise_for_status()
-        session_id = created.json()["data"]["session_id"]
-        updated = await case.client.patch(
-            f"/api/v1/sessions/{session_id}",
-            json={"model": {"provider_id": "primary", "model_id": "default"}},
-        )
-        updated.raise_for_status()
-        main = await case.client.get(f"/api/v1/sessions/{session_id}/main-thread")
-        main.raise_for_status()
-        thread_id = main.json()["data"]["thread_id"]
+        selection = created.json()["data"]["initial_thread_selection"]
+        session_id = selection["session_id"]
+        thread_id = selection["thread_id"]
+        assert selection["agent_id"] == "default"
+        assert selection["model_plan_id"] == "default"
         (call_id, _final_call_id) = case.replay.control.plan_model_calls(
             session_id, thread_id, case.model_interactions
         )

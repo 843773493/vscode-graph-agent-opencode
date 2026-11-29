@@ -60,12 +60,13 @@ def require_catalog_schema(
             "PRAGMA table_info(session_creation_records)"
         ).fetchall()
     }
-    # TODO：显式 v10→v11 转换退出支持范围后移除此旧字段合同；普通 Store 仍只接受当前版本。
-    model_column = "current_provider_id" if current in {10, 11} else "current_model_json"
-    other_model_column = "current_model_json" if current in {10, 11} else "current_provider_id"
+    # 旧列仅由显式 v10→v11、v11→v12 转换核验；普通 Store 只接受当前版本。
+    old_selection_columns = {"current_agent_id", "current_provider_id", "current_model_json", "current_model_plan_id"}
+    model_column = {10: "current_provider_id", 11: "current_provider_id", 12: "current_model_json"}.get(current, "current_model_plan_id")
+    old_selection = {"current_agent_id", model_column} if current <= 13 else set()
     if (
-        other_model_column in node_columns
-        or not {"title_source", "session_kind", "current_agent_id", model_column,
+        node_columns & old_selection_columns != old_selection
+        or not {"title_source", "session_kind",
              "context_source_session_id", "generation_origin_json", "updated_at"}
         <= node_columns
         or not {"title_source", "purpose", "session_metadata_json", "request_intent_json",
@@ -124,7 +125,7 @@ def require_catalog_schema(
         )) from error
     canonical = sqlite3.connect(":memory:")
     try:
-        canonical.execute(_NODES_TABLE_DDL)
+        canonical.execute(load_sql(__package__, "migrations/nodes_v12.sql") if current <= 12 else _NODES_TABLE_DDL)
         canonical.execute(_CATALOG_METADATA_TABLE_DDL)
         for trigger_name, trigger_ddl in zip(
             _REQUIRED_NAVIGATION_REVISION_TRIGGERS, _NAVIGATION_REVISION_TRIGGER_DDLS, strict=True,
@@ -132,6 +133,10 @@ def require_catalog_schema(
             if current in {10, 11} and trigger_name == "nodes_navigation_revision_update":
                 # 同一旧列也属于 revision 触发器合同；不能拿 v12 定义校验旧库。
                 trigger_ddl = load_sql(__package__, "migrations/nodes_navigation_revision_update_v10_v11.sql")
+            elif current == 12 and trigger_name == "nodes_navigation_revision_update":
+                trigger_ddl = load_sql(__package__, "migrations/nodes_navigation_revision_update_v12.sql")
+            elif current == 13 and trigger_name == "nodes_navigation_revision_update":
+                trigger_ddl = load_sql(__package__, "migrations/nodes_navigation_revision_update_v13.sql")
             canonical.execute(trigger_ddl)
         for queue_ddl in _NAVIGATION_QUEUE_DDLS:
             canonical.execute(queue_ddl)

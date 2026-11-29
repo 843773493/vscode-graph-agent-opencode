@@ -34,7 +34,11 @@ from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store.validators import (
     uuid7_embedded_utc_date,
 )
-from app.core.session_control_store.contracts import ThreadGraphBindingRecord
+from app.core.session_control_store.contracts import (
+    ThreadGraphBindingRecord,
+    ThreadSelection,
+    ThreadSelectionChangedError,
+)
 from app.core.sqlite_state import load_sql
 
 __all__ = [
@@ -143,14 +147,14 @@ class ChildThreadRow:
 class ThreadCatalogMixin:
     """SessionControlStore 的 thread catalog 与 lifecycle fence 方法族。
 
-    依赖宿主类提供 database_path、_connection 与 _ensure_open()。
+    依赖宿主提供 SQLite 连接及提交后通知的事务。
     """
 
     database_path: Path
     _connection: sqlite3.Connection
 
     def _require_thread_catalog_graph_binding_columns(self) -> None:
-        """当前 catalog 必须完整携带 GraphBinding 列，不从旧数据补写。"""
+        """核验 GraphBinding 和 Thread 选择共同依赖的 catalog 列。"""
         columns = {
             str(row["name"])
             for row in self._connection.execute(
@@ -162,13 +166,16 @@ class ThreadCatalogMixin:
             "graph_revision",
             "graph_schema_hash",
             "capability_profile_hash",
+            "agent_id",
+            "model_plan_id",
+            "selection_revision",
         }
         present = columns & expected
         if present != expected:
-            logger.error("thread_catalog GraphBinding 列不完整: path=%s present=%s", self.database_path, sorted(present))
+            logger.error("thread_catalog 必需列不完整: path=%s missing=%s", self.database_path, sorted(expected - present))
             raise RuntimeError(
-                "thread_catalog GraphBinding 列不完整（库被外部改动，fail closed）: "
-                f"artifact=session_control, stage=schema_columns, present={sorted(present)}"
+                "thread_catalog 必需列不完整: "
+                f"artifact=session_control, stage=schema_columns, missing={sorted(expected - present)}"
             )
 
     def initialize_main_thread(
@@ -176,6 +183,9 @@ class ThreadCatalogMixin:
         thread_id: str,
         created_at: datetime,
         graph_binding: ThreadGraphBindingRecord,
+        *,
+        agent_id: str,
+        model_plan_id: str,
     ) -> None:
         """create-or-get 唯一 main row：已存在且一致 → 幂等；不一致 → fail closed。
 
@@ -210,8 +220,9 @@ class ThreadCatalogMixin:
                 self._connection.execute(
                     "INSERT INTO thread_catalog (thread_id, kind, created_at, "
                     "graph_id, graph_revision, graph_schema_hash, "
-                    "capability_profile_hash) VALUES (?, 'main', ?, ?, ?, ?, ?)",
-                    (thread_id, created_at_text, *graph_binding_values),
+                    "capability_profile_hash, agent_id, model_plan_id) "
+                    "VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?)",
+                    (thread_id, created_at_text, *graph_binding_values, agent_id, model_plan_id),
                 )
             else:
                 if len(rows) > 1:
@@ -248,6 +259,42 @@ class ThreadCatalogMixin:
             raise
         self._connection.execute("COMMIT")
         self._notify_committed()
+
+    def get_thread_selection(self, thread_id: str) -> ThreadSelection:
+        validate_thread_id(thread_id)
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT agent_id, model_plan_id, selection_revision FROM thread_catalog WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Thread 不存在: {thread_id}")
+        return ThreadSelection(*row)
+
+    def update_thread_selection(
+        self, thread_id: str, expected_revision: int, *, agent_id: str, model_plan_id: str,
+    ) -> ThreadSelection:
+        self._ensure_open()
+        with self._write_transaction(notify=False):
+            current = self.get_thread_selection(thread_id)
+            if current.revision != expected_revision:
+                raise ThreadSelectionChangedError(
+                    f"Thread 的 Agent 或模型方案已变更: thread_id={thread_id}, "
+                    f"expected_revision={expected_revision}, revision={current.revision}"
+                )
+            if (current.agent_id, current.model_plan_id) == (agent_id, model_plan_id):
+                return current
+            fence = read_fence_row(self._connection, database_path=self.database_path)
+            if fence["state"] != "active":
+                raise RuntimeError(f"会话正在删除: thread_id={thread_id}")
+            selection = ThreadSelection(agent_id, model_plan_id, current.revision + 1)
+            self._connection.execute(
+                "UPDATE thread_catalog SET agent_id = ?, model_plan_id = ?, selection_revision = ? "
+                "WHERE thread_id = ?",
+                (selection.agent_id, selection.model_plan_id, selection.revision, thread_id),
+            )
+        self._notify_committed(thread_id=thread_id)
+        return selection
 
     @staticmethod
     def _graph_binding_record_from_row(

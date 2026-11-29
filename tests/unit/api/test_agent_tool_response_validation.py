@@ -41,8 +41,8 @@ CASES = [
     ),
     pytest.param(
         "PUT",
-        "/agents/default/workspace-default-model",
-        {"model": {"provider_id": "primary", "model_id": "general"}},
+        "/agents/default/workspace-default-model-plan",
+        {"model_plan_id": "default"},
         "set_model",
         404,
         id="model-default",
@@ -75,7 +75,7 @@ class BoundaryService:
     async def set_workspace_default_agent(self, agent_id: str) -> NoReturn:
         self._fail("set_agent")
 
-    async def set_workspace_default_model(
+    async def set_workspace_default_model_plan(
         self, agent_id: str, model: object
     ) -> NoReturn:
         self._fail("set_model")
@@ -187,8 +187,8 @@ def test_business_rejection_keeps_status_and_request_identity(
     [
         (
             "PUT",
-            "/agents/default/workspace-default-model",
-            {"model": {"provider_id": "primary", "model_id": "general"}},
+            "/agents/default/workspace-default-model-plan",
+            {"model_plan_id": "default"},
             TypeError("默认配置结构损坏"),
             409,
         ),
@@ -216,7 +216,7 @@ def test_specific_business_error_keeps_existing_classification(
     ("path", "payload"),
     [
         ("/agents/workspace-default", {}),
-        ("/agents/default/workspace-default-model", {}),
+        ("/agents/default/workspace-default-model-plan", {}),
         ("/tools/read_file/tests", {"repetitions": 0}),
     ],
 )

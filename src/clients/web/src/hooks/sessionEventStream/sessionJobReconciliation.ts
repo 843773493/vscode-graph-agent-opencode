@@ -192,7 +192,7 @@ async function refreshTerminalSessionInternal(
     if (workspaceId && latest.currentSessionWorkspaceId !== workspaceId) {
       return latest;
     }
-    let latestNext = replaceSessionMetadata(latest, updatedSession, workspaceId);
+    let latestNext = cloneMaps(replaceSessionMetadata(latest, updatedSession, workspaceId));
     latestNext.currentSessionWorkspaceId =
       workspaceId ?? latestNext.currentSessionWorkspaceId;
     if (effectiveTerminalEvent && terminalTurnStatus) {

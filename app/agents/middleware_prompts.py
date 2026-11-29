@@ -28,9 +28,9 @@ FILESYSTEM_SYSTEM_PROMPT = (
     "workspace root and paths such as `src/main.js` for files; this is the unambiguous recommended "
     "form and stays valid when the workspace moves. Native paths and resource URIs resolve at the fixed target owner; "
     "external targets require the target owner's native-directory capability and otherwise fail explicitly without redirection. "
-    "ls returns bounded JSON with resource URIs and an optional next_cursor; pass the same target and limits when continuing. "
-    "Workspace files URIs returned by ls and paths returned by glob and grep can be passed unchanged to "
-    "read_file, write_file, edit_file, and workspace source-debugging tools. Skill directory/file URIs support ls/read_file/glob/grep "
+    "glob({}) lists the first directory level; a nonempty pattern finds files recursively. Results include coverage and truncation_reason. "
+    "Workspace file URIs returned by glob and grep can be passed unchanged to "
+    "read_file, write_file, edit_file, and workspace source-debugging tools. Skill directory/file URIs support glob/read_file/grep "
     "without activation or tracking; only `skill_load` by name activates instructions. "
     "Session attachment/tool-output URIs permit exact-file reads; tool outputs also permit content search. "
     "Never access their private directories or modify these artifacts. read_file uses a 1-indexed `line_offset`, "
@@ -45,11 +45,6 @@ FILESYSTEM_SYSTEM_PROMPT = (
 )
 
 FILESYSTEM_TOOL_DESCRIPTIONS = {
-    "ls": (
-        "List a workspace-relative/native directory or resource URI; `.` is the workspace root. "
-        "Returns bounded JSON with reusable URIs, truncation_reason and next_cursor. "
-        "Continue with the same target and limits; directories are live, not snapshots."
-    ),
     "read_file": (
         "Read a workspace-relative/native file or reusable resource URI, including exact attachment/tool-output URIs. "
         "Text uses 1-indexed line_offset and optional max_lines. "
@@ -64,14 +59,16 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
         "preserve indentation, and use replace_all only when every occurrence should change."
     ),
     "glob": (
-        "Find files recursively below a workspace-relative/native target or resource URI. The pattern never changes the target. "
-        "Returns bounded URI JSON; continue next_cursor with the same target, pattern and limits."
+        "List the first directory level with glob({}) or path only, including directories and files. "
+        "Supply a nonempty pattern to find files recursively. path defaults to the current workspace. "
+        "Results are bounded live URI JSON, not snapshots. Partial results may have no cursor; then narrow the path/pattern."
     ),
     "grep": (
-        "Search literal text under a workspace-relative/native target or resource URI, including one tool-output URI, "
-        "with scan/byte/deadline limits. Do not search `.boxteam` or recurse from an unscoped workspace root. "
-        "Returns reusable URIs, line numbers, bounded snippets and per-page count. Continue next_cursor with the same "
-        "target, query, glob and limits. Known media and NUL-containing binaries are skipped."
+        "Search text in the current workspace or an explicit path/URI; only pattern is required. "
+        "Defaults: literal, case-sensitive, files_with_matches, root-local ignore rules, 100 files. "
+        "content returns bounded snippets and coordinates; count returns complete matching-line counts per file. "
+        "Results are JSON with coverage, truncation_reason and optional cursor. Empty partial results do not prove no matches. "
+        "Reuse a reliable cursor with the same query; without one, narrow scope. Runtime private paths stay inaccessible."
     ),
 }
 

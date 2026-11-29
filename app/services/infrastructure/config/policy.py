@@ -265,8 +265,11 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/ui/auto_summarize", "next_job", "next_job"),
             ConfigPolicyRule("/llm/providers", "next_job", "next_job"),
             ConfigPolicyRule("/llm/providers/**", "next_job", "next_job"),
-            ConfigPolicyRule("/agents/*/model/**", "next_job", "next_job"),
-            ConfigPolicyRule("/agents/*/instructions/**", "next_job", "next_job"),
+            ConfigPolicyRule("/llm/model_plans", "next_job", "next_job"),
+            ConfigPolicyRule("/llm/model_plans/**", "next_job", "next_job"),
+            ConfigPolicyRule("/default_agent", "next_session", "next_session"),
+            ConfigPolicyRule("/agents", "next_job", "next_job"),
+            ConfigPolicyRule("/agents/**", "next_job", "next_job"),
             ConfigPolicyRule(
                 "/runtime/agent/run/timeout_seconds", "next_job", "next_job"
             ),

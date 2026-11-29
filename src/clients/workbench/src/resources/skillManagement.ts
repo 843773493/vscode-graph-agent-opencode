@@ -6,7 +6,7 @@ import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/co
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import type { SkillSourcesRefreshDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/skill_sources.js';
-import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ConfigurationSourceOwner } from '../settings/sourceOwner.js';
 import { openConfigurationSourceCommand } from '../settings/commands.js';
 import type { TargetSettingsLocation } from '../settings/scope.js';
@@ -20,11 +20,11 @@ type ActionKey = 'workbench.skills.openGatewaySources' | 'workbench.skills.openW
 interface SkillAction {
   id: string;
   titleKey: ActionKey;
-  run(accessor: ServicesAccessor): Promise<void>;
+  run(accessor: ServicesAccessor, target?: GatewayWorkspaceRequestTarget): Promise<void>;
 }
 
 function openSources(workspace: boolean): SkillAction['run'] {
-  return async accessor => {
+  return async (accessor, explicit) => {
     const quick = accessor.get(IQuickInputService);
     const commands = accessor.get(ICommandService);
     const ready = await workspaceContext.ensureReady();
@@ -33,16 +33,17 @@ function openSources(workspace: boolean): SkillAction['run'] {
       const current = workspaceContext.getSnapshot();
       if (current.error) throw new Error(current.error);
       if (ready.gatewayId !== lifecycle.entryGatewayId || current.loading || current.gatewayId !== lifecycle.entryGatewayId) throw new Error(t('workbench.skills.gatewayNotReady'));
-      let target: { gateway_id: string; workspace_id?: string; name: string };
+      let target: { gateway_id: string; workspace_id?: string; gateway_connection_id?: string; name: string };
       if (workspace) {
-        const chosen = await quick.pick(current.workspaces.filter(item => item.gateway_id === lifecycle.entryGatewayId).map(item => ({
+        const owner = explicit ? gatewayWorkspaceOwner(explicit) : (await quick.pick(current.workspaces.filter(item => item.gateway_id === lifecycle.entryGatewayId).map(item => ({
           label: item.name, description: item.status, detail: item.workspace_id, owner: gatewayWorkspaceOwner(item), name: item.name,
-        })), { title: t('settings.editor.chooseTarget'), placeHolder: t('settings.editor.sourceAccessBoundary') });
+        })), { title: t('settings.editor.chooseTarget'), placeHolder: t('settings.editor.sourceAccessBoundary') }))?.owner;
         lifecycle.check();
-        if (!chosen) return;
-        const resolved = requireGatewayWorkspaceRequestTarget(current.workspaces, chosen.owner);
+        if (!owner) return;
+        const resolved = requireGatewayWorkspaceRequestTarget(current.workspaces, owner);
         if (resolved.status !== 'ready') throw new Error(t('workbench.skills.workspaceUnavailable', resolved.name, resolved.status));
-        target = { gateway_id: resolved.gateway_id, workspace_id: resolved.workspace_id, name: resolved.name };
+        target = { gateway_id: resolved.gateway_id, workspace_id: resolved.workspace_id,
+          gateway_connection_id: explicit?.gateway_connection_id, name: resolved.name };
       } else {
         target = { gateway_id: lifecycle.entryGatewayId, name: t('workbench.managementTarget.local') };
       }
@@ -130,10 +131,10 @@ for (const action of actions) registerAction2(class extends Action2 {
   constructor() {
     super({ id: action.id, title: { value: t(action.titleKey), original: actionTitles[action.titleKey] }, f1: true });
   }
-  async run(accessor: ServicesAccessor): Promise<void> {
+  async run(accessor: ServicesAccessor, target?: GatewayWorkspaceRequestTarget): Promise<void> {
     const notifications = accessor.get(INotificationService);
     try {
-      await action.run(accessor);
+      await action.run(accessor, target);
     } catch (cause) {
       notifications.error(cause instanceof Error ? cause : String(cause));
     }

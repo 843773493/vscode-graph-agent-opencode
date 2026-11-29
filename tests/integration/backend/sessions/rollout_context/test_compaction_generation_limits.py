@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 from app.agents.providers.wire_finalize import chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.agents.summarization.state import (
     CompactionReductionError,
@@ -53,7 +54,7 @@ async def test_summary_keeps_source_update_after_excluded_canonical_tail(generat
     )
     assert candidate.source_assembly_id == parent["snapshot"].assembly_id
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
         candidate, budget=SummaryCallBudget(time.time() + 30),
     )
     wire = saver.read_context_for_dispatch(
@@ -80,7 +81,7 @@ async def test_three_merge_levels_cannot_publish_a_partial_result(generation_cas
     interaction = scenario.cassette.interactions[0]
     frames = chat_completion_frames(
         response_id="bounded-merge", model=interaction.request.match["model"],
-        deltas=({"role": "assistant", "content": "S" * 1000},), finish_reason="stop",
+        deltas=({"role": "assistant", "content": "S" * 650},), finish_reason="stop",
     )
     controller.scenario = replace(scenario, cassette=replace(scenario.cassette, path=None, interactions=(
         replace(interaction, response=replace(interaction.response, frames=frames)),
@@ -88,7 +89,7 @@ async def test_three_merge_levels_cannot_publish_a_partial_result(generation_cas
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
     budget = SummaryCallBudget(time.time() + 60)
     with pytest.raises(SummaryGenerationError, match="compaction-merge-depth-exhausted"):
-        await CompactionGenerator(saver=saver, model=model, activation=activation).generate(frozen, budget=budget)
+        await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(frozen, budget=budget)
     # 10 块经历 5、2、1 次合并；各层单独剩余结果直接沿用，不重复发送。
     assert budget.calls_used == 18
     assert controller.transport.hit_counts == {0: 18}
@@ -111,7 +112,7 @@ async def test_initial_expanding_summary_is_not_published(generation_case):
     )))
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
     with pytest.raises(CompactionReductionError, match="compaction-summary-did-not-reduce"):
-        await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+        await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
             frozen, budget=SummaryCallBudget(time.time() + 30),
         )
     assert saver._storage.compactions.read_result(session, thread, frozen.candidate_id) is None
@@ -123,7 +124,7 @@ async def test_initial_expanding_summary_is_not_published(generation_case):
 async def test_same_range_successor_cannot_publish_an_unchanged_summary(generation_case):
     saver, session, thread, connection, model, controller, activation, freeze = generation_case
     first = freeze(count=1)
-    generator = CompactionGenerator(saver=saver, model=model, activation=activation)
+    generator = CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation)
     result = await generator.generate(first, budget=SummaryCallBudget(time.time() + 30))
     successor = saver._storage.compactions.freeze(
         session, thread, candidate_id="same-range-no-reduction", task_id="same-range-no-reduction-task",
@@ -153,7 +154,7 @@ async def test_absolute_deadline_cancels_the_real_inflight_sdk_request_without_p
     monkeypatch.setattr(controller.transport, "handle_async_request", hold_response)
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
     budget = SummaryCallBudget(time.time() + 2)
-    task = asyncio.create_task(CompactionGenerator(saver=saver, model=model, activation=activation).generate(frozen, budget=budget))
+    task = asyncio.create_task(CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(frozen, budget=budget))
     async with asyncio.timeout(2):
         await entered.wait()
     with pytest.raises(TimeoutError):

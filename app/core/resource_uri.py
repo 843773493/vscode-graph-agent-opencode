@@ -130,7 +130,8 @@ def _encode_file_segment(segment: str) -> str:
         raise ResourceUriGrammarError("invalid_character", "URI 文件段不得包含分隔符")
     if "\\" in segment:
         raise ResourceUriGrammarError("backslash_rejected", "URI 文件段不得包含反斜杠")
-    if _CONTROL_CHAR.search(segment):
+    # 原生文件名可含换行；公开 URI 只允许百分号编码，整条 URI 仍拒绝裸控制字符。
+    if _CONTROL_CHAR.search(segment.replace("\n", "").replace("\r", "")):
         raise ResourceUriGrammarError("control_char_rejected", "URI 文件段含控制字符")
     try:
         return quote(segment, safe="", encoding="utf-8", errors="strict")

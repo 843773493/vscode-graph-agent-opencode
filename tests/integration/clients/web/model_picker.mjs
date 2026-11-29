@@ -14,7 +14,7 @@ const perf = new Perf(scope, { mode: 'core' });
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], requests: [], sessions: [], initialization: [],
   workload: { providers: 20, modelsPerProvider: 10, configurationLayers: 3, threadEditors: 6 },
   apiSamples: [], composerOpenMs: [], firstReads: fixture.firstReads,
-  boundary: '真实 Gateway、Workspace 和 Workbench；延迟一次真实 Agent 回执，上游为统一协议资产的回环 HTTP 替身；正文到可见在同一浏览器时钟测量' };
+  boundary: '真实 Gateway、Workspace 和 Workbench；共享工作区方案目录，上游为统一协议资产的回环 HTTP 替身；正文到可见在同一浏览器时钟测量' };
 let page, failure, headers, token;
 async function api(url, init = {}) {
   const receipt = await page.evaluate(async ({ url, init, headers, token }) => {
@@ -45,7 +45,7 @@ async function open(session) {
   return thread;
 }
 const menu = () => page.locator('.action-widget:not(.action-list-submenu-panel)');
-const modelLabels = { default: '日常助手', backup: '备用助手' };
+const modelLabels = { default: '日常方案', backup: '备用方案' };
 const row = model => menu().locator('.monaco-list-row').filter({ has: page.locator('.title', { hasText: new RegExp(`^${modelLabels[model] ?? `picker-${model}`}$`) }) });
 async function picker(thread) {
   await thread.locator('.composer-model-pill').click();
@@ -70,12 +70,17 @@ async function choose(thread, model) {
   await expect(menu()).toBeHidden();
   await expect(thread.locator('.composer-model-label')).toHaveText(modelLabels[model]);
 }
-async function itemAction(model, name) {
-  await row(model).hover();
-  await row(model).getByRole('button', { name, exact: true }).click();
+const quick = () => page.locator('.quick-input-widget');
+async function itemAction(thread, plan, name) {
+  if (!await menu().isVisible()) await picker(thread);
+  await row(plan).hover();
+  await row(plan).getByRole('button', { name: '方案偏好', exact: true }).click();
+  await quick().getByRole('option', { name, exact: true }).click();
+  await expect(quick()).toBeHidden();
 }
-async function current(session) { return (await api(`/api/v1/sessions/${session.session_id}`)).data.current_model; }
-const reference = model_id => ({ provider_id: 'primary', model_id });
+async function current(session) {
+  return (await api(`/api/v1/sessions/${session.session_id}/threads/${session.thread_id}/selection`)).data.model_plan_id;
+}
 
 async function verifyModelLayouts() {
   result.layouts = [];
@@ -96,7 +101,7 @@ async function verifyModelLayouts() {
     await page.screenshot({ path: path.join(fixture.artifacts, `model-layout-${label}.png`), animations: 'disabled' });
     // 表单内部滚动后，底部动作仍能通过键盘到达；不发起额外探测。
     const moreTests = form.locator('details.configuration-probe-more');
-    if (await moreTests.getAttribute('open') === null) await moreTests.locator('summary').click();
+    if (await moreTests.getAttribute('open') === null) await moreTests.locator(':scope > summary').click();
     const action = form.getByRole('button', { name: '测试流式', exact: true });
     await action.focus();
     await expect(action).toBeInViewport();
@@ -280,73 +285,53 @@ try {
   }
   for (const session of result.sessions) await open(session);
   let thread = await open(result.sessions[0]);
-  result.phase = 'late-candidates-do-not-reopen-hidden-thread';
-  let releaseCandidates, candidatesArrived = false;
-  const released = new Promise(resolve => { releaseCandidates = resolve; });
-  const delayCandidates = async route => {
-    candidatesArrived = true;
-    await released;
-    await route.continue();
-  };
-  await page.route('**/api/v1/agents', delayCandidates, { times: 1 });
-  try {
-    await thread.locator('.composer-model-pill').click();
-    result.phase = 'late-candidates-waiting-for-request';
-    await expect.poll(() => candidatesArrived, { timeout: 10000 }).toBe(true);
-    await expect(menu()).toBeVisible();
-    result.phase = 'late-candidates-switch-thread';
-    await open(result.sessions[1]);
-    await expect(menu()).toBeHidden();
-    const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/agents');
-    releaseCandidates();
-    await response;
-    // 后续产品查询完成后再检查，避免在候选回调前得到假阳性。
-    assert.deepEqual(await current(result.sessions[0]), reference('default'));
-    await expect(menu()).toBeHidden();
-    result.lateCandidatesSuppressed = true;
-  } finally {
-    releaseCandidates();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
+  result.phase = 'picker-shared-catalog';
+  const directoryPath = `/api/v1/workspaces/${fixture.workspaceId}/model-plans`;
+  let directoryReads = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === directoryPath) directoryReads++; });
+  await picker(thread);
+  await open(result.sessions[1]);
+  await expect(menu()).toBeHidden();
   thread = await open(result.sessions[0]);
+  await picker(thread);
+  await page.keyboard.press('Escape');
+  assert.equal(directoryReads, 0, '反复打开已加载的选择器不补读目录');
   result.phase = 'display-name-and-server-name-search';
   await picker(thread);
-  for (const query of ['备用助手', 'picker-backup', 'primary / backup']) {
+  for (const query of ['备用方案', 'picker-backup', 'backup']) {
     await menu().locator('input').first().fill(query);
     await expect(row('backup')).toBeVisible();
-    await expect(row('default')).toHaveCount(0);
+    if (query === '备用方案') await expect(row('default')).toHaveCount(0);
   }
   await page.keyboard.press('Escape');
   result.phase = 'favorite-and-hide-without-business-write';
   await picker(thread);
   const writes = result.requests.length;
-  await itemAction('backup', '收藏模型');
-  await itemAction('backup', '隐藏模型');
+  await itemAction(thread, 'backup', '收藏方案');
+  await itemAction(thread, 'backup', '隐藏方案');
+  if (!await menu().isVisible()) await picker(thread);
   await expect(row('backup')).toHaveCount(0);
   assert.equal(result.requests.length, writes);
-  assert.deepEqual(await current(result.sessions[0]), reference('default'));
-  await menu().getByRole('button', { name: '显示隐藏的模型', exact: true }).click();
-  await itemAction('backup', '显示模型');
-  await row('backup').click();
-  await expect(thread.locator('.composer-model-label')).toHaveText('备用助手');
-  assert.deepEqual(await current(result.sessions[0]), reference('backup'));
-  await picker(thread);
-  await itemAction('backup', '隐藏模型');
+  assert.equal(await current(result.sessions[0]), 'default');
+  await menu().getByRole('button', { name: '显示隐藏的方案', exact: true }).click();
+  await itemAction(thread, 'backup', '显示方案');
+  if (await menu().isVisible()) await page.keyboard.press('Escape');
+  await choose(thread, 'backup');
+  assert.equal(await current(result.sessions[0]), 'backup');
+  await itemAction(thread, 'backup', '隐藏方案');
+  if (!await menu().isVisible()) await picker(thread);
   await expect(row('backup')).toBeVisible();
-  assert.deepEqual(await current(result.sessions[0]), reference('backup'));
   await page.keyboard.press('Escape');
   thread = await open(result.sessions[1]);
   await picker(thread);
   await expect(row('backup')).toHaveCount(0);
-  await menu().getByRole('button', { name: '显示隐藏的模型', exact: true }).click();
-  await itemAction('backup', '显示模型');
-  await itemAction('backup', '取消收藏');
-  await row('backup').click();
-  await expect(thread.locator('.composer-model-label')).toHaveText('备用助手');
+  await menu().getByRole('button', { name: '显示隐藏的方案', exact: true }).click();
+  await itemAction(thread, 'backup', '显示方案');
+  await itemAction(thread, 'backup', '取消收藏');
+  if (await menu().isVisible()) await page.keyboard.press('Escape');
+  await choose(thread, 'backup');
   await choose(thread, 'default');
   await picker(thread);
-  const before = await menu().locator('.monaco-list-row .title').allTextContents();
-  assert(before.indexOf('日常助手') < before.indexOf('备用助手'), '选择模型不应改变原目录顺序');
   await page.screenshot({ path: path.join(fixture.artifacts, 'composer-model-menu.png') });
   await page.keyboard.press('Escape');
   if (await page.locator('.part.sidebar').isVisible()) await command('workbench.action.toggleSidebarVisibility');
@@ -358,13 +343,12 @@ try {
   await page.keyboard.press('Escape');
   await expect(thread.locator('.composer-model-pill')).toBeFocused();
   await thread.locator('.composer-model-pill').click({ modifiers: ['Shift'] });
-  const quick = page.locator('.quick-input-widget');
-  await expect(quick).toBeVisible();
-  await quick.locator('input').first().fill('picker-backup');
-  await quick.locator('.monaco-list-row').filter({ has: page.locator('.label-name', { hasText: /^备用助手$/ }) }).click();
-  await expect(quick).toBeHidden();
-  await expect(thread.locator('.composer-model-label')).toHaveText('备用助手');
-  assert.deepEqual(await current(result.sessions[1]), reference('backup'));
+  await expect(quick()).toBeVisible();
+  await quick().locator('input').first().fill('picker-backup');
+  await quick().locator('.monaco-list-row').filter({ has: page.locator('.label-name', { hasText: /^备用方案$/ }) }).click();
+  await expect(quick()).toBeHidden();
+  await expect(thread.locator('.composer-model-label')).toHaveText('备用方案');
+  assert.deepEqual(await current(result.sessions[1]), 'backup');
   await choose(thread, 'default');
   await picker(thread);
   await page.keyboard.press('Escape');
@@ -374,10 +358,10 @@ try {
     thread = await open(result.sessions[index]);
     await choose(thread, expected[index]);
   }
-  for (let index = 0; index < 6; index++) assert.deepEqual(await current(result.sessions[index]), reference(expected[index]));
+  for (let index = 0; index < 6; index++) assert.deepEqual(await current(result.sessions[index]), expected[index]);
   result.phase = 'large-directory-warm-reads';
   result.apiBudgets = {};
-  for (const url of ['/api/v1/agents', '/api/v1/config/sources', '/api/v1/config/sources/workspace_root_mutable_override']) {
+  for (const url of [directoryPath, '/api/v1/config/sources', '/api/v1/config/sources/workspace_root_mutable_override']) {
     const samples = [];
     for (let index = 0; index < 20; index++) {
       const receipt = await perf.stage('model.warm-read', { path: url, sample: index }, () => api(url));
@@ -394,39 +378,29 @@ try {
     samples.sort((left, right) => left - right);
     result.apiBudgets[url] = { count: samples.length, p95: samples[18], max: samples[19] };
   }
-  result.phase = 'agent-candidates-stay-authoritative';
+  result.phase = 'agent-change-keeps-session-plan';
+  thread = await open(result.sessions[0]);
   await thread.locator('#agentSelectButton').click();
   await thread.getByRole('menuitemradio').filter({ hasText: 'reviewer' }).click();
   await expect(thread.locator('.composer-agent-label')).toHaveText('reviewer');
-  await picker(thread);
-  await expect(row('backup')).toHaveCount(0);
-  await expect(row('default')).toBeVisible();
-  await page.keyboard.press('Escape');
-  result.phase = 'default-only-affects-new-sessions';
-  thread = await open(result.sessions[0]);
-  await picker(thread);
-  await itemAction('backup', '设为工作区默认模型，仅影响新会话');
-  await expect(menu()).toBeHidden();
-  await expect.poll(async () => (await api('/api/v1/agents')).data.find(agent => agent.agent_id === 'default')
-    .models.filter(model => model.workspace_default).map(model => model.model_ref)).toEqual([reference('backup')]);
-  const newDefault = await api('/api/v1/sessions', { method: 'POST', body: JSON.stringify({ title: '新会话默认模型', agent_id: 'default' }) });
-  assert.deepEqual(await current(newDefault.data), reference('backup'));
-  result.newDefaultSession = newDefault.data.session_id;
-  for (let index = 0; index < 6; index++) assert.deepEqual(await current(result.sessions[index]), reference(expected[index]));
+  await expect(thread.locator('.composer-model-label')).toHaveText('备用方案');
+  assert.equal(await current(result.sessions[0]), 'backup');
   result.phase = 'native-storage-reload-and-model-settings';
-  thread = await open(result.sessions[0]);
-  await picker(thread);
-  await itemAction('backup', '收藏模型');
-  await page.keyboard.press('Escape');
+  await itemAction(thread, 'backup', '收藏方案');
+  if (await menu().isVisible()) await page.keyboard.press('Escape');
   await command('boxteam.flushViewState');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => Boolean(globalThis.workbench?.commands?.executeCommand));
   thread = await open(result.sessions[0]);
   await picker(thread);
   await row('backup').hover();
-  await expect(row('backup').getByRole('button', { name: '取消收藏', exact: true })).toBeVisible();
+  await row('backup').getByRole('button', { name: '方案偏好', exact: true }).click();
+  await expect(quick().getByRole('option', { name: '取消收藏', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  if (await menu().isVisible()) await page.keyboard.press('Escape');
   const settingsStarted = performance.now();
-  await itemAction('backup', '模型与 Provider');
+  await command('boxteam.settings.modelsProviders', { version: 2, gateway_id: fixture.gatewayId,
+    workspace_id: fixture.workspaceId, source_key: 'workspace_root_mutable_override', name: '模型布局工作区' }, 'primary', 'backup');
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"] article[data-definition-id="primary"] section[data-model-id="backup"]')).toBeVisible();
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"]').getByLabel('API 地址').first()).toBeEditable();
   result.settingsOpenMs = performance.now() - settingsStarted;

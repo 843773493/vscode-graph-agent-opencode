@@ -21,7 +21,7 @@ const readState = () => state;
 const refreshTurnInputs = async () => undefined;
 function Probe({ active = true, timeline, onRefresh = refreshTurnInputs }: { active?: boolean; timeline?: SessionTurnTimeline; onRefresh?: (turnId: string) => Promise<void> }) {
   const [view, setState] = useState<AppState>(() => ({ ...cloneMaps(INITIAL_APP_STATE), turnTimelinesBySession: new Map(timeline ? [[key, timeline]] : []), currentSessionWorkspaceId: workspace,
-    currentSession: { session_id: "session", thread_id: "main", workspace_id: "workspace-one", resource_identity: "session:one", uri: "boxteam://workspace/workspace-one/resources/session/session-one", scope: "workspace", title: "会话", current_agent_id: "default",
+    currentSession: { session_id: "session", thread_id: "main", workspace_id: "workspace-one", resource_identity: "session:one", uri: "boxteam://workspace/workspace-one/resources/session/session-one", scope: "workspace", title: "会话",
       created_at: "2026-11-15T00:00:00Z", updated_at: "2026-11-15T00:00:00Z" } }));
   state = view;
   controller = useSessionExecutionSnapshot({ active, apiPort: 8111, currentSessionId: "session", currentThreadId: "child",

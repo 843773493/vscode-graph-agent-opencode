@@ -1,6 +1,6 @@
 {
   "$schema": "./workspace_schema.jsonc",
-  "config_version": 4,
+  "config_version": 5,
   "settings": {
     "workspace": {
       "plugins": {
@@ -9,6 +9,41 @@
         }
       },
       "llm": {
+        "model_plans": {
+          "default": {
+            "name": "通用方案",
+            "primary": {
+              "provider_id": "primary",
+              "model_id": "default"
+            },
+            "fallbacks": [
+              {
+                "provider_id": "backup_1",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_2",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_3",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_4",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "newapi_deepseek",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "DeepSeek-V4.1-Flash",
+                "model_id": "default"
+              }
+            ]
+          }
+        },
         "providers": {
           "primary": {
             "models": {
@@ -156,38 +191,7 @@
               "description": "普通文件入口支持相对路径、目标机器原生绝对路径和资源 URI；相对路径按显式目标工作区或选定目录解析。`.` 表示工作区根，工具 owner 在目标机器解析真实目录。终端与 shell 保留操作系统原生路径语义。exec_command 的相对 workdir 只解析一次，结果中的 cwd_relative 用于解释其相对路径。配置候选并不等于本次实际调用，不能从工作区文件或项目名称推断模型身份。"
             }
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "newapi_deepseek",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "DeepSeek-V4.1-Flash",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "tool_choice": "auto",
             "timeout_ms": 10000,
@@ -445,38 +449,7 @@
               "description": "普通文件入口支持相对路径、目标机器原生绝对路径和资源 URI；相对路径按显式目标工作区或选定目录解析。`.` 表示工作区根，工具 owner 在目标机器解析真实目录。终端与 shell 保留操作系统原生路径语义。exec_command 的相对 workdir 只解析一次，结果中的 cwd_relative 用于解释其相对路径。配置候选并不等于本次实际调用，不能从工作区文件或项目名称推断模型身份。"
             }
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "newapi_deepseek",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "DeepSeek-V4.1-Flash",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "tool_choice": "auto",
             "timeout_ms": 10000,
@@ -509,38 +482,7 @@
               "description": "普通文件入口支持相对路径、目标机器原生绝对路径和资源 URI；相对路径按显式目标工作区或选定目录解析。`.` 表示工作区根，工具 owner 在目标机器解析真实目录。终端与 shell 保留操作系统原生路径语义。exec_command 的相对 workdir 只解析一次，结果中的 cwd_relative 用于解释其相对路径。配置候选并不等于本次实际调用，不能从工作区文件或项目名称推断模型身份。"
             }
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "newapi_deepseek",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "DeepSeek-V4.1-Flash",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "tool_choice": "auto",
             "timeout_ms": 10000,
@@ -571,38 +513,7 @@
               "description": "普通文件入口支持相对路径、目标机器原生绝对路径和资源 URI；相对路径按显式目标工作区或选定目录解析。`.` 表示工作区根，工具 owner 在目标机器解析真实目录。终端与 shell 保留操作系统原生路径语义。exec_command 的相对 workdir 只解析一次，结果中的 cwd_relative 用于解释其相对路径。配置候选并不等于本次实际调用，不能从工作区文件或项目名称推断模型身份。"
             }
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "newapi_deepseek",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "DeepSeek-V4.1-Flash",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "tool_choice": "auto",
             "timeout_ms": 10000,

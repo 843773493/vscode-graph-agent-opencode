@@ -66,9 +66,9 @@ def product_case(request: pytest.FixtureRequest):
             }
             agents = workspace_settings["agents"]
             assert isinstance(agents, dict)
-            for agent in agents.values():
-                assert isinstance(agent, dict)
-                agent["model"] = {"primary": {"provider_id": "control-replay", "model_id": "default"}, "fallbacks": []}
+            workspace_settings["llm"]["model_plans"] = {"default": {
+                "name": "默认方案", "primary": {"provider_id": "control-replay", "model_id": "default"}, "fallbacks": [],
+            }}
             tools = agents["default"].setdefault("tools", {})
             tools["custom"] = [{"tool_id": "connections.manage"}]
             workspace_settings["mcp"] = {"servers": {"schema": {

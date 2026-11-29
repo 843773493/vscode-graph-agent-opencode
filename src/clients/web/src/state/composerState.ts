@@ -1,4 +1,4 @@
-import type { Agent, GatewayWorkspace, Session, SessionGoal, WebUiSettings } from "../types/backend";
+import type { Agent, GatewayWorkspace, Session, SessionGoal, ThreadSelectionDTO, WebUiSettings } from "../types/backend";
 import type { AppState, ConversationContentView } from "../types/frontend";
 
 export interface ComposerStateSnapshot {
@@ -9,6 +9,7 @@ export interface ComposerStateSnapshot {
   uiSettings: WebUiSettings;
   agents: Agent[];
   currentSession: Session | null;
+  threadSelection: ThreadSelectionDTO | null;
   currentSessionWorkspaceId: string | null;
   contentView: ConversationContentView;
   currentGoal: SessionGoal | null;
@@ -37,6 +38,7 @@ export function selectComposerState(
     uiSettings: state.uiSettings,
     agents: state.agents,
     currentSession: state.currentSession,
+    threadSelection: state.threadSelection,
     currentSessionWorkspaceId: state.currentSessionWorkspaceId,
     contentView: state.contentView,
     currentGoal: state.currentGoal,

@@ -11,10 +11,23 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    require_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 
 from app.agents.instruction_producers import freeze_initial_derived_sources
+from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.policy import ToolPolicyResolver
+from app.core.job_context import (
+    reset_current_agent_id,
+    reset_current_model_plan,
+    set_current_agent_id,
+    set_current_model_plan,
+)
 from app.core.path_utils import get_session_catalog_components
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import (
     get_current_gateway_id,
     reset_current_gateway_id,
@@ -25,7 +38,6 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.runtime.derived_tools import build_derived_tools
 from app.runtime.network_proxy import ProxyRoutes
 from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.schemas.internal_v2.turn_search import ThreadItemInspectionRequest
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
@@ -108,7 +120,7 @@ async def test_input_release_preserves_cold_receipt_and_unaccepted_discard_allow
     deadline = datetime.now(UTC) + timedelta(seconds=30)
     arguments = {"task_id": "failed-runtime-task", "plan_id": "failed-runtime-plan", "instruction": "冻结输入",
         "allowed_tool_ids": (), "deadline": deadline, "max_model_calls": 1,
-        "submission_hash": sha256_jcs({"input": "failed-runtime"}), "model_recipe": {}}
+        "submission_hash": sha256_jcs({"input": "failed-runtime"}), "model_plan": {}}
     ref = saver.freeze_derived_input(session, thread, **arguments)
     handle = SimpleNamespace(task_id=arguments["task_id"], session_id=session, thread_id=thread,
         descriptor=BackgroundTaskDescriptor(kind=DerivedExecutionHandler.kind, version=DerivedExecutionHandler.version,
@@ -169,23 +181,29 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
     recipe = {"provider_id": "summary", "model_id": "summary", "model": "big-pickle",
               "endpoint": "https://opencode.ai/zen/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
               "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
+    model_plan = {"config_revision": "config-first", "model_plan_id": "summary", "model_plan_name": "摘要",
+                  "models": [recipe]}
     frozen_ref = saver.freeze_derived_input(session, thread, task_id="derived-handler-task", plan_id="derived-handler-plan",
         instruction="归纳已提交资料", allowed_tool_ids=(), deadline=deadline, max_model_calls=1,
-        submission_hash=sha256_jcs({"input": "handler"}), model_recipe=recipe,
+        submission_hash=sha256_jcs({"input": "handler"}), model_plan=model_plan,
         initial_sources=freeze_initial_derived_sources(agent_id="default",
             runtime_config={"system_prompt": "初始冻结规则", "runtime_identity_description": "独立派生"},
             config_revision="config-first", provider_candidates=(("summary", "summary"),)))
     preparations = []
 
-    async def prepare_model_recipe(frozen):
+    async def prepare_frozen_model_plan(frozen):
         preparations.append(dict(frozen))
-        assert frozen == recipe
-        return {**frozen, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
+        assert frozen == model_plan
+        return frozen, {}
+
+    def expand_llm_model(model):
+        return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
 
     activation = ResourceActivationCoordinator(registry=ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store))
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
-    handler = DerivedExecutionHandler(saver=saver, config=SimpleNamespace(prepare_model_recipe=prepare_model_recipe),
+    handler = DerivedExecutionHandler(saver=saver, config=SimpleNamespace(model_cooldowns=ModelCooldowns(), prepare_frozen_model_plan=prepare_frozen_model_plan,
+            expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext),
         activation=activation, registry=lambda: registry,
         workspace_id=catalog.resolver.workspace_id, workspace_root=context.workspace_root, session_catalog=catalog,
         trace_sink=derived_trace, tool_settings=lambda: None, tool_runtime=lambda _: ((), ()))
@@ -270,6 +288,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
     gateway_id = "gateway_" + "1" * 32
+    request_id = "derived-file-tools-request"
     paths = WorkspaceFilePaths(workspace=context.workspace_root, workspace_id=catalog.resolver.workspace_id, bindings=None)
     navigation = ResourceNavigation(workspace_root=context.workspace_root, workspace_id=catalog.resolver.workspace_id, file_paths=paths)
     mutations = WorkspaceTextMutationOwner(paths=paths)
@@ -286,17 +305,23 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
 
     tools, _ = tool_runtime(SimpleNamespace(allowed_tool_ids=("read_file",), gateway_id=gateway_id, session_id=session, thread_id=thread))
     definitions = tools_to_catalog_definitions(tools)
+    checked_tool_agents = []
+
+    def list_tool_definitions(agent_id):
+        checked_tool_agents.append(agent_id)
+        return config.get_snapshot(), definitions
+
     config = SimpleNamespace(
+        model_cooldowns=ModelCooldowns(),
         get_snapshot=lambda: SimpleNamespace(revision="tools-first"), use_snapshot=lambda _: nullcontext(),
         validate_agent_id=lambda agent_id: agent_id,
         get_tool_policy_resolver=lambda _: ToolPolicyResolver(
             policy_defaults={"execution_enabled": True, "model_visible": True, "confirmation_required": False},
             policy_rules={"by_origin": {}, "by_kind": {}, "by_group": {}, "by_tool": {}}, restrictions={}),
-        resolve_agent_model=lambda *_: ModelReferenceDTO(provider_id="summary", model_id="summary"),
         get_agent_runtime_config=lambda *_, **__: {"system_prompt": "初始冻结规则", "runtime_identity_description": "独立派生"},
     )
     settings = AgentToolSettingsService(
-        tool_catalog=SimpleNamespace(list_tool_definitions=lambda _: (config.get_snapshot(), definitions)),
+        tool_catalog=SimpleNamespace(list_tool_definitions=list_tool_definitions),
         selection_store=ToolSelectionStore(boxteam_root=context.workspace_root / ".boxteam"),
         config_service=config, test_supported_tools={"read_file"})
     _, tool_set = settings.derived_tools("default", ("read_file",))
@@ -321,13 +346,28 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     recipe = {"provider_id": "summary", "model_id": "summary", "model": model_name,
         "endpoint": "https://opencode.ai/zen/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
         "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
-    config.freeze_model_recipe = lambda _: recipe
+    model_plan = {"model_plan_id": "summary", "model_plan_name": "摘要", "models": [recipe],
+                  "config_revision": config.get_snapshot().revision,
+                  **config.get_agent_runtime_config("default")}
 
-    async def prepare_recipe(frozen):
-        assert frozen == recipe
-        return {**frozen, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
+    async def prepare_frozen_model_plan(frozen):
+        assert frozen == model_plan
+        assert require_current_request_id("派生模型方案凭据解析") == request_id
+        assert get_current_gateway_id() == gateway_id
+        return frozen, {}
 
-    config.prepare_model_recipe = prepare_recipe
+    def expand_llm_model(model):
+        return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
+
+    def freeze_model_plan(agent_id, model_plan_id):
+        assert not sealed
+        assert (agent_id, model_plan_id) == ("default", "summary")
+        return model_plan
+
+    config.freeze_model_plan = freeze_model_plan
+    config.prepare_frozen_model_plan = prepare_frozen_model_plan
+    config.expand_llm_model = expand_llm_model
+    config.use_llm_credentials = nullcontext
     roles = ["system", "user", "user"]
     interactions = []
     batches = (("one", "two"),) if parallel else (("one",), ("two",))
@@ -349,24 +389,34 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)
     registry = BackgroundTaskRegistry(store=store, residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
 
-    async def get_session(_):
-        return SimpleNamespace(current_agent_id="default")
+    async def thread_selection(session_id, thread_id):
+        assert (session_id, thread_id) == (session, thread)
+        return ThreadSelection("switched", "other-plan") if sealed else ThreadSelection("default", "summary")
 
     service = DerivedExecutionService(registry=registry, handler=handler, store=store, saver=saver,
-        sessions=SimpleNamespace(get=get_session), config=config, tool_settings=lambda: settings)
+        sessions=SimpleNamespace(thread_selection=thread_selection), config=config, tool_settings=lambda: settings)
     try:
         token = set_current_gateway_id(gateway_id)
+        request_token = set_current_request_id(request_id)
+        agent_token = set_current_agent_id("default" if sealed else None)
+        plan_token = set_current_model_plan(model_plan) if sealed else None
         try:
             accepted = await service.submit(DerivedExecutionSubmitRequest(session_id=session, thread_id=thread,
                 idempotency_key="read-files", instruction="读取两份文件后回答", allowed_tool_ids=["read_file"],
                 timeout_seconds=30, max_model_calls=len(interactions)))
         finally:
+            if plan_token is not None:
+                reset_current_model_plan(plan_token)
+            reset_current_agent_id(agent_token)
+            reset_current_request_id(request_token)
             reset_current_gateway_id(token)
         receipt = await service.get(session, thread, accepted.task_id, wait_seconds=20)
         assert receipt.status == "completed", receipt.error
         handle = registry.get_handle(session, accepted.task_id)
         frozen = handler.read_input(handle)
         assert frozen.gateway_id == gateway_id
+        assert handle.agent_id == "default" and frozen.model_plan == model_plan
+        assert set(checked_tool_agents) == {"default"}
         assert len(read_calls) == 2 and all(value == gateway_id for _, value in read_calls)
         assert {uri.rsplit("/", 1)[-1] for uri, _ in read_calls} == {"one.txt", "two.txt"}
         with saver._context_reader.open_snapshot(session, thread, "") as source:

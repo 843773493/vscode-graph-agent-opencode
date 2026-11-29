@@ -1,10 +1,45 @@
 {
   "$schema": "../../workspace_schema.jsonc",
-  "config_version": 4,
+  "config_version": 5,
   "extends": "builtin:workspace",
   "settings": {
     "workspace": {
       "llm": {
+        "model_plans": {
+          "default": {
+            "name": "默认方案",
+            "primary": {
+              "provider_id": "primary",
+              "model_id": "default"
+            },
+            "fallbacks": [
+              {
+                "provider_id": "backup_1",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_2",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_3",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_4",
+                "model_id": "default"
+              }
+            ]
+          },
+          "backup-3": {
+            "name": "Responses 测试方案",
+            "primary": {"provider_id": "backup_3", "model_id": "default"}
+          },
+          "backup-4": {
+            "name": "OAuth 测试方案",
+            "primary": {"provider_id": "backup_4", "model_id": "default"}
+          }
+        },
         "providers": {
           "primary": {
             "models": {
@@ -69,30 +104,7 @@
           "instructions": {
             "system_prompt": "你是一个面向工程团队的默认工作区助手：Workspace Assistant。优先提供准确、可执行、可验证的回答。涉及代码时，优先给出问题分析、修改建议和可以直接使用的示例。信息不足时不要编造，要明确说明缺失信息并给出下一步建议。"
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "denylist": [],
             "confirmation_required": [],
@@ -350,30 +362,7 @@
           "instructions": {
             "system_prompt": "你是一个偏工程实践的编程助手：Coding Assistant。输出代码时优先保证正确性、可读性、边界条件和异常处理。"
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "denylist": [
               "task",
@@ -425,30 +414,7 @@
             "developer_prompt": "审查时尽量按问题级别分类，例如阻断问题、重要建议、可选优化。避免泛泛而谈。",
             "fallback_prompt": "当信息不足时，请明确指出无法确认的部分，并给出建议的补充检查项。"
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "tool_choice": "auto",
             "timeout_ms": 15000,
@@ -503,30 +469,7 @@
             "developer_prompt": "当存在多个来源时，优先整理一致结论，并明确不确定点、差异点和假设前提。",
             "fallback_prompt": "当检索结果不足时，先说明现有证据有限，再给出最稳妥的判断。"
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_4",
-                "model_id": "default"
-              }
-            ]
-          },
+          "model_plan_id": "default",
           "tools": {
             "tool_choice": "auto",
             "timeout_ms": 15000,

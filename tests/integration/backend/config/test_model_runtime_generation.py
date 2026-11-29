@@ -54,13 +54,13 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     config_root = tmp_path / "home/config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     source = config_root / "workspace.jsonc"
-    document = {"config_version": 4, "extends": "builtin:workspace", "settings": {
+    document = {"config_version": 5, "extends": "builtin:workspace", "settings": {
         "network": {"proxy": {"mode": "explicit", "url": "http://127.0.0.1:1", "auth": {
             "username": "owner", "password": "secret:" + PROXY_SECRET,
         }}},
-        "workspace": {"agents": {"default": {"model": {"fallbacks": [
+        "workspace": {"llm": {"model_plans": {"default": {"fallbacks": [
             {"provider_id": "backup_1", "model_id": "default"},
-        ]}}}, "llm": {"providers": {
+        ]}}, "providers": {
             "primary": {"config_ref": "#/profiles/primary"},
             "backup_1": {"config_ref": "#/profiles/fallback"},
         }}},
@@ -107,7 +107,7 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
         def assemble(**kwargs):
             setup = prepare_agent_model(config_service=config, agent_id="default",
-                preferred_model=kwargs["preferred_model"], lifetime_scope=kwargs["lifetime_scope"])
+                model_plan=kwargs["model_plan"], lifetime_scope=kwargs["lifetime_scope"])
             model = setup.model
             model._provider_http_client(is_async=True)
             built_models.append(model)
@@ -135,7 +135,7 @@ def acquire_runtime(runtime_case: RuntimeCase):
             admission=ExecutionAdmission(session_id="session-network", thread_id="thread-network",
                 execution_id=f"execution-{sequence}", job_id=f"job-{sequence}",
                 admission_idempotency_key=f"admission-{sequence}", execution_origin="user_turn", turn_id=f"turn-{sequence}"),
-            agent_id="default", execution_overrides={}, model_visibility_overrides={}, preferred_model=None,
+            agent_id="default", execution_overrides={}, model_visibility_overrides={}, model_plan=runtime_case.config.freeze_model_plan("default", "default"),
             include_team_tools=False,
         )
         leases.append(lease)
@@ -242,7 +242,7 @@ async def test_model_and_background_recipe_remain_on_one_snapshot_during_reload(
 
     case = runtime_case
     old = case.config.get_snapshot()
-    frozen_before = case.config.freeze_model_recipe(case.config.resolve_agent_model("default", None))
+    frozen_before = case.config.freeze_model_plan("default", "default")
     runtime = case.config.get_agent_runtime_config("default")
     credentials = await case.config.prepare_llm_credentials(runtime["models"])
     built, resume = threading.Event(), threading.Event()
@@ -264,7 +264,7 @@ async def test_model_and_background_recipe_remain_on_one_snapshot_during_reload(
     try:
         with case.config.use_llm_credentials(credentials):
             task = asyncio.create_task(asyncio.to_thread(
-                prepare_agent_model, "default", case.config, lifetime_scope=scope,
+                prepare_agent_model, "default", case.config, model_plan=frozen_before, lifetime_scope=scope,
             ))
         assert await asyncio.to_thread(built.wait, 10)
         case.document["profiles"]["primary"]["settings"]["model_options"]["endpoint"] = "http://updated-model.invalid/v1"
@@ -273,13 +273,12 @@ async def test_model_and_background_recipe_remain_on_one_snapshot_during_reload(
         assert case.config.get_snapshot() is not old
         resume.set()
         setup = await asyncio.wait_for(task, timeout=10)
-        assert setup.recipe_for(setup.model) == frozen_before
+        assert [(item.provider_id, item.model_id) for item in setup.routing_middleware._candidates] == [(model["provider_id"], model["model_id"]) for model in frozen_before["models"]]
         assert all(provider["endpoint"] == "http://model.invalid/v1" for provider in model_inputs)
-        assert case.config.freeze_model_recipe(case.config.resolve_agent_model("default", None))["endpoint"] == "http://updated-model.invalid/v1"
-        for model, recipe in setup.model_recipes:
+        assert case.config.freeze_model_plan("default", "default")["models"][0]["endpoint"] == "http://updated-model.invalid/v1"
+        for recipe in frozen_before["models"]:
             assert "initial-" not in str(recipe)
             assert recipe["endpoint"] == "http://model.invalid/v1"
-            assert setup.recipe_for(model) is recipe
     finally:
         resume.set()
         if task is not None:

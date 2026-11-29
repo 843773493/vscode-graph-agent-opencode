@@ -104,6 +104,16 @@ def read_database(path: Path, *, frozen: bool = False) -> Iterator[sqlite3.Conne
         yield connection
 
 
+def database_content(connection: sqlite3.Connection) -> str:
+    """SQLite backup 可改变页头；逐句核对结构与数据。"""
+    digest = hashlib.sha256()
+    for statement in connection.iterdump():
+        data = statement.encode()
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def require_terminal(connection: sqlite3.Connection, table: str, key: str, field: str, states: tuple[str, ...]) -> None:
     placeholders = ",".join("?" for _ in states)
     row = connection.execute(

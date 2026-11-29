@@ -138,9 +138,10 @@ def _configure_model(config_path: Path, endpoint: str) -> None:
                 },
             },
         }}
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "gateway-skill-test", "model_id": "default"}, "fallbacks": [],
+    }}
     for agent in workspace_settings["agents"].values():
-        if "model" in agent:
-            agent["model"] = {'primary': {'provider_id': 'gateway-skill-test', 'model_id': 'default'}, 'fallbacks': []}
         # 只保留内置工具，移除与来源闭包无关的外部 Provider 引用。
         agent["tools"]["custom"] = []
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {"timeout_seconds": 2}

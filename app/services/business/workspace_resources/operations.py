@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING, Self
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.abstractions.workspace_resources import ResourceAssociationMissing
+from app.abstractions.workspace_resources import (
+    ResourceAssociationMissing,
+    ResourceRequestNotDispatched,
+)
 from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.workspace_resources.records import (
     OwnedResourceRecord,
@@ -31,7 +34,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def resource_operation_dispatch(
     owner: WorkspaceResourceOwner, record: OwnedResourceRecord, lease_id: str,
-    *, operation: ResourceOperations | None,
+    *, operation: ResourceOperations | None, single_request: bool = False,
 ) -> AsyncIterator[None]:
     """同一原lease覆盖派发、正式回执提交及失败写盘，不能靠finally猜测成功。"""
     # TODO(5.2)：完整旧代接管仍须沿原owner核实，不能据此声明全部接管完成。
@@ -73,6 +76,10 @@ async def resource_operation_dispatch(
     try:
         yield
     except BaseException as error:
+        if single_request and isinstance(error, ResourceRequestNotDispatched):
+            # 一个请求明确未发出才可撤回准备；多步操作可能已执行先前的请求。
+            await run_cleanup_shielded(settle_unstarted)
+            raise
         saved = owner._store.get(record.resource_id)
         if saved is not None and any(
             receipt.state == "committed" and receipt.lease_id == lease_id

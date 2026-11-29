@@ -20,6 +20,7 @@ from app.abstractions.mcp_connection_wait import McpWaitCheckpoint, McpWaitPaylo
 from app.abstractions.tool_selection import ToolSelectionReader
 from app.agents.policy.tool_capability import ToolMetadata
 from app.core.phase_observer import observe_phase
+from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import (
     BackgroundMessageDTO,
@@ -168,7 +169,10 @@ class McpConnectionWaitHandler:
                         metadata={"source": self.kind},
                     ),
                     source_id=handle.task_id, idempotency_key=handle.task_id, queue_dispatch_policy="after_execution",
+                    expected_agent_id=handle.agent_id,
                 )
+            except ThreadSelectionChangedError:
+                return self._finish(checkpoint, "agent_changed")
             finally:
                 reset_current_request_id(request_token)
                 reset_current_gateway_id(gateway_token)
@@ -189,14 +193,20 @@ class McpConnectionWaitHandler:
             handle.session_id, handle.thread_id, payload.origin_execution_id,
         ) in _INVALID_ORIGIN_OUTCOMES:
             return "origin_execution_invalid"
-        session = await self._sessions.get(handle.session_id)
-        if session.current_agent_id != handle.agent_id:
+        with self._config.publication_lock:
+            try:
+                self._config.validate_agent_id(handle.agent_id)
+            except ValueError:
+                # 已删除的定义没有可执行权限。离开发布锁后核对原 Thread。
+                pass
+            else:
+                enabled = self._config.resolve_agent_tool_policy(handle.agent_id).enabled_names
+                policy = self._config.get_tool_policy_resolver(handle.agent_id).resolve(
+                    ToolMetadata("connections.manage", "custom", "extension", "extension:connections"),
+                    execution_override=self._selection.snapshot(handle.agent_id).execution_overrides.get("connections.manage"),
+                )
+                return None if "connections.manage" in enabled and policy.execution_enabled else "permission_revoked"
+        selection = await self._sessions.thread_selection(handle.session_id, handle.thread_id)
+        if selection.agent_id != handle.agent_id:
             return "agent_changed"
-        enabled = self._config.resolve_agent_tool_policy(handle.agent_id).enabled_names
-        policy = self._config.get_tool_policy_resolver(handle.agent_id).resolve(
-            ToolMetadata("connections.manage", "custom", "extension", "extension:connections"),
-            execution_override=self._selection.snapshot(handle.agent_id).execution_overrides.get("connections.manage"),
-        )
-        if "connections.manage" not in enabled or not policy.execution_enabled:
-            return "permission_revoked"
-        return None
+        return "permission_revoked"

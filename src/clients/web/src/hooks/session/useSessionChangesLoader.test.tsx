@@ -26,7 +26,6 @@ function session(): Session {
     scope: "workspace",
     title: "变更加载器测试",
     title_source: "user",
-    current_agent_id: "default",
     parent_session_id: null,
     created_at: "2026-09-02T00:00:00Z",
     updated_at: "2026-09-02T00:00:00Z",

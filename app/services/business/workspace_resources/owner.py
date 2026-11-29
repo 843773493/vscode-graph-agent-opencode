@@ -24,6 +24,7 @@ from app.abstractions.workspace_resources import (
     ResourceTransportGrantRejected,
     RetentionScope,
 )
+from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.phase_observer import observe_phase
 from app.core.session_lifecycle_gate import OperationHolderGate
@@ -191,7 +192,6 @@ class WorkspaceResourceOwner:
         deadline = timeout(30)
         try:
             async with deadline:
-                await self.recover(())
                 def matches(record: OwnedResourceRecord) -> bool:
                     refs = record.thread_associations
                     if record.retention_scope == "thread" and not refs:
@@ -944,6 +944,18 @@ class WorkspaceResourceOwner:
                             await self._observe_grant_snapshot(record, snapshot)
                             rejection = error
                         else:
+                            if (
+                                grant.get("resource_id") != resource_id
+                                or type(grant.get("owner_revision")) is not int
+                                or grant["owner_revision"] != revision
+                                or any(not isinstance(grant.get(key), str) or not grant[key]
+                                       for key in ("grant_token", "expires_at"))
+                            ):
+                                error = TypeError(
+                                    f"外部资源传输授权回执无效: stage=grant.receipt, resource_id={resource_id}"
+                                )
+                                report_failure(error, detail=str(error))
+                                raise mark_public_failure(error)
                             result = {**grant, "resource": resource_projection(record, runtime, self.kind)}
                 # 核实未签发的冲突先提交同一原lease回执，不按未知授权保活。
                 if result is None:

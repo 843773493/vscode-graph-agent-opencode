@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import json
-import time
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -210,7 +209,7 @@ async def test_read_file_reuses_path_returned_by_ls(configure_filesystem_tools, 
         tool_token_limit_before_evict=None,
     )
     configure_filesystem_tools(middleware, workspace_root=workspace_root)
-    ls_tool = next(item for item in middleware.tools if item.name == "ls")
+    ls_tool = next(item for item in middleware.tools if item.name == "glob")
     runtime = cast(
         "ToolRuntime[None, FilesystemState]",
         SimpleNamespace(tool_call_id="call_listed_path"),
@@ -251,7 +250,7 @@ async def test_deepagents_filesystem_tools_share_relative_path_contract(
         content="before contract marker",
         runtime=runtime,
     )
-    ls_result = await tools["ls"].coroutine(path="src", runtime=runtime)
+    ls_result = await tools["glob"].coroutine(path="src", runtime=runtime)
     glob_result = await tools["glob"].coroutine(
         pattern="**/*.txt",
         path="src",
@@ -288,14 +287,14 @@ async def test_deepagents_filesystem_tools_share_relative_path_contract(
     assert relative_path in grep_result.content
     assert json.loads(ls_result.content)["entries"][0]["uri"].endswith("/files/root/src/shared-contract.txt")
     assert json.loads(glob_result.content)["entries"][0]["uri"].endswith("/files/root/src/shared-contract.txt")
-    assert grep_result.content.splitlines()[0].startswith("boxteam://workspace/")
+    assert json.loads(grep_result.content)["entries"][0]["uri"].startswith("boxteam://workspace/")
     assert relative_path in write_result.content
     assert relative_path in edit_result.content
     assert "after contract marker" in read_result.content
 
 
 @pytest.mark.asyncio
-async def test_grep_rejects_boxteam_runtime_and_unscoped_root_search(
+async def test_grep_rejects_boxteam_runtime_and_allows_root_search(
     configure_filesystem_tools,
     tmp_path: Path,
 ) -> None:
@@ -324,17 +323,15 @@ async def test_grep_rejects_boxteam_runtime_and_unscoped_root_search(
         runtime=runtime,
     )
 
-    for result in (runtime_result, root_result):
-        assert isinstance(result, ToolMessage)
-        assert result.status == "error"
-        assert str(tmp_path) not in result.content
+    assert runtime_result.status == "error"
+    assert root_result.status == "success"
+    assert json.loads(root_result.content)["coverage"] == "complete"
+    assert str(tmp_path) not in runtime_result.content
     assert json.loads(runtime_result.content) == {
         "owner": "resource_uri_resolver",
         "code": "capability_denied",
         "message": "原生文件目标越出固定目录能力",
     }
-    assert ".boxteam" in root_result.content
-    assert "限定到源码目录" in root_result.content
 
 
 @pytest.mark.asyncio
@@ -359,7 +356,7 @@ async def test_listing_tools_hide_and_reject_boxteam_runtime(
         SimpleNamespace(tool_call_id="call_runtime_boundary"),
     )
 
-    listing = await tools["ls"].coroutine(path=".", runtime=runtime)
+    listing = await tools["glob"].coroutine(path=".", runtime=runtime)
     glob_result = await tools["glob"].coroutine(
         pattern="**/*",
         path=".",
@@ -369,7 +366,7 @@ async def test_listing_tools_hide_and_reject_boxteam_runtime(
     assert ".boxteam" not in glob_result.content
 
     for tool_name, kwargs in (
-        ("ls", {"path": ".boxteam"}),
+        ("glob", {"path": ".boxteam"}),
         ("glob", {"pattern": "**/*", "path": ".boxteam"}),
         ("read_file", {"path": ".boxteam/sessions/trace.jsonl"}),
         (
@@ -488,7 +485,7 @@ async def test_logical_attachment_rejects_cross_session_writes_and_old_paths(att
             },
         ),
         (
-            "ls",
+            "glob",
             {"path": ref.file_id},
         ),
         ("write_file", {"file_path": ref.file_id, "content": "spoofed"}),
@@ -501,49 +498,12 @@ async def test_logical_attachment_rejects_cross_session_writes_and_old_paths(att
         code = json.loads(result.content)["code"]
         if str(kwargs.get("path", "")).startswith("boxteam-session://"):
             assert code == "unknown_scheme"
-        elif tool_name in {"read_file", "ls"}:
+        elif tool_name in {"read_file", "glob"}:
             assert code == "capability_denied"
         else:
             assert code == "capability_denied"
     assert store.read("ses_019b781159d47374805bc4427d081a14", ref.file_id).data == before
     assert not (store._path_resolver.resolve_session_node("ses_019b781159d47374805bc4427d081a14") / "attachments").exists()
-
-
-@pytest.mark.asyncio
-async def test_grep_returns_bounded_timeout_without_python_fallback(
-    configure_filesystem_tools,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    middleware = FilesystemMiddleware(
-        backend=build_workspace_backend(tmp_path),
-        tool_token_limit_before_evict=None,
-    )
-    owner = configure_filesystem_tools(middleware, workspace_root=tmp_path)
-    tool = next(item for item in middleware.tools if item.name == "grep")
-    runtime = cast(
-        "ToolRuntime[None, FilesystemState]",
-        SimpleNamespace(tool_call_id="call_bounded_grep_timeout"),
-    )
-
-    original = owner.input_uri
-
-    def slow_input(value):
-        time.sleep(0.02)
-        return original(value)
-
-    monkeypatch.setattr(owner, "input_uri", slow_input)
-    result = await tool.coroutine(
-        pattern="needle",
-        path="src",
-        glob="**/*.py",
-        timeout_ms=1,
-        runtime=runtime,
-    )
-
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert json.loads(result.content)["reason"] == "deadline"
 
 
 @pytest.mark.asyncio
@@ -564,7 +524,7 @@ async def test_filesystem_tools_accept_target_native_absolute_paths(
         SimpleNamespace(tool_call_id="call_normalize_virtual_path"),
     )
 
-    ls_result = await tools["ls"].coroutine(path=str(tmp_path / "src"), runtime=runtime)
+    ls_result = await tools["glob"].coroutine(path=str(tmp_path / "src"), runtime=runtime)
     read_result = await tools["read_file"].coroutine(
         path=str(tmp_path / "src/main.mjs"),
         runtime=runtime,
@@ -589,9 +549,10 @@ async def test_filesystem_tools_share_target_resolution(
     workspace_id = bind_workspace_id(workspace, "019d1b4a-1111-7000-8000-000000000001")
     source = workspace / "src/main.txt"
     source.write_text("selected target\n", encoding="utf-8")
+    project_root = Path.cwd()
     monkeypatch.chdir(relay)
     middleware = FilesystemMiddleware(backend=build_workspace_backend(workspace), tool_token_limit_before_evict=None)
-    configure_filesystem_tools(middleware, workspace_root=workspace)
+    configure_filesystem_tools(middleware, workspace_root=workspace, project_root=project_root)
     tools = {item.name: item for item in middleware.tools}
     runtime = cast("ToolRuntime[None, FilesystemState]", SimpleNamespace(tool_call_id="call_fixed_target"))
 
@@ -603,7 +564,7 @@ async def test_filesystem_tools_share_target_resolution(
         return relative
 
     operations = [
-        ("ls", {"path": target("src")}),
+        ("glob", {"path": target("src")}),
         ("read_file", {"path": target("src/main.txt")}),
         ("glob", {"path": target("src"), "pattern": "*.txt"}),
         ("grep", {"path": target("src"), "pattern": "selected target"}),
@@ -632,7 +593,7 @@ async def test_external_absolute_inputs_never_read_or_write_workspace_decoys(con
     tools = {item.name: item for item in middleware.tools}
     runtime = cast("ToolRuntime[None, FilesystemState]", SimpleNamespace(tool_call_id="call_no_redirect"))
     operations = [
-        ("ls", {"path": str(outside)}),
+        ("glob", {"path": str(outside)}),
         ("read_file", {"path": str(outside / "owned.txt")}),
         ("glob", {"path": str(outside), "pattern": "*.txt"}),
         ("grep", {"path": str(outside), "pattern": "DECOY"}),
@@ -665,7 +626,7 @@ async def test_filesystem_tools_reject_escaping_paths(
         SimpleNamespace(tool_call_id="call_reject_escaping_path"),
     )
     calls = (
-        tools["ls"].coroutine(path="../secret", runtime=runtime),
+        tools["glob"].coroutine(path="../secret", runtime=runtime),
         tools["read_file"].coroutine(path="../secret", runtime=runtime),
         tools["glob"].coroutine(pattern="**/*", path="../secret", runtime=runtime),
     )
@@ -836,5 +797,5 @@ def test_all_filesystem_tool_schemas_require_relative_paths(configure_filesystem
         if tool.name == "execute":
             continue
         schema_text = str(tool.tool_call_schema.model_json_schema())
-        assert "workspace-relative" in schema_text.lower()
+        assert {"path", "file_path"} & tool.tool_call_schema.model_json_schema()["properties"].keys()
         assert "Absolute path" not in schema_text

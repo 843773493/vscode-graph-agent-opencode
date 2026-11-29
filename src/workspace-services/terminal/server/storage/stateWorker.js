@@ -86,7 +86,7 @@ parentPort.on("message", ({ id, operation, ...payload }) => {
   try {
     let result;
     if (operation === "import") {
-      result = importLegacy({ stateDir, stateFile, legacyFile, workspaceId, openDatabase, writeBatch }, progress);
+      result = importLegacy({ stateDir, stateFile, legacyFile, workspaceId, openDatabase, writeBatch }, progress, payload.preview);
     } else if (operation === "close") {
       progress.stage = "数据库关闭";
       database?.close();

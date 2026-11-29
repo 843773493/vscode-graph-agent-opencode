@@ -89,9 +89,9 @@ async def test_skill_ls_file_uris_read_without_source_or_activation_writes(read_
     result = await _read(tools, uri + "/SKILL.md", synchronous)
     assert result.status == "success" and "Skill content only" in result.content
     for directory in ("references", "scripts"):
-        listing = await tools["ls"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
+        listing = await tools["glob"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
         uri = next(node["uri"] for node in json.loads(listing.content)["entries"] if node["uri"].endswith("/" + directory))
-    listing = await tools["ls"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
+    listing = await tools["glob"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
     contents = []
     for entry in json.loads(listing.content)["entries"]:
         result = await _read(tools, entry["uri"], synchronous)
@@ -283,7 +283,7 @@ async def test_existing_workspace_read_permission_applies_to_all_three_inputs(
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
-@pytest.mark.parametrize("name", ["ls", "read_file", "glob", "grep"])
+@pytest.mark.parametrize("name", ["glob", "read_file", "grep"])
 @pytest.mark.parametrize("uri,code", [
     ("file:///private/native-uri-marker/secret", "unknown_scheme"),
     ("boxteam://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),

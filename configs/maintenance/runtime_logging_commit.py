@@ -16,7 +16,11 @@ import jsonschema
 import portalocker
 import psutil
 
-from app.core.config_migration_guard import config_migration_marker
+from app.core.atomic_fs import fsync_directory
+from app.core.config_migration_guard import (
+    config_migration_marker,
+    require_settled_config_migration,
+)
 from app.core.config_sources import (
     StableConfigFile,
     config_revision,
@@ -299,9 +303,14 @@ def _publish(
     database_digest: Callable[[sqlite3.Connection], str] = _database_digest,
     replace_database: Callable[[sqlite3.Connection, sqlite3.Connection], None] = replace_configuration_rows,
 ) -> None:
+    restore = restore or journal["state"] == "restoring"
     assets = journal["assets"]
-    for path in [Path(path) for path in journal["guards"]] + [Path(asset["path"]) for asset in assets]:
-        atomic_write(config_migration_marker(path), _json_bytes({"journal": str(journal_path)}), 0o600)
+    guarded_paths = dict.fromkeys(Path(path) for path in [*journal["guards"], *(asset["path"] for asset in assets)])
+    pointer = _json_bytes({"journal": str(journal_path)})
+    for path in guarded_paths:
+        marker = config_migration_marker(path)
+        if marker.exists() and json.loads(marker.read_bytes())["journal"] != str(journal_path):
+            require_settled_config_migration(path)
     # 全部 CAS 通过后才允许写第一个资产；中断重放只接受原版或计划结果。
     for asset in assets:
         path = Path(str(asset["path"]))
@@ -318,6 +327,8 @@ def _publish(
                 fingerprint = _digest(backup)
             if fingerprint != expected_digest:
                 raise RuntimeError(f"迁移备份校验失败: {backup}")
+    for path in guarded_paths:
+        atomic_write(config_migration_marker(path), pointer, 0o600)
     journal["state"] = "restoring" if restore else "applying"
     atomic_write(journal_path, _json_bytes(journal), 0o600)
     for asset in reversed(assets) if restore else assets:
@@ -329,13 +340,18 @@ def _publish(
             if database_digest(connection) != expected_digest:
                 with closing(_connection(content_path)) as source:
                     replace_database(connection, source)
+                if database_digest(connection) != expected_digest:
+                    raise RuntimeError(f"迁移数据库目标校验失败，未提交: {path}")
                 connection.commit()
                 connection.execute("BEGIN IMMEDIATE")
         elif _digest(path) != expected_digest:
             if expected_digest is None:
                 path.unlink()
+                fsync_directory(path.parent)
             else:
                 atomic_write(path, content_path.read_bytes(), 0o600)
+            if _digest(path) != expected_digest:
+                raise RuntimeError(f"迁移文件发布后目标校验失败: {path}")
     journal["state"] = "restored" if restore else "completed"
     atomic_write(journal_path, _json_bytes(journal), 0o600)
 

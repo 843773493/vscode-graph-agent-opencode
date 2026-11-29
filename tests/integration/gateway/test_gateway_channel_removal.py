@@ -27,7 +27,7 @@ from tests.integration.gateway.test_gateway_channels import (
     channel_gateway_case,  # noqa: F401 — pytest 跨文件复用 fixture
     prepared_channel_provider_package,  # noqa: F401 — 上述 fixture 的 session 依赖
 )
-from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_helpers import patch_main_thread_selection, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 
 
@@ -205,10 +205,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     )
     created.raise_for_status()
     session_id = cast(str, created.json()["data"]["session_id"])
-    updated = await case.client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"model": {"provider_id": "primary", "model_id": "default"}},
-    )
+    updated = await patch_main_thread_selection(case.client, session_id, model_plan_id="default")
     updated.raise_for_status()
     main = await case.client.get(f"/api/v1/sessions/{session_id}/main-thread")
     main.raise_for_status()

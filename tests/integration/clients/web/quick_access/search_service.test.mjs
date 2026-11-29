@@ -24,7 +24,8 @@ const query = (extra = {}) => ({ type: 2, folderQueries: [{ folder: uri(ownerA) 
 const hit = (path, column = 1) => ({ uri: path, line: 1, column, end_line: 1, end_column: column + 6,
   utf16_column: column, utf16_end_column: column + 6, snippet_start_utf16_column: 1, text: 'needle', snippet_start_column: 1, truncated: false });
 const page = (path, hits = [], extra = {}) => ({ node: { uri: path, resource_shape: 'directory', operations: ['search'] },
-  entries: [], matches: hits, contexts: [], truncated: false, view: 'live', ...extra });
+  entries: [], matches: hits, contexts: [], counts: [], skip_counts: {}, skip_examples: [], effective_depth: null,
+  coverage: extra.truncated ? 'partial' : 'complete', truncated: false, view: 'live', ...extra });
 const files = (target, names, extra = {}) => page(target.uri, [], { entries: names.map(name => ({ uri: target.uri + '/' + name, resource_shape: 'file', operations: ['read'] })), ...extra });
 const exactPage = (target, hits = []) => page(target.uri, hits, { node: { uri: target.uri, resource_shape: 'file', operations: ['search'] },
   entries: [{ uri: target.uri, resource_shape: 'file', operations: ['read'] }] });
@@ -582,6 +583,38 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
     } finally { f.instantiation.dispose(); }
   });
 
+  test('没有续点的部分结果保留命中并提示收窄范围，不循环请求', async () => {
+    const f = fixture([]);
+    try {
+      await withTransport(async calls => {
+        const result = await f.search.textSearch(query());
+        expect(result.results).toHaveLength(1);
+        expect(result.limitHit).toBe(true);
+        expect(result.messages.some(message => message.text.includes('file-request-0'))).toBe(true);
+        expect(result.messages.every(message => message.text.length < 180 && !message.text.includes(root(ownerA)))).toBe(true);
+        expect(calls).toHaveLength(1);
+      }, async target => page(target.uri, [hit(target.uri + '/match.txt')], {
+        truncated: true, truncation_reason: 'work_budget', next_cursor: null,
+      }));
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('后续完整页不能抹掉前页的跳过文件和覆盖缺口', async () => {
+    const f = fixture([]);
+    try {
+      await withTransport(async calls => {
+        const result = await f.search.textSearch(query());
+        expect(result.results).toHaveLength(2);
+        expect(result.limitHit).toBe(true);
+        expect(result.messages.some(message => message.text.includes('invalid_encoding'))).toBe(true);
+        expect(calls).toHaveLength(2);
+      }, async (target, cursor) => page(target.uri, [hit(target.uri + (cursor ? '/b.txt' : '/a.txt'))], cursor ? {} : {
+        truncated: true, truncation_reason: 'entry_limit', next_cursor: 'next',
+        skip_counts: { invalid_encoding: 1 }, skip_examples: [target.uri + '/bad.txt'],
+      }));
+    } finally { f.instantiation.dispose(); }
+  });
+
   test('正则、整词、多行、ignore、context 和文件字节上限完整送至原 owner', async () => {
     const local = model(uri(ownerA, 'draft.txt'), '😀 Needle next'), f = fixture([local]);
     try {
@@ -590,7 +623,7 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
           isWordMatch: true, wordSeparators: ' /', isCaseSensitive: false, isMultiline: true }, includePattern: { '*.txt': true }, excludePattern: { '**/hidden/**': true }, surroundingContext: 2, maxFileSize: 2048 }));
         const q = calls[0].request.queries[0]; expect(q.match_mode).toBe('regex');
         expect(q.file_targets[0].target).toEqual({ uri: root(ownerA), max_bytes: 2048, search_options: { case_mode: 'insensitive', is_regex: true,
-          whole_word: true, word_separators: ' /', is_multiline: true, all_matches: true, context_lines: 2, include_globs: ['*.txt'], exclude_globs: ['**/hidden/**'], ignore_mode: 'respect', excluded_resource_uris: [root(ownerA) + '/draft.txt'], excluded_subtree_uris: [] } });
+          whole_word: true, word_separators: ' /', is_multiline: true, all_matches: true, context_lines: 2, content_output: 'content', include_globs: ['*.txt'], exclude_globs: ['**/hidden/**'], ignore_mode: 'respect', excluded_resource_uris: [root(ownerA) + '/draft.txt'], excluded_subtree_uris: [] } });
         expect(result.results.map(item => item.resource.toString())).toEqual([local.uri.toString()]);
         expect(result.results[0].results[0].rangeLocations[0].source).toEqual({ startLineNumber: 0, startColumn: 3, endLineNumber: 0, endColumn: 9 });
       });

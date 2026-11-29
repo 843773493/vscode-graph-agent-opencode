@@ -256,12 +256,11 @@ def scripted_gateway_process(
             },
         }},
     }
-    agents = _json_object(workspace_settings["agents"])
-    default_agent = _json_object(agents["default"])
-    default_agent["model"] = {
+    _json_object(workspace_settings["llm"])["model_plans"] = {"default": {
+        "name": "默认方案",
         "primary": {"provider_id": "debug-e2e", "model_id": "default"},
         "fallbacks": [],
-    }
+    }}
     workspace_root = Path(integration_workspace_root_path)
     runtime = _json_object(workspace_settings.setdefault("runtime", {}))
     debug = _json_object(runtime.setdefault("debug", {}))

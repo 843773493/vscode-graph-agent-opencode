@@ -37,7 +37,6 @@ from app.core.session_catalog_store import (
 )
 from app.core.session_lifecycle_gate import NavigationTopologyGate, SessionLifecycleGate
 from app.core.sqlite_state import sqlite_file_uri
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from tests.support.canonical_id_at import (
     session_id_at,
     session_id_for_name_at,
@@ -93,7 +92,6 @@ def create_session(
         moment,
         make_locator(session_id, moment),
         make_thread_id(),
-        current_agent_id="default",
     )
 
 
@@ -387,7 +385,7 @@ def test_store_initializes_wal_and_pragmas(store: SessionCatalogStore) -> None:
     )
     assert int(store.connection.execute("PRAGMA foreign_keys").fetchone()[0]) == 1
     assert int(store.connection.execute("PRAGMA busy_timeout").fetchone()[0]) == 5000
-    assert int(store.connection.execute("PRAGMA user_version").fetchone()[0]) == 12
+    assert int(store.connection.execute("PRAGMA user_version").fetchone()[0]) == 14
 
 
 def test_store_does_not_create_sessions_root(
@@ -424,7 +422,7 @@ def test_store_reopens_existing_database(
     second = SessionCatalogStore(database_path, sessions_root)
     try:
         assert second.get_node(folder_id).display_name == "持久文件夹"
-        assert int(second.connection.execute("PRAGMA user_version").fetchone()[0]) == 12
+        assert int(second.connection.execute("PRAGMA user_version").fetchone()[0]) == 14
     finally:
         second.close()
 
@@ -579,7 +577,7 @@ def test_session_missing_created_at_rejected_by_check(
     session_id = make_session_id()
     with pytest.raises(sqlite3.IntegrityError):
         store.connection.execute(
-            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, state, revision, workspace_id, storage_relative_locator, main_thread_id, session_kind, current_agent_id, updated_at) VALUES (?, 'session', NULL, 's', 'active', 1, ?, ?, ?, 'normal', 'default', '2026-06-01T12:00:00+00:00')",
+            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, state, revision, workspace_id, storage_relative_locator, main_thread_id, session_kind, updated_at) VALUES (?, 'session', NULL, 's', 'active', 1, ?, ?, ?, 'normal', '2026-06-01T12:00:00+00:00')",
             (
                 session_id,
                 WORKSPACE_ID,
@@ -594,7 +592,7 @@ def test_session_missing_locator_rejected_by_check(
 ) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         store.connection.execute(
-            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, state, revision, workspace_id, created_at, main_thread_id, session_kind, current_agent_id, updated_at) VALUES (?, 'session', NULL, 's', 'active', 1, ?, ?, ?, 'normal', 'default', '2026-06-01T12:00:00+00:00')",
+            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, state, revision, workspace_id, created_at, main_thread_id, session_kind, updated_at) VALUES (?, 'session', NULL, 's', 'active', 1, ?, ?, ?, 'normal', '2026-06-01T12:00:00+00:00')",
             (
                 make_session_id(),
                 WORKSPACE_ID,
@@ -610,7 +608,7 @@ def test_session_missing_main_thread_rejected_by_check(
     session_id = make_session_id()
     with pytest.raises(sqlite3.IntegrityError):
         store.connection.execute(
-            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, state, revision, workspace_id, created_at, storage_relative_locator, session_kind, current_agent_id, updated_at) VALUES (?, 'session', NULL, 's', 'active', 1, ?, ?, ?, 'normal', 'default', '2026-06-01T12:00:00+00:00')",
+            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, state, revision, workspace_id, created_at, storage_relative_locator, session_kind, updated_at) VALUES (?, 'session', NULL, 's', 'active', 1, ?, ?, ?, 'normal', '2026-06-01T12:00:00+00:00')",
             (
                 session_id,
                 WORKSPACE_ID,
@@ -653,7 +651,6 @@ def test_duplicate_node_id_rejected(store: SessionCatalogStore) -> None:
             datetime(2026, 6, 1, tzinfo=UTC),
             f"sessions/2026/06/01/{folder_id}",
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -668,7 +665,6 @@ def test_duplicate_main_thread_rejected(store: SessionCatalogStore) -> None:
         datetime(2026, 6, 1, tzinfo=UTC),
         f"sessions/2026/06/01/{first_id}",
         thread_id,
-        current_agent_id="default",
     )
     second_id = make_session_id_at(JUNE_1)
     with pytest.raises(RuntimeError, match="main_thread_id"):
@@ -680,7 +676,6 @@ def test_duplicate_main_thread_rejected(store: SessionCatalogStore) -> None:
             datetime(2026, 6, 1, tzinfo=UTC),
             f"sessions/2026/06/01/{second_id}",
             thread_id,
-            current_agent_id="default",
         )
 
 
@@ -697,7 +692,6 @@ def test_same_main_thread_across_workspaces_allowed(
         datetime(2026, 6, 1, tzinfo=UTC),
         f"sessions/2026/06/01/{first_id}",
         thread_id,
-        current_agent_id="default",
     )
     second_id = make_session_id_at(JUNE_1)
     node = store.create_session_node(
@@ -708,7 +702,6 @@ def test_same_main_thread_across_workspaces_allowed(
         datetime(2026, 6, 1, tzinfo=UTC),
         f"sessions/2026/06/01/{second_id}",
         thread_id,
-        current_agent_id="default",
     )
     assert node.workspace_id == OTHER_WORKSPACE_ID
 
@@ -721,7 +714,7 @@ def test_duplicate_locator_rejected_by_unique_constraint(
     session_id = make_session_id()
     locator = f"sessions/2026/06/01/{session_id}"
     store.connection.execute(
-        "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, title_source, state, revision, workspace_id, created_at, storage_relative_locator, main_thread_id, session_kind, current_agent_id, updated_at) VALUES (?, 'session', NULL, 'a', 'user', 'active', 1, ?, ?, ?, ?, 'normal', 'default', '2026-06-01T12:00:00+00:00')",
+        "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, title_source, state, revision, workspace_id, created_at, storage_relative_locator, main_thread_id, session_kind, updated_at) VALUES (?, 'session', NULL, 'a', 'user', 'active', 1, ?, ?, ?, ?, 'normal', '2026-06-01T12:00:00+00:00')",
         (
             session_id,
             WORKSPACE_ID,
@@ -732,7 +725,7 @@ def test_duplicate_locator_rejected_by_unique_constraint(
     )
     with pytest.raises(sqlite3.IntegrityError):
         store.connection.execute(
-            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, title_source, state, revision, workspace_id, created_at, storage_relative_locator, main_thread_id, session_kind, current_agent_id, updated_at) VALUES (?, 'session', NULL, 'b', 'user', 'active', 1, ?, ?, ?, ?, 'normal', 'default', '2026-06-01T12:00:00+00:00')",
+            "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, title_source, state, revision, workspace_id, created_at, storage_relative_locator, main_thread_id, session_kind, updated_at) VALUES (?, 'session', NULL, 'b', 'user', 'active', 1, ?, ?, ?, ?, 'normal', '2026-06-01T12:00:00+00:00')",
             (
                 make_session_id(),
                 WORKSPACE_ID,
@@ -849,7 +842,6 @@ def test_get_session_by_main_thread(store: SessionCatalogStore) -> None:
         datetime(2026, 6, 1, tzinfo=UTC),
         f"sessions/2026/06/01/{session_id}",
         thread_id,
-        current_agent_id="default",
     )
     node = store.get_session_by_main_thread(WORKSPACE_ID, thread_id)
     assert node.node_id == session_id
@@ -1276,7 +1268,6 @@ def test_create_session_locator_date_mismatch_rejected(
             datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
             f"sessions/2026/06/02/{session_id}",
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -1295,7 +1286,6 @@ def test_create_session_locator_utc_date_semantics(
         moment,
         f"sessions/2026/06/01/{session_id}",
         make_thread_id(),
-        current_agent_id="default",
     )
     assert node.storage_relative_locator == f"sessions/2026/06/01/{session_id}"
     # UTC 日期是 06-01，用 06-02 的 locator 被拒
@@ -1309,7 +1299,6 @@ def test_create_session_locator_utc_date_semantics(
             moment,
             f"sessions/2026/06/02/{other_id}",
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -1326,7 +1315,6 @@ def test_create_session_naive_created_at_rejected(
             datetime(2026, 6, 1, 12, 0),  # type: ignore[arg-type]  # noqa: DTZ001 - 故意构造 naive datetime 验证拒绝
             f"sessions/2026/06/01/{session_id}",
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -1343,7 +1331,6 @@ def test_create_session_non_datetime_created_at_rejected(
             "2026-06-01",  # type: ignore[arg-type]
             f"sessions/2026/06/01/{session_id}",
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -1360,7 +1347,6 @@ def test_create_session_none_created_at_rejected(
             None,  # type: ignore[arg-type]
             f"sessions/2026/06/01/{session_id}",
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -1377,7 +1363,7 @@ def test_create_session_none_main_thread_rejected(
             datetime(2026, 6, 1, tzinfo=UTC),
             f"sessions/2026/06/01/{session_id}",
             None,  # type: ignore[arg-type]
-        current_agent_id="default")
+        )
 
 
 def test_create_session_none_locator_rejected(store: SessionCatalogStore) -> None:
@@ -1391,7 +1377,6 @@ def test_create_session_none_locator_rejected(store: SessionCatalogStore) -> Non
             datetime(2026, 6, 1, tzinfo=UTC),
             None,  # type: ignore[arg-type]
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -1408,7 +1393,6 @@ def test_create_session_locator_leaf_mismatch_rejected(
             datetime(2026, 6, 1, tzinfo=UTC),
             f"sessions/2026/06/01/{make_session_id_at(JUNE_1)}",
             make_thread_id(),
-            current_agent_id="default",
         )
 
 
@@ -1432,7 +1416,6 @@ def test_create_session_path_budget_component_rejected(
                 datetime(2026, 6, 1, tzinfo=UTC),
                 f"sessions/2026/06/01/{session_id}",
                 make_thread_id(),
-                current_agent_id="default",
             )
     finally:
         catalog.close()
@@ -1456,7 +1439,6 @@ def test_create_session_path_budget_total_rejected(tmp_path: Path) -> None:
                 datetime(2026, 6, 1, tzinfo=UTC),
                 f"sessions/2026/06/01/{session_id}",
                 make_thread_id(),
-                current_agent_id="default",
             )
     finally:
         catalog.close()
@@ -1492,7 +1474,7 @@ def create_record(
     created_at: datetime | None = None,
     preimage_hash: str = "preimage-A",
     purpose: SessionCreationPurpose = "normal",
-    session_metadata_json: str = '{"context_source_session_id":null,"current_agent_id":"default","current_model_json":null,"delegation":null,"generation_origin":null,"kind":"normal"}',
+    session_metadata_json: str = '{"context_source_session_id":null,"current_agent_id":"default","current_model_plan_id":"default","delegation":null,"generation_origin":null,"kind":"normal"}',
 ) -> SessionCreationRecord:
     """测试辅助：create-or-get 一个 creation record。"""
     moment = created_at or datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -1845,7 +1827,7 @@ def test_publish_creation_record_locator_occupied_rejected(
     # 触发 UNIQUE (workspace_id, storage_relative_locator) 场景）
     injected_node_id = make_session_id()
     store.connection.execute(
-        "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, title_source, state, revision, workspace_id, created_at, storage_relative_locator, main_thread_id, session_kind, current_agent_id, updated_at) VALUES (?, 'session', NULL, '占位', 'user', 'active', 1, ?, ?, ?, ?, 'normal', 'default', '2026-06-01T12:00:00+00:00')",
+        "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, title_source, state, revision, workspace_id, created_at, storage_relative_locator, main_thread_id, session_kind, updated_at) VALUES (?, 'session', NULL, '占位', 'user', 'active', 1, ?, ?, ?, ?, 'normal', '2026-06-01T12:00:00+00:00')",
         (
             injected_node_id,
             WORKSPACE_ID,
@@ -3510,10 +3492,10 @@ def test_nodes_authority_columns_are_typed_and_complete(store: SessionCatalogSto
     columns = {str(row[1]): row for row in store.connection.execute("PRAGMA table_info(nodes)")}
     assert columns["node_id"][2] == "TEXT"
     assert columns["node_id"][5] == 1
-    assert {"session_kind", "current_agent_id", "current_model_json",
-            "context_source_session_id", "generation_origin_json", "updated_at"} <= columns.keys()
+    assert {"session_kind", "context_source_session_id", "generation_origin_json", "updated_at"} <= columns.keys()
+    assert {"current_agent_id", "current_model_plan_id"}.isdisjoint(columns)
     folder = store.create_folder(make_session_id(), WORKSPACE_ID, None, "仅导航")
-    assert folder.session_kind is folder.current_agent_id is folder.current_model_json is None
+    assert folder.session_kind is None
     assert folder.context_source_session_id is folder.generation_origin_json is folder.updated_at is None
 
 
@@ -3531,29 +3513,20 @@ def test_session_business_fields_survive_reopen_in_one_catalog_owner(
         node = store.create_session_node(
             session_id, WORKSPACE_ID, None, "权威配置", JUNE_1,
             make_locator(session_id, JUNE_1), thread_id_for_name_at("authority", JUNE_1),
-            current_agent_id="default", current_model_json=ModelReferenceDTO(provider_id="primary", model_id="default").canonical_json(),
             session_kind="context_fork", context_source_session_id=source_id,
-            generation_origin_json=origin,
+            generation_origin_json=origin, updated_at=JUNE_1 + timedelta(days=1),
         )
-        generation, revision = store.current_generation(), store.current_navigation_revision()
-        updated = store.update_session_configuration(
-            session_id, current_agent_id="coder", current_model_json=None,
-            updated_at=JUNE_1 + timedelta(days=1),
-        )
-        assert updated.revision == node.revision
-        assert store.current_generation() == generation + 1
-        assert store.current_navigation_revision() == revision + 1
         with pytest.raises(sqlite3.IntegrityError):
             store.connection.execute("UPDATE nodes SET context_source_session_id = NULL WHERE node_id = ?", (session_id,))
     finally:
         store.close()
     reopened = SessionCatalogStore(database, sessions_root)
     try:
-        assert reopened.get_node(session_id) == updated
-        assert updated.session_kind == "context_fork"
-        assert updated.context_source_session_id == source_id
-        assert updated.generation_origin_json == origin
-        assert updated.updated_at != updated.created_at
+        assert reopened.get_node(session_id) == node
+        assert node.session_kind == "context_fork"
+        assert node.context_source_session_id == source_id
+        assert node.generation_origin_json == origin
+        assert node.updated_at != node.created_at
     finally:
         reopened.close()
 
@@ -3568,7 +3541,7 @@ def test_session_origin_rejects_untyped_restore_fields(store: SessionCatalogStor
         store.create_session_node(
             session_id, WORKSPACE_ID, None, "拒绝外来控制", JUNE_1,
             make_locator(session_id, JUNE_1), thread_id_for_name_at("invalid-origin", JUNE_1),
-            current_agent_id="default", generation_origin_json=origin,
+            generation_origin_json=origin,
         )
     with pytest.raises(KeyError):
         store.get_node(session_id)
@@ -3671,9 +3644,8 @@ def test_session_list_cursor_preserves_exact_member_drift_semantics(
     _, _, total, cursor, _ = store.read_session_list_page(skip=0, limit=1, cursor=None)
     assert total == 3 and cursor is not None
     store.rename_node(inserted[0].node_id, "改名")
-    store.update_session_configuration(inserted[0].node_id, current_agent_id="另一个Agent", current_model_json=ModelReferenceDTO(provider_id="provider", model_id="default").canonical_json(), updated_at=JUNE_1)
     store.move_node(inserted[0].node_id, other.node_id)
-    # 非节点journal写、空目录新增/删除及成员配置/active重挂父均不改变原成员revision。
+    # 非节点journal写、空目录新增/删除及 active 成员重挂父均不改变原成员revision。
     with store.write_transaction() as connection:
         pass
     empty = store.create_folder(make_session_id(), WORKSPACE_ID, None, "空目录")

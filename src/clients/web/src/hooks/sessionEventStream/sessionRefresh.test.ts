@@ -12,7 +12,7 @@ const sessions = Array.from({ length: 21 }, (_, index): Session => ({
   session_id: `ses_page_${index}`, workspace_id: "backend-workspace",
   resource_identity: `fixture-${index}`, uri: `boxteam://fixture/${index}`,
   scope: "workspace", title: `第 ${index + 1} 条会话`, title_source: "user",
-  current_agent_id: "default", parent_session_id: null,
+  parent_session_id: null,
   created_at: "2026-10-19T00:00:00Z", updated_at: "2026-10-19T00:00:00Z",
 }));
 

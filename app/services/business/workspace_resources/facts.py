@@ -11,7 +11,7 @@ from app.abstractions.browser_resources import BrowserRequestError
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.abstractions.workspace_resources import ResourceKind, ResourceSnapshot
 from app.core.failures import (
-    failure_detail,
+    bounded_failure_text,
     mark_public_failure,
     public_failure_message,
     report_failure,
@@ -117,9 +117,9 @@ def public_error(
     label: str = "外部资源操作结果未核实",
 ) -> str:
     """API 与持久记录共用来源已核定的说明，未知异常只发布诊断事实。"""
-    diagnostic = failure_detail(error, stage=stage, label=label)
     if (message := public_failure_message(error)) is not None:
         return message
+    detail = f"{label}: stage={stage}, error={type(error).__name__}"
     if isinstance(error, (BrowserRequestError, TerminalRequestError)):
         # 两个具名协议类型自行构造说明；Browser 保留已登记的本地页面 URL 例外。
         message = f"{type(error).__name__}: {error}"
@@ -135,7 +135,10 @@ def public_error(
             "请查看工作区外部资源服务日志中的详细错误"
         )
     else:
-        message = diagnostic
+        # 外部 transport 的未知异常可能包含宿主路径或未经核定的回执正文。
+        message = None
+    diagnostic = report_failure(error, detail=detail)
+    message = diagnostic if message is None else bounded_failure_text(message)
     mark_public_failure(error, message)
     return message
 

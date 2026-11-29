@@ -1,10 +1,19 @@
 {
   "$schema": "../../workspace_schema.jsonc",
-  "config_version": 4,
+  "config_version": 5,
   "extends": "builtin:workspace",
   "settings": {
     "workspace": {
       "llm": {
+        "model_plans": {
+          "default": {
+            "name": "默认方案",
+            "primary": {
+              "provider_id": "backup_3",
+              "model_id": "default"
+            }
+          }
+        },
         "providers": {
           "backup_3": {
             "models": {
@@ -26,13 +35,7 @@
           "instructions": {
             "system_prompt": "你是一个图片识别测试助手。回答必须简短、直接，并准确描述用户提供图片中的可见几何图形和颜色。"
           },
-          "model": {
-            "primary": {
-              "provider_id": "backup_3",
-              "model_id": "default"
-            },
-            "fallbacks": []
-          },
+          "model_plan_id": "default",
           "tools": {
             "denylist": [],
             "confirmation_required": []

@@ -199,9 +199,22 @@ export type AttachmentRef = Omit<GeneratedAttachmentRef, "name" | "content_type"
   content_type?: string | null;
   data_url?: string | null;
 };
-export type Agent = Omit<WorkspaceProtocol.AgentDTO, "description" | "models"> & {
+export type Agent = Omit<WorkspaceProtocol.AgentDTO, "description" | "workspace_default_model_plan_id"> & {
   description?: string | null;
-  models: (Omit<WorkspaceProtocol.AgentModelDTO, "model_ref"> & { model_ref: ModelReference })[];
+  workspace_default_model_plan_id?: string | null;
+};
+export type ConfiguredModel = Omit<WorkspaceProtocol.ConfiguredModelDTO, "model_ref" | "name" | "provider_name"> & {
+  model_ref: ModelReference;
+  name?: string | null;
+  provider_name?: string | null;
+};
+export type ModelPlan = Omit<WorkspaceProtocol.ModelPlanDTO, "primary" | "fallbacks"> & {
+  primary: ConfiguredModel;
+  fallbacks: ConfiguredModel[];
+};
+export type ModelPlans = Omit<WorkspaceProtocol.ModelPlansDTO, "plans" | "configured_models"> & {
+  plans: ModelPlan[];
+  configured_models?: ConfiguredModel[] | null;
 };
 export type ModelReference = WorkspaceProtocol.ModelReferenceDTO;
 export type ExtensionCatalogBindingAudit = WorkspaceProtocol.ExtensionCatalogBindingAuditDTO;
@@ -513,11 +526,10 @@ export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "
 };
 export type PendingRequestPolicyUpdateRequest = WorkspaceProtocol.PendingRequestPolicyUpdateRequest;
 
-export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "current_model" | "parent_session_id" | "context_source_session_id" | "kind" | "generation_origin"> & {
+export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "parent_session_id" | "context_source_session_id" | "kind" | "generation_origin"> & {
   created_at: string;
   updated_at: string;
   title_source?: "default" | "user" | "auto";
-  current_model?: ModelReference | null;
   parent_session_id?: string | null;
   context_source_session_id?: string | null;
   kind?: "normal" | "context_fork";
@@ -538,7 +550,6 @@ export type SessionSkillUntrackResult = Omit<WorkspaceProtocol.SessionSkillUntra
   content_hash: string | null;
   error: WorkspaceProtocol.SessionSkillUntrackErrorDTO | null;
 };
-export type SessionUpdateRequest = WorkspaceProtocol.SessionUpdateRequest;
 export type DeleteSessionResult = WorkspaceProtocol.DeleteSessionResultDTO;
 export type SessionCompactResult = Omit<WorkspaceProtocol.SessionCompactResultDTO, "status" | "summary" | "strategy" | "compacted_at"> & {
   status: "scheduled" | "compacted" | "skipped";
@@ -548,11 +559,10 @@ export type SessionCompactResult = Omit<WorkspaceProtocol.SessionCompactResultDT
 };
 export type SessionInformationSnapshot = Omit<WorkspaceProtocol.SessionInformationSnapshotDTO, "generated_at" | "session" | "workspace" | "execution" | "trace" | "relations" | "resources" | "recent_errors"> & {
   generated_at: string;
-  session: Omit<WorkspaceProtocol.SessionInformationSessionDTO, "created_at" | "updated_at" | "current_model" | "parent_session_id" | "context_source_session_id"> & {
+  session: Omit<WorkspaceProtocol.SessionInformationSessionDTO, "created_at" | "updated_at" | "parent_session_id" | "context_source_session_id"> & {
     created_at: string;
     updated_at: string;
-    current_model?: ModelReference | null;
-    parent_session_id?: string | null;
+      parent_session_id?: string | null;
     context_source_session_id?: string | null;
   };
   workspace: WorkspaceProtocol.SessionInformationWorkspaceDTO;
@@ -808,6 +818,8 @@ export type WorkspaceFileWatchRequest = WorkspaceProtocol.WorkspaceFileWatchRequ
 // 业务代码仍会使用 DTO 后缀；这些别名只保留命名兼容，实际结构统一来自本文件的协议适配类型。
 export type MessageDTO = Message;
 export type SessionDTO = Session;
+export type ThreadSelectionDTO = WorkspaceProtocol.ThreadSelectionDTO;
+export type ThreadSelectionUpdateRequest = WorkspaceProtocol.ThreadSelectionUpdateRequest;
 export type SessionInformationSnapshotDTO = SessionInformationSnapshot;
 export type SessionResourceDTO = SessionResource;
 export type SessionResourceListDTO = SessionResourceList;

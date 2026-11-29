@@ -133,10 +133,8 @@ try {
   result.phase = 'bind-from-session-tree';
   const session = (await api(page, '/api/v1/sessions', { title: '通道真实工作台闭环', agent_id: 'default' }, true)).data;
   result.sessionId = session.session_id;
-  const updated = (await api(page, `/api/v1/sessions/${session.session_id}`,
-    { model: { provider_id: 'primary', model_id: 'default' } }, true, 'PATCH')).data;
-  assert.deepEqual(updated.current_model, { provider_id: 'primary', model_id: 'default' });
-  const mainThread = (await api(page, `/api/v1/sessions/${session.session_id}/main-thread`, undefined, true)).data;
+  const mainThread = session.initial_thread_selection;
+  assert.equal(mainThread.model_plan_id, 'default');
   assert.equal(mainThread.session_id, session.session_id);
   result.threadId = mainThread.thread_id;
   result.modelCallIds = await testControl({ action: 'plan_model', session_id: session.session_id,

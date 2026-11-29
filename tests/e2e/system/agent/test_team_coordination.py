@@ -34,7 +34,7 @@ def e2e_workspace_config_path(
     target_path = Path(e2e_workspace_root_path) / ".boxteam" / "workspace.jsonc"
     target_path.parent.mkdir(parents=True, exist_ok=True)
     payload = commentjson.loads(source_path.read_text(encoding="utf-8"))
-    payload["agents"]["default"]["model"]["primary"] = {"provider_id": "backup_3", "model_id": "default"}
+    payload["llm"]["model_plans"]["default"]["primary"] = {"provider_id": "backup_3", "model_id": "default"}
     payload.setdefault("runtime", {}).setdefault("agent", {})["run"] = {"mode": "team"}
     # TODO：团队协作按用户裁定延期；这里只迁齐模型配置，不重启该功能的实现与验收。
     target_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

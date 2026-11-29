@@ -42,7 +42,6 @@ function appState(): AppState {
       session_id: "session",
       workspace_id: "workspace",
       title: "长会话",
-      current_agent_id: "default",
       created_at: "2026-07-28T00:00:00Z",
       updated_at: "2026-07-28T00:00:00Z",
     },
@@ -85,10 +84,10 @@ const composerActions: Omit<ComposerContextType, "state"> = {
   },
   clearGoal: async () => undefined,
   switchAgent: async () => undefined,
-  switchModel: async () => undefined,
+  switchModelPlan: async () => undefined,
   refreshAgents: async () => [],
   setWorkspaceDefaultAgent: async () => undefined,
-  setWorkspaceDefaultModel: async () => undefined,
+  setWorkspaceDefaultModelPlan: async () => undefined,
   switchContentView: () => undefined,
   createSession: async () => {
     throw new Error("测试不调用 createSession");

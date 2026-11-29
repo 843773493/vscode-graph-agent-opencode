@@ -39,7 +39,9 @@ from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings_for_root,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.persistent_tasks.goal_import import import_legacy_goals
+from app.services.infrastructure.persistent_tasks.goal_import import (
+    require_current_goals,
+)
 
 if TYPE_CHECKING:
     from app.container import AppContainer
@@ -376,6 +378,9 @@ class WorkspaceLifespan:
                     await run_sync_shielded(
                         container.session_service.path_resolver.catalog_store.verify_registered_date_directories
                     )
+                    await run_sync_shielded(require_current_goals, container.session_service.path_resolver)
+            with _workspace_startup_stage(container, "execution_queue_service.check_legacy_inputs"):
+                await container.execution_queue_service.check_legacy_inputs()
             container.config_service.validate_workspace_config()
             with _workspace_startup_stage(container, "workspace_service.start"):
                 await container.workspace_service.start()
@@ -449,10 +454,6 @@ class WorkspaceLifespan:
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):
                 await container.job_event_bus.register_durable_listener(container.thread_initial_execution_service.on_event)
                 await container.job_event_bus.register_durable_listener(self.record_session_activity)
-            with _workspace_startup_stage(container, "execution_queue_service.check_legacy_inputs"):
-                await container.execution_queue_service.check_legacy_inputs()
-            with _workspace_startup_stage(container, "persistent_tasks.import_legacy_goals"):
-                import_legacy_goals(container.persistent_task_runtime.store)
             with _workspace_startup_stage(container, "runtime_service.reconcile_stale_executions"):
                 await container.checkpointer.recover_internal_interrupts()
                 reconciled = await container.runtime_service.reconcile_stale_executions()

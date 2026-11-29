@@ -11,6 +11,7 @@ import pytest
 from app import main
 from app.schemas.internal_v2.common import JobStatus
 from app.services.infrastructure.config.source_document import parse_source_text
+from configs.installer import install_workspace_configuration
 from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
     MountedCase,
     _plan_model_call,
@@ -30,12 +31,32 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
     planned: list[str] = []
 
     async def observe_model_response(call_id: str, phase: str) -> None:
-        assert phase == "model.response_ready" and call_id in planned
-        if call_id == planned[0]:
+        assert call_id in planned
+        if phase == "model.response_ready" and call_id == planned[0]:
             entered.set()
             await release.wait()
 
     monkeypatch.setattr("app.testing.model_stream.transport.observe_phase", observe_model_response)
+    for root in mounted_case.roots.values():
+        path = install_workspace_configuration(workspace_root=root)
+        payload = parse_source_text(path.read_text(encoding="utf-8"))
+        workspace = payload["settings"].setdefault("workspace", {})
+        llm = workspace.setdefault("llm", {})
+        llm.setdefault("providers", {})["freeze-test"] = {
+            "config_ref": "#/profiles/freeze-test",
+            "models": {"default": {"model": "freeze-test", "config_ref": "context:provider/freeze-test"}},
+        }
+        llm.setdefault("model_plans", {})["default"] = {
+            "primary": {"provider_id": "freeze-test", "model_id": "default"}, "fallbacks": [],
+        }
+        payload.setdefault("profiles", {})["freeze-test"] = {
+            "extends": "context:workspace", "settings": {"model_options": {
+                "endpoint": "https://freeze-test.invalid/v1", "api_key": "",
+                "custom_llm_provider": "openai", "api_mode": {"protocol": "chat_completions", "streaming": True,
+                    "model_info": {"supports_function_calling": True, "max_input_tokens": 32000}},
+            }},
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
     async with main.lifespan(main.app) as lifespan:
         await lifespan["after_http_startup"]()
         container = mounted_case.containers[0]
@@ -51,14 +72,14 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
                 assert response.status_code == 200, response.text
                 document = response.json()["data"]
                 payload = parse_source_text(document["jsonc"])
-                agents = payload["settings"]["workspace"].setdefault("agents", {})
+                agents = payload["settings"].setdefault("workspace", {}).setdefault("agents", {})
                 if remove:
                     agents.pop("source_agent")
                 else:
                     agents["source_agent"] = {
                         "name": "执行中的来源 Agent",
                         "instructions": {"system_prompt": "source-agent-frozen-prompt"},
-                        "model": {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
+                        "model_plan_id": "default",
                     }
                 request = {name: document[name] for name in ("gateway_id", "workspace_id", "source_key")}
                 request.update({
@@ -79,6 +100,8 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
             assert created.status_code == 200, created.text
             session = created.json()["data"]
             session_url = base + f'/sessions/{session["session_id"]}'
+            selection_url = session_url + f'/threads/{session["thread_id"]}/selection'
+            initial = session["initial_thread_selection"]
             frozen = container.config_service.get_snapshot()
             planned.append(_plan_model_call(replay, container, session["session_id"], session["thread_id"]))
             accepted = await client.post(session_url + "/messages", json=with_message_run_operation_id({
@@ -90,9 +113,9 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
                 await asyncio.wait_for(entered.wait(), 30)
                 await edit_agent(remove=True, key="remove-source-agent")
                 assert "source_agent" not in container.config_service.list_agents()
-                current = await client.get(session_url)
+                current = await client.get(selection_url)
                 assert current.status_code == 200, current.text
-                assert current.json()["data"]["current_agent_id"] == "source_agent"
+                assert current.json()["data"] == initial
                 with container.config_service.use_snapshot(frozen):
                     assert container.config_service.get_agent_runtime_config("source_agent")["system_prompt"] == "source-agent-frozen-prompt"
             finally:
@@ -112,11 +135,13 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
             assert "agent source_agent 不存在" in rejected.text
             assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"]
             assert controller.transport.call_count == 1
-            assert (await client.get(session_url)).json()["data"]["current_agent_id"] == "source_agent"
+            assert (await client.get(selection_url)).json()["data"] == initial
 
-            selected = await client.patch(session_url, json={"agent_id": "default"})
+            selected = await client.patch(selection_url, json={
+                "agent_id": "default", "use_agent_default": True, "expected_revision": initial["revision"],
+            })
             assert selected.status_code == 200, selected.text
-            assert selected.json()["data"]["current_agent_id"] == "default"
+            assert selected.json()["data"]["agent_id"] == "default"
             planned.append(_plan_model_call(replay, container, session["session_id"], session["thread_id"]))
             resumed = await client.post(session_url + "/messages", json=with_message_run_operation_id({
                 "message": {"content": "用户明确选择后继续"}, "run": {},

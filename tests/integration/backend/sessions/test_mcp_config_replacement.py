@@ -130,7 +130,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         for root in mounted_case.roots.values():
             path = root / ".boxteam/workspace.jsonc"
-            payload = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
+            payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
                 "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
             }}}
             path.write_text(json.dumps(payload), encoding="utf-8")
@@ -269,10 +269,10 @@ async def test_source_api_add_header_reference_replace_disable_remove_and_reenab
     ):
         root, sibling_root = mounted_case.roots.values()
         for workspace in (root, sibling_root):
-            (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({"config_version": 4,
+            (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({"config_version": 5,
                 "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {}}}}}))
         path = root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {"schema": {
+        payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {"schema": {
             "enabled": True, "transport": "streamable_http", "url": old.url,
             "headers": {"Authorization": "Bearer ${MCP_TEST_OLD_CREDENTIAL}"},
         }}}}}}
@@ -366,12 +366,12 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
     async with http_schema_endpoint_factory(f"disabled-{boundary}") as endpoint:
         root, sibling_root = mounted_case.roots.values()
         path = root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
+        payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
             "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": endpoint.url}}},
             "context": {"resource_activation": {"overrides": {"mcp_tool_catalog": boundary}}},
         }}}
         path.write_text(json.dumps(payload), encoding="utf-8")
-        (sibling_root / ".boxteam/workspace.jsonc").write_text(json.dumps({"config_version": 4,
+        (sibling_root / ".boxteam/workspace.jsonc").write_text(json.dumps({"config_version": 5,
             "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {}}}}}), encoding="utf-8")
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()

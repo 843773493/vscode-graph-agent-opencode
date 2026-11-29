@@ -35,7 +35,6 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_creation import SessionCreationService
 from app.core.session_lifecycle_gate import NavigationTopologyGate
 from app.core.session_subtree_delete import SessionSubtreeDeleteService
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from tests.support.canonical_id_at import (
     session_id_for_name_at,
     thread_id_at,
@@ -64,7 +63,7 @@ def make_metadata(**overrides: object) -> dict[str, object]:
         "delegation": None,
         "generation_origin": None,
         "current_agent_id": "default",
-        "current_model_json": ModelReferenceDTO(provider_id="default_provider", model_id="default").canonical_json(),
+        "current_model_plan_id": "default_provider",
         "context_source_session_id": None,
     }
     metadata.update(overrides)
@@ -438,6 +437,28 @@ class TestReadMethods:
                 resolver.resolve_thread_node(session_id, alias)
 
     @pytest.mark.asyncio
+    async def test_thread_selection_uses_one_control_connection(
+        self, resolver: SessionCatalogPathResolver, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        session_id, session_dir = await allocated_session(resolver)
+        main_thread_id = resolver.main_thread_id(session_id)
+        child_thread_id = thread_id_at(JUNE_1)
+        publish_child_thread(session_dir, thread_id=child_thread_id, created_at=JUNE_1)
+        connect = SessionControlStore._connect
+        opened: list[Path] = []
+
+        def track_connect(control: SessionControlStore) -> None:
+            opened.append(control.database_path)
+            connect(control)
+
+        monkeypatch.setattr(SessionControlStore, "_connect", track_connect)
+        for thread_id in (main_thread_id, child_thread_id):
+            opened.clear()
+            selection = resolver.thread_selection(session_id, thread_id)
+            assert (selection.agent_id, selection.model_plan_id, selection.revision) == ("default", "default_provider", 1)
+            assert opened == [session_dir / "session-control.sqlite"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("missing", ["main", "threads"])
     async def test_main_thread_missing_directory_never_uses_session_root(
         self, resolver: SessionCatalogPathResolver, missing: str,
@@ -453,6 +474,8 @@ class TestReadMethods:
         marker.write_bytes("不可误用旧 Session 根目录".encode())
         with pytest.raises(RuntimeError, match="已发布 thread.*冻结 locator 缺失"):
             resolver.resolve_thread_node(session_id, main)
+        with pytest.raises(RuntimeError, match="已发布 thread.*冻结 locator 缺失"):
+            resolver.thread_selection(session_id, main)
         assert marker.read_bytes() == "不可误用旧 Session 根目录".encode()
 
     @pytest.mark.asyncio

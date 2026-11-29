@@ -50,15 +50,15 @@ def test_agent_includes_background_message_collection_tool(
     assert "collect_background_messages" in tool_names
     assert "exec_command" in tool_names
     assert "write_stdin" in tool_names
-    assert "list_terminal_sessions" in tool_names
-    assert "kill_terminal" in tool_names
+    assert "list_terminal_sessions" not in tool_names
+    assert "kill_terminal" not in tool_names
     assert "send_message_to_session" in tool_names
     assert "task" in tool_names
     assert "create_team" in tool_names
     assert "attach_team_session" not in tool_names
     assert "assign_team_task" in tool_names
     assert "update_team_task" in tool_names
-    assert len(tools) == 18
+    assert len(tools) == 16
 
 
 def test_default_tools_omit_disabled_test_tool(
@@ -134,8 +134,6 @@ def test_default_tool_order_keeps_enabled_test_and_team_tools(
         "collect_background_messages",
         "exec_command",
         "write_stdin",
-        "list_terminal_sessions",
-        "kill_terminal",
         "wait_for_session",
         "send_message_to_session",
         "task",

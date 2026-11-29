@@ -4,7 +4,6 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { ModelReferenceDTO } from "./public_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
 /**
@@ -65,11 +64,6 @@ export declare type DerivedExecutionSubmitRequest = Message<"boxteam.workspace.v
   allowedToolIds: string[];
 
   /**
-   * @generated from field: optional boxteam.workspace.v2.ModelReferenceDTO model = 7;
-   */
-  model?: ModelReferenceDTO | undefined;
-
-  /**
    * @generated from field: double timeout_seconds = 8;
    */
   timeoutSeconds: number;
@@ -83,6 +77,11 @@ export declare type DerivedExecutionSubmitRequest = Message<"boxteam.workspace.v
    * @generated from field: bool foreground = 10;
    */
   foreground: boolean;
+
+  /**
+   * @generated from field: optional string model_plan_id = 11;
+   */
+  modelPlanId?: string | undefined;
 };
 
 /**

@@ -57,6 +57,7 @@ from app.services.infrastructure.config_service.config_service_common import (
     logger,
 )
 from app.services.infrastructure.mcp.config import parse_mcp_server_configs
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance.values import thaw
 from configs.plugin_parameters import PluginParameters, plugin_parameters
 from configs.runtime import validate_config_payload
@@ -360,6 +361,7 @@ class ConfigReloadMixin:
                 # 之间不让配置读取、目录捕获或调用准入观察到半发布。
                 with self._snapshot_store.publication_lock:
                     self._verify_snapshot_sources(candidate)
+                    self._validate_workspace_session_defaults(candidate)
                     pending_layer_revisions = {
                         str(key): int(detail["layer_revision"])
                         for key, detail in pending.source_baseline.items()
@@ -938,7 +940,7 @@ class ConfigReloadMixin:
             layer_digests=layer_digests,
             effective_digest=snapshot.revision,
             secret_bindings=build_snapshot_secret_binding_summary(snapshot.to_dict(), self._source_baseline(snapshot)[0]),
-            schema_version=4,
+            schema_version=WORKSPACE_CONFIG_VERSION,
             promoted_generation="bootstrap",
         )
         cast("ConfigService", self)._record_shared_source_application(sources=snapshot.source_details, result="applied")
@@ -977,7 +979,7 @@ class ConfigReloadMixin:
             layer_digests=layer_digests,
             effective_digest=snapshot.revision,
             secret_bindings=build_snapshot_secret_binding_summary(snapshot.to_dict(), self._source_baseline(snapshot)[0]),
-            schema_version=4,
+            schema_version=WORKSPACE_CONFIG_VERSION,
             promoted_generation="workspace-runtime",
             promoted_apply_id=apply_id,
             expected_active_revision=expected_active_revision,

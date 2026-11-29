@@ -28,6 +28,7 @@ import { editorGroupSourcePaths, transformEditorGroups } from './editorGroupTran
 
 export const pinnedUpstreamCommit = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
 export const transformedSourcePaths = [...new Set([
+  'src/vs/platform/actionWidget/browser/actionList.ts',
   'src/vs/workbench/services/notification/common/notificationService.ts',
   'src/vs/platform/files/common/files.ts',
   'src/vs/platform/files/common/fileService.ts',
@@ -147,6 +148,11 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
     // 严格文本锚点使用统一行尾，不改写固定上游的检出原件。
     let contents = source.replace(/\r\n/g, '\n');
     for (const [marker, value] of Object.entries(replacements)) contents = contents.replace(marker, () => value);
+    if (path === join(upstream, 'src/vs/platform/actionWidget/browser/actionList.ts')) {
+      // 已位于列表正上方的搜索框无需搬动。重复插入会让浏览器丢失输入焦点。
+      contents = replaceOnce(contents, 'if (listParent && this._filterContainer?.parentElement === listParent) {',
+        'if (listParent && this._filterContainer?.parentElement === listParent && this._filterContainer.nextElementSibling !== this.domNode) {');
+    }
     if (path === join(upstream, 'src/vs/workbench/services/notification/common/notificationService.ts')) {
       contents = `import { errorDiagnostic, errorSummary, isErrorReported } from ${JSON.stringify(resolve(root, '../web/src/utils/errorMessage.js'))};
 import { copyTextToClipboard } from ${JSON.stringify(resolve(root, '../web/src/utils/clipboard.js'))};

@@ -13,7 +13,6 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     UserExecutionIdentity,
 )
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 
 QueueDispatchPolicy = Literal["after_execution", "after_execution_interrupt"]
 QueueDispatchBoundary = Literal["idle", "execution_finished", "execution_interrupted"]
@@ -35,7 +34,7 @@ class ExecutionQueueInput:
     execution_binding: ExecutionBinding
     message_id: str
     agent_id: str
-    model: dict[str, str] | None
+    model_plan_id: str
     queue_dispatch_policy: QueueDispatchPolicy
     gateway_id: str | None
     request_id: str | None
@@ -52,12 +51,10 @@ class ExecutionQueueInput:
         if (isinstance(self.execution_binding, InternalExecutionIntent)
                 and self.execution_binding.derived_reference is not None):
             raise ValueError("摘要派生 execution 不得进入普通 Agent Job 队列")
-        for name in ("message_id", "agent_id", "created_at"):
+        for name in ("message_id", "agent_id", "model_plan_id", "created_at"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value:
                 raise ValueError(f"队列输入 {name} 必须是非空字符串")
-        if self.model is not None:
-            ModelReferenceDTO.model_validate(self.model)
         for name in ("gateway_id", "request_id"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value):

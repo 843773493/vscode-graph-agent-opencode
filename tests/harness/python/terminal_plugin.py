@@ -40,6 +40,7 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
 )
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.plugin_parameters import PluginParameters, plugin_parameters
 from tests.support.plugin_package import native_plugin_target
 from tests.support.processes.workspace import ensure_local_port_available
@@ -199,14 +200,14 @@ def prepare_terminal_plugin_configuration(
     config_path = workspace_root / ".boxteam" / "workspace.jsonc"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config = commentjson.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {
-        "config_version": 4,
+        "config_version": WORKSPACE_CONFIG_VERSION,
         "extends": "user:workspace_local",
         "settings": {},
     }
     if not isinstance(config, dict):
         raise TypeError(f"Workspace 配置根节点必须为对象: {config_path}")
-    if config.get("config_version") != 4:
-        raise ValueError("测试 Workspace 配置必须使用 v4 节点文档")
+    if config.get("config_version") != WORKSPACE_CONFIG_VERSION:
+        raise ValueError(f"测试 Workspace 配置必须使用 v{WORKSPACE_CONFIG_VERSION} 节点文档")
     settings = config.setdefault("settings", {})
     if not isinstance(settings, dict):
         raise TypeError("settings 必须是对象")

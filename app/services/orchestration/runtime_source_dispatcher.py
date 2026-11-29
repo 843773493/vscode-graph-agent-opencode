@@ -24,6 +24,7 @@ from app.core.failures import failure_detail
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import (
     get_current_gateway_id,
     reset_current_gateway_id,
@@ -47,6 +48,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.runtime
 )
 
 _CONTEXT_RECOVERY_REF = "runtime-context:v1:"
+_WAKEUP_RECOVERY_REF = "runtime-wakeup:"
 
 
 class RuntimeSourceDispatcher:
@@ -63,6 +65,10 @@ class RuntimeSourceDispatcher:
         """原暂停身份提供幂等键；新执行沿现有 source 准入，不重放旧工具节点。"""
         if pause.execution_id is None or pause.outcome != "execution_lost":
             raise ValueError("只有进程退出后丢失的暂停执行需要创建后续执行")
+        admission = self._saver.execution_admission(
+            pause.session_id, thread_id=pause.thread_id, execution_id=pause.execution_id,
+        )
+        original = self._saver.execution_queue_record(pause.session_id, pause.thread_id, admission.job_id).input
         message = internal_message_factory.build(
             kind="execution_resume",
             control="用户要求继续进程退出前暂停的任务。基于已保存上下文继续推进；"
@@ -72,6 +78,7 @@ class RuntimeSourceDispatcher:
         accepted = await self.submit(
             pause.session_id, pause.thread_id, message, source_id="execution_resume",
             idempotency_key=f"execution-resume:{pause.pause_id}",
+            continuation_selection=ThreadSelection(original.agent_id, original.model_plan_id),
         )
         return accepted.job_id
 
@@ -193,6 +200,8 @@ class RuntimeSourceDispatcher:
         queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
+        expected_agent_id: str | None = None,
+        continuation_selection: ThreadSelection | None = None,
     ) -> MessageRunAccepted:
         validate_internal_message(message.content, message.metadata)
         state_message = message if context_mode == "state" else None
@@ -215,33 +224,38 @@ class RuntimeSourceDispatcher:
             message_id=f"rmsg_{digest}", execution_id=f"rexec_{digest}",
             admission_idempotency_key=f"radm_{digest}",
         )
-        async with self._sessions.session_write_admission(session_id):
-            session = await self._sessions.get(session_id)
-            frozen_wakeup = self._saver.runtime_wakeup_for_admission(
-                session_id, thread_id, intent.admission_idempotency_key,
-            )
-            model = session.current_model.model_dump(mode="json") if session.current_model is not None else None
-            if frozen_wakeup is not None:
-                frozen_metadata = self._saver.runtime_wakeup_message(frozen_wakeup).response_metadata
-                model = frozen_metadata["boxteam_session_model"]
-            message_metadata = {
-                **dict(message.metadata),
-                "boxteam_session_model": model,
-            }
+        async with self._dispatch_locks.lock_for(intent.admission_idempotency_key), self._sessions.session_write_admission(session_id):
             resolver = self._sessions.path_resolver
             resolver.resolve_thread_node(session_id, thread_id)
             with closing(SessionControlStore(
                 resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
             )) as control:
+                existing = control.find_lease_by_operation(intent.admission_idempotency_key)
+                if existing is None:
+                    selection = continuation_selection or await self._sessions.resolve_thread_input_selection(
+                        session_id, thread_id, expected_agent_id=expected_agent_id,
+                    )
+                    frozen = [intent.execution_id, selection.agent_id, selection.model_plan_id]
+                else:
+                    reference = existing.recovery_ref
+                    if reference is None or not reference.startswith(_WAKEUP_RECOVERY_REF):
+                        raise RuntimeError("runtime wakeup lease 缺少冻结选择")
+                    frozen = json.loads(reference.removeprefix(_WAKEUP_RECOVERY_REF))
+                execution_id, agent_id, model = frozen
+                if execution_id != intent.execution_id:
+                    raise RuntimeError("runtime wakeup lease 与冻结执行身份不一致")
+                message_metadata = {**message.metadata, "boxteam_model_plan_id": model}
                 lease = control.create_or_get_lease(
                     operation_kind="context_control",
                     operation_identity=intent.admission_idempotency_key,
                     preimage_hash=sha256_jcs({
                         "session_id": session_id, "thread_id": thread_id,
-                        "source_id": source_id, "prompt": message.content,
+                        "source_id": source_id, "prompt": message.content, "agent_id": agent_id,
                         "metadata": message_metadata, "queue_dispatch_policy": queue_dispatch_policy,
+                        "background": background, "context_mode": context_mode,
+                        "expected_agent_id": expected_agent_id,
                     }).rsplit(":", 1)[1],
-                    recovery_ref=intent.execution_id,
+                    recovery_ref=_WAKEUP_RECOVERY_REF + canonical_json_bytes([execution_id, agent_id, model]).decode(),
                 )
                 if lease.state == "active":
                     lease = control.mark_lease_settling(
@@ -253,7 +267,7 @@ class RuntimeSourceDispatcher:
                     source_item_id=intent.notice_item_id, execution_id=intent.execution_id,
                     job_id=f"rjob_{digest}",
                     admission_idempotency_key=intent.admission_idempotency_key,
-                    agent_id=session.current_agent_id, message_created_at=created_at,
+                    agent_id=agent_id, message_created_at=created_at,
                     gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
                     queue_dispatch_policy=queue_dispatch_policy,
                     lease_id=lease.lease_id, lifecycle_generation=lease.captured_lifecycle_generation,

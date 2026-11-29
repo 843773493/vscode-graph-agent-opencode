@@ -292,16 +292,7 @@ def test_envelope_schema_is_stable_when_debugging_targets_change() -> None:
 
 
 
-def _debugging_custom_specs(tmp_path: Path) -> list[object]:
-    config_path = tmp_path / "workspace.jsonc"
-    config_path.write_text(
-        json.dumps({"agents": {"default": {"name": "注册路径检查"}}}),
-        encoding="utf-8",
-    )
-    config_service = ConfigService(
-        config_dir=Path.cwd() / "configs",
-        config_path=config_path,
-    )
+def _debugging_custom_specs(config_service: ConfigService) -> list[object]:
     raw_specs = config_service.get_agent_tool_config("default")["custom"]
     return [
         spec
@@ -332,10 +323,10 @@ def custom_tool_factory_context(tmp_path: Path) -> CustomToolFactoryContext:
 
 
 def test_configured_debugging_specs_resolve_into_envelope_targets(
-    tmp_path: Path,
+    workspace_config_service: ConfigService,
     custom_tool_factory_context: CustomToolFactoryContext,
 ) -> None:
-    raw_specs = _debugging_custom_specs(tmp_path)
+    raw_specs = _debugging_custom_specs(workspace_config_service)
     specs = parse_custom_tool_specs(raw_specs, context="测试 tools.custom")
     assert {spec.name for spec in specs} == DEBUGGING_TOOL_NAMES
     assert all(

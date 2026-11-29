@@ -6,6 +6,7 @@ import asyncio
 import json
 import shutil
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
@@ -20,7 +21,7 @@ from configs.installer import (
 from configs.runtime import read_jsonc_object
 from tests.integration.backend.agents.test_debug_prompt_flow import _tool_call
 from tests.integration.backend.sessions.test_mcp_config_recovery import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 使用本文件正式工作区和运行产物
+    prepare_recovery_workspace,
 )
 from tests.integration.workspace_services.mcp.oauth_server import (
     oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 唯一 OAuth/MCP HTTP 资产
@@ -43,8 +44,14 @@ from tests.support.processes.workspace import (
 
 
 @pytest.fixture
-def product_case(request: pytest.FixtureRequest, recovery_case, free_tcp_port_factory):
-    case = recovery_case
+def product_workspace(request: pytest.FixtureRequest):
+    context, mount = prepare_recovery_workspace(request)
+    return SimpleNamespace(context=context, mount=mount)
+
+
+@pytest.fixture
+def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_port_factory):
+    case = product_workspace
     backend_port, gateway_port = free_tcp_port_factory(), free_tcp_port_factory()
 
     @asynccontextmanager
@@ -77,12 +84,9 @@ def product_case(request: pytest.FixtureRequest, recovery_case, free_tcp_port_fa
             }},
         }
         default = workspace_settings.setdefault("agents", {}).setdefault("default", {})
-        default["model"] = {'primary': {'provider_id': 'control-replay', 'model_id': 'default'}, 'fallbacks': []}
-        if web:
-            # 完整页面会读取全部 Agent；每个继承的模型引用都必须指向真实回放 Provider。
-            inline_agents = read_jsonc_object(case.context.project_root / "configs/workspace_inline.jsonc")["settings"]["workspace"]["agents"]
-            for agent_id in inline_agents:
-                workspace_settings["agents"].setdefault(agent_id, {})["model"] = {'primary': {'provider_id': 'control-replay', 'model_id': 'default'}, 'fallbacks': []}
+        workspace_settings["llm"]["model_plans"] = {"default": {
+            "primary": {"provider_id": "control-replay", "model_id": "default"}, "fallbacks": [],
+        }}
         default.setdefault("tools", {})["custom"] = [{"tool_id": "connections.manage"}]
         if tool_restrictions is not None:
             default["tools"].setdefault("policy", {})["restrictions"] = tool_restrictions

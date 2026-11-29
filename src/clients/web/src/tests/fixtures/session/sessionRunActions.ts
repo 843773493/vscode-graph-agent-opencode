@@ -48,9 +48,10 @@ export function mountSessionRunActions(options: {
       workspaceRequestTargets: testWorkspaceRequestTargetsFor(gatewayWorkspaceId),
     });
     const run = useSessionRunActions({
-        receiveExecutionSteer: options.receiveExecutionSteer ?? (() => undefined),
+      receiveExecutionSteer: options.receiveExecutionSteer ?? (() => undefined),
       apiPort: 8014,
       currentSession,
+      threadSelection: options.state.threadSelection,
       activeGatewayWorkspaceId: gatewayWorkspaceId,
       currentSessionGatewayWorkspaceId: gatewayWorkspaceId,
       currentSessionCacheKey: cacheKey,

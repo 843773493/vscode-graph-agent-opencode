@@ -65,6 +65,7 @@ class MessageRunRequest(BaseModel):
     message: MessageCreateRequest
     run: RunOptions
     operation_id: str = Field(min_length=1, max_length=200)
+    selection_revision: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
 class MessageRunAccepted(BaseModel):
@@ -120,6 +121,7 @@ class MessageReplayRequest(BaseModel):
     action: TurnReplayAction
     content: str | None = None
     acknowledge_context_only: bool = False
+    selection_revision: int | None = Field(default=None, ge=1)
 
 
 class MessageReplayAccepted(MessageRunAccepted):

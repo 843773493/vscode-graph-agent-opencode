@@ -637,6 +637,23 @@ async def test_tool_send_waits_for_all_receipts_without_local_quota(sending_serv
 
 
 @pytest.mark.asyncio
+async def test_source_replies_forward_shared_sequence_across_calls_and_segments(
+    sending_service, channel_state, channel_chat, binding_target,
+):
+    from app.schemas.gateway.channels import ChannelMessageSendRequest
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="original-message")
+    for operation in ("progress", "conclusion"):
+        result = await service.send_message(ChannelMessageSendRequest(owner=binding_target,
+            source_operation_id=source.operation_id, operation_id=operation, text="abcdef"))
+        assert result.delivery.status == "sent" and result.delivery.sent_segments == 2
+    calls = runtime.send_segment.await_args_list
+    assert [call.kwargs["source_message_id"] for call in calls] == ["original-message"] * 4
+    assert [call.kwargs["segment"].source_sequence for call in calls] == [1, 2, 3, 4]
+
+
+@pytest.mark.asyncio
 async def test_duplicate_waiter_cancellation_does_not_cancel_original(sending_service, channel_state, channel_chat, binding_target):
     from app.schemas.gateway.channels import ChannelMessageSendRequest
     service, runtime = sending_service

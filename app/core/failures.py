@@ -95,6 +95,7 @@ def public_error(
     if fact is None:
         return build_public_error(error, code=code, stage=stage)
     result = deepcopy(fact)
+    result["message"] = public_failure_message(error) or result["message"]
     result["code"] = bounded_failure_text(code, max_bytes=256)
     if stage:
         result["details"]["stage"] = bounded_failure_text(stage, max_bytes=256)

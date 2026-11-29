@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from app.protocol.openapi import SSE_JSON_DESCRIPTORS
+from app.protocol.openapi import SSE_JSON_DESCRIPTORS, _runtime_service_projection
 from app.protocol.schema import assert_public_schema, descriptor_pool_from_set
 from app.schemas.internal_v2.sse import SSE_EVENT_MODELS
 
@@ -29,7 +29,8 @@ def main() -> None:
                 continue
             if pool is not None:
                 descriptor = pool.FindMessageTypeByName(descriptor.full_name)
-            assert_public_schema({**shape, "$defs": definitions}, descriptor)
+            assert_public_schema({**shape, "$defs": definitions}, descriptor,
+                                message_adapter=_runtime_service_projection)
             checked.add(name)
             if name == model.__name__:
                 schema["x-protobuf-message"] = descriptor.full_name

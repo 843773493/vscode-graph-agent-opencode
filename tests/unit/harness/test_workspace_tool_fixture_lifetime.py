@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import FastAPI
 
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from tests.support import workspace_tool_runtime as runtime_fixture
 
 CLEANUP_ORDER = [
@@ -70,7 +69,7 @@ def fixture_lifetime(monkeypatch: pytest.MonkeyPatch) -> FixtureLifetime:
 
     session = SimpleNamespace(
         session_id="sess_00000000000070008000000000000001",
-        current_agent_id="default", current_model=ModelReferenceDTO(provider_id="fixture-provider", model_id="general"),
+        current_agent_id="default", current_model_plan_id="fixture-plan",
     )
     admission = SimpleNamespace(execution_id="exec_00000000000070008000000000000002")
     claim = SimpleNamespace(
@@ -126,7 +125,7 @@ async def test_successful_teardown_keeps_cleanup_order_and_releases_application_
     message = state.container.message_service.accept_user_message.call_args
     assert message.kwargs["queue_input"].execution_binding == message.kwargs["execution_identity"]
     assert message.kwargs["queue_input"].message_id == message.args[0].message_id
-    assert (message.kwargs["queue_input"].agent_id, message.kwargs["queue_input"].model) == ("default", ModelReferenceDTO(provider_id="fixture-provider", model_id="general"))
+    assert (message.kwargs["queue_input"].agent_id, message.kwargs["queue_input"].model_plan_id) == ("default", "fixture-plan")
     claim = state.container.execution_queue_service.claim.return_value
     claim.start.assert_awaited_once()
     assert state.container.checkpointer.mark_job_terminal_status.call_args.kwargs["job_id"] == message.kwargs["execution_identity"].job_id

@@ -30,7 +30,6 @@ from app.runtime import provider_model
 from app.runtime.model_stream import ModelStreamTransportController
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.goal import GoalStatus
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.job.service import JobState
 from app.services.infrastructure.config import ConfigRestartRequiredError
 from app.services.infrastructure.config_service import ConfigService
@@ -42,6 +41,7 @@ from app.testing.model_stream import (
     chat_completion_frames,
     load_model_stream_config,
 )
+from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_runner_cancellation import (
     RunnerCase,
@@ -57,9 +57,8 @@ def _plan_model_call(
     replay: ModelStreamReplay, container: AppContainer, session_id: str, thread_id: str,
     *, response_status: int = 200,
 ) -> str:
-    selected = container.session_service.path_resolver.get_node(session_id).current_model_json
-    assert selected is not None, "回放计划必须沿会话已保存的完整模型引用"
-    provider = container.config_service.get_llm_model(ModelReferenceDTO.model_validate_json(selected))
+    selected = container.session_service.path_resolver.thread_selection(session_id, thread_id)
+    provider = container.config_service.get_agent_runtime_config(selected.agent_id, selected.model_plan_id)["models"][0]
     interaction = build_cassette(
         asset_id="mounted-workspace", model=provider["model"],
         url=provider["endpoint"].rstrip("/") + "/chat/completions",
@@ -87,6 +86,7 @@ class MountedCase:
 @pytest.fixture
 def mounted_case(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    install_user_configuration(config_root=context.boxteam_home / "config", profile="default", project_root=context.project_root)
     roots = {}
     for name in ("a", "b"):
         root = context.workspace_root / name
@@ -460,8 +460,8 @@ async def test_shutdown_waits_for_real_goal_terminal_state_before_catalog_close(
     # 本用例只规划一次失败请求；使用真实配置关闭候选模型切换，保持原次数和期限断言。
     for root in mounted_case.roots.values():
         config_path = root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
-            "agents": {"default": {"model": {"fallbacks": []}}},
+        payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
+            "llm": {"model_plans": {"default": {"fallbacks": []}}},
         }}}
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     lifespan_ready = asyncio.Event()
@@ -894,7 +894,7 @@ async def test_double_mount_consumes_each_explicit_candidate_and_ignores_process
             prompt = f"仅挂载工作区 {identity} 的候选说明"
             # 由候选应用器要求重启，两个工作区分别消费自己的说明候选。
             (root / ".boxteam/workspace.jsonc").write_text(json.dumps({
-                "config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
+                "config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
                     "agents": {agent_id: {"instructions": {"system_prompt": prompt}}},
                 }},
             }))

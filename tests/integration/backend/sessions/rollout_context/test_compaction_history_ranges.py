@@ -10,6 +10,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
@@ -62,7 +63,7 @@ async def test_adopted_large_item_pages_read_bounded_original_bytes_and_protect_
         saver.append_items(session, items, thread_id=thread)
     candidate = freeze(count=1, payload_size=262_144)
     original = saver.read_canonical_items(session, thread)
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
         candidate, budget=SummaryCallBudget(time.time() + 60),
     )
     checkpoint = empty_checkpoint()
@@ -149,7 +150,7 @@ async def test_rewind_then_adopt_appends_only_new_original_ranges_and_pruning_pr
     admission = saver.execution_admission(session, thread_id=thread, execution_id=connection.execute(
         "SELECT execution_id FROM executions WHERE job_id='job-0'",
     ).fetchone()[0])
-    generator = CompactionGenerator(saver=saver, model=model, activation=activation)
+    generator = CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation)
     await generator.generate(first, budget=SummaryCallBudget(time.time() + 60))
     checkpoint = empty_checkpoint()
     checkpoint["id"] = "history-before-rewind"

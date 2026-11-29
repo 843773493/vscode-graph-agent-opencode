@@ -20,28 +20,36 @@ try {
         workspaceId: headers['x-boxteam-workspace-id'] });
     }
   });
-  const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
-  const api = target => page.evaluate(async ({ target, fixture }) => {
+  const command = (id, ...args) => page.evaluate(async ({ id, args }) => { await globalThis.workbench.commands.executeCommand(id, ...args); }, { id, args });
+  const api = (target, body) => page.evaluate(async ({ target, body, fixture }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
-    const response = await fetch(target, { headers: { 'X-Local-Token': credential.token,
-      'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId, 'X-BoxTeam-Workspace-Id': fixture.workspaceId } });
+    const response = await fetch(target, { ...(body && { method: 'POST', body: JSON.stringify(body) }),
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.token,
+        'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId, 'X-BoxTeam-Workspace-Id': fixture.workspaceId } });
     const envelope = await response.json();
     if (!response.ok || envelope.code !== 0 || !envelope.request_id
       || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(`${target}: ${response.status}`);
     return envelope.data;
-  }, { target, fixture });
+  }, { target, body, fixture });
   const ready = async () => {
     await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30000 });
     await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
     for (const url of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) await api(url);
-    await command('boxteam.tools.focus');
+    await command('workbench.action.openSettings');
+    await page.locator('.settings-toc-entry').filter({ hasText: /^Agent 管理$/ }).click();
+    const settings = page.locator('.settings-editor:visible');
+    const scope = settings.getByRole('combobox', { name: '配置范围', exact: true });
+    if (await scope.locator('option:checked').textContent() !== '工作区') await scope.selectOption({ label: '工作区' });
+    const summary = settings.locator('.configuration-agent-tools > summary');
+    await expect(summary).toBeVisible();
+    if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
   };
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
   await ready();
-  const panel = page.locator('[data-panel-kind="tools"]');
+  const panel = page.locator('.settings-editor:visible .configuration-agent-tools');
   const row = panel.locator('.composer-tool-item').filter({ has: page.locator('strong', { hasText: /^edit_file$/ }) });
   await expect(row).toBeVisible();
-  const agentId = await panel.locator('.native-workspace-tools').getAttribute('data-agent-id');
+  const agentId = await panel.getAttribute('data-agent-id');
   assert(agentId);
   result.phase = 'explicit-model-and-repetitions';
   await row.getByRole('button', { name: '测试', exact: true }).click();
@@ -49,7 +57,9 @@ try {
   await expect(dialog).toContainText('可能产生真实费用');
   const confirm = dialog.getByRole('button', { name: '开始测试', exact: true });
   await expect(confirm).toBeDisabled();
-  await expect(dialog.getByText(`${fixture.providerId} / catalog-only · tool-test-replay-model`, { exact: true })).toHaveCount(0);
+  const catalogModel = dialog.getByRole('checkbox', { name: `${fixture.providerId} / catalog-only · tool-test-replay-model`, exact: true });
+  await expect(catalogModel).toBeVisible();
+  await expect(catalogModel).not.toBeChecked();
   await dialog.getByText(`${fixture.providerId} / ${fixture.modelId} · tool-test-replay-model`, { exact: true }).locator('input').check();
   await dialog.getByLabel('我了解这次测试可能产生模型费用', { exact: true }).check();
   await expect(confirm).toBeDisabled();
@@ -93,8 +103,25 @@ try {
   assert.equal(result.starts.length, 1, '重开观察只能恢复原 run，不能重新提交');
   assert.deepEqual(result.pageErrors, []);
   result.run = run;
-  result.phase = 'completed';
   await page.screenshot({ path: path.join(fixture.artifacts, 'tool-test-completed.png') });
+  result.phase = 'composer-tool-shortcut';
+  await page.getByRole('button', { name: /关闭模式编辑器/ }).click();
+  const session = await api('/api/v1/sessions', { title: 'Agent 工具入口验收', agent_id: agentId });
+  await page.locator(`button[data-session-id="${session.session_id}"]`).dblclick();
+  await page.locator('section.boxteam-thread:visible .composer-agent-button').click();
+  await page.getByRole('button', { name: '管理此 Agent 的工具', exact: true }).click();
+  await expect(panel).toHaveAttribute('data-agent-id', agentId);
+  await expect(panel).toHaveAttribute('open', '');
+  await expect(panel.locator(':scope > summary')).toBeFocused();
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { name: '测试', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(panel).toBeVisible();
+  assert.deepEqual(result.pageErrors, []);
+  assert.equal(result.starts.length, 1);
+  result.phase = 'completed';
 } catch (error) {
   result.error = error.stack ?? String(error);
   throw error;

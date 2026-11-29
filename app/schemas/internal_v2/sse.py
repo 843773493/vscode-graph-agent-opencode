@@ -39,6 +39,7 @@ from app.schemas.internal_v2.persistent_task import (
     PersistentTaskListDTO,
 )
 from app.schemas.internal_v2.session_navigation.operations import NavigationSnapshotDTO
+from app.schemas.internal_v2.session import ThreadSelectionDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.user_question import UserQuestionSummaryDTO
 from app.schemas.internal_v2.workspace import WorkspaceFileChangeBatchDTO
@@ -59,6 +60,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         GatewayDiagnosticLogDTO,
         GatewayManagementDirectoryDTO,
         ThreadExecutionControlDTO,
+        ThreadSelectionDTO,
         ExecutionSteerReceiptDTO,
         PendingRequestListDTO,
         McpServerListResponseDTO,

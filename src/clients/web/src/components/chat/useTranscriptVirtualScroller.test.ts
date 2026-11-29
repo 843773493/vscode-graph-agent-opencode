@@ -383,11 +383,13 @@ describe("语义节点导航与虚拟列表", () => {
   });
   test.each([false, true])("折叠后的阅读位置使用所属标题，显式 Item 搜索仍须命中正文，显式搜索=%s", async explicit => {
     const pending = deferred();
-    const part = {id: "part", kind: "text" as const, source: {message_sequence: 1, item_id: "item"}};
+    const part = {id: "part", kind: "text" as const, projection: "detail" as const, source: {message_sequence: 1, item_id: "item"}};
+    const location: ThreadItemLocationDTO = {item_id: "item", turn_id: "one", semantic_kind: "assistant_text",
+      content_hash: "hash", byte_length: 0};
     const h = navigationHarness([turn("one", 1)], async () => pending.promise);
     const key = responseNode(part), header = nodeKey({kind: "turn", id: "one"}, "header");
     const anchor = {reading_anchor: {node_key: key, content_position: {block: 0, offset_px: 0}, viewport_offset_px: 0}, follow_latest: false};
-    act(() => explicit ? h.state().navigateToTurn("one", false, undefined, undefined, {item_id: "item"})
+    act(() => explicit ? h.state().navigateToTurn("one", false, undefined, undefined, location)
       : h.viewport().navigate(anchor, false));
     const item = turn("one", 1); item.conversation.responseItems = [part];
     h.update([item]);

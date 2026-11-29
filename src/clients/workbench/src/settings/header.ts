@@ -13,8 +13,6 @@ import { createManagementTargetLifecycle } from '../managementTarget.js';
 import { workspaceContext } from '../workspaceContext.js';
 import { createElement, type ChangeEvent } from 'react';
 import { ReactSurface } from '../react/surface.js';
-import { ConfigurationProxyFields } from '../../../web/src/components/settings/ConfigurationProxyFields.js';
-import { definitionObject, definitionValue } from '../../../web/src/components/settings/ConfigurationEntities.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
@@ -124,8 +122,6 @@ export class SettingsContextHeader extends Disposable {
       this.inheritance?.render(createElement('p', { role: 'alert' }, errorSummary(error)));
       this.layout(); return;
     }
-    const local = definitionValue(draft, ['settings', 'network', 'proxy']);
-    const inherited = definitionValue(source.document.source_inherited, ['network', 'proxy']);
     const writable = source.document.writable;
     const nodes = source.document.nodes;
     const children = new Map<string | undefined, typeof nodes>();
@@ -148,13 +144,7 @@ export class SettingsContextHeader extends Disposable {
         createElement('input', { value: typeof draft.extends === 'string' ? draft.extends : '', disabled: !writable,
           onChange: (event: ChangeEvent<HTMLInputElement>) => source.editDocumentPaths([
             { path: ['extends'], value: event.target.value || undefined },
-          ]) })),
-      createElement(ConfigurationProxyFields, {
-        local: local === undefined ? undefined : definitionObject(local),
-        inherited: inherited === undefined ? undefined : definitionObject(inherited),
-        disabled: !writable, allowInherit: typeof draft.extends === 'string',
-        onChange: value => source.editDocumentPaths([{ path: ['settings', 'network', 'proxy'], value }]),
-      })));
+          ]) }))));
     this.layout();
   }
 }

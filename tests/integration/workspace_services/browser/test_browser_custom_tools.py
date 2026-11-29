@@ -2634,7 +2634,8 @@ async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
             record = container.checkpointer.execution_queue_record(session_id, thread_id, admission.job_id)
             assert record.phase == "started"
             assert record.cursor.admission == admission
-            assert record.input.agent_id == (await container.session_service.get(session_id)).current_agent_id
+            selection = await container.session_service.thread_selection(session_id, thread_id)
+            assert record.input.agent_id == selection.agent_id
             accepted = container.checkpointer.accepted_user_message(
                 session_id, thread_id=thread_id, job_id=admission.job_id,
                 message_id=record.input.message_id,

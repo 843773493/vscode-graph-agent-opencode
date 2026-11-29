@@ -4,17 +4,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { act, create } from "react-test-renderer";
 import ComposerModelControl from "./ComposerModelControl";
 
-const main = { provider_id: "shared", model_id: "main" };
-const backup = { provider_id: "shared", model_id: "backup" };
-const models = [main, backup].map(model_ref => ({ model_ref, model: `server-${model_ref.model_id}`,
-  custom_llm_provider: "openai", available: true }));
+const ready = { invalid: false, pending: false, unconfirmed: false };
 
 describe("ComposerModelControl", () => {
-  test("同 Provider 的当前模型按完整引用展示，选择交给宿主", async () => {
-    let opened = 0;
-    const renderer = create(<ComposerModelControl models={models} currentModel={backup} onOpen={() => { opened++; }} />);
+  test("Agent 默认方案只显示默认，实际名称留在悬停提示", () => {
+    const renderer = create(<ComposerModelControl {...ready} isAgentDefault name="通用方案" onOpen={() => {}} />);
     try {
-      expect(renderer.root.findByProps({ className: "composer-model-label" }).children).toEqual(["server-backup"]);
+      expect(renderer.root.findByProps({ className: "composer-model-label" }).children).toEqual(["默认"]);
+      expect(renderer.root.findByType("button").props.title).toContain("通用方案");
+    } finally { act(() => renderer.unmount()); }
+  });
+
+  test("显示方案名称，选择交给宿主", async () => {
+    let opened = 0;
+    const renderer = create(<ComposerModelControl {...ready} name="备用方案" onOpen={() => { opened++; }} />);
+    try {
+      expect(renderer.root.findByProps({ className: "composer-model-label" }).children).toEqual(["备用方案"]);
       await act(async () => { await renderer.root.findByType("button").props.onClick({ currentTarget: {}, shiftKey: false }); });
       expect(opened).toBe(1);
       expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(0);
@@ -23,7 +28,7 @@ describe("ComposerModelControl", () => {
   test("普通点击传入原按钮，Shift 点击省略锚点进入快捷选择", async () => {
     const anchors: unknown[] = [];
     const anchor = {};
-    const renderer = create(<ComposerModelControl models={models} currentModel={main} onOpen={value => { anchors.push(value); }} />);
+    const renderer = create(<ComposerModelControl {...ready} name="主方案" onOpen={value => { anchors.push(value); }} />);
     try {
       for (const shiftKey of [false, true]) await act(async () => {
         await renderer.root.findByType("button").props.onClick({ currentTarget: anchor, shiftKey });
@@ -33,24 +38,21 @@ describe("ComposerModelControl", () => {
     } finally { act(() => renderer.unmount()); }
   });
   test("失效绑定保留身份与错误，仍可打开宿主重新选择", () => {
-    const html = renderToStaticMarkup(<ComposerModelControl models={models}
-      currentModel={{ provider_id: "shared", model_id: "removed" }} onOpen={() => {}} />);
-    expect(html).toContain("shared / removed");
+    const html = renderToStaticMarkup(<ComposerModelControl {...ready}
+      invalid isAgentDefault name="removed-plan" onOpen={() => {}} />);
+    expect(html).toContain("removed-plan");
     expect(html).toContain("composer-model-pill configuration-error");
     expect(html).not.toContain('disabled=""');
   });
-  test("显示名不替换服务端模型名和完整身份", () => {
-    const html = renderToStaticMarkup(<ComposerModelControl models={[{ ...models[0], name: "通用助手" }]}
-      currentModel={main} onOpen={() => {}} />);
-    expect(html).toContain('class="composer-model-label">通用助手</span>');
-    expect(html).toContain("server-main");
-    expect(html).toContain("shared / main");
-  });
-  test("配置故障保留原始原因", () => {
-    const html = renderToStaticMarkup(<ComposerModelControl models={[{ ...models[0], available: false,
-      configuration_error: "Cannot find module '/home/alice/missing.js'" }]} currentModel={main} onOpen={() => {}} />);
-    expect(html).toContain('aria-haspopup="listbox"');
-    expect(html).toContain("Cannot find module");
-    expect(html).toContain("/home/alice/missing.js");
+
+  test("确认中的方案不能重复开启选择器", async () => {
+    let opened = 0;
+    const renderer = create(<ComposerModelControl {...ready} pending name="主方案" onOpen={() => { opened++; }} />);
+    try {
+      const button = renderer.root.findByType("button");
+      expect(button.props["aria-busy"]).toBe(true);
+      await act(async () => { await button.props.onClick({ currentTarget: {}, shiftKey: false }); });
+      expect(opened).toBe(0);
+    } finally { act(() => renderer.unmount()); }
   });
 });

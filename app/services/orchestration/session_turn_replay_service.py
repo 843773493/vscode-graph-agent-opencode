@@ -13,6 +13,7 @@ from langgraph.checkpoint.base import CheckpointTuple
 from app.abstractions.job_service import JobServiceProtocol
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.job_event_bus import EventType
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
@@ -48,7 +49,7 @@ class PreparedMessageDispatcher(Protocol):
         session_id: str,
         message: MessageDTO,
         *,
-        requested_agent_id: str | None,
+        selection: ThreadSelection,
     ) -> MessageRunAccepted: ...
 
 
@@ -114,7 +115,9 @@ class SessionTurnReplayService:
             )
             async with self._job_service.thread_input_admission(session_id, owner.thread_id):
                 await self._assert_thread_idle(owner)
-                session = await self._session_service.get(session_id)
+                selection = await self._session_service.resolve_thread_input_selection(
+                    session_id, owner.thread_id, expected_revision=request.selection_revision,
+                )
                 # 同一次输入准入内，目标验证与回退共用已恢复的完整快照。
                 latest = await self._message_service.load_checkpoint_tuple(
                     session_id, owner.thread_id,
@@ -189,7 +192,7 @@ class SessionTurnReplayService:
                 accepted = await self._dispatcher.dispatch_prepared_message(
                     session_id,
                     replacement,
-                    requested_agent_id=session.current_agent_id,
+                    selection=selection,
                 )
                 return MessageReplayAccepted(
                     **accepted.model_dump(),

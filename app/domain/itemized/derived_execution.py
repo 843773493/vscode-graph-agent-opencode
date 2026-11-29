@@ -31,7 +31,7 @@ class FrozenDerivedInput:
     deadline: datetime
     max_model_calls: int
     submission_hash: str
-    model_recipe: Mapping[str, object]
+    model_plan: Mapping[str, object]
     initial_sources: tuple[ContextContribution, ...] = ()
     summary_result_ref: DetailRef | None = None
     gateway_id: str | None = None
@@ -69,17 +69,17 @@ class FrozenDerivedInput:
             raise ValueError("派生来源已有 seal 时不得重新冻结工具 schema")
         if self.initial_tool_set is not None and set(self.initial_tool_set.tool_names) - set(self.allowed_tool_ids):
             raise ValueError("派生初始可见工具必须属于首次允许列表")
-        object.__setattr__(self, "model_recipe", copy_json_value(dict(self.model_recipe)))
+        object.__setattr__(self, "model_plan", copy_json_value(dict(self.model_plan)))
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "format_version": 1, "task_id": self.task_id, "plan_id": self.plan_id,
+            "format_version": 2, "task_id": self.task_id, "plan_id": self.plan_id,
             "session_id": self.session_id, "thread_id": self.thread_id, "checkpoint_ns": self.checkpoint_ns,
             "source_view_id": self.source_view_id, "source_assembly_id": self.source_assembly_id,
             "refs": [ref.to_dict() for ref in self.refs], "instruction": self.instruction,
             "allowed_tool_ids": list(self.allowed_tool_ids), "deadline": self.deadline.isoformat(),
             "max_model_calls": self.max_model_calls, "submission_hash": self.submission_hash,
-            "model_recipe": copy_json_value(dict(self.model_recipe)),
+            "model_plan": copy_json_value(dict(self.model_plan)),
             "initial_sources": [source.to_dict() for source in self.initial_sources],
             "summary_result_ref": None if self.summary_result_ref is None else self.summary_result_ref.to_dict(),
             "gateway_id": self.gateway_id,
@@ -95,8 +95,8 @@ class FrozenDerivedInput:
     def from_dict(cls, value: object) -> FrozenDerivedInput:
         fields = {"format_version", "task_id", "plan_id", "session_id", "thread_id", "checkpoint_ns",
                   "source_view_id", "source_assembly_id", "refs", "instruction", "allowed_tool_ids",
-                  "deadline", "max_model_calls", "submission_hash", "model_recipe", "initial_sources", "summary_result_ref", "gateway_id", "initial_tool_set"}
-        if not isinstance(value, Mapping) or set(value) != fields or type(value["format_version"]) is not int or value["format_version"] != 1:
+                  "deadline", "max_model_calls", "submission_hash", "model_plan", "initial_sources", "summary_result_ref", "gateway_id", "initial_tool_set"}
+        if not isinstance(value, Mapping) or set(value) != fields or type(value["format_version"]) is not int or value["format_version"] != 2:
             raise ValueError("派生冻结输入格式不受支持")
         if any(not isinstance(value[name], list) for name in ("refs", "allowed_tool_ids", "initial_sources")):
             raise TypeError("派生冻结输入的引用和允许工具必须是 array")

@@ -26,6 +26,7 @@ import {
 } from "./environment.mjs";
 
 import { waitForDetachedReady, waitForHttpOk } from "./readiness.mjs";
+import { buildRipgrep } from "../../build-ripgrep.mjs";
 import { prepareDevelopmentPlugins } from "./bundled-plugins.mjs";
 
 // 冷启动包含完整 Workbench 资源构建和 Vite 源码预热；此期限不用于普通 API。
@@ -174,6 +175,7 @@ function installNodeDebugFixture() {
 }
 
 function writeDevelopmentManifest(bundledPlugins) {
+  buildRipgrep({ projectRoot });
   const runtimeRoot = path.join(boxteamHome, "state");
   const version = JSON.parse(readFileSync(path.join(projectRoot, "package.json"), "utf8")).version;
   if (typeof version !== "string" || !version.trim()) {

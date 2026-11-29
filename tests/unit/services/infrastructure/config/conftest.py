@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.services.infrastructure.config.source_uri import config_file_uri
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance import ConfigGraph
 
 
@@ -23,7 +24,7 @@ def model_graph_factory(tmp_path: Path, workspace_config_schema: dict):
                            "model_options": {"$ref": "#/$defs/modelOptions"},
                            "network": {"type": "object", "properties": {"proxy": {"x-merge": "replace"}}}},
         }
-        return ConfigGraph(domain="workspace", version=4, owner_id="gateway-test/workspace-test",
+        return ConfigGraph(domain="workspace", version=WORKSPACE_CONFIG_VERSION, owner_id="gateway-test/workspace-test",
             entry=tmp_path / "workspace.jsonc", aliases={}, settings_schema=schema, options_schema=schema,
             proxy_environment=environment,
             source_key=lambda path: path.stem,

@@ -742,10 +742,13 @@ class SessionCreationService:
         try:
             store = SessionControlStore(control_path)
             try:
+                metadata = json.loads(record.session_metadata_json)
                 store.initialize_main_thread(
                     record.main_thread_id,
                     datetime.fromisoformat(record.created_at),
                     graph_binding=record.graph_binding,
+                    agent_id=metadata["current_agent_id"],
+                    model_plan_id=metadata["current_model_plan_id"],
                 )
                 store.initialize_fence("active", 1)
                 store.verify_matches_catalog_main_thread(record.main_thread_id)

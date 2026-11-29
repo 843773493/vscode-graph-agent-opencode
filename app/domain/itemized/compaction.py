@@ -256,7 +256,7 @@ class FrozenCompactionTaskInput:
     """原受保护 detail 中的首次任务输入；不复制凭据到 descriptor。"""
 
     frozen: FrozenCompactionRange
-    model_recipe: Mapping[str, object]
+    model_plan: Mapping[str, object]
     deadline: datetime
     target_constraint: Mapping[str, object] | None = None
     initial_sources: tuple[ContextContribution, ...] = ()
@@ -274,13 +274,13 @@ class FrozenCompactionTaskInput:
             raise TypeError("压缩初始工具必须是原 ToolSetSnapshot")
         if self.initial_sources and self.initial_tool_set is None:
             raise ValueError("压缩当前来源必须同时冻结真实 ToolSet")
-        object.__setattr__(self, "model_recipe", copy_json_value(dict(self.model_recipe)))
+        object.__setattr__(self, "model_plan", copy_json_value(dict(self.model_plan)))
         if self.target_constraint is not None:
             object.__setattr__(self, "target_constraint", copy_json_value(dict(self.target_constraint)))
 
     def to_dict(self) -> dict[str, object]:
-        return {"format_version": 1, "frozen": self.frozen.to_dict(),
-                "model_recipe": copy_json_value(dict(self.model_recipe)), "deadline": self.deadline.isoformat(),
+        return {"format_version": 2, "frozen": self.frozen.to_dict(),
+                "model_plan": copy_json_value(dict(self.model_plan)), "deadline": self.deadline.isoformat(),
                 "target_constraint": None if self.target_constraint is None else copy_json_value(dict(self.target_constraint)),
                 "initial_sources": [source.to_dict() for source in self.initial_sources],
                 "initial_tool_set": None if self.initial_tool_set is None else {
@@ -292,11 +292,11 @@ class FrozenCompactionTaskInput:
 
     @classmethod
     def from_dict(cls, value: object) -> FrozenCompactionTaskInput:
-        if (not isinstance(value, Mapping) or set(value) != {"format_version", "frozen", "model_recipe", "deadline", "target_constraint", "initial_sources", "initial_tool_set"}
-                or type(value["format_version"]) is not int or value["format_version"] != 1
-                or not isinstance(value["model_recipe"], Mapping) or not isinstance(value["deadline"], str)
+        if (not isinstance(value, Mapping) or set(value) != {"format_version", "frozen", "model_plan", "deadline", "target_constraint", "initial_sources", "initial_tool_set"}
+                or type(value["format_version"]) is not int or value["format_version"] != 2
+                or not isinstance(value["model_plan"], Mapping) or not isinstance(value["deadline"], str)
                 or not isinstance(value["initial_sources"], list)):
             raise ValueError("压缩任务冻结输入格式不受支持")
-        return cls(FrozenCompactionRange.from_dict(value["frozen"]), value["model_recipe"], datetime.fromisoformat(value["deadline"]), value["target_constraint"],
+        return cls(FrozenCompactionRange.from_dict(value["frozen"]), value["model_plan"], datetime.fromisoformat(value["deadline"]), value["target_constraint"],
                    tuple(parse_contribution(source, sealed=False) for source in value["initial_sources"]),
                    None if value["initial_tool_set"] is None else ToolSetSnapshot(**value["initial_tool_set"]))

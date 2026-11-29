@@ -39,7 +39,7 @@ def schedule(notice_case: NoticeCase):
     def accept(text: str, *, background: bool = False):
         identity = JobService.reserve_user_execution_identity()
         message_id = "message-" + identity.job_id
-        frozen = ExecutionQueueInput(identity, message_id, "default", None, "after_execution", None, None,
+        frozen = ExecutionQueueInput(identity, message_id, "default", "default", "after_execution", None, None,
             datetime.now(UTC).isoformat(), background=background)
         accepted = case.saver.accept_turn(case.session, thread_id=case.thread, accepted_ingress_id=message_id,
             acceptance_idempotency_key=identity.admission_idempotency_key, job_id=identity.job_id,
@@ -93,7 +93,7 @@ def test_internal_task_uses_same_priority_queue(schedule):
     case, accept = schedule
     intent = InternalExecutionIntent("task-message", "task-execution", "task-admission")
     message = internal_message_factory.build(kind="checkpoint_reminder", control="持久任务")
-    frozen = ExecutionQueueInput(intent, intent.message_id, "default", None, "after_execution", None, None,
+    frozen = ExecutionQueueInput(intent, intent.message_id, "default", "default", "after_execution", None, None,
         datetime.now(UTC).isoformat(), background=True)
     case.saver.admit_internal_execution(case.session, thread_id=case.thread, job_id="task-job", intent=intent,
         queue_input=frozen, message=HumanMessage(id=intent.message_id, content=message.content,

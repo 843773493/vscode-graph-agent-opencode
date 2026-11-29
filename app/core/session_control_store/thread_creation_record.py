@@ -32,7 +32,10 @@ from app.core.session_control_store.collaboration import (
     prepare_collaboration_member,
 )
 from app.core.session_control_store.collaboration_fanout import CollaborationFanoutMixin
-from app.core.session_control_store.contracts import ThreadGraphBindingRecord
+from app.core.session_control_store.contracts import (
+    ThreadGraphBindingRecord,
+    ThreadSelection,
+)
 from app.core.session_control_store.sql import (
     SELECT_THREAD_CATALOG_CHILD_ROW,
     SELECT_THREAD_CATALOG_ROW_COUNT,
@@ -71,7 +74,8 @@ _THREAD_CREATION_RECORD_COLUMNS = (
     "owner_session_lifecycle_generation, catalog_precondition_revision, "
     "collaboration_precondition_revision, membership_preimage_hash, initial_state, admission_intent, "
     "abort_reason, child_created_at, record_created_at, record_updated_at, "
-    "purpose, request_intent_json, fork_delivery_request_id, fork_completion_json"
+    "purpose, request_intent_json, fork_delivery_request_id, fork_completion_json, "
+    "initial_agent_id, initial_model_plan_id"
 )
 
 
@@ -116,6 +120,8 @@ class ThreadCreationRecord:
     child_created_at: str
     record_created_at: str
     record_updated_at: str
+    initial_agent_id: str
+    initial_model_plan_id: str
     purpose: str = "task"
     request_intent_json: str | None = None
     fork_completion_json: str | None = None
@@ -220,6 +226,8 @@ class ThreadCreationRecordMixin:
             ),
             graph_binding=str(row["graph_binding"]),
             capability_profile=str(row["capability_profile"]),
+            initial_agent_id=str(row["initial_agent_id"]),
+            initial_model_plan_id=str(row["initial_model_plan_id"]),
             task_seed=str(row["task_seed"]) if row["task_seed"] is not None else None,
             task_reference=(
                 str(row["task_reference"])
@@ -269,6 +277,8 @@ class ThreadCreationRecordMixin:
         purpose: str = "task",
         request_intent_json: str | None = None,
         fork_delivery_request_id: str | None = None,
+        selection: ThreadSelection | None = None,
+        source_thread_id: str | None = None,
     ) -> ThreadCreationRecord:
         """create-or-get ThreadCreationRecord（gate 内短事务，8.5-A）。
 
@@ -404,7 +414,13 @@ class ThreadCreationRecordMixin:
                         raise RuntimeError("collaboration member 幂等 preimage 冲突或已取消")
                 if (record.purpose, record.request_intent_json) != (purpose, request_intent_json):
                     raise RuntimeError("thread creation 同 key 的 purpose/请求意图冲突")
+                if selection is not None and (record.initial_agent_id, record.initial_model_plan_id) != (
+                    selection.agent_id, selection.model_plan_id,
+                ):
+                    raise RuntimeError("thread creation 同 key 的初始选择冲突")
             else:
+                if selection is None:
+                    selection = self.get_thread_selection(source_thread_id or self.get_main_thread()["thread_id"])
                 record = self._insert_thread_creation_record(
                     idempotency_key=idempotency_key,
                     initial_state=initial_state,
@@ -420,6 +436,7 @@ class ThreadCreationRecordMixin:
                     purpose=purpose,
                     request_intent_json=request_intent_json,
                     fork_delivery_request_id=fork_delivery_request_id,
+                    selection=selection,
                 )
         return record
 
@@ -440,6 +457,7 @@ class ThreadCreationRecordMixin:
         purpose: str,
         request_intent_json: str | None,
         fork_delivery_request_id: str | None,
+        selection: ThreadSelection,
     ) -> ThreadCreationRecord:
         """插入路径（事务内先验证后写入；调用方已开写事务）。"""
         # owner fence 必须存在且 active：deleting 的 session 禁止新建
@@ -560,7 +578,8 @@ class ThreadCreationRecordMixin:
             ":capability_profile, :task_seed, :task_reference, "
             ":owner_generation, :catalog_revision, :collaboration_revision, :membership_hash, "
             ":initial_state, :admission_intent, NULL, :child_created_at, "
-            ":record_created_at, :record_updated_at, :purpose, :request_intent_json, :fork_delivery_request_id, NULL)",
+            ":record_created_at, :record_updated_at, :purpose, :request_intent_json, :fork_delivery_request_id, "
+            "NULL, :initial_agent_id, :initial_model_plan_id)",
             {
                 "idempotency_key": idempotency_key,
                 "preimage_hash": preimage_hash,
@@ -584,6 +603,8 @@ class ThreadCreationRecordMixin:
                 "purpose": purpose,
                 "request_intent_json": request_intent_json,
                 "fork_delivery_request_id": fork_delivery_request_id,
+                "initial_agent_id": selection.agent_id,
+                "initial_model_plan_id": selection.model_plan_id,
             },
         )
         row = self._fetch_thread_creation_record(self._connection, idempotency_key)

@@ -53,7 +53,6 @@ from app.agents.workspace_filesystem_tools import configure_workspace_filesystem
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.context_compaction import AgentSummarizationCompactor
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.resource_platform.registry.context_source_reactor import (
     ContextSourceReactor,
 )
@@ -114,12 +113,14 @@ def build_deep_agent_tool_middleware(
     *, backend: BackendProtocol, workspace_root: Path,
     resource_navigation: ResourceNavigation, text_mutations: WorkspaceTextMutationOwner,
     artifact_reader: ResourceFileReader | None, permissions: list[FilesystemPermission] | None,
+    response_byte_limit: int = 50 * 1024,
 ) -> tuple[SourceOwnedTodoListMiddleware, FilesystemMiddleware]:
     """完整构造模型无关的工具；执行可见性在声明检查后应用。"""
     todo_middleware = SourceOwnedTodoListMiddleware(system_prompt="", tool_description=TODO_TOOL_DESCRIPTION)
     return todo_middleware, build_workspace_filesystem_middleware(
         backend=backend, workspace_root=workspace_root, resource_navigation=resource_navigation,
         text_mutations=text_mutations, artifact_reader=artifact_reader, permissions=permissions,
+        response_byte_limit=response_byte_limit,
     )
 
 
@@ -127,6 +128,7 @@ def build_workspace_filesystem_middleware(
     *, backend: BackendProtocol, workspace_root: Path,
     resource_navigation: ResourceNavigation, text_mutations: WorkspaceTextMutationOwner,
     artifact_reader: ResourceFileReader | None, permissions: list[FilesystemPermission] | None,
+    response_byte_limit: int = 50 * 1024,
 ) -> FilesystemMiddleware:
     """正式 Thread 与派生执行共用唯一文件工具构造和权限装配。"""
     filesystem_middleware = FilesystemMiddleware(
@@ -141,7 +143,7 @@ def build_workspace_filesystem_middleware(
         workspace_root=workspace_root,
         resource_navigation=resource_navigation,
         text_mutations=text_mutations,
-        artifact_reader=artifact_reader,
+        artifact_reader=artifact_reader, response_byte_limit=response_byte_limit,
     )
     _filter_middleware_tools(
         filesystem_middleware,
@@ -159,7 +161,6 @@ def build_deep_agent_middleware(
     compaction_runtime: AgentSummarizationCompactor | None,
     compaction_owner: MutationIntentOwner,
     agent_id: str,
-    preferred_model: ModelReferenceDTO | None = None,
     context_source_manager: ContextSourceManager | None = None,
     source_registry: WorkspaceFileResourceRegistry | None = None,
     context_source_reactor: ContextSourceReactor | None = None,
@@ -201,7 +202,7 @@ def build_deep_agent_middleware(
 
     middleware_stack.extend([
         CompactionToolsMiddleware(compactor=compaction_runtime, owner=compaction_owner,
-                                  agent_id=agent_id, preferred_model=preferred_model),
+                                  agent_id=agent_id),
         StructuredToolCallMiddleware(),
     ])
     # D3-B 起 AGENTS 来源注册由 WorkspaceSkillsMiddleware 的唯一 CSM 链承载，

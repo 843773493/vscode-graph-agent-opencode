@@ -9,6 +9,7 @@ from boxteam_plugin_sdk.request_context import require_current_request_id
 from pydantic import BaseModel
 
 from app.abstractions.session_context import (
+    ForkTargetAgentUnavailableError,
     SessionContextCursorError,
     SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
@@ -160,7 +161,10 @@ class GatewaySessionContextClient:
         )
         if not response.is_success:
             self._raise_incomplete_capture(response, request=request, request_id=request_id)
-            self._raise_http_error(response, method="POST", path=path, request_id=request_id)
+            self._raise_http_error(
+                response, method="POST", path=path, request_id=request_id,
+                response_type=SessionForkTransferResultDTO if request.action == "create" else None,
+            )
         try:
             reply = self._decode_response(response, path=path, request_id=request_id, response_type=SessionForkTransferResultDTO)
             return reply.validate_for_request(request)
@@ -280,6 +284,11 @@ class GatewaySessionContextClient:
             federation = payload.get("detail") if isinstance(payload, dict) else None
             detail = federation.get("detail") if isinstance(federation, dict) else None
             original_message = detail.get("message") if isinstance(detail, dict) else None
+            if (response_type is SessionForkTransferResultDTO and response.status_code == 409 and identity_valid
+                    and isinstance(federation, dict) and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED
+                    and isinstance(detail, dict) and detail.get("owner") == ForkTargetAgentUnavailableError.owner
+                    and detail.get("code") == ForkTargetAgentUnavailableError.code and isinstance(original_message, str)):
+                raise ForkTargetAgentUnavailableError(original_message)
             if (response_type is SessionContextSearchResultDTO and response.status_code == 409 and identity_valid
                     and isinstance(federation, dict) and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED
                     and isinstance(detail, dict) and isinstance(original_message, str)):

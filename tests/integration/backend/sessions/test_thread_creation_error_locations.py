@@ -17,6 +17,7 @@ from app.agents.graph_binding import (
 )
 from app.container import AppContainer
 from app.core import thread_creation
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.thread_creation import ThreadCreationService
@@ -283,8 +284,8 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
     caplog: pytest.LogCaptureFixture, locator: str, failure_kind: str,
 ) -> None:
     session_id, service, create = child_creation
-    session = await startup_container.session_service.get(session_id)
     parent_thread_id = await startup_container.session_service.resolve_main_thread(session_id)
+    selection = await startup_container.session_service.thread_selection(session_id, parent_thread_id)
     directory = startup_container.session_service.path_resolver.resolve_session_node(session_id)
     original_error = (SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError)(f"发布冲突 {locator}")
     member_error = RuntimeError(f"成员读取失败 {locator}")
@@ -303,12 +304,16 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
 
     async def delegate():
         # 创建、冻结身份和成员登记都由正式委派入口完成；故障先于 Job binding。
-        return await startup_container.session_subagent_service.delegate(
-            parent_session_id=session_id, parent_thread_id=parent_thread_id,
-            parent_agent_id=session.current_agent_id, parent_job_id="job-publication-failure",
-            parent_tool_call_id="tool-publication-failure", description="验证发布失败",
-            subagent_type="general-purpose",
-        )
+        token = set_current_model_plan({"model_plan_id": selection.model_plan_id})
+        try:
+            return await startup_container.session_subagent_service.delegate(
+                parent_session_id=session_id, parent_thread_id=parent_thread_id,
+                parent_agent_id=selection.agent_id, parent_job_id="job-publication-failure",
+                parent_tool_call_id="tool-publication-failure", description="验证发布失败",
+                subagent_type="general-purpose",
+            )
+        finally:
+            reset_current_model_plan(token)
 
     error_type = SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError
     with monkeypatch.context() as failure, caplog.at_level(logging.ERROR):

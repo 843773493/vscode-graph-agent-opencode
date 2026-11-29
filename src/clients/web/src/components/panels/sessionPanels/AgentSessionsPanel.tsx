@@ -105,7 +105,6 @@ interface AgentSessionsPanelProps {
   onCopyWorkspaceInformation: (workspaceId: string) => Promise<void>;
   onSelectWorkspaceSession: (workspaceId: string, sessionId: string) => void | Promise<void>;
   onPinSession?: (workspaceId: string, sessionId: string) => void;
-  activeSession: Session | null;
   sessionAttachmentSummaries: Map<string, SessionAttachmentSummary>;
   activeJobIdsBySession: ReadonlyMap<string, string>;
   unreadSessionKeys: ReadonlySet<string>;
@@ -180,7 +179,6 @@ export default function AgentSessionsPanel({
   onCopyWorkspaceInformation,
   onSelectWorkspaceSession,
   onPinSession,
-  activeSession,
   sessionAttachmentSummaries,
   activeJobIdsBySession,
   unreadSessionKeys,
@@ -282,13 +280,6 @@ export default function AgentSessionsPanel({
       ) {
         return false;
       }
-      if (
-        filterMode === 'agent' &&
-        activeSession?.current_agent_id &&
-        session.current_agent_id !== activeSession.current_agent_id
-      ) {
-        return false;
-      }
       if (filterMode === 'named' && session.title_source === 'default') {
         return false;
       }
@@ -311,7 +302,6 @@ export default function AgentSessionsPanel({
     return matchingSessions;
   }, [
     activeGatewayWorkspaceId,
-    activeSession?.current_agent_id,
     currentSessionId,
     filterMode,
     searchQuery,

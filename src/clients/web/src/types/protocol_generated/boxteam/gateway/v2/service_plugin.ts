@@ -25,6 +25,13 @@ export interface PluginServiceContribution {
   ui?: PluginServiceUi | undefined;
 }
 
+/** 运行握手只携带服务路由；展示声明由宿主从包中读取。 */
+export interface PluginServiceDescriptor {
+  service_id: string;
+  service_type: string;
+  protocol: string;
+}
+
 export interface PluginToolBinding {
   tool_id: string;
   contract_version: number;
@@ -47,6 +54,14 @@ export interface PluginCommandContribution {
   result_schema: { [key: string]: any } | undefined;
   required_capabilities: string[];
   enablement?: string | undefined;
+}
+
+/** 命令执行只消费路由和输入输出合同，展示与权限声明由宿主负责。 */
+export interface PluginCommandDescriptor {
+  id: string;
+  handler: string;
+  arguments_schema: { [key: string]: any } | undefined;
+  result_schema: { [key: string]: any } | undefined;
 }
 
 export interface PluginMenuContribution {
@@ -80,6 +95,15 @@ export interface PluginDebuggerContribution {
 export interface PluginChannelContribution {
   id: string;
   name: string;
+  service_id: string;
+  contract_version: number;
+  registration_methods: string[];
+  capabilities: string[];
+}
+
+/** 通道启动合同不消费展示名称，仍保留服务路由与能力版本。 */
+export interface PluginChannelDescriptor {
+  id: string;
   service_id: string;
   contract_version: number;
   registration_methods: string[];
@@ -192,6 +216,20 @@ export interface PluginBinding {
   enabled: boolean;
 }
 
+/** 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。 */
+export interface PluginRuntimeIdentity {
+  package_id: string;
+  package_version: string;
+  plugin_id: string;
+  instance_scope: string;
+  workspace_id?: string | undefined;
+  instance_id: string;
+  management_protocol_version: number;
+  extension_contract_version: number;
+  services: PluginServiceDescriptor[];
+  gateway_id: string;
+}
+
 export interface PluginInstanceStatus {
   package_id: string;
   package_version: string;
@@ -205,6 +243,7 @@ export interface PluginInstanceStatus {
   process_id: number;
   log_sink?: { [key: string]: any } | undefined;
   capabilities: string[];
+  /** 保留既有 wire 类型；运行回执只发布路由字段，省略可选 ui。 */
   services: PluginServiceContribution[];
   gateway_id: string;
 }
@@ -228,6 +267,7 @@ export interface PluginInstanceView {
   status: string;
   process_id: number;
   capabilities: string[];
+  /** 保留既有 wire 类型；运行视图只发布路由字段，省略可选 ui。 */
   services: PluginServiceContribution[];
 }
 
@@ -521,6 +561,45 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
   },
 };
 
+function createBasePluginServiceDescriptor(): PluginServiceDescriptor {
+  return { service_id: "", service_type: "", protocol: "" };
+}
+
+export const PluginServiceDescriptor: MessageFns<PluginServiceDescriptor> = {
+  fromJSON(object: any): PluginServiceDescriptor {
+    return {
+      service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
+      service_type: isSet(object.service_type) ? globalThis.String(object.service_type) : "",
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+    };
+  },
+
+  toJSON(message: PluginServiceDescriptor): unknown {
+    const obj: any = {};
+    if (message.service_id !== "") {
+      obj.service_id = message.service_id;
+    }
+    if (message.service_type !== "") {
+      obj.service_type = message.service_type;
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginServiceDescriptor>, I>>(base?: I): PluginServiceDescriptor {
+    return PluginServiceDescriptor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginServiceDescriptor>, I>>(object: I): PluginServiceDescriptor {
+    const message = createBasePluginServiceDescriptor();
+    message.service_id = object.service_id ?? "";
+    message.service_type = object.service_type ?? "";
+    message.protocol = object.protocol ?? "";
+    return message;
+  },
+};
+
 function createBasePluginToolBinding(): PluginToolBinding {
   return { tool_id: "", contract_version: 0, schema_hash: undefined, service_id: undefined };
 }
@@ -677,6 +756,50 @@ export const PluginCommandContribution: MessageFns<PluginCommandContribution> = 
     message.result_schema = object.result_schema ?? undefined;
     message.required_capabilities = object.required_capabilities?.map((e) => e) || [];
     message.enablement = object.enablement ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginCommandDescriptor(): PluginCommandDescriptor {
+  return { id: "", handler: "", arguments_schema: undefined, result_schema: undefined };
+}
+
+export const PluginCommandDescriptor: MessageFns<PluginCommandDescriptor> = {
+  fromJSON(object: any): PluginCommandDescriptor {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      handler: isSet(object.handler) ? globalThis.String(object.handler) : "",
+      arguments_schema: isObject(object.arguments_schema) ? object.arguments_schema : undefined,
+      result_schema: isObject(object.result_schema) ? object.result_schema : undefined,
+    };
+  },
+
+  toJSON(message: PluginCommandDescriptor): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.handler !== "") {
+      obj.handler = message.handler;
+    }
+    if (message.arguments_schema !== undefined) {
+      obj.arguments_schema = message.arguments_schema;
+    }
+    if (message.result_schema !== undefined) {
+      obj.result_schema = message.result_schema;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginCommandDescriptor>, I>>(base?: I): PluginCommandDescriptor {
+    return PluginCommandDescriptor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginCommandDescriptor>, I>>(object: I): PluginCommandDescriptor {
+    const message = createBasePluginCommandDescriptor();
+    message.id = object.id ?? "";
+    message.handler = object.handler ?? "";
+    message.arguments_schema = object.arguments_schema ?? undefined;
+    message.result_schema = object.result_schema ?? undefined;
     return message;
   },
 };
@@ -900,6 +1023,59 @@ export const PluginChannelContribution: MessageFns<PluginChannelContribution> = 
     const message = createBasePluginChannelContribution();
     message.id = object.id ?? "";
     message.name = object.name ?? "";
+    message.service_id = object.service_id ?? "";
+    message.contract_version = object.contract_version ?? 0;
+    message.registration_methods = object.registration_methods?.map((e) => e) || [];
+    message.capabilities = object.capabilities?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBasePluginChannelDescriptor(): PluginChannelDescriptor {
+  return { id: "", service_id: "", contract_version: 0, registration_methods: [], capabilities: [] };
+}
+
+export const PluginChannelDescriptor: MessageFns<PluginChannelDescriptor> = {
+  fromJSON(object: any): PluginChannelDescriptor {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
+      contract_version: isSet(object.contract_version) ? globalThis.Number(object.contract_version) : 0,
+      registration_methods: globalThis.Array.isArray(object?.registration_methods)
+        ? object.registration_methods.map((e: any) => globalThis.String(e))
+        : [],
+      capabilities: globalThis.Array.isArray(object?.capabilities)
+        ? object.capabilities.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PluginChannelDescriptor): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.service_id !== "") {
+      obj.service_id = message.service_id;
+    }
+    if (message.contract_version !== 0) {
+      obj.contract_version = Math.round(message.contract_version);
+    }
+    if (message.registration_methods?.length) {
+      obj.registration_methods = message.registration_methods;
+    }
+    if (message.capabilities?.length) {
+      obj.capabilities = message.capabilities;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginChannelDescriptor>, I>>(base?: I): PluginChannelDescriptor {
+    return PluginChannelDescriptor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginChannelDescriptor>, I>>(object: I): PluginChannelDescriptor {
+    const message = createBasePluginChannelDescriptor();
+    message.id = object.id ?? "";
     message.service_id = object.service_id ?? "";
     message.contract_version = object.contract_version ?? 0;
     message.registration_methods = object.registration_methods?.map((e) => e) || [];
@@ -1707,6 +1883,97 @@ export const PluginBinding: MessageFns<PluginBinding> = {
     message.package_version = object.package_version ?? "";
     message.workspace_id = object.workspace_id ?? undefined;
     message.enabled = object.enabled ?? false;
+    return message;
+  },
+};
+
+function createBasePluginRuntimeIdentity(): PluginRuntimeIdentity {
+  return {
+    package_id: "",
+    package_version: "",
+    plugin_id: "",
+    instance_scope: "",
+    workspace_id: undefined,
+    instance_id: "",
+    management_protocol_version: 0,
+    extension_contract_version: 0,
+    services: [],
+    gateway_id: "",
+  };
+}
+
+export const PluginRuntimeIdentity: MessageFns<PluginRuntimeIdentity> = {
+  fromJSON(object: any): PluginRuntimeIdentity {
+    return {
+      package_id: isSet(object.package_id) ? globalThis.String(object.package_id) : "",
+      package_version: isSet(object.package_version) ? globalThis.String(object.package_version) : "",
+      plugin_id: isSet(object.plugin_id) ? globalThis.String(object.plugin_id) : "",
+      instance_scope: isSet(object.instance_scope) ? globalThis.String(object.instance_scope) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      instance_id: isSet(object.instance_id) ? globalThis.String(object.instance_id) : "",
+      management_protocol_version: isSet(object.management_protocol_version)
+        ? globalThis.Number(object.management_protocol_version)
+        : 0,
+      extension_contract_version: isSet(object.extension_contract_version)
+        ? globalThis.Number(object.extension_contract_version)
+        : 0,
+      services: globalThis.Array.isArray(object?.services)
+        ? object.services.map((e: any) => PluginServiceDescriptor.fromJSON(e))
+        : [],
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+    };
+  },
+
+  toJSON(message: PluginRuntimeIdentity): unknown {
+    const obj: any = {};
+    if (message.package_id !== "") {
+      obj.package_id = message.package_id;
+    }
+    if (message.package_version !== "") {
+      obj.package_version = message.package_version;
+    }
+    if (message.plugin_id !== "") {
+      obj.plugin_id = message.plugin_id;
+    }
+    if (message.instance_scope !== "") {
+      obj.instance_scope = message.instance_scope;
+    }
+    if (message.workspace_id !== undefined) {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.instance_id !== "") {
+      obj.instance_id = message.instance_id;
+    }
+    if (message.management_protocol_version !== 0) {
+      obj.management_protocol_version = Math.round(message.management_protocol_version);
+    }
+    if (message.extension_contract_version !== 0) {
+      obj.extension_contract_version = Math.round(message.extension_contract_version);
+    }
+    if (message.services?.length) {
+      obj.services = message.services.map((e) => PluginServiceDescriptor.toJSON(e));
+    }
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginRuntimeIdentity>, I>>(base?: I): PluginRuntimeIdentity {
+    return PluginRuntimeIdentity.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginRuntimeIdentity>, I>>(object: I): PluginRuntimeIdentity {
+    const message = createBasePluginRuntimeIdentity();
+    message.package_id = object.package_id ?? "";
+    message.package_version = object.package_version ?? "";
+    message.plugin_id = object.plugin_id ?? "";
+    message.instance_scope = object.instance_scope ?? "";
+    message.workspace_id = object.workspace_id ?? undefined;
+    message.instance_id = object.instance_id ?? "";
+    message.management_protocol_version = object.management_protocol_version ?? 0;
+    message.extension_contract_version = object.extension_contract_version ?? 0;
+    message.services = object.services?.map((e) => PluginServiceDescriptor.fromPartial(e)) || [];
+    message.gateway_id = object.gateway_id ?? "";
     return message;
   },
 };

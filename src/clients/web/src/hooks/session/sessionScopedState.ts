@@ -13,6 +13,7 @@ import type { AppState } from "../../types/frontend";
 export function resetSessionScopedFields(state: AppState): AppState {
   return {
     ...state,
+    threadSelection: null,
     llmRequestLogs: [],
     llmRequestLogsLoadedAt: null,
     llmRequestLogsLoading: false,

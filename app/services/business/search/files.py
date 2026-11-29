@@ -1,6 +1,5 @@
 """文件搜索只委托原 ResourceNavigation；目录根各自保留原选项和游标。"""
 
-from typing import Literal
 
 from pydantic import ValidationError
 
@@ -50,13 +49,12 @@ def register_file_search(service: WorkspaceSearchService, navigation: ResourceNa
         page = await navigation.navigate(
             payload, local_gateway_id=gateway_id, deadline=navigation_deadline(payload, deadline_at=request.deadline_at),
         )
-        reason: Literal["result_limit", "byte_limit"] | None = None
+        reason = None
         if page.truncated:
-            if page.truncation_reason == "entry_limit":
-                reason = "result_limit"
-            elif page.truncation_reason in {"response_byte_limit", "file_byte_limit"}:
-                reason = "byte_limit"
-            else:
+            reason = {"entry_limit": "result_limit", "response_byte_limit": "byte_limit", "file_byte_limit": "byte_limit",
+                      "scan_limit": "scan_limit", "work_budget": "deadline", "raw_output_limit": "byte_limit",
+                      "skipped_files": "item_size_limit"}.get(page.truncation_reason)
+            if reason is None:
                 raise SearchContractError("invalid_response", "文件搜索缺少可识别的受限原因")
         diagnostics: list[SearchDiagnosticDTO] = []
         if any(hit.truncated for hit in page.matches):

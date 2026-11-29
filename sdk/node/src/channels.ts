@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DescMessage, JsonValue } from "@bufbuild/protobuf";
 import type { PluginRuntimeIdentity } from "./runtime.js";
-import type { PluginChannelContribution } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
+import type { PluginChannelDescriptor } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
 import type {
   ChannelAccountReconcileRequest,
   ChannelAccountRuntimeStatus,
@@ -19,7 +19,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import { fromJson, toJson } from "@bufbuild/protobuf";
 import { failureMessage, formatFailureDiagnostic } from "./failures.js";
-import { PluginChannelContributionSchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
+import { PluginChannelDescriptorSchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
 import {
   ChannelAccountReconcileRequestSchema,
   ChannelAccountReconcileResultSchema,
@@ -145,7 +145,6 @@ export class PluginChannelError extends Error {
 }
 
 interface ProviderOwner {
-  declaration: PluginChannelContribution;
   handler: PluginChannelProviderHandler;
   identity: Readonly<ChannelProviderIdentity>;
   registration: Readonly<ChannelProviderRegistration>;
@@ -195,7 +194,9 @@ export function createPluginChannels(
 ) {
   const raw = JSON.parse(process.env.BOXTEAM_PLUGIN_CHANNELS ?? "[]");
   if (!Array.isArray(raw)) throw new TypeError("BOXTEAM_PLUGIN_CHANNELS 必须是数组");
-  const declarations = raw.map(value => protocol<PluginChannelContribution>(PluginChannelContributionSchema, value));
+  const declarations = raw.map(value => toJson(PluginChannelDescriptorSchema,
+    fromJson(PluginChannelDescriptorSchema, value, { ignoreUnknownFields: true }),
+    { useProtoFieldName: true, alwaysEmitImplicit: true }) as unknown as PluginChannelDescriptor);
   const handlers = Object.freeze({ ...providedHandlers });
   const declaredIds = new Set(declarations.map(item => item.id));
   if (declaredIds.size !== declarations.length
@@ -209,6 +210,7 @@ export function createPluginChannels(
 
   const providers = new Map<string, ProviderOwner>();
   for (const declaration of declarations) {
+    if (declaration.contract_version !== 1) throw new TypeError(`通道 ${declaration.id} 的合同版本不受支持`);
     const service = identity.services.find(item => item.service_id === declaration.service_id);
     if (!service || service.service_type !== "channel" || service.protocol !== "http") {
       throw new TypeError(`通道 ${declaration.id} 没有匹配的 channel/http 服务声明`);
@@ -236,7 +238,7 @@ export function createPluginChannels(
       capabilities: Object.freeze([...declaration.capabilities]),
       text_limits: Object.freeze(textLimits),
     }) as unknown as Readonly<ChannelProviderRegistration>;
-    providers.set(declaration.id, { declaration, handler, identity: providerIdentity, registration });
+    providers.set(declaration.id, { handler, identity: providerIdentity, registration });
   }
 
   const registrations = protocol<ChannelProviderRegistrationsDTO>(ChannelProviderRegistrationsDTOSchema, {

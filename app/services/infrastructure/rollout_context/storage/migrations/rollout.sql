@@ -291,6 +291,7 @@
             outcome TEXT NOT NULL,
             resumed_from_execution_id TEXT,
             replay_of_execution_id TEXT,
+            model_plan_binding_json TEXT CHECK(model_plan_binding_json IS NULL OR json_valid(model_plan_binding_json)),
             first_model_call_id TEXT,
             last_model_call_id TEXT,
             created_at TEXT NOT NULL,

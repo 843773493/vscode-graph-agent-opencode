@@ -1,8 +1,8 @@
 from app.agents.policy.custom_tool_spec import (
     ParsedCustomToolSpec,
-    custom_tool_spec_names,
     parse_custom_tool_spec,
     parse_custom_tool_specs,
+    resolve_agent_custom_tool_specs,
 )
 from app.agents.policy.tool_capability import (
     ToolCapabilityPolicy,
@@ -50,9 +50,9 @@ __all__ = [
     "ToolPolicyResolver",
     "build_agent_tool_universe",
     "catalog_group_for_tool",
-    "custom_tool_spec_names",
     "parse_custom_tool_spec",
     "parse_custom_tool_specs",
+    "resolve_agent_custom_tool_specs",
     "resolve_tool_policy",
     "resolve_tool_selectors",
     "validate_tool_dependencies",

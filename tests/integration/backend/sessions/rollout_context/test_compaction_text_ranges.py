@@ -8,6 +8,7 @@ from itertools import pairwise
 
 import pytest
 
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.domain.itemized.compaction import CanonicalTextRange
 from app.domain.itemized.hashing import sha256_jcs
@@ -76,7 +77,7 @@ async def test_large_plain_item_is_fully_sliced_and_merged_without_changing_its_
     model.profile = {**(model.profile or {}), "max_input_tokens": 1300}
     before = connection.execute("SELECT head_view_id,head_checkpoint_id FROM branches WHERE status='active'").fetchall()
     budget = SummaryCallBudget(time.time() + 60)
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(candidate, budget=budget)
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(candidate, budget=budget)
     assert result.coverage == candidate.refs and result.text_ranges == ()
     calls = connection.execute(
         "SELECT call.assembly_id FROM model_calls call JOIN storage_commits admission ON admission.subject_id=call.execution_id "

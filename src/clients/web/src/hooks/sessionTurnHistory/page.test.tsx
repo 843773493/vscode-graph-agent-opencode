@@ -752,7 +752,6 @@ describe("Turn 历史分页 epoch 协调", () => {
         session_id: SESSION_ID,
         workspace_id: WORKSPACE_ID,
         title: "page 测试",
-        current_agent_id: "default",
         created_at: "2026-07-28T00:00:00Z",
         updated_at: "2026-07-28T00:00:00Z",
       },

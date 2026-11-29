@@ -57,9 +57,9 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             "supports_reasoning": {"reasoning_content": False},
         },
     }
-    for agent in workspace_settings["agents"].values():
-        if "model" in agent:
-            agent["model"] = {'primary': {'provider_id': 'primary', 'model_id': 'default'}, 'fallbacks': []}
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
+    }}
     config_path.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     root = Path(integration_workspace_root_path)

@@ -7,10 +7,33 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
+import { createPluginCommands } from "@boxteam/plugin-sdk/commands";
 
 const projectRoot = process.cwd();
 const context = TestRunContext.fromTestFile(fileURLToPath(import.meta.url));
 const artifactRoot = context.artifactsDir;
+
+test("运行命令只消费执行合同，拒绝重复路由和错误字段", () => {
+  const previous = process.env.BOXTEAM_PLUGIN_COMMANDS;
+  const command = {id: "inspect", handler: "inspect", arguments_schema: {type: "object"}, result_schema: {type: "object"}};
+  const identity = {instance_id: "instance-test"};
+  const handlers = {inspect: async () => ({})};
+  try {
+    process.env.BOXTEAM_PLUGIN_COMMANDS = JSON.stringify([{...command, future_optional: {icon: "inspect"}}]);
+    const registration = createPluginCommands(identity, handlers).registrations;
+    assert.equal(registration.instance_id, identity.instance_id);
+    assert.deepEqual(registration.commands.map(({command_id, handler}) => ({command_id, handler})),
+      [{command_id: "inspect", handler: "inspect"}]);
+    for (const declarations of [[command, command], [{...command, id: ""}], [{...command, handler: ""}],
+      [{...command, handler: 42}], [{...command, arguments_schema: []}], [{...command, result_schema: null}]]) {
+      process.env.BOXTEAM_PLUGIN_COMMANDS = JSON.stringify(declarations);
+      assert.throws(() => createPluginCommands(identity, handlers));
+    }
+  } finally {
+    if (previous === undefined) delete process.env.BOXTEAM_PLUGIN_COMMANDS;
+    else process.env.BOXTEAM_PLUGIN_COMMANDS = previous;
+  }
+});
 
 test("Launcher 从应用根解析并导入同一 SDK 日志和控制模块", async () => {
   const applicationRequire = createRequire(path.join(projectRoot, "package.json"));
@@ -53,6 +76,17 @@ test("受管 Node 插件提供生成合同身份、日志控制和原关闭回�
       process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance),
         services: [{ service_id: "terminal", service_type: "terminal", protocol: 42 }] });
       assert.throws(readPluginRuntimeEnvironment, /生成的插件管理合同/);
+      for (const services of [
+        [{ service_id: "", service_type: "terminal", protocol: "http" }],
+        [{ service_id: "echo", service_type: "terminal", protocol: "dap" }],
+        [{ service_id: "echo", service_type: "future", protocol: "http" }],
+        Array(2).fill({ service_id: "echo", service_type: "terminal", protocol: "http" }),
+      ]) {
+        process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), services });
+        assert.throws(readPluginRuntimeEnvironment, /运行服务标识|服务协议/);
+      }
+      process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), management_protocol_version: 2 });
+      assert.throws(readPluginRuntimeEnvironment, /合同版本不受支持/);
       process.env.BOXTEAM_PLUGIN_INSTANCE = workspaceInstance;
       const logger = createRuntimeLogger("terminal", "plugin.test");
       const readJson = createJsonRequestReader(logger);
@@ -191,8 +225,9 @@ test("受管 Node 插件提供生成合同身份、日志控制和原关闭回�
           package_id: "plugin.test", plugin_id: "terminal", package_version: "1.0.0",
           workspace_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", instance_scope: "workspace",
           instance_id: "plugin-instance-test", management_protocol_version: 1,
-          extension_contract_version: 1, services: [{ service_id: "terminal",
-            service_type: "terminal", protocol: "websocket" }] }),
+          extension_contract_version: 1, future_optional: { hint: "同主版本的可选扩展" },
+          services: [{ service_id: "terminal", service_type: "terminal", protocol: "websocket",
+            ui: { future_presentation: true }, future_optional: "不参与路由" }] }),
         BOXTEAM_RUNTIME_LOGGING: JSON.stringify({ revision: "initial", level: "info", pretty: false }),
         BOXTEAM_RUNTIME_OBSERVATION: JSON.stringify({ instance_id: "plugin-instance-test", revision: "plugin-runtime-test",
           telemetry: { enabled: false, sample_ratio: 1, sample_buffer_limit: 256 },

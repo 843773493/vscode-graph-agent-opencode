@@ -18,8 +18,10 @@ from app.gateway.control.gateway_state import (
     GatewayStateStore,
 )
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
+from configs.maintenance.startup import prepare_startup_migrations
 from configs.runtime import read_jsonc_object
 from tests.unit.configs.conftest import LegacyGateway
 
@@ -31,6 +33,30 @@ def startup_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
     monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
     return home
+
+
+@pytest.mark.parametrize(
+    "journal_location,expected",
+    [
+        ("home/config/.model-plans-migration.json", "configs.maintenance.model_plans"),
+        ("workspace/.boxteam/.session-queue-dispatch-migration.json", "--queue-dispatch"),
+        ("workspace/.boxteam/.session-history-migration.json", "configs.maintenance.session_history"),
+    ],
+)
+@pytest.mark.parametrize("preview", [True, False])
+def test_startup_preflight_blocks_offline_journal_before_markers_are_published(tmp_path, journal_location, expected, preview):
+    journal = tmp_path / journal_location
+    journal.parent.mkdir(parents=True)
+    workspace = tmp_path / "workspace"
+    state = json.dumps({"format_version": 1, "state": "prepared", "action": "session-history", "workspaces": [str(workspace)]})
+    journal.write_text(state)
+    with pytest.raises(RuntimeError, match=expected):
+        prepare_startup_migrations(
+            boxteam_home=tmp_path / "home", project_root=Path.cwd(),
+            gateway_root=tmp_path / "home/state/gateway", workspaces=(workspace,), preview=preview,
+        )
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == [journal]
+    assert journal.read_text() == state
 
 
 @pytest.fixture
@@ -48,7 +74,7 @@ def test_initialize_current_workspace_reenters_without_rewriting_it(
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     config = startup_home / "config"
     workspace = config / "workspace.jsonc"
-    assert read_jsonc_object(workspace)["config_version"] == 4
+    assert read_jsonc_object(workspace)["config_version"] == WORKSPACE_CONFIG_VERSION
     original = workspace.read_bytes()
     if upgrade_gateway:
         gateway = config / "gateway.jsonc"
@@ -92,17 +118,17 @@ def test_current_configuration_fanout_only_blocks_an_actual_migration(
             "boxteam", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
         ])
         inline = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
-        payload = {"config_version": 4, **inline["settings"]["workspace"], "network": inline["settings"]["network"]}
+        payload = {"config_version": WORKSPACE_CONFIG_VERSION, **inline["settings"]["workspace"], "network": inline["settings"]["network"]}
         with WorkspaceStateStore(workspace_root=workspace) as store:
             store.create_pending_config_candidate(
                 config_domain="workspace", candidate_id="obsolete", idempotency_key="obsolete",
-                payload={"config_version": 4}, source_baseline={}, candidate_digest="obsolete",
+                payload={"config_version": WORKSPACE_CONFIG_VERSION}, source_baseline={}, candidate_digest="obsolete",
                 effective_digest="obsolete", target_generation=None, fencing_token=None, state="candidate_validated",
             )
             store.ensure_active_config_snapshot(
                 config_domain="workspace", payload=payload, source_baseline={}, source_generation=0,
                 layer_revisions={}, layer_digests={}, effective_digest=config_revision(payload),
-                secret_bindings={}, schema_version=4,
+                secret_bindings={}, schema_version=WORKSPACE_CONFIG_VERSION,
             )
     if upgrade_gateway:
         (startup_home / "config/gateway.jsonc").write_text(json.dumps({"config_version": 4}))
@@ -142,7 +168,7 @@ def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configur
     payload = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
     with WorkspaceStateStore(workspace_root=workspace) as store:
         source = store.sync_config_source(
-            config_key="inline:0", uri=None, config_version=4, presence="present",
+            config_key="inline:0", uri=None, config_version=WORKSPACE_CONFIG_VERSION, presence="present",
             payload=payload, layer_digest=config_revision(payload),
         )
     (startup_home / "config/gateway.jsonc").write_text(json.dumps({"config_version": 4}))
@@ -152,7 +178,7 @@ def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configur
         assert store.get_source_layer("inline:0") == source
 
 
-@pytest.mark.parametrize("domain,current_version", [("gateway", 6), ("workspace", 4)])
+@pytest.mark.parametrize("domain,current_version", [("gateway", 6), ("workspace", WORKSPACE_CONFIG_VERSION)])
 @pytest.mark.parametrize("old_version", [False, True])
 def test_initialize_absent_source_upgrades_only_its_old_version(
     startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -218,7 +244,7 @@ def test_initialize_rejects_legacy_models_without_an_accepted_baseline(
 
 
 
-@pytest.mark.parametrize("version", [1, 3, 999])
+@pytest.mark.parametrize("version", [1, 3, 4, 999])
 @pytest.mark.parametrize("preview", [False, True])
 def test_initialize_preserves_unsupported_workspace_source_before_installation(
     startup_home: Path, monkeypatch: pytest.MonkeyPatch, version: int, preview: bool,
@@ -331,6 +357,7 @@ def test_live_gateway_upgrade_preflight_is_read_only_then_initialization_applies
 @pytest.mark.parametrize("fault,reason", [
     ("config_version", "支持范围"),
     ("sqlite_version", "账本版本未知"),
+    ("sqlite_missing_table", "迁移账本声明的表缺失"),
     ("logging_conflict", "需要用户决定"),
     ("target_schema", "配置验证失败"),
     ("identity_conflict", "workspace_identity_mismatch"),
@@ -343,12 +370,15 @@ def test_registered_legacy_layout_checks_all_sources_before_any_write(
     case = legacy_gateway
     workspace = case.directory / "workspace-0"
     legacy = workspace / ".boxteam/workspace.jsonc"
-    legacy.write_text(json.dumps(legacy_workspace_payload), encoding="utf-8")
+    legacy.write_text(json.dumps({**legacy_workspace_payload, "config_version": WORKSPACE_CONFIG_VERSION}), encoding="utf-8")
     config = case.directory / "home/config"
     config.mkdir(parents=True)
-    if fault == "sqlite_version":
+    if fault in {"sqlite_version", "sqlite_missing_table"}:
         with closing(sqlite3.connect(case.database)) as connection:
-            connection.execute("INSERT INTO schema_migrations VALUES (?, 'future')", (len(_GATEWAY_MIGRATIONS) + 1,))
+            if fault == "sqlite_version":
+                connection.execute("INSERT INTO schema_migrations VALUES (?, 'future')", (len(_GATEWAY_MIGRATIONS) + 1,))
+            else:
+                connection.execute("DROP TABLE guest_tracking")
             connection.commit()
     elif fault == "resource_ledger":
         (workspace / ".boxteam/resources.json").write_text('{"records":[{}],"leases":[]}', encoding="utf-8")
@@ -592,7 +622,9 @@ def test_selected_gateway_checks_extra_old_gateway_before_moving_it(
         connection.execute("INSERT INTO schema_migrations VALUES (?, 'future')", (len(_GATEWAY_MIGRATIONS) + 1,))
         connection.commit()
     workspace = case.directory / "workspace-0"
-    (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps(legacy_workspace_payload), encoding="utf-8")
+    (workspace / ".boxteam/workspace.jsonc").write_text(
+        json.dumps({**legacy_workspace_payload, "config_version": WORKSPACE_CONFIG_VERSION}), encoding="utf-8",
+    )
     config = boxteam_home / "config"
     config.mkdir()
     (config / ".env").write_text(f"BOXTEAM_GATEWAY_ROOT={case.directory / 'selected-gateway'}\n", encoding="utf-8")

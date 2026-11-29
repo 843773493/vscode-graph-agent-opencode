@@ -171,7 +171,7 @@ async def _start_job(case: RunnerCase, origin: str, session_id: str, thread_id: 
             queued_message,
             execution_identity=binding, queue_input=ExecutionQueueInput(
             execution_binding=binding, message_id=queued_message.message_id, agent_id="default",
-            model=None, queue_dispatch_policy="after_execution", gateway_id=get_current_gateway_id(),
+            model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=get_current_gateway_id(),
             request_id=get_current_request_id(),
             created_at=queued_message.created_at.isoformat(),
         ),
@@ -182,7 +182,7 @@ async def _start_job(case: RunnerCase, origin: str, session_id: str, thread_id: 
         thread_id=thread_id,
         message_id=message_id,
         message_created_at=created_at.isoformat(),
-        message_metadata=metadata,
+        message_metadata={**metadata, "boxteam_model_plan_id": "default"},
         execution_binding=binding,
     )
     return case.container.job_service._jobs[dispatch.job_id]
@@ -381,7 +381,7 @@ def _admit(
             queued_message,
             execution_identity=binding, queue_input=ExecutionQueueInput(
             execution_binding=binding, message_id=queued_message.message_id, agent_id="default",
-            model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+            model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=queued_message.created_at.isoformat(),
         ),
         )
@@ -397,7 +397,7 @@ def _admit(
             session_id, thread_id=thread_id, job_id=job_id, intent=binding, message=human,
             queue_input=ExecutionQueueInput(
                 execution_binding=binding, message_id=message_id, agent_id="default",
-                model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
                 created_at=created_at.isoformat(),
             ),
         )

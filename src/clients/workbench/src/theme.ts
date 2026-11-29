@@ -5,6 +5,8 @@ import { registerThemingParticipant } from '../upstream/src/vs/platform/theme/co
 
 import { Disposable, MutableDisposable, toDisposable } from '../upstream/src/vs/base/common/lifecycle.js';
 import { Color } from '../upstream/src/vs/base/common/color.js';
+import { basename, dirname, joinPath } from '../upstream/src/vs/base/common/resources.js';
+import { generateUuid } from '../upstream/src/vs/base/common/uuid.js';
 import { IWorkbenchThemeService, type IColorMap } from '../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
 import { resolvePluginTheme, pluginThemeBackgroundUrl } from './extensions/pluginThemes.js';
 import { watchPluginInventory } from '../../web/src/api/pluginInventory.js';
@@ -17,12 +19,17 @@ import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, re
 import { Registry } from '../upstream/src/vs/platform/registry/common/platform.js';
 import { ConfigurationScope, Extensions, type IConfigurationRegistry } from '../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
 import { ConfigurationTarget, IConfigurationService } from '../upstream/src/vs/platform/configuration/common/configuration.js';
+import { IFileService } from '../upstream/src/vs/platform/files/common/files.js';
+import { IUserDataProfilesService } from '../upstream/src/vs/platform/userDataProfile/common/userDataProfile.js';
 import { INotificationService } from '../upstream/src/vs/platform/notification/common/notification.js';
 import { IWorkbenchLayoutService } from '../upstream/src/vs/workbench/services/layout/browser/layoutService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../upstream/src/vs/workbench/common/contributions.js';
 import { Action2, MenuId, registerAction2 } from '../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { ICommandService } from '../upstream/src/vs/platform/commands/common/commands.js';
+import { IWorkbenchConfigurationService } from '../upstream/src/vs/workbench/services/configuration/common/configuration.js';
+import { IRemoteAgentService } from '../upstream/src/vs/workbench/services/remote/common/remoteAgentService.js';
+import { IUserDataProfileService } from '../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
 import { APPEARANCE_SETTING, DEFAULT_BACKGROUND, readAppearanceBackground, loadAndApplyBackground, applyBackground } from '../../web/src/theme/theme.js';
 import { errorMessage } from '../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../shared/core/failurePresentation.js';
@@ -133,6 +140,46 @@ registerAction2(class extends Action2 {
   }
 });
 
+registerAction2(class extends Action2 {
+  constructor() {
+    super({ id: 'boxteam.appearance.upgradeSelection', title: {
+      value: t('appearance.upgradeSelection'), original: 'Upgrade BoxTeam Theme Selection',
+    }, f1: true });
+  }
+  async run(accessor: ServicesAccessor): Promise<void> {
+    const configuration = accessor.get(IWorkbenchConfigurationService);
+    const notifications = accessor.get(INotificationService);
+    const files = accessor.get(IFileService);
+    const profiles = accessor.get(IUserDataProfilesService);
+    const profileService = accessor.get(IUserDataProfileService);
+    const remote = accessor.get(IRemoteAgentService);
+    const setting = configuration.inspect(APPEARANCE_SETTING);
+    const useRemote = setting.userRemoteValue !== undefined;
+    const original = useRemote ? setting.userRemoteValue : setting.userLocalValue;
+    const upgraded = upgradeAppearanceSelection(original);
+    if (!upgraded) {
+      notifications.info(t('appearance.noSelectionUpgrade'));
+      return;
+    }
+    const localSettings = () => (configuration.isSettingAppliedForAllProfiles(APPEARANCE_SETTING)
+      ? profiles.defaultProfile : profileService.currentProfile).settingsResource;
+    const settingsPath = useRemote ? (await remote.getEnvironment())?.settingsPath : localSettings();
+    if (!settingsPath) throw new Error(t('appearance.selectionUpgradeSourceChanged'));
+    const before = await files.readFile(settingsPath);
+    const backup = joinPath(dirname(settingsPath), `${basename(settingsPath)}.theme-backup-${generateUuid()}`);
+    await files.createFile(backup, before.value, { overwrite: false });
+    const latest = configuration.inspect(APPEARANCE_SETTING);
+    if (before.etag !== (await files.readFile(settingsPath)).etag
+        || (!useRemote && localSettings().toString() !== settingsPath.toString())
+        || JSON.stringify(useRemote ? latest.userRemoteValue : latest.userLocalValue) !== JSON.stringify(original)) {
+      throw new Error(t('appearance.selectionUpgradeSourceChanged'));
+    }
+    await configuration.updateValue(APPEARANCE_SETTING, upgraded,
+      useRemote ? ConfigurationTarget.USER_REMOTE : ConfigurationTarget.USER_LOCAL);
+    notifications.info(t('appearance.selectionUpgradeComplete', backup.path));
+  }
+});
+
 /** 原生 JSON 编辑与设置页共用的配置值校验。 */
 export function readWorkbenchBackground(value: unknown) {
   const background = readAppearanceBackground(value);
@@ -162,12 +209,6 @@ class AppearanceContribution extends Disposable {
     @IWorkbenchThemeService private readonly themes: IWorkbenchThemeService,
   ) {
     super();
-    void this.initialize().catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)));
-  }
-  private async initialize(): Promise<void> {
-    const upgraded = upgradeAppearanceSelection(this.configuration.getValue(APPEARANCE_SETTING));
-    if (upgraded) await this.configuration.updateValue(APPEARANCE_SETTING, upgraded, ConfigurationTarget.USER);
-    if (this._store.isDisposed) return;
     this._register(this.configuration.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration(APPEARANCE_SETTING)) this.apply();
     }));

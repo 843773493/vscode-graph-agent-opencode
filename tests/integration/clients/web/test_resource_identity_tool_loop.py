@@ -28,6 +28,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
 )
+from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
@@ -67,8 +68,8 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             session = created.json()["data"]
             assert session["workspace_id"] == active_owner["workspace_id"]
             session_id = session["session_id"]
-            selected = await client.patch(f"/api/v1/sessions/{session_id}", json={"model": {"provider_id": "primary", "model_id": "default"}})
-            assert selected.status_code == 200 and selected.json()["data"]["current_model"] == {"provider_id": "primary", "model_id": "default"}
+            selected = await patch_main_thread_selection(client, session_id, model_plan_id="default")
+            assert selected.status_code == 200 and selected.json()["data"]["model_plan_id"] == "default"
             main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
             assert main.status_code == 200, main.text
             thread_id = main.json()["data"]["thread_id"]

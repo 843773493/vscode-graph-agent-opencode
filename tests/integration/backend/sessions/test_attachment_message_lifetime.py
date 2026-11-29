@@ -29,6 +29,7 @@ from app.core.identifier import create_prefixed_id, create_uuid_hex
 from app.core.job_event_bus import JobEventBus
 from app.core.phase_observer import observe_phase_sync
 from app.core.resource_uri import resource_display_uri
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.trace_middleware import (
     TraceMiddleware,
@@ -123,7 +124,7 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
         attachments=message.attachments, message_metadata=message.metadata,
         message_created_at=message.created_at.isoformat(),
     )
-    case.messages.accept_job_input(job, queue_input=ExecutionQueueInput(execution_binding=job.execution_binding, message_id=job.message_id, agent_id="default", model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=job.message_created_at))
+    case.messages.accept_job_input(job, queue_input=ExecutionQueueInput(execution_binding=job.execution_binding, message_id=job.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=job.message_created_at))
     (notice,) = case.saver.read_canonical_items(owner.session_id, owner.thread_id)
     payload = RuntimeNoticePayload.from_dict(notice.payload)
     assert payload.prompt == prepared.content
@@ -154,17 +155,17 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
     with monkeypatch.context() as patch:
         patch.setattr("app.services.business.message_service.UserContentBuilder.build", refuse_rebuild)
         queued_input = SimpleNamespace(**{**vars(job), "message_metadata": frozen.response_metadata})
-        case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
+        case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
         with pytest.raises(ValueError, match="附件.*不一致"):
             queued_input = SimpleNamespace(**{
                 **vars(job), "message_metadata": frozen.response_metadata, "attachments": [],
             })
-            case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
+            case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
         with pytest.raises(ValueError):
             queued_input = SimpleNamespace(**{
                 **vars(job), "message_metadata": frozen.response_metadata, "message": prepared.content + "漂移",
             })
-            case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
+            case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
     assert case.saver.read_canonical_items(owner.session_id, owner.thread_id) == (notice,)
     with RolloutCheckpointSaver(
         Path(integration_workspace_root_path) / ".boxteam" / "sessions", attachment_store=case.store,
@@ -299,8 +300,11 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
     )
     started_jobs = []
 
-    async def get_session(_session_id):
-        return SimpleNamespace(current_agent_id="default", current_model=None)
+    async def resolve_input_selection(selected_session_id, selected_thread_id, *, expected_revision=None, agent_id=None):
+        assert (selected_session_id, selected_thread_id) == (session_id, thread_id)
+        selection = resolver.thread_selection(selected_session_id, selected_thread_id)
+        assert expected_revision is None or expected_revision == selection.revision
+        return ThreadSelection(agent_id or selection.agent_id, selection.model_plan_id, selection.revision)
 
     async def resolve_main_thread(_session_id):
         return thread_id
@@ -313,7 +317,11 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
             session_id=_session_id, message=_content, job_id=identity.job_id,
             **kwargs,
         )
-        messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
+        messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(
+            execution_binding=queued_input.execution_binding, message_id=queued_input.message_id,
+            agent_id=queued_input.agent_id, model_plan_id=queued_input.message_metadata["boxteam_model_plan_id"],
+            queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at,
+        ))
         started_jobs.append(kwargs["message_id"])
         return JobDispatchSnapshotDTO(
             session_id=session_id, thread_id=thread_id, job_id=identity.job_id,
@@ -330,11 +338,8 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
             execution_scope_registry=execution_scope_registry,
             message_service=messages,
             session_service=SimpleNamespace(
-                get=get_session, resolve_main_thread=resolve_main_thread, path_resolver=resolver,
-            ),
-            config_service=SimpleNamespace(
-                resolve_agent_id=lambda agent_id: agent_id,
-                validate_agent_id=lambda agent_id: agent_id,
+                resolve_thread_input_selection=resolve_input_selection,
+                resolve_main_thread=resolve_main_thread, path_resolver=resolver,
             ),
             job_service=SimpleNamespace(
                 thread_input_admission=ThreadInputAdmission().hold,
@@ -495,7 +500,7 @@ async def test_thread_delete_drains_message_before_releasing_real_attachment(
         )
     else:
         operation = case.orchestrator.dispatch_prepared_message(
-            session_id, prepared, requested_agent_id="default", execution_binding=case.identity,
+            session_id, prepared, execution_binding=case.identity,
         )
     dispatch = asyncio.create_task(operation)
     deletion = None
@@ -566,7 +571,7 @@ async def test_native_attachment_ingress_freezes_one_uri_for_dispatch_and_cold_h
         assert prepared.attachments == [expected]
         queue = await case.orchestrator._job_event_bus.subscribe(case.identity.job_id, subscriber_kind="test_attachments")
         accepted = await case.orchestrator.dispatch_prepared_message(
-            case.owner.session_id, prepared, requested_agent_id="default", execution_binding=case.identity,
+            case.owner.session_id, prepared, execution_binding=case.identity,
         )
         assert case.started_jobs == [prepared.message_id]
         event = queue.get_nowait()

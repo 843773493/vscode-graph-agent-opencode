@@ -47,7 +47,6 @@ if TYPE_CHECKING:
     from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
     from app.domain.itemized.plans.contributions import ContextContribution
     from app.domain.itemized.records import CanonicalItemRecord
-    from app.schemas.internal_v2.model_reference import ModelReferenceDTO
     from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
         ProviderContextRequest,
     )
@@ -89,7 +88,7 @@ class _PreparationScope:
     observation_budget: ContextBudget | None = None
     observed_sequence: int = 0
     observation_agent_id: str | None = None
-    observation_model_recipe: Mapping[str, object] | None = None
+    observation_model_plan: Mapping[str, object] | None = None
     observation_wire_profile: ChatWireProfile | ResponsesWireProfile | None = None
     observation_items: tuple[CanonicalItemRecord, ...] = ()
     observation_reassess: Callable[[Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None
@@ -145,7 +144,7 @@ class AgentSummarizationCompactor:
 
     def seed_observation(
         self, owner: MutationIntentOwner, budget: ContextBudget, item_sequence: int, generation: str,
-        *, agent_id: str, model_recipe: Mapping[str, object],
+        *, agent_id: str, model_plan: Mapping[str, object],
         wire_profile: ChatWireProfile | ResponsesWireProfile,
         reassess_sources: Callable[[Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None,
     ) -> None:
@@ -155,7 +154,7 @@ class AgentSummarizationCompactor:
             if scope is None or scope.generation != generation:
                 return
             scope.observation_budget, scope.observed_sequence = budget, item_sequence
-            scope.observation_agent_id, scope.observation_model_recipe = agent_id, model_recipe
+            scope.observation_agent_id, scope.observation_model_plan = agent_id, model_plan
             scope.observation_wire_profile = wire_profile
             scope.observation_items, scope.observation_source_dirty = (), False
             scope.observation_reassess = reassess_sources
@@ -271,10 +270,10 @@ class AgentSummarizationCompactor:
             with self._scope_lock:
                 if self._preparation_scopes.get(owner) is not scope or scope.observation_budget is not budget:
                     return
-                agent_id, recipe = scope.observation_agent_id, scope.observation_model_recipe
+                agent_id, recipe = scope.observation_agent_id, scope.observation_model_plan
             if agent_id is None or recipe is None:
                 raise RuntimeError("稳定上下文观察缺少实际请求冻结的 Agent／模型引用")
-            handle = await self.request(owner, agent_id=agent_id, model_recipe=recipe,
+            handle = await self.request(owner, agent_id=agent_id, model_plan=recipe,
                 initial_sources=initial_sources, initial_tool_set=initial_tool_set,
                 target_constraint={"capacity": budget.capacity.model_dump(mode="json"),
                     "policy": policy.model_dump(mode="json", exclude={"prepare_fraction"})})
@@ -354,7 +353,8 @@ class AgentSummarizationCompactor:
         current = self._registry.get_handle(handle.session_id, handle.task_id)
         if current is None or current.status not in {*ACTIVE_BACKGROUND_TASK_STATUSES, "completed"}:
             raise RuntimeError(f"compaction-generation-failed: 手动请求未受理，task={handle.task_id}, "
-                               f"status={None if current is None else current.status}, detail={None if current is None else current.metadata}")
+                               f"status={None if current is None else current.status}, "
+                               f"detail={None if current is None else current.metadata.get('status_note')}")
         return current
 
     def ready(self, owner: MutationIntentOwner, *, checkpoint_ns: str = "",
@@ -377,7 +377,7 @@ class AgentSummarizationCompactor:
 
     async def request(
         self, owner: MutationIntentOwner, *, agent_id: str, item_ids: Sequence[str] | None = None,
-        model_recipe: Mapping[str, object] | None = None, preferred_model: ModelReferenceDTO | None = None,
+        model_plan: Mapping[str, object],
         deadline: datetime | None = None,
         checkpoint_ns: str = "", foreground: bool = False, manual: bool = False,
         predecessor_candidate_id: str | None = None, target_constraint: Mapping[str, object] | None = None,
@@ -399,22 +399,18 @@ class AgentSummarizationCompactor:
         target_hash = None if target_constraint is None else sha256_jcs({
             key: target_constraint[key] for key in ("capacity", "policy")
         })
-        if model_recipe is None:
-            snapshot = self._config.get_snapshot()
-            with self._config.use_snapshot(snapshot):
-                model_recipe = self._config.freeze_model_recipe(self._config.resolve_agent_model(agent_id, preferred_model))
-                if target_constraint is None:
-                    # 手动入口没有最终请求预算；仍冻结同次策略，不伪造容量或保留量。
-                    target_constraint = {"capacity": {}, "policy": self._config.get_compaction_policy().model_dump(
-                        mode="json", exclude={"prepare_fraction"},
-                    )}
+        if target_constraint is None:
+            # 手动入口没有主请求预算；不构造虚假的容量约束。
+            target_constraint = {"capacity": {}, "policy": self._config.get_compaction_policy().model_dump(
+                mode="json", exclude={"prepare_fraction"},
+            )}
         # 与共同派生提交相同的有界操作上限；调用方可传更早的实际请求期限。
         absolute = compaction_deadline(deadline) if foreground else (
             deadline if deadline is not None else datetime.now(UTC) + timedelta(seconds=300)
         )
         task_id = f"compaction-{create_uuid_hex()}"
         candidates = self._saver._storage.compactions
-        model_hash = sha256_jcs(model_recipe)
+        model_hash = sha256_jcs(model_plan["models"])
         proposal = await run_sync_shielded(candidates.existing_proposal, owner.session_id, owner.thread_id, ids,
                                           model_config_hash=model_hash, target_constraint_hash=target_hash, checkpoint_ns=checkpoint_ns)
         if proposal is not None:
@@ -469,7 +465,7 @@ class AgentSummarizationCompactor:
                         initial_sources=initial_sources,
                     )
                     ref = await run_sync_shielded(candidates.save_task_input, FrozenCompactionTaskInput(
-                        frozen, model_recipe, absolute, target_constraint,
+                        frozen, model_plan, absolute, target_constraint,
                         initial_sources=initial_sources, initial_tool_set=initial_tool_set))
                 yield BackgroundTaskDescriptor(kind=CompactionTaskHandler.kind, version=CompactionTaskHandler.version,
                     payload={"input_ref": cast(JsonValue, ref.to_dict()), "checkpoint_ns": checkpoint_ns, "deadline": absolute.isoformat()})
@@ -513,7 +509,9 @@ class AgentSummarizationCompactor:
                     handle = await self._registry.retry_derived(handle.session_id, handle.task_id, deadline=absolute, validate=self._validate_retry)
                     continue
                 if current is None or current.status not in ACTIVE_BACKGROUND_TASK_STATUSES:
-                    raise RuntimeError(f"compaction-generation-failed: task={handle.task_id}, status={None if current is None else current.status}, detail={None if current is None else current.metadata}")
+                    raise RuntimeError(f"compaction-generation-failed: task={handle.task_id}, "
+                                       f"status={None if current is None else current.status}, "
+                                       f"detail={None if current is None else current.metadata.get('status_note')}")
                 if datetime.now(UTC) >= absolute:
                     await self._registry.cancel(handle.session_id, handle.task_id)
                     raise TimeoutError("compaction-deadline-exceeded: 等待摘要任务超过本次前台操作期限")
@@ -537,4 +535,7 @@ class AgentSummarizationCompactor:
         calls, _failures, retryable = candidates.call_usage(frozen)
         if calls >= MAX_DERIVED_CALLS or not retryable or candidates.applicability(handle.session_id, handle.thread_id, frozen.candidate_id,
                                                    checkpoint_ns=namespace) is not None:
-            raise RuntimeError("compaction-retry-unavailable: 原任务不是首次上游失败或来源已经失效")
+            raise RuntimeError(
+                "compaction-retry-unavailable: 摘要任务无法自动补尝试，"
+                f"原任务原因={handle.metadata.get('status_note')}"
+            )

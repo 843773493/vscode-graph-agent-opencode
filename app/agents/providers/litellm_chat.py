@@ -38,6 +38,12 @@ from langchain_core.outputs import (
 from langchain_core.runnables.config import RunnableConfig, ensure_config
 from pydantic import Field, PrivateAttr
 
+from app.agents.model_retry_policy import (
+    asend_model_request,
+    record_visible_model_text,
+    send_model_request,
+    should_retry_model_request,
+)
 from app.agents.provider_api_mode import parse_provider_api_mode
 from app.agents.provider_capabilities import (
     PROMPT_CACHE_KEY,
@@ -100,8 +106,9 @@ from app.core.turn_execution_scope import (
     get_current_turn_execution_scope,
 )
 from app.domain.itemized.identity.model_source import ModelSource
-from app.runtime.litellm_runtime import ChatLiteLLM, prepare_model_request
+from app.runtime.litellm_runtime import ChatLiteLLM, litellm, prepare_model_request
 from app.runtime.network_proxy import ProxyRoutes
+from app.runtime.provider_errors import classify_provider_failure
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +119,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
     invocation_purpose: ProviderInvocationPurpose = "agent"
     provider_id: str | None = None
     model_source: ModelSource | None = None
+    cooldown_identity: str = Field(default="", exclude=True, repr=False)
     redacted_thinking_replay: bool = False
     reasoning_content_replay: bool = False
     thinking_blocks_replay: bool = False
@@ -325,74 +333,88 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             raise error
         await run_manager.on_llm_end(LLMResult(generations=[[generation]]))
 
+    def _prepare_completion(self, kwargs: dict[str, Any], *, asynchronous: bool) -> None:
+        prepare_model_request()
+        if "client" not in kwargs:
+            kwargs["client"] = self._provider_http_client(is_async=asynchronous)
+        kwargs["max_retries"] = kwargs["num_retries"] = 0
+
+    def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool) -> None:
+        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
+        record_upstream_request(
+            request=kwargs.get("_anthropic_request", {key: value for key, value in kwargs.items()
+                                                     if key not in {"client", "max_retries", "num_retries"}}),
+            model=self.model_name or self.model,
+            provider=self.custom_llm_provider,
+            api_base=self.api_base,
+            call_type="acompletion" if asynchronous else "completion",
+            dispatch_ref=binding.reference if binding is not None else None,
+            resource_refs=binding.resource_refs if binding is not None else (),
+        )
+
+    def _record_completion_error(self, error: Exception) -> None:
+        mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
+        classify_provider_failure(error)
+        record_upstream_error(error)
+
     def completion_with_retry(
         self,
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Any:
-        prepare_model_request()
-        client = self._provider_http_client(is_async=False)
-        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-        record_upstream_request(
-            request=kwargs.get("_anthropic_request", kwargs),
-            model=self.model_name or self.model,
-            provider=self.custom_llm_provider,
-            api_base=self.api_base,
-            call_type="completion",
-            dispatch_ref=binding.reference if binding is not None else None,
-            resource_refs=binding.resource_refs if binding is not None else (),
-        )
-        kwargs.setdefault("client", client)
-        # LangChain 已消费构造时冻结的 max_retries；SDK 不再叠加一层重试。
-        kwargs["max_retries"] = kwargs["num_retries"] = 0
-        try:
-            if self.custom_llm_provider == "anthropic":
-                from app.runtime.anthropic_messages import complete_anthropic_messages
+        self._prepare_completion(kwargs, asynchronous=False)
 
-                body = kwargs.pop("_anthropic_request")
-                return complete_anthropic_messages(body, params=kwargs, client=client, asynchronous=False)
-            return super().completion_with_retry(run_manager=run_manager, **kwargs)
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
-            record_upstream_error(error)
-            raise
+        def send() -> Any:
+            self._record_completion(kwargs, asynchronous=False)
+            try:
+                if self.custom_llm_provider == "anthropic":
+                    from app.runtime.anthropic_messages import (
+                        complete_anthropic_messages,
+                    )
+
+                    params = kwargs.copy()
+                    body = params.pop("_anthropic_request")
+                    return complete_anthropic_messages(
+                        body, params=params, client=params["client"], asynchronous=False,
+                    )
+                return self.client.completion(**kwargs)
+            except ScopeCancelledError:
+                raise
+            except Exception as error:
+                self._record_completion_error(error)
+                raise
+
+        return send_model_request(send, limit=max(1, int(self.max_retries or 0)), delay=4, default_retry=(litellm.APIError,))
 
     async def acompletion_with_retry(
         self,
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Any:
-        prepare_model_request()
-        client = self._provider_http_client(is_async=True)
-        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-        record_upstream_request(
-            request=kwargs.get("_anthropic_request", kwargs),
-            model=self.model_name or self.model,
-            provider=self.custom_llm_provider,
-            api_base=self.api_base,
-            call_type="acompletion",
-            dispatch_ref=binding.reference if binding is not None else None,
-            resource_refs=binding.resource_refs if binding is not None else (),
-        )
-        kwargs.setdefault("client", client)
-        kwargs["max_retries"] = kwargs["num_retries"] = 0
-        try:
-            if self.custom_llm_provider == "anthropic":
-                from app.runtime.anthropic_messages import complete_anthropic_messages
+        self._prepare_completion(kwargs, asynchronous=True)
 
-                body = kwargs.pop("_anthropic_request")
-                return await complete_anthropic_messages(body, params=kwargs, client=client, asynchronous=True)
-            return await super().acompletion_with_retry(
-                run_manager=run_manager, **kwargs
-            )
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
-            record_upstream_error(error)
-            raise
+        async def send() -> Any:
+            self._record_completion(kwargs, asynchronous=True)
+            try:
+                if self.custom_llm_provider == "anthropic":
+                    from app.runtime.anthropic_messages import (
+                        complete_anthropic_messages,
+                    )
+
+                    params = kwargs.copy()
+                    body = params.pop("_anthropic_request")
+                    return await complete_anthropic_messages(
+                        body, params=params, client=params["client"], asynchronous=True,
+                    )
+                return await self.client.acompletion(**kwargs)
+            except ScopeCancelledError:
+                raise
+            except Exception as error:
+                self._record_completion_error(error)
+                raise
+
+        return await asend_model_request(send, limit=max(1, int(self.max_retries or 0)), delay=4,
+                                         default_retry=(litellm.APIError,))
 
     def _stream_attempt_count(self) -> int:
         """返回包含首次请求在内的流式请求总尝试次数。"""
@@ -672,8 +694,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 except ScopeCancelledError:
                     raise
                 except Exception as error:
-                    mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
-                    record_upstream_error(error)
+                    self._record_completion_error(error)
                     raise
                 while True:
                     try:
@@ -683,8 +704,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     except ScopeCancelledError:
                         raise
                     except Exception as error:
-                        mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
-                        record_upstream_error(error)
+                        self._record_completion_error(error)
                         raise
                     if scope is not None:
                         scope.raise_if_cancelled()
@@ -719,7 +739,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 return
             error = self._incomplete_stream_error(attempt)
             record_upstream_error(error)
-            if semantic_delta_seen or attempt == attempts:
+            if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
                 raise error
         raise self._incomplete_stream_error(attempts)
 
@@ -754,8 +774,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             except ScopeCancelledError:
                 raise
             except Exception as error:
-                mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
-                record_upstream_error(error)
+                self._record_completion_error(error)
                 raise
             async with cancelable_stream:
                 iterator = aiter(cancelable_stream)
@@ -767,8 +786,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     except ScopeCancelledError:
                         raise
                     except Exception as error:
-                        mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
-                        record_upstream_error(error)
+                        self._record_completion_error(error)
                         raise
                     if scope is not None:
                         scope.raise_if_cancelled()
@@ -791,6 +809,8 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                                         model_call_id=model_call_id,
                                     )
                         first_chunk_yielded = True
+                        if delta_sink is not None:
+                            record_visible_model_text(cg_chunk.message.text)
                         if run_manager:
                             await run_manager.on_llm_new_token(
                                 _message_chunk_token(cg_chunk.message),
@@ -804,7 +824,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 return
             error = self._incomplete_stream_error(attempt)
             record_upstream_error(error)
-            if semantic_delta_seen or attempt == attempts:
+            if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
                 raise error
         raise self._incomplete_stream_error(attempts)
 

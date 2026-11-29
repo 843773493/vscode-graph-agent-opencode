@@ -278,7 +278,7 @@ session_metadata = {
     "delegation": None,
     "generation_origin": None,
     "current_agent_id": "default",
-    "current_model_json": None,
+    "current_model_plan_id": "default",
     "context_source_session_id": None,
 }
 

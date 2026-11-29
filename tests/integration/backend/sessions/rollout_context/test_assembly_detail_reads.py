@@ -47,7 +47,7 @@ def assembly_detail(assembly_case):
     lookup.get.return_value = SessionDTO(
         session_id=case.session_id, thread_id=case.thread_id,
         workspace_id=workspace_id, resource_identity=identity, uri=uri, scope="workspace",
-        title="详情读取", current_agent_id="default",
+        title="详情读取",
         created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
     )
     with RolloutCheckpointSaver(case.sessions) as cold:

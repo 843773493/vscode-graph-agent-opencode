@@ -279,6 +279,8 @@ export class SourceSettings extends Disposable {
     if (!businessSchema) throw new Error(t('settings.editor.schemaMissing'));
     const root = object(businessSchema);
     const visit = (schema: Schema, path: string[], fields: ISetting[], schemaRoot: Schema) => {
+      // 代理作为整体由「网络」页编辑。
+      if (path.length === 2 && path[0] === 'network' && path[1] === 'proxy') return;
       if (typeof schema.$ref === 'string' && schema.$ref.startsWith('#/')) schema = object(at(schemaRoot, schema.$ref.slice(2).split('/').map(part => part.replace(/~1/g, '/').replace(/~0/g, '~'))));
       const properties = object(schema.properties);
       if (schema.writeOnly !== true && Object.keys(properties).length) {
@@ -289,8 +291,7 @@ export class SourceSettings extends Disposable {
       // 点分键只作原设置树身份；保留真实 JSON 路径，避免包 ID 中的点与层级碰撞。
       const key = path.map(part => encodeURIComponent(part).replaceAll('.', '%2E')).join('.'), secret = schema.writeOnly === true;
       const setting: ISetting = { key, title: typeof schema.title === 'string' ? schema.title : path.at(-1), value: schema.default,
-        description: [typeof schema.description === 'string' ? schema.description : '', ...(secret ? [t('settings.editor.secretInputDescription')] : []),
-          ...(path[0] === 'network' ? [t('configuration.node.networkScope')] : [])],
+        description: [typeof schema.description === 'string' ? schema.description : '', ...(secret ? [t('settings.editor.secretInputDescription')] : [])],
         descriptionRanges: [], range: nullRange, keyRange: nullRange, valueRange: nullRange, overrides: [], scope: ConfigurationScope.MACHINE,
         type: secret ? undefined : schema.type as string | string[] | undefined, enum: schema.enum as string[] | undefined,
         arrayItemType: typeof object(schema.items).type === 'string' ? object(schema.items).type as string : undefined };
@@ -298,6 +299,8 @@ export class SourceSettings extends Disposable {
     };
     for (const [name, candidate] of Object.entries(object(root.properties))) {
       if (['$schema', 'config_version'].includes(name)) continue;
+      // Provider 和模型方案各有专用表单，原始内容通过来源 JSONC 查看。
+      if (this.location.workspace_id && name === 'llm') continue;
       const settings: ISetting[] = []; visit(object(candidate), [name], settings, schema);
       if (settings.length) this.groups.push({ id: name,
         title: settingsGroupLabel(name),

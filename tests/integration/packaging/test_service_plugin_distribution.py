@@ -129,8 +129,7 @@ def distribution_gateway(request: pytest.FixtureRequest,
         options = profile["settings"].get("model_options", {})
         if "api_key" in options:
             options["api_key"] = ""
-    for agent in workspace_settings["agents"].values():
-        agent["model"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    workspace_settings["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []})
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
     config_path.write_text(json.dumps(config), encoding="utf-8")
     (workspace / "distribution-debug.mjs").write_text(

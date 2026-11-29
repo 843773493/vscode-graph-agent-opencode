@@ -5,7 +5,6 @@ import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Event
 from typing import Literal, TypeVar
 
 import pytest
@@ -17,7 +16,6 @@ from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_navigation import SessionCatalogNodeDTO
 from app.services.business.session_navigation.catalog_query import (
-    catalog_projection_revision,
     encode_catalog_cursor,
 )
 from app.services.business.session_navigation.service import SessionCatalogService
@@ -29,8 +27,8 @@ from tests.support.session_navigation.catalog_intents import (
     submit_catalog_intent,
 )
 from tests.unit.services.business.session_service_test_support import (
-    BACKUP_MODEL,
-    PRIMARY_MODEL,
+    BACKUP_PLAN,
+    PRIMARY_PLAN,
     SessionServiceConfigStub,
 )
 
@@ -270,113 +268,28 @@ async def test_catalog_snapshot_enriches_session_nodes_and_reuses_cached_metadat
 
 
 @pytest.mark.asyncio
-async def test_catalog_cached_null_model_tracks_config_default_without_catalog_read(
-    tmp_path: Path,
-    session_bundle_factory,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_catalog_keeps_frozen_plan_when_workspace_default_changes(
+    tmp_path: Path, session_bundle_factory, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """NULL 模型引用 继续动态解析配置；缓存不冻结旧默认值或重读会话。"""
-    model = {"primary": PRIMARY_MODEL.model_dump(mode="json"), "fallbacks": [BACKUP_MODEL.model_dump(mode="json")]}
-    config = SessionServiceConfigStub({
-        "default_agent": "default",
-        "agents": {"default": {"model": model}},
-            })
+    config = SessionServiceConfigStub()
     sessions_root = tmp_path / "sessions"
     service = _SessionService(sessions_root, config_service=config)
     resolver = service.path_resolver
-    default_id, explicit_id = canonical("dynamic-default"), canonical("explicit-provider")
-    session_bundle_factory(sessions_root, default_id)
-    session_bundle_factory(sessions_root, explicit_id)
-    explicit = resolver.catalog_store.get_node(explicit_id)
-    assert explicit.updated_at is not None
-    resolver.catalog_store.update_session_configuration(
-        explicit_id,
-        current_agent_id="default",
-        current_model_json=PRIMARY_MODEL.canonical_json(),
-        updated_at=datetime.fromisoformat(explicit.updated_at),
-    )
+    session_id = canonical("frozen-plan")
+    session_bundle_factory(sessions_root, session_id)
     count = _count_catalog_snapshots(monkeypatch, resolver)
     catalog = SessionCatalogService(session_service=service)
     first = await catalog.export_index()
-    first_sessions = {node.node_id: node.session for node in first.items}
-    assert first_sessions[default_id] is not None
-    assert first_sessions[default_id].current_model == PRIMARY_MODEL
+    assert first.items[0].session.current_model_plan_id == PRIMARY_PLAN
 
-    model["primary"] = BACKUP_MODEL.model_dump(mode="json")
+    config.set_workspace_default_model_plan("default", BACKUP_PLAN)
     second = await catalog.export_index()
-    second_sessions = {node.node_id: node.session for node in second.items}
 
-    assert second_sessions[default_id] is not None
-    assert second_sessions[default_id].current_model == BACKUP_MODEL
-    assert second_sessions[explicit_id] == first_sessions[explicit_id]
+    assert second.items[0].session == first.items[0].session
     assert second.catalog_revision == first.catalog_revision
-    assert second.revision != first.revision
+    assert second.revision == first.revision
     assert count == [1]
     assert service.get_calls == []
-    assert resolver.catalog_store.get_node(default_id).current_model_json is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["children", "breadcrumb", "nodes", "full"])
-async def test_catalog_read_keeps_model_and_revision_in_same_configuration_publication(
-    tmp_path: Path, session_bundle_factory, monkeypatch: pytest.MonkeyPatch, scope: str,
-) -> None:
-    model = {"primary": PRIMARY_MODEL.model_dump(mode="json"), "fallbacks": [BACKUP_MODEL.model_dump(mode="json")]}
-    config = SessionServiceConfigStub({
-        "default_agent": "default", "agents": {"default": {"model": model}},
-            })
-    sessions_root = tmp_path / "sessions"
-    service = _SessionService(sessions_root, config_service=config)
-    session_id = canonical("publication-session")
-    session_bundle_factory(sessions_root, session_id)
-    catalog = SessionCatalogService(session_service=service)
-    old_projection = config.get_revision()
-    revision_read, publication_attempted = Event(), Event()
-    original_revision = config.get_revision
-    original_project = service.project_catalog_session
-
-    def read_revision() -> str:
-        revision = original_revision()
-        revision_read.set()
-        return revision
-
-    def publish_configuration() -> None:
-        assert revision_read.wait(5), "目录读取未取得配置版本"
-        # 在 DTO 投影前尝试发布：只有整个读取持原屏障，发布才会等到本批投影结束。
-        if config.publication_lock.acquire(blocking=False):
-            try:
-                model["primary"] = BACKUP_MODEL.model_dump(mode="json")
-            finally:
-                config.publication_lock.release()
-                publication_attempted.set()
-        else:
-            publication_attempted.set()
-            with config.publication_lock:
-                model["primary"] = BACKUP_MODEL.model_dump(mode="json")
-
-    def project(node):
-        assert publication_attempted.wait(5), "配置发布线程未尝试切换"
-        return original_project(node)
-
-    monkeypatch.setattr(config, "get_revision", read_revision)
-    monkeypatch.setattr(service, "project_catalog_session", project)
-    reads = {
-        "children": lambda: catalog.list_children(parent_node_id=None, limit=100, cursor=None),
-        "breadcrumb": lambda: catalog.breadcrumb(session_id),
-        "nodes": lambda: catalog.export_index(node_ids=[session_id]),
-        "full": catalog.export_index,
-    }
-    publisher = asyncio.create_task(asyncio.to_thread(publish_configuration))
-    try:
-        first = await reads[scope]()
-    finally:
-        await publisher
-    assert first.revision == catalog_projection_revision(first.catalog_revision, old_projection)
-    assert first.items[0].session.current_model == PRIMARY_MODEL
-    second = await reads[scope]()
-    assert second.catalog_revision == first.catalog_revision
-    assert second.revision != first.revision
-    assert second.items[0].session.current_model == BACKUP_MODEL
 
 
 @pytest.mark.asyncio
@@ -898,7 +811,7 @@ async def test_catalog_snapshot_keeps_one_revision_when_writer_commits_after_rea
         revision, rows = original(check=check)
         resolver.catalog_store.move_node(child_id, parent_id)
         resolver.catalog_store.update_session_configuration(
-            child_id, current_agent_id="default", current_model_json=BACKUP_MODEL.canonical_json(),
+            child_id, current_agent_id="default", current_model_plan_id=BACKUP_PLAN,
             updated_at=datetime(2026, 10, 9, tzinfo=UTC),
         )
         return revision, rows
@@ -908,7 +821,7 @@ async def test_catalog_snapshot_keeps_one_revision_when_writer_commits_after_rea
     first_child = next(node for node in first.items if node.node_id == child_id)
     assert first_child.session is not None
     assert first_child.parent_node_id is first_child.session.parent_session_id is None
-    assert first_child.session.current_model == PRIMARY_MODEL
+    assert first_child.session.current_model_plan_id == PRIMARY_PLAN
     assert first_child.session.updated_at.isoformat() == before.updated_at
     assert first.catalog_revision < resolver.revision
     assert service.get_calls == []
@@ -917,7 +830,7 @@ async def test_catalog_snapshot_keeps_one_revision_when_writer_commits_after_rea
     second_child = next(node for node in second.items if node.node_id == child_id)
     assert second_child.session is not None
     assert second_child.parent_node_id == second_child.session.parent_session_id == parent_id
-    assert second_child.session.current_model == BACKUP_MODEL
+    assert second_child.session.current_model_plan_id == BACKUP_PLAN
     assert second_child.session.updated_at == datetime(2026, 10, 9, tzinfo=UTC)
     assert second.catalog_revision == resolver.revision
 
@@ -977,9 +890,8 @@ async def test_version_and_required_ranges_do_not_build_full_catalog(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_bounded_page_uses_same_casefold_order_and_config_cursor_version(tmp_path):
-    model = {"primary": PRIMARY_MODEL.model_dump(mode="json"), "fallbacks": [BACKUP_MODEL.model_dump(mode="json")]}
-    config = SessionServiceConfigStub({"default_agent": "default", "agents": {"default": {"model": model}}})
+async def test_bounded_page_uses_same_casefold_order_across_configuration_changes(tmp_path):
+    config = SessionServiceConfigStub()
     service = _SessionService(tmp_path / "sessions", config_service=config)
     store = service.path_resolver.catalog_store
     for name in ("Zulu", "ß", "SS", "alpha"):
@@ -989,11 +901,8 @@ async def test_bounded_page_uses_same_casefold_order_and_config_cursor_version(t
     page = await catalog.list_children(parent_node_id=None, limit=2, cursor=None)
     assert page.revision == exported.revision
     assert [node.node_id for node in page.items] == [node.node_id for node in sorted(exported.items, key=lambda node: (node.kind != "folder", node.name.casefold(), node.node_id))[:2]]
-    model["primary"] = BACKUP_MODEL.model_dump(mode="json")
-    from app.services.business.session_navigation.catalog_query import (
-        CatalogCursorError,
-    )
-    with pytest.raises(CatalogCursorError) as caught:
-        await catalog.list_children(parent_node_id=None, limit=2, cursor=page.cursor)
-    assert caught.value.reason == "revision"
-    assert catalog.version().catalog_revision == page.catalog_revision
+    config.set_workspace_default_model_plan("default", BACKUP_PLAN)
+    second = await catalog.list_children(parent_node_id=None, limit=2, cursor=page.cursor)
+    assert second.revision == page.revision
+    assert second.catalog_revision == page.catalog_revision
+    assert [node.node_id for node in [*page.items, *second.items]] == [node.node_id for node in exported.items]

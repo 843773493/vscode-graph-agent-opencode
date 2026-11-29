@@ -122,9 +122,10 @@ def _configure_model(path: Path, gateway_url: str) -> None:
                 },
             },
         }}
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "plugin-skill", "model_id": "default"}, "fallbacks": [],
+    }}
     for agent in workspace_settings["agents"].values():
-        if "model" in agent:
-            agent["model"] = {'primary': {'provider_id': 'plugin-skill', 'model_id': 'default'}, 'fallbacks': []}
         agent["tools"]["custom"] = [{"tool_id": "test_tool_2", "skills": [NAME]}]
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {
         "url": gateway_url, "timeout_seconds": 5,

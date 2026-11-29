@@ -17,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.agents import model_plans_router
 from app.api.agents import router as agents_router
 from app.api.artifacts import router as artifacts_router
 from app.api.config import router as config_router
@@ -286,6 +287,10 @@ for router in workspace_routers:
         prefix="/api/v1/workspaces/{workspace_id}",
         dependencies=[Depends(workspace_path_identity), Depends(workspace_container_scope)],
     )
+app.include_router(
+    model_plans_router, prefix="/api/v1/workspaces/{workspace_id}",
+    dependencies=[Depends(workspace_path_identity), Depends(workspace_container_scope)],
+)
 for router in workspace_routers:
     app.include_router(
         router, prefix="/api/v1", include_in_schema=False,

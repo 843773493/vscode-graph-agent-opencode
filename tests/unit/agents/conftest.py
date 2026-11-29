@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.support.communication.probe import CommunicationProbe
+
 if TYPE_CHECKING:
     from deepagents.middleware.filesystem import FilesystemMiddleware
 
@@ -18,6 +20,11 @@ if TYPE_CHECKING:
     from app.services.infrastructure.workspace_files.paths import (
         AttachmentDirectoryPaths,
     )
+
+
+@pytest.fixture
+def communication_probe() -> CommunicationProbe:
+    return CommunicationProbe()
 
 
 @pytest.fixture

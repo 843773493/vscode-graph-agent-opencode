@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config.session_defaults import SessionDefaults
 
 
@@ -23,17 +22,17 @@ def defaults_case(tmp_path: Path):
     def resolve_model(agent, value=None):
         validate_agent(agent)
         if value is None:
-            return ModelReferenceDTO(provider_id="service", model_id="primary")
-        if value not in {ModelReferenceDTO(provider_id="service", model_id=name) for name in ("primary", "backup")}:
+            return "primary"
+        if value not in {"primary", "backup"}:
             raise ValueError(f"unknown model: {value}")
         return value
 
     service = SessionDefaults(
         workspace_root=tmp_path, validate_agent_id=validate_agent,
-        resolve_agent_model=resolve_model, default_agent_id_provider=lambda: "default",
+        resolve_agent_model_plan_id=resolve_model, default_agent_id_provider=lambda: "default",
     )
     service.set_workspace_default_agent("reviewer")
-    service.set_workspace_default_model("reviewer", ModelReferenceDTO(provider_id="service", model_id="backup"))
+    service.set_workspace_default_model_plan("reviewer", "backup")
     path = service.workspace_session_defaults_path()
     return SimpleNamespace(service=service, path=path, root=tmp_path, original=path.read_bytes())
 
@@ -92,11 +91,11 @@ def test_session_defaults_invalid_data_is_not_echoed_or_rewritten(defaults_case,
     elif failure.startswith("agent"):
         payload["default_agent_id"] = {private_input: True} if failure == "agent_type" else private_input
     elif failure == "model_map":
-        payload["model_by_agent"] = private_input
+        payload["model_plan_by_agent"] = private_input
     elif failure == "model_type":
-        payload["model_by_agent"]["reviewer"] = {private_input: True}
+        payload["model_plan_by_agent"]["reviewer"] = {private_input: True}
     elif failure == "model_unknown":
-        payload["model_by_agent"]["reviewer"] = {"provider_id": "service", "model_id": "unknown-model"}
+        payload["model_plan_by_agent"]["reviewer"] = "unknown-model"
     corrupted = json.dumps(payload).encode()
     if failure == "json":
         corrupted = ('{\n "' + private_input + '":').encode()
@@ -110,7 +109,7 @@ def test_session_defaults_invalid_data_is_not_echoed_or_rewritten(defaults_case,
     }[failure]
     with pytest.raises(expected) as caught:
         if failure.startswith("model"):
-            case.service.get_workspace_default_model("reviewer")
+            case.service.get_workspace_default_model_plan_id("reviewer")
         else:
             case.service.get_workspace_default_agent_id()
     message = str(caught.value)
@@ -128,26 +127,26 @@ def test_session_defaults_invalid_data_is_not_echoed_or_rewritten(defaults_case,
         assert isinstance(caught.value.__cause__, UnicodeDecodeError)
         assert (caught.value.start, caught.value.end) == (0, 1)
     elif failure.endswith("unknown"):
-        field = "default_agent_id" if failure == "agent_unknown" else "model_by_agent"
+        field = "default_agent_id" if failure == "agent_unknown" else "model_plan_by_agent"
         assert f"field={field}" in message
         assert type(caught.value.__cause__) is ValueError
         assert (private_input if failure == "agent_unknown" else "unknown-model") in str(caught.value.__cause__)
     else:
         rule = {
             "shape": "必须是对象", "version": "版本非法", "agent_type": "Agent 必须是非空字符串",
-            "model_map": "模型映射必须是对象", "model_type": "模型无效",
+            "model_map": "方案映射必须是对象", "model_type": "方案 ID 无效",
         }[failure]
         assert rule in message
     assert case.path.read_bytes() == corrupted
     assert not case.path.with_suffix(".json.tmp").exists()
     case.path.write_bytes(case.original)
     assert case.service.get_workspace_default_agent_id() == "reviewer"
-    assert case.service.get_workspace_default_model("reviewer") == ModelReferenceDTO(provider_id="service", model_id="backup")
+    assert case.service.get_workspace_default_model_plan_id("reviewer") == "backup"
 
 
 def test_session_defaults_missing_file_uses_static_defaults_without_creating_file(defaults_case):
     case = defaults_case
     case.path.unlink()
     assert case.service.get_workspace_default_agent_id() == "default"
-    assert case.service.get_workspace_default_model("reviewer") == ModelReferenceDTO(provider_id="service", model_id="primary")
+    assert case.service.get_workspace_default_model_plan_id("reviewer") == "primary"
     assert not case.path.exists()

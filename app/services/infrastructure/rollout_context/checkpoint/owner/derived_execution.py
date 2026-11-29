@@ -30,7 +30,7 @@ class DerivedExecutionOwnerMixin:
     def freeze_derived_input(
         self, session_id: str, thread_id: str, *, task_id: str, plan_id: str,
         instruction: str, allowed_tool_ids: tuple[str, ...], deadline: datetime,
-        max_model_calls: int, submission_hash: str, model_recipe: Mapping[str, object],
+        max_model_calls: int, submission_hash: str, model_plan: Mapping[str, object],
         item_ids: Sequence[str] | None = None, checkpoint_ns: str = "",
         initial_sources: tuple[ContextContribution, ...] = (),
         gateway_id: str | None = None,
@@ -80,7 +80,7 @@ class DerivedExecutionOwnerMixin:
             return ref
         frozen = FrozenDerivedInput(
             task_id, plan_id, session_id, thread_id, checkpoint_ns, source_view_id, source_assembly_id,
-            refs, instruction, allowed_tool_ids, deadline, max_model_calls, submission_hash, model_recipe,
+            refs, instruction, allowed_tool_ids, deadline, max_model_calls, submission_hash, model_plan,
             initial_sources=initial_sources if source_assembly_id is None else (),
             summary_result_ref=None if summary is None else summary.result_ref,
             gateway_id=gateway_id,

@@ -19,6 +19,13 @@ message PluginServiceContribution {
   optional boxteam.common.v1.PluginServiceUi ui = 4;
 }
 
+// 运行握手只携带服务路由；展示声明由宿主从包中读取。
+message PluginServiceDescriptor {
+  string service_id = 1;
+  string service_type = 2;
+  string protocol = 3;
+}
+
 message PluginToolBinding {
   string tool_id = 1;
   int32 contract_version = 2;
@@ -41,6 +48,14 @@ message PluginCommandContribution {
   google.protobuf.Struct result_schema = 6;
   repeated string required_capabilities = 7;
   optional string enablement = 8;
+}
+
+// 命令执行只消费路由和输入输出合同，展示与权限声明由宿主负责。
+message PluginCommandDescriptor {
+  string id = 1;
+  string handler = 2;
+  google.protobuf.Struct arguments_schema = 3;
+  google.protobuf.Struct result_schema = 4;
 }
 
 message PluginMenuContribution {
@@ -78,6 +93,15 @@ message PluginChannelContribution {
   int32 contract_version = 4;
   repeated string registration_methods = 5;
   repeated string capabilities = 6;
+}
+
+// 通道启动合同不消费展示名称，仍保留服务路由与能力版本。
+message PluginChannelDescriptor {
+  string id = 1;
+  string service_id = 2;
+  int32 contract_version = 3;
+  repeated string registration_methods = 4;
+  repeated string capabilities = 5;
 }
 
 message PluginThemeBackground {
@@ -169,6 +193,20 @@ message PluginBinding {
   bool enabled = 5;
 }
 
+// 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。
+message PluginRuntimeIdentity {
+  string package_id = 1;
+  string package_version = 2;
+  string plugin_id = 3;
+  string instance_scope = 4;
+  optional string workspace_id = 5;
+  string instance_id = 6;
+  int32 management_protocol_version = 7;
+  int32 extension_contract_version = 8;
+  repeated PluginServiceDescriptor services = 9;
+  string gateway_id = 10;
+}
+
 message PluginInstanceStatus {
   string package_id = 1;
   string package_version = 2;
@@ -182,6 +220,7 @@ message PluginInstanceStatus {
   int32 process_id = 10;
   optional google.protobuf.Struct log_sink = 11;
   repeated string capabilities = 12;
+  // 保留既有 wire 类型；运行回执只发布路由字段，省略可选 ui。
   repeated PluginServiceContribution services = 13;
   string gateway_id = 14;
 }
@@ -205,6 +244,7 @@ message PluginInstanceView {
   string status = 10;
   int32 process_id = 11;
   repeated string capabilities = 12;
+  // 保留既有 wire 类型；运行视图只发布路由字段，省略可选 ui。
   repeated PluginServiceContribution services = 13;
 }
 

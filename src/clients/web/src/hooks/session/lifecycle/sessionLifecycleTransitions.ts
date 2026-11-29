@@ -37,6 +37,7 @@ export function applySessionSelectionTransition(
   cacheKey: string,
   eventPayload: Record<string, unknown>,
 ): void {
+  next.threadSelection = null;
   next.unreadSessionKeys.delete(cacheKey);
   next.llmRequestLogs = [];
   next.llmRequestLogsLoadedAt = null;

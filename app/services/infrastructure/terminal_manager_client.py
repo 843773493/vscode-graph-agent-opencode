@@ -261,9 +261,9 @@ class TerminalManagerClient:
         )
         data = result.get("data")
         if not isinstance(data, dict):
-            raise self._protocol_error("grant.data", result)
+            raise self._protocol_error("grant.data", None)
         if len(service) != 1:
-            raise self._protocol_error("grant.service", result)
+            raise self._protocol_error("grant.service", None)
         return {**data, "service": service[0].model_dump(mode="json")}
 
     def _require_normalized_terminal_record(
@@ -361,14 +361,14 @@ class TerminalManagerClient:
             instance_id = response.headers.get("X-BoxTeam-Plugin-Instance-Id")
             gateway_id = response.headers.get("X-BoxTeam-Plugin-Gateway-Id")
             if not instance_id or not gateway_id:
-                raise self._protocol_error("grant.service", response_body)
+                raise self._protocol_error("grant.service", None)
             service.append(PluginServiceReference(gateway_id=gateway_id, package_id=binding.package_id,
                 package_version=binding.package_version, plugin_id=binding.plugin_id,
                 instance_id=instance_id, service_id="socket", workspace_id=self._workspace_id))
         try:
             result = json.loads(response_body.decode("utf-8"))
         except ValueError as exc:
-            raise self._protocol_error("json", response_body, cause=exc) from exc
+            raise self._protocol_error("json", response_body if service is None else None, cause=exc) from exc
         if not isinstance(result, dict):
-            raise self._protocol_error("response", result)
+            raise self._protocol_error("response", result if service is None else None)
         return result

@@ -103,8 +103,10 @@ async def mcp_plugin_case(
             }},
         },
     }}
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "mcp-plugin-replay", "model_id": "default"}, "fallbacks": [],
+    }}
     for agent in workspace_settings["agents"].values():
-        agent["model"] = {"primary": {"provider_id": "mcp-plugin-replay", "model_id": "default"}, "fallbacks": []}
         agent.setdefault("tools", {})["custom"] = []
     if mcp_plugin_tool_restrictions:
         workspace_settings["agents"]["default"]["tools"].setdefault("policy", {})["restrictions"] = mcp_plugin_tool_restrictions

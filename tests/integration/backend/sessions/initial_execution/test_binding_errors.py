@@ -41,7 +41,7 @@ async def published_intent(startup_container: AppContainer) -> AsyncIterator[tup
                     "graph_schema_hash": "sha256:" + "a" * 64,
                     "capability_profile_hash": compute_capability_profile_hash(capability_profile=profile)},
                 "capability_profile": profile,
-                "task_seed": {"description": "验证绑定故障恢复", "agent_id": session.current_agent_id,
+                "task_seed": {"description": "验证绑定故障恢复", "agent_id": session.initial_thread_selection.agent_id,
                     "gateway_id": None, "request_id": None},
                 "task_reference": {"parent_session_id": session.session_id,
                     "parent_thread_id": await container.session_service.resolve_main_thread(session.session_id)},

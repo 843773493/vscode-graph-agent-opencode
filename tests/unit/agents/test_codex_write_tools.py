@@ -64,7 +64,7 @@ async def test_native_colon_paths_share_read_search_and_text_writers(
     relay.mkdir()
     monkeypatch.chdir(relay)
     operations = [
-        ("ls", {"path": target}),
+        ("glob", {"path": target}),
         ("read_file", {"path": target + "/probe.txt"}),
         ("glob", {"path": target, "pattern": "*.txt"}),
         ("grep", {"path": target, "pattern": "native marker", "output_mode": "content"}),

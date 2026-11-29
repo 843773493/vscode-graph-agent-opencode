@@ -4,13 +4,17 @@ import { useContext } from "react";
 import { OverlayRootContext } from "./OverlayRootContext";
 import React, { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
-import type { SessionForkCreationKind, SessionForkMode, SessionForkRequest, SessionForkResourceChoice } from "../../types/backend";
+import type { Agent, GatewayWorkspace, SessionForkCreationKind, SessionForkMode, SessionForkRequest, SessionForkResourceChoice } from "../../types/backend";
 import type { SessionForkDialogSelection, SessionForkDialogState } from "../../hooks/shell/useSessionForkDialog";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { listAgents } from "../../api/workspace";
+import { errorMessage } from "../../utils/errorMessage";
 
 export default function SessionContextForkDialog({
-  state, onCancel, onSubmit, onSelectionChange,
+  state, workspaces, onCancel, onSubmit, onSelectionChange,
 }: {
   state: SessionForkDialogState | null;
+  workspaces: readonly GatewayWorkspace[];
   onCancel: () => void;
   onSubmit: (request: SessionForkRequest) => Promise<void>;
   onSelectionChange: (change: Partial<SessionForkDialogSelection>) => Promise<void>;
@@ -23,12 +27,35 @@ export default function SessionContextForkDialog({
   const [liveChoices, setLiveChoices] = useState<Set<string>>(() => new Set());
   const [includeGoal, setIncludeGoal] = useState(false);
   const [tokenBudget, setTokenBudget] = useState("");
+  const [targetAgent, setTargetAgent] = useState<{ workspace: string; id: string }>();
+  const [targetCatalog, setTargetCatalog] = useState<{ workspace: string; agents?: Agent[]; error?: string }>();
+  const parts = state?.targetContainerUri.trim().match(/^boxteam:\/\/(?:(gateway_[a-f0-9]{32})\/)?workspace\/([^/?#]+)\/resources\/(?:session|folder)(?:\/[^/?#]+)*$/);
+  const targetWorkspace = state && parts && creationKind === "new_session_main"
+    ? workspaces.find(workspace => workspace.gateway_id === (parts[1] ?? workspaceOwnerFromKey(state.sourceWorkspaceId).gatewayId)
+      && workspace.workspace_id === parts[2]) : undefined;
+  const targetKey = targetWorkspace ? gatewayWorkspaceKey(targetWorkspace) : undefined;
+  const targetAgents = targetKey && targetCatalog?.workspace === targetKey ? targetCatalog.agents : undefined;
+  const explicitAgent = targetKey && targetAgent?.workspace === targetKey ? targetAgent.id : "";
+  const effectiveAgent = explicitAgent || state?.sourcePoint?.source_agent_id;
+  const readyAgent = creationKind !== "new_session_main" || Boolean(targetAgents?.some(agent => agent.agent_id === effectiveAgent));
+  useEffect(() => {
+    if (!targetWorkspace || !targetKey || state?.frozenRequest) return;
+    const abort = new AbortController();
+    void listAgents(0, targetWorkspace, abort.signal).then(agents => {
+      if (!abort.signal.aborted) setTargetCatalog({ workspace: targetKey, agents });
+    }).catch(error => {
+      if (!abort.signal.aborted) setTargetCatalog({ workspace: targetKey, error: errorMessage(error) });
+    });
+    return () => abort.abort();
+  }, [targetKey, state?.idempotencyKey, state?.frozenRequest, state?.targetAgentError]);
   useEffect(() => {
     setCreationKind("new_child_thread");
     setResourceChoices({});
     setLiveChoices(new Set());
     setIncludeGoal(false);
     setTokenBudget("");
+    setTargetAgent(undefined);
+    setTargetCatalog(undefined);
   }, [state?.idempotencyKey]);
   useEffect(() => {
     setTitle(state?.sourcePoint?.title ?? "");
@@ -68,7 +95,7 @@ export default function SessionContextForkDialog({
     && (mode !== "view_prefix_fork" || Boolean(sourcePoint.anchor_item_id));
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!sourcePoint || state.submitting || (!state.frozenRequest && !resourcesReady)) return;
+    if (!sourcePoint || state.submitting || (!state.frozenRequest && (!resourcesReady || !readyAgent))) return;
     void onSubmit(state.frozenRequest ?? {
       idempotency_key: state.idempotencyKey,
       source_uri: sourcePoint.source_uri,
@@ -79,6 +106,7 @@ export default function SessionContextForkDialog({
       anchor_mode: mode === "view_prefix_fork" ? anchorMode : "inclusive",
       target_container_uri: targetContainerUri.trim(),
       creation_kind: creationKind,
+      ...(creationKind === "new_session_main" && explicitAgent ? { target_agent_id: explicitAgent } : {}),
       title: title.trim() || null,
       relationship: "detached",
       resources: [
@@ -147,6 +175,18 @@ export default function SessionContextForkDialog({
           <label className="session-name-field"><span>{t('navigation.fork.targetName')}</span>
             <input value={title} disabled={locked} onChange={(event) => setTitle(event.target.value)} autoFocus />
           </label>
+          {creationKind === "new_session_main" && <label className="session-name-field">
+            <span>{t('navigation.fork.targetAgent')}</span>
+            <select value={explicitAgent} disabled={locked || !targetAgents} onChange={event => {
+              if (targetKey) setTargetAgent({ workspace: targetKey, id: event.target.value });
+            }}>
+              <option value="">{t('navigation.fork.useSourceAgent')} · {sourcePoint.source_agent_id}</option>
+              {targetAgents?.map(agent => <option value={agent.agent_id} key={agent.agent_id}>{agent.name}</option>)}
+            </select>
+            {targetCatalog?.workspace === targetKey && targetCatalog?.error && <small role="alert">{targetCatalog.error}</small>}
+            {state.targetAgentError && <small role="alert">{state.targetAgentError}</small>}
+            {targetAgents && !readyAgent && <small role="status">{t('navigation.fork.chooseAvailableAgent', effectiveAgent ?? '')}</small>}
+          </label>}
           <fieldset disabled={locked || !resourcesReady}>
             <legend>{t('navigation.fork.attachments')}</legend>
             <p>{t('navigation.fork.attachmentsDescription')}</p>
@@ -206,7 +246,7 @@ export default function SessionContextForkDialog({
         </div>
         <div className="session-name-actions">
           <button type="button" disabled={state.submitting} onClick={onCancel}>{t('navigation.cancel')}</button>
-          <button type="submit" className="session-name-confirm" disabled={!sourcePoint || (!state.frozenRequest && !resourcesReady) || state.submitting || !targetContainerUri.trim()}>
+          <button type="submit" className="session-name-confirm" disabled={!sourcePoint || (!state.frozenRequest && (!resourcesReady || !readyAgent)) || state.submitting || !targetContainerUri.trim()}>
             {state.submitting ? t('navigation.fork.creating') : state.frozenRequest ? t('navigation.fork.retry') : t('navigation.fork.create')}
           </button>
         </div>

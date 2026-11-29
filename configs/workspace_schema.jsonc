@@ -1,4 +1,4 @@
-// Workspace v4：节点文档、完整 scope settings 与业务 API 投影各有明确校验入口。
+// Workspace v5：节点文档、完整 scope settings 与业务 API 投影各有明确校验入口。
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -1081,7 +1081,7 @@
       "required": [
         "name",
         "instructions",
-        "model"
+        "model_plan_id"
       ],
       "properties": {
         "name": {
@@ -1123,6 +1123,9 @@
         },
         "instructions": {
           "$ref": "#/$defs/agentInstructions"
+        },
+        "model_plan_id": {
+          "$ref": "#/$defs/modelPlanId"
         },
         "model": {
           "$ref": "#/$defs/agentModel"
@@ -1227,9 +1230,6 @@
     "agentModel": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "primary"
-      ],
       "properties": {
         "temperature": {
           "type": "number",
@@ -1247,17 +1247,32 @@
           "type": "integer",
           "minimum": 1,
           "description": "Optional explicit output cap. Omit to avoid imposing a client-side output limit."
+        }
+      }
+    },
+    "modelPlanId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+    },
+    "modelPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "primary"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
         },
         "primary": {
-          "$ref": "#/$defs/modelReference"
+          "$ref": "#/$defs/modelReference",
+          "x-merge": "replace"
         },
         "fallbacks": {
           "type": "array",
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/modelReference"
-          },
-          "default": []
+          }
         }
       }
     },
@@ -1845,9 +1860,20 @@
           "description": "LLM Provider 配置。支持热重载，从下一轮 Job 开始生效；运行中的 Job 保持原配置快照。",
           "additionalProperties": false,
           "required": [
-            "providers"
+            "providers",
+            "model_plans"
           ],
           "properties": {
+            "model_plans": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/modelPlanId"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/modelPlan"
+              }
+            },
             "providers": {
               "type": "object",
               "minProperties": 1,
@@ -2099,7 +2125,7 @@
         },
         "default_agent": {
           "type": "string",
-          "description": "Default agent key in the agents object. 支持热重载，但只影响后续新建会话；已有会话保持其 agent_id。",
+          "description": "Agent 目录中的默认 ID。热更新只影响后续需要解析默认值的操作，已有 Thread 保留当前选择。",
           "pattern": "^[a-zA-Z0-9._-]{2,64}$",
           "default": "default"
         },
@@ -2250,7 +2276,7 @@
       "properties": {
         "config_version": {
           "type": "integer",
-          "const": 4
+          "const": 5
         },
         "network": {
           "$ref": "#/$defs/networkSettings"
@@ -2297,7 +2323,7 @@
     },
     "config_version": {
       "type": "integer",
-      "const": 4
+      "const": 5
     },
     "extends": {
       "type": "string",
@@ -2316,7 +2342,7 @@
       }
     }
   },
-  "$id": "https://boxteam.dev/schemas/workspace-config-v4.json",
+  "$id": "https://boxteam.dev/schemas/workspace-config-v5.json",
   "title": "BoxTeam Workspace Config Schema",
   "x-boxteam-config-domain": "workspace",
   "x-boxteam-policy-manifest": [
@@ -2393,13 +2419,31 @@
       "identity_key": null
     },
     {
-      "pattern": "/agents/*/model/**",
+      "pattern": "/llm/model_plans",
       "policy": "next_job",
       "activation_scope": "next_job",
       "identity_key": null
     },
     {
-      "pattern": "/agents/*/instructions/**",
+      "pattern": "/llm/model_plans/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/default_agent",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/agents",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/agents/**",
       "policy": "next_job",
       "activation_scope": "next_job",
       "identity_key": null

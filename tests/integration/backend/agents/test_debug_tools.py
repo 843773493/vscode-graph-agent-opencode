@@ -122,9 +122,10 @@ def use_unused_model_provider(integration_workspace_config_path: str) -> None:
             "supports_reasoning": {"reasoning_content": False},
         },
     }
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
+    }}
     for agent in workspace_settings["agents"].values():
-        if "model" in agent:
-            agent["model"] = {'primary': {'provider_id': 'primary', 'model_id': 'default'}, 'fallbacks': []}
         for tool in agent.get("tools", {}).get("custom", []):
             embedding = tool.get("options", {}).get("embedding")
             if embedding is not None:

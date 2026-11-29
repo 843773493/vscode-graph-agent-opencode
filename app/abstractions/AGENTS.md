@@ -41,7 +41,7 @@ app/abstractions/
 │   ├── execution_monitor.py        持久终端执行状态观察端口
 │   └── resources.py                Terminal owner 与 PTY 传输协议
 ├── state_conflict.py               客户端状态冲突类型
-└── __init__.py                     稳定的包级协议导出
+└── __init__.py                     包声明，协议从对应模块导入
 ```
 
 # 可修改内容

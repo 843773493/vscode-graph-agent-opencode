@@ -116,6 +116,7 @@ class SessionTurnHistoryService:
             return SessionTurnBootstrapDTO(
                 session=session,
                 thread_id=thread_id,
+                thread_selection=await self._session_service.thread_selection(session_id, thread_id),
                 latest_turn=latest,
                 active_job_id=pending.active_job_id,
                 active_jobs=active_page,

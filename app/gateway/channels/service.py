@@ -826,7 +826,8 @@ class ChannelService(ChannelRegistrationMixin):
                     _, terminal = await runtime.send_segment(
                         identity=chat.provider, account_id=chat.account_id, conversation=conversation,
                         source_message_id=item.delivery.source_message_id,
-                        segment=ChannelOutboundSegment(delivery_id=operation_id, segment_index=index, text=chunk),
+                        segment=ChannelOutboundSegment(delivery_id=operation_id, segment_index=index, text=chunk,
+                            source_sequence=item.source_sequence),
                         request_id=uuid4().hex,
                     )
                 outcome = terminal.kind if terminal is not None else "unknown"

@@ -19,6 +19,7 @@ from app.agents.model_call_execution import (
     DerivedModelResult,
     ModelCallExecution,
 )
+from app.agents.model_capability_routing import ProviderModelCandidate, RejectedModelResponse
 from app.agents.model_call_graph import run_derived_agent
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
@@ -165,6 +166,7 @@ def summary_runner(production_context, summary_model, frozen_provider_activation
                 return await owner._aprepare_derived(request)
             result = await run_derived_agent(
                 request, execution=owner, max_model_calls=max_model_calls, tools=tools,
+                candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
                 allowed_tool_ids=allowed_tool_ids, completion_deadline=completion_deadline,
             )
             assert isinstance(result, DerivedModelResult)
@@ -366,16 +368,17 @@ async def test_invalid_summary_output_fails_its_own_execution_without_publishing
     items = tuple(saver.read_canonical_items(session, thread))
     frozen = saver._storage.compactions.freeze(session, thread, candidate_id="invalid", task_id="task-invalid",
                                                item_ids=[item.item_id for item in items], model_config_hash=sha256_jcs({}))
-    with pytest.raises(ValueError, match="派生图未生成完整文本答案|derived-call-budget-exhausted"):
+    with pytest.raises((ValueError, RejectedModelResponse), match="派生图未生成完整文本答案|派生模型没有可接纳的正文|derived-call-budget-exhausted"):
         await summary_runner(candidate=frozen, items=items)
     assert summary_model[1].transport.call_count == 1
     assert connection.execute("SELECT outcome FROM executions WHERE execution_id='summary-execution:invalid'").fetchone() == ("failed",)
-    assert connection.execute("SELECT outcome,dispatch_state FROM model_calls WHERE execution_id='summary-execution:invalid'").fetchone() == ("completed", "completed")
+    empty_output = request.node.callspec.params["summary_model"][-1] == "empty-output"
+    expected_call = ("failed", "failed") if empty_output else ("completed", "completed")
+    assert connection.execute("SELECT outcome,dispatch_state FROM model_calls WHERE execution_id='summary-execution:invalid'").fetchone() == expected_call
     items = connection.execute(
         "SELECT semantic_kind,status FROM item_catalog WHERE execution_id='summary-execution:invalid' ORDER BY item_sequence"
     ).fetchall()
-    expected_kinds = (("assistant_output",) if request.node.callspec.params["summary_model"][-1] == "empty-output"
-                      else ("tool_call", "tool_result"))
+    expected_kinds = () if empty_output else ("tool_call", "tool_result")
     assert tuple(row[0] for row in items) == expected_kinds
     assert all(row[1] == "completed" for row in items)
     assert connection.execute("SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone() == before

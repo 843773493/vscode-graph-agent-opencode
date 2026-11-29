@@ -14,6 +14,7 @@ import { resolveAgentSessionsPreferences } from '../../../web/src/state/uiSettin
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { getSession } from '../../../web/src/api.js';
+import { listAgents } from '../../../web/src/api/workspace.js';
 import { isSessionUnavailableError } from '../../../web/src/api/session/sessions.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { AddRemoteGatewayConnectionRequest, GatewayRuntimeGroupRequest, GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
@@ -23,6 +24,7 @@ import type { IEditorGroupsService } from '../../upstream/src/vs/workbench/servi
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IStorageService, WillSaveStateReason } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { DeferredPromise } from '../../upstream/src/vs/base/common/async.js';
 import { ThreadInput } from '../threadInput.js';
 import { ThreadPane, type ThreadEditorOptions } from '../threadPane.js';
@@ -38,10 +40,11 @@ import { workspaceActionCommands, type WorkspaceAction, type WorkspaceActionHand
 import { sessionActionCommands, type SessionAction, type SessionActionHandlers } from '../search/sessionActions.js';
 import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/useSessionForkDialog.js';
 
-function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal }: {
+function NavigationView({ editors, groups, notifications, storage, commands, quick, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal }: {
   editors: IEditorService; groups: IEditorGroupsService; notifications: INotificationService;
   storage: IStorageService;
   commands: ICommandService;
+  quick: IQuickInputService;
   bindWorkspaceActions: (actions?: WorkspaceActionHandlers) => void;
   bindSessionActions: (actions?: SessionActionHandlers) => void;
   bindGatewayActions: (actions?: GatewayNavigationActions) => void;
@@ -95,13 +98,14 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
         throw new Error(t('navigation.catalog.editorOwnerMismatch', target.workspace_id, sessionId));
       }
       for (const { editor } of matchingEditors()) {
-        if (editor.owner.sessionId === sessionId && editor.owner.threadId === session.thread_id) editor.setTitle(session.title);
+        if (editor.owner.sessionId === sessionId) editor.refreshSession(session);
       }
     }));
   }, [editors, storage]);
   const activeSessionCacheKey = activeEditor instanceof ThreadInput && activeEditor.owner.workspaceKey
     ? sessionScopeKey(activeEditor.owner.workspaceKey, activeEditor.owner.sessionId) : null;
   const runtime = useNavigationRuntime(created, notifyError, refreshEditors, activeSessionCacheKey);
+  const selectionIntent = runtime.selectionIntentRef;
   const { state, setStatus, reportError, setActiveSession, clearActiveSession } = runtime;
   const showWorkspaceDetails = useCallback(async (workspaceKey: string) => {
     requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
@@ -153,6 +157,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   };
   useEffect(() => { if (state.status) console.info(t('navigation.statusPrefix'), state.status); }, [state.status]);
   const openSession = useCallback(async (workspaceKey: string, sessionId: string, options = gesture.current) => {
+    selectionIntent.current++;
     // 树选择是展示态；点击即反馈，读取失败时仍保留选择，不伪造业务 Session。
     setSelectedSessionKey(sessionScopeKey(workspaceKey, sessionId));
     // 发起组作为原生选组起点，不强制写入锁定组。
@@ -167,7 +172,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     const editorOptions: ThreadEditorOptions = { pinned: options.pinned, sourceGroup: group, boxteamSession: session };
     await editors.openEditor(new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id),
       sessionId, threadId: session.thread_id, title: session.title }), editorOptions, preferredGroup);
-  }, [editors, groups, setActiveSession]);
+  }, [editors, groups, setActiveSession, selectionIntent]);
   useEffect(() => {
     let selection: { group: number; editor: typeof editors.activeEditor } | undefined;
     const update = () => {
@@ -175,6 +180,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       const group = groups.activeGroup.id;
       // 恢复编辑器也会再次发出活动事件；只有实际 Tab／分组改变才取消目录打开。
       if (selection?.group === group && selection.editor === input) return;
+      selectionIntent.current++;
       selection = undefined;
       setActiveEditor(input);
       setSelectedSessionKey(input instanceof ThreadInput && input.owner.workspaceKey
@@ -193,14 +199,28 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     update();
     const listener = editors.onDidActiveEditorChange(update);
     return () => listener.dispose();
-  }, [editors, groups, setActiveSession, clearActiveSession, reportError]);
+  }, [editors, groups, setActiveSession, clearActiveSession, reportError, selectionIntent]);
+  const chooseNewSessionAgent = async (workspaceKey: string) => {
+    const intent = selectionIntent.current;
+    const target = requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, workspaceKey);
+    const agents = await listAgents(0, target);
+    if (selectionIntent.current !== intent) return undefined;
+    if (!agents.length) throw new Error(t('navigation.sessions.noAgents'));
+    const items = agents.map(agent => ({ agent, label: agent.name, detail: agent.description ?? undefined,
+      description: agent.agent_id }));
+    const chosen = await quick.pick(items, { title: t('navigation.sessions.chooseAgent'),
+      placeHolder: target.name, matchOnDescription: true, matchOnDetail: true,
+      activeItem: items.find(item => item.agent.workspace_default) });
+    return chosen?.agent.agent_id;
+  };
   const actions = useSessionCatalogActions({ apiPort: 0, activeGatewayWorkspaceId: state.activeGatewayWorkspaceId,
     activeSessionId: state.currentSession?.session_id ?? null,
     gatewayWorkspaces: state.gatewayWorkspaces, confirm, setStatus, onError: reportError, sessionCatalogOutboxRuntime: runtime.catalog, activateGatewayWorkspace: runtime.activateGatewayWorkspace,
-    createSession: runtime.createSession, openWorkspaceSession: openSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
+    createSession: runtime.createSession, chooseNewSessionAgent, openWorkspaceSession: openSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
     deleteSession: runtime.deleteSession, renameSession: runtime.renameSession, forkSessionContext: runtime.forkSessionContext,
     readSessionSelectionIntent: () => runtime.selectionIntentRef.current, setSessionParent: runtime.setSessionParent,
-    onForkCreated: async (_source, result) => {
+    onForkCreated: async (_source, result, intent) => {
+      if (selectionIntent.current !== intent) return;
       const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, { gatewayId: result.target_gateway_id, workspaceId: result.session.workspace_id });
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
         sessionId: result.session.session_id, threadId: result.thread_id, title: result.session.title }), { pinned: true });
@@ -245,7 +265,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       onStopWorkspace={backendActions.stop} onRenameWorkspace={runtime.renameGatewayWorkspace}
       onCopySessionInformation={copySession} onCopyWorkspaceInformation={copyWorkspace} onSelectWorkspaceSession={openSession}
       onPinSession={(workspaceKey, sessionId) => { void openSession(workspaceKey, sessionId, { pinned: true, sideBySide: gesture.current.sideBySide }).catch(cause => reportError(String(cause))); }}
-      activeSession={state.currentSession} sessionAttachmentSummaries={state.sessionAttachmentSummaries}
+      sessionAttachmentSummaries={state.sessionAttachmentSummaries}
       activeJobIdsBySession={state.activeJobIdsBySession} unreadSessionKeys={state.unreadSessionKeys}
       onCreateSession={actions.createSessionInCatalog} onCreateSessionInFolder={actions.createSessionInFolder}
       onCreateSessionFolder={actions.createSessionFolder} onSessionFolderDeleted={async workspaceKey => {
@@ -258,7 +278,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       }} />
     <SessionNameDialog open={actions.nameDialog !== null} title={t('navigation.sessions.rename')} label={t('navigation.sessions.name')} initialValue={actions.nameDialog?.initialTitle ?? ''}
       confirmText={t('navigation.save')} submitting={actions.nameDialogSubmitting} error={actions.nameDialogError} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
-    <SessionContextForkDialog state={actions.forkDialog} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
+    <SessionContextForkDialog state={actions.forkDialog} workspaces={state.gatewayWorkspaces} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
     {channelTarget ? <ChannelBindingDialog key={JSON.stringify(channelTarget)} target={channelTarget} onClose={() => setChannelTarget(null)} /> : null}
     {diagnostic ? <div className="native-navigation-dialog" role="dialog" aria-label={diagnostic.title}>
       <button type="button" className="sidebar-icon-button" aria-label={t('navigation.diagnostic.close')} onClick={() => setDiagnostic(null)}><span className="codicon codicon-close" /></button>
@@ -284,7 +304,7 @@ export class NavigationSurface {
   private actionsReady?: DeferredPromise<WorkspaceActionHandlers>;
   private sessionActions?: SessionActionHandlers;
   private sessionActionsReady?: DeferredPromise<SessionActionHandlers>;
-  constructor(container: HTMLElement, editors: IEditorService, groups: IEditorGroupsService, notifications: INotificationService, storage: IStorageService, commands: ICommandService,
+  constructor(container: HTMLElement, editors: IEditorService, groups: IEditorGroupsService, notifications: INotificationService, storage: IStorageService, commands: ICommandService, quick: IQuickInputService,
     onDiagnostic?: (message: string) => void) {
     this.surface = new ReactSurface(container, [...productStyles, style], onDiagnostic);
     const bindWorkspaceActions = (actions?: WorkspaceActionHandlers) => {
@@ -301,7 +321,7 @@ export class NavigationSurface {
     };
     const bindNavigationActions = (actions?: SessionNavigationActions) => { this.navigationActions = actions; };
     this.render = (catalogReveal = this.catalogReveal) => { this.catalogReveal = catalogReveal; this.surface.render(<WarmConfirmProvider><NavigationView editors={editors} groups={groups}
-      notifications={notifications} storage={storage} commands={commands} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
+      notifications={notifications} storage={storage} commands={commands} quick={quick} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
       bindGatewayActions={bindGatewayActions} bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal} /></WarmConfirmProvider>); };
     this.render();
   }

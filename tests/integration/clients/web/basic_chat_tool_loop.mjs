@@ -624,15 +624,10 @@ try {
     throw new Error("创建浏览器工具循环会话缺少 session_id");
   }
   expect(created.data.workspace_id).toBe(workspaceId);
-  const updated = await api(page, `/api/v1/sessions/${sessionId}`, {
-    method: "PATCH",
-    headers: workspaceHeaders,
-    body: JSON.stringify({ model: { provider_id: "primary", model_id: "default" } }),
-  });
-  expect(updated?.data?.current_model).toEqual({ provider_id: "primary", model_id: "default" });
-  const mainThread = await api(page, `/api/v1/sessions/${sessionId}/main-thread`, { headers: workspaceHeaders });
-  expect(mainThread.data.session_id).toBe(sessionId);
-  const threadId = mainThread.data.thread_id;
+  const mainThread = created.data.initial_thread_selection;
+  expect(mainThread.model_plan_id).toEqual("default");
+  expect(mainThread.session_id).toBe(sessionId);
+  const threadId = mainThread.thread_id;
   const owner = { gatewayId, workspaceId, sessionId, threadId };
   Object.assign(result, { sessionId, threadId });
   const modelCallIds = await testControl({

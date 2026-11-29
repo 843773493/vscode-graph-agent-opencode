@@ -54,7 +54,7 @@ from app.services.mapping.itemized.content_blocks import (
     reasoning_content_rows,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_helpers import patch_main_thread_selection, with_message_run_operation_id
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -663,8 +663,8 @@ async def test_real_provider_provenance_survives_cold_history(
     session = _response(await client.post("/api/v1/sessions", json={"title": "真实 Provider provenance"}), artifacts / "created-session.json")["data"]
     session_id, thread_id = session["session_id"], session["thread_id"]
     # 只选择隔离 Session 已配置的真实 Responses Provider，不改全局配置或增加请求覆盖。
-    session = _response(await client.patch(f"/api/v1/sessions/{session_id}", json={"model": {"provider_id": "backup_3", "model_id": "default"}}), artifacts / "selected-model.json")["data"]
-    assert session["current_model"] == {"provider_id": "backup_3", "model_id": "default"}
+    session = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
+    assert session["model_plan_id"] == "backup-3"
     resolver = get_session_path_resolver(workspace / ".boxteam" / "sessions")
     session_node = resolver.resolve_session_node(session_id)
     thread_node = resolver.resolve_thread_node(session_id, thread_id)

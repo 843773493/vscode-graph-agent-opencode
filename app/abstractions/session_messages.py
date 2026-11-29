@@ -1,18 +1,18 @@
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from app.abstractions.internal_message import (
     PreparedInternalMessage,
     RuntimeContextMode,
     RuntimeContextReceipt,
 )
-from app.domain.itemized.execution_admission import (
-    ExecutionBinding,
-    UserExecutionIdentity,
-)
+from app.domain.itemized.execution_admission import UserExecutionIdentity
 from app.schemas.internal_v2.message import MessageDTO, MessageRunAccepted
 from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
+
+if TYPE_CHECKING:
+    from app.core.session_control_store.contracts import ThreadSelection
 
 
 @runtime_checkable
@@ -47,7 +47,7 @@ class SessionMessageOrchestratorProtocol(Protocol):
         session_id: str,
         message: MessageDTO,
         *,
-        execution_binding: ExecutionBinding,
-        reserved_job_id: str | None = None,
+        execution_binding: UserExecutionIdentity,
+        selection: ThreadSelection | None = None,
         background: bool = False,
     ) -> MessageRunAccepted: ...

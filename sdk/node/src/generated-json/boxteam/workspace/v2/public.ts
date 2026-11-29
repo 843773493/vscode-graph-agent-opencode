@@ -24,11 +24,12 @@ export interface AgentDTO {
   agent_id: string;
   name: string;
   description?: string | undefined;
-  model: string;
   tools: string[];
   capabilities: string[];
-  models: AgentModelDTO[];
   workspace_default?: boolean | undefined;
+  default_model_plan_id: string;
+  workspace_default_model_plan_id?: string | undefined;
+  workspace_default_override?: boolean | undefined;
 }
 
 export interface ModelReferenceDTO {
@@ -36,15 +37,26 @@ export interface ModelReferenceDTO {
   model_id: string;
 }
 
-export interface AgentModelDTO {
+export interface ConfiguredModelDTO {
   model_ref: ModelReferenceDTO | undefined;
   model: string;
-  custom_llm_provider: string;
-  workspace_default?: boolean | undefined;
-  available: boolean;
-  configuration_error?: string | undefined;
   name?: string | undefined;
   provider_name?: string | undefined;
+}
+
+export interface ModelPlanDTO {
+  model_plan_id: string;
+  name: string;
+  primary: ConfiguredModelDTO | undefined;
+  fallbacks: ConfiguredModelDTO[];
+}
+
+export interface ModelPlansDTO {
+  workspace_id: string;
+  active_revision: number;
+  active_digest: string;
+  plans: ModelPlanDTO[];
+  configured_models: ConfiguredModelDTO[];
 }
 
 export interface AgentStateMessagesDTO {
@@ -1113,6 +1125,7 @@ export interface MessageReplayRequest {
   action: string;
   content?: string | undefined;
   acknowledge_context_only?: boolean | undefined;
+  selection_revision?: number | undefined;
 }
 
 export interface MessageRunAccepted {
@@ -1129,6 +1142,7 @@ export interface MessageRunRequest {
   message: MessageCreateRequest | undefined;
   run: RunOptions | undefined;
   operation_id: string;
+  selection_revision?: number | undefined;
 }
 
 export interface MessageSubmissionResultDTO {
@@ -1857,6 +1871,7 @@ export interface SessionCreateRequest {
   title?: string | undefined;
   agent_id?: string | undefined;
   folder_id?: string | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface SessionDTO {
@@ -1864,13 +1879,14 @@ export interface SessionDTO {
   created_at:
     | string
     | undefined;
-  /** catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。 */
+  /** catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。 */
   updated_at: string | undefined;
   session_id: string;
   workspace_id: string;
   title: string;
-  title_source?: string | undefined;
-  current_agent_id: string;
+  title_source?:
+    | string
+    | undefined;
   /** catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。 */
   parent_session_id?:
     | string
@@ -1883,7 +1899,34 @@ export interface SessionDTO {
   uri: string;
   scope: string;
   thread_id?: string | undefined;
-  current_model?: ModelReferenceDTO | undefined;
+}
+
+export interface SessionCreatedDTO {
+  /** Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。 */
+  created_at:
+    | string
+    | undefined;
+  /** catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。 */
+  updated_at: string | undefined;
+  session_id: string;
+  workspace_id: string;
+  title: string;
+  title_source?:
+    | string
+    | undefined;
+  /** catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。 */
+  parent_session_id?:
+    | string
+    | undefined;
+  /** 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。 */
+  context_source_session_id?: string | undefined;
+  kind?: string | undefined;
+  generation_origin?: SessionGenerationOriginDTO | undefined;
+  resource_identity: string;
+  uri: string;
+  scope: string;
+  thread_id?: string | undefined;
+  initial_thread_selection: ThreadSelectionDTO | undefined;
 }
 
 export interface SessionExecutionSnapshotDTO {
@@ -1962,6 +2005,7 @@ export interface SessionForkRequest {
   relationship?: string | undefined;
   resources: SessionForkResourceChoice[];
   goal?: SessionForkGoalSelection | undefined;
+  target_agent_id?: string | undefined;
 }
 
 export interface SessionForkGoalSelection {
@@ -2054,6 +2098,7 @@ export interface SessionForkSourcePointDTO {
   resource_anchor_mode: string;
   /** 当前工作区领域 owner 的实时投影，不属于冻结历史快照。 */
   live_resources: WorkspaceResourceDTO[];
+  source_agent_id: string;
 }
 
 export interface SessionGenerationOriginDTO {
@@ -2187,7 +2232,6 @@ export interface SessionInformationSessionDTO {
   session_id: string;
   workspace_id: string;
   title: string;
-  current_agent_id: string;
   /** catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。 */
   parent_session_id?:
     | string
@@ -2199,10 +2243,9 @@ export interface SessionInformationSessionDTO {
   created_at:
     | string
     | undefined;
-  /** catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。 */
+  /** catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。 */
   updated_at: string | undefined;
   title_truncated?: boolean | undefined;
-  current_model?: ModelReferenceDTO | undefined;
 }
 
 export interface SessionInformationResourceSummaryDTO {
@@ -2503,6 +2546,15 @@ export interface ResourceNavigationRequest {
   file_glob?: string | undefined;
   max_snippet_bytes: number;
   search_options?: ResourceNavigationSearchOptions | undefined;
+  read_rules: ResourceNavigationReadRule[];
+  response_envelope_bytes: number;
+  /** 来源端读取规则的 URI 基准；只保留匹配身份，不改变目标或授予能力。 */
+  response_uri_prefix_bytes: number;
+}
+
+export interface ResourceNavigationReadRule {
+  paths: string[];
+  mode: string;
 }
 
 export interface ResourceNavigationSearchOptions {
@@ -2528,6 +2580,7 @@ export interface ResourceNavigationSearchOptions {
     | undefined;
   /** 交由独立目录分支查询的严格子树；遍历前剪枝，不读取其正文或 ignore 规则。 */
   excluded_subtree_uris: string[];
+  content_output: string;
 }
 
 export interface ResourceNavigationNodeDTO {
@@ -2569,6 +2622,21 @@ export interface ResourceNavigationResultDTO {
   matches: ResourceNavigationMatchDTO[];
   /** 与命中来自同一次读取；每页按资源及行号去重，不计入匹配条数。 */
   contexts: ResourceNavigationContextDTO[];
+  coverage: string;
+  counts: ResourceNavigationCountDTO[];
+  skip_counts: { [key: string]: number };
+  skip_examples: string[];
+  effective_depth?: number | undefined;
+}
+
+export interface ResourceNavigationResultDTO_SkipCountsEntry {
+  key: string;
+  value: number;
+}
+
+export interface ResourceNavigationCountDTO {
+  uri: string;
+  matching_lines: number;
 }
 
 export interface ResourceNavigationContextDTO {
@@ -2683,11 +2751,22 @@ export interface SessionTurnBootstrapDTO {
   event_cursor?: string | undefined;
   projection_epoch: number;
   thread_id: string;
+  thread_selection: ThreadSelectionDTO | undefined;
 }
 
-export interface SessionUpdateRequest {
+export interface ThreadSelectionDTO {
+  session_id: string;
+  thread_id: string;
+  agent_id: string;
+  model_plan_id: string;
+  revision: number;
+}
+
+export interface ThreadSelectionUpdateRequest {
+  expected_revision: number;
   agent_id?: string | undefined;
-  model?: ModelReferenceDTO | undefined;
+  model_plan_id?: string | undefined;
+  use_agent_default?: boolean | undefined;
 }
 
 export interface StaleTurnCursorErrorDTO {
@@ -3470,8 +3549,8 @@ export interface WorkspaceDefaultAgentUpdateRequest {
   agent_id: string;
 }
 
-export interface WorkspaceDefaultModelUpdateRequest {
-  model: ModelReferenceDTO | undefined;
+export interface WorkspaceDefaultModelPlanUpdateRequest {
+  model_plan_id: string;
 }
 
 export interface WorkspaceFileChangeBatchDTO {
@@ -4218,11 +4297,12 @@ function createBaseAgentDTO(): AgentDTO {
     agent_id: "",
     name: "",
     description: undefined,
-    model: "",
     tools: [],
     capabilities: [],
-    models: [],
     workspace_default: undefined,
+    default_model_plan_id: "",
+    workspace_default_model_plan_id: undefined,
+    workspace_default_override: undefined,
   };
 }
 
@@ -4232,15 +4312,18 @@ export const AgentDTO: MessageFns<AgentDTO> = {
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : "",
       name: isSet(object.name) ? globalThis.String(object.name) : "",
       description: isSet(object.description) ? globalThis.String(object.description) : undefined,
-      model: isSet(object.model) ? globalThis.String(object.model) : "",
       tools: globalThis.Array.isArray(object?.tools) ? object.tools.map((e: any) => globalThis.String(e)) : [],
       capabilities: globalThis.Array.isArray(object?.capabilities)
         ? object.capabilities.map((e: any) => globalThis.String(e))
         : [],
-      models: globalThis.Array.isArray(object?.models)
-        ? object.models.map((e: any) => AgentModelDTO.fromJSON(e))
-        : [],
       workspace_default: isSet(object.workspace_default) ? globalThis.Boolean(object.workspace_default) : undefined,
+      default_model_plan_id: isSet(object.default_model_plan_id) ? globalThis.String(object.default_model_plan_id) : "",
+      workspace_default_model_plan_id: isSet(object.workspace_default_model_plan_id)
+        ? globalThis.String(object.workspace_default_model_plan_id)
+        : undefined,
+      workspace_default_override: isSet(object.workspace_default_override)
+        ? globalThis.Boolean(object.workspace_default_override)
+        : undefined,
     };
   },
 
@@ -4255,20 +4338,23 @@ export const AgentDTO: MessageFns<AgentDTO> = {
     if (message.description !== undefined) {
       obj.description = message.description;
     }
-    if (message.model !== "") {
-      obj.model = message.model;
-    }
     if (message.tools?.length) {
       obj.tools = message.tools;
     }
     if (message.capabilities?.length) {
       obj.capabilities = message.capabilities;
     }
-    if (message.models?.length) {
-      obj.models = message.models.map((e) => AgentModelDTO.toJSON(e));
-    }
     if (message.workspace_default !== undefined) {
       obj.workspace_default = message.workspace_default;
+    }
+    if (message.default_model_plan_id !== "") {
+      obj.default_model_plan_id = message.default_model_plan_id;
+    }
+    if (message.workspace_default_model_plan_id !== undefined) {
+      obj.workspace_default_model_plan_id = message.workspace_default_model_plan_id;
+    }
+    if (message.workspace_default_override !== undefined) {
+      obj.workspace_default_override = message.workspace_default_override;
     }
     return obj;
   },
@@ -4281,11 +4367,12 @@ export const AgentDTO: MessageFns<AgentDTO> = {
     message.agent_id = object.agent_id ?? "";
     message.name = object.name ?? "";
     message.description = object.description ?? undefined;
-    message.model = object.model ?? "";
     message.tools = object.tools?.map((e) => e) || [];
     message.capabilities = object.capabilities?.map((e) => e) || [];
-    message.models = object.models?.map((e) => AgentModelDTO.fromPartial(e)) || [];
     message.workspace_default = object.workspace_default ?? undefined;
+    message.default_model_plan_id = object.default_model_plan_id ?? "";
+    message.workspace_default_model_plan_id = object.workspace_default_model_plan_id ?? undefined;
+    message.workspace_default_override = object.workspace_default_override ?? undefined;
     return message;
   },
 };
@@ -4324,54 +4411,27 @@ export const ModelReferenceDTO: MessageFns<ModelReferenceDTO> = {
   },
 };
 
-function createBaseAgentModelDTO(): AgentModelDTO {
-  return {
-    model_ref: undefined,
-    model: "",
-    custom_llm_provider: "",
-    workspace_default: undefined,
-    available: false,
-    configuration_error: undefined,
-    name: undefined,
-    provider_name: undefined,
-  };
+function createBaseConfiguredModelDTO(): ConfiguredModelDTO {
+  return { model_ref: undefined, model: "", name: undefined, provider_name: undefined };
 }
 
-export const AgentModelDTO: MessageFns<AgentModelDTO> = {
-  fromJSON(object: any): AgentModelDTO {
+export const ConfiguredModelDTO: MessageFns<ConfiguredModelDTO> = {
+  fromJSON(object: any): ConfiguredModelDTO {
     return {
       model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
       model: isSet(object.model) ? globalThis.String(object.model) : "",
-      custom_llm_provider: isSet(object.custom_llm_provider) ? globalThis.String(object.custom_llm_provider) : "",
-      workspace_default: isSet(object.workspace_default) ? globalThis.Boolean(object.workspace_default) : undefined,
-      available: isSet(object.available) ? globalThis.Boolean(object.available) : false,
-      configuration_error: isSet(object.configuration_error)
-        ? globalThis.String(object.configuration_error)
-        : undefined,
       name: isSet(object.name) ? globalThis.String(object.name) : undefined,
       provider_name: isSet(object.provider_name) ? globalThis.String(object.provider_name) : undefined,
     };
   },
 
-  toJSON(message: AgentModelDTO): unknown {
+  toJSON(message: ConfiguredModelDTO): unknown {
     const obj: any = {};
     if (message.model_ref !== undefined) {
       obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
     }
     if (message.model !== "") {
       obj.model = message.model;
-    }
-    if (message.custom_llm_provider !== "") {
-      obj.custom_llm_provider = message.custom_llm_provider;
-    }
-    if (message.workspace_default !== undefined) {
-      obj.workspace_default = message.workspace_default;
-    }
-    if (message.available !== false) {
-      obj.available = message.available;
-    }
-    if (message.configuration_error !== undefined) {
-      obj.configuration_error = message.configuration_error;
     }
     if (message.name !== undefined) {
       obj.name = message.name;
@@ -4382,21 +4442,116 @@ export const AgentModelDTO: MessageFns<AgentModelDTO> = {
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<AgentModelDTO>, I>>(base?: I): AgentModelDTO {
-    return AgentModelDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<ConfiguredModelDTO>, I>>(base?: I): ConfiguredModelDTO {
+    return ConfiguredModelDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<AgentModelDTO>, I>>(object: I): AgentModelDTO {
-    const message = createBaseAgentModelDTO();
+  fromPartial<I extends Exact<DeepPartial<ConfiguredModelDTO>, I>>(object: I): ConfiguredModelDTO {
+    const message = createBaseConfiguredModelDTO();
     message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
       ? ModelReferenceDTO.fromPartial(object.model_ref)
       : undefined;
     message.model = object.model ?? "";
-    message.custom_llm_provider = object.custom_llm_provider ?? "";
-    message.workspace_default = object.workspace_default ?? undefined;
-    message.available = object.available ?? false;
-    message.configuration_error = object.configuration_error ?? undefined;
     message.name = object.name ?? undefined;
     message.provider_name = object.provider_name ?? undefined;
+    return message;
+  },
+};
+
+function createBaseModelPlanDTO(): ModelPlanDTO {
+  return { model_plan_id: "", name: "", primary: undefined, fallbacks: [] };
+}
+
+export const ModelPlanDTO: MessageFns<ModelPlanDTO> = {
+  fromJSON(object: any): ModelPlanDTO {
+    return {
+      model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      primary: isSet(object.primary) ? ConfiguredModelDTO.fromJSON(object.primary) : undefined,
+      fallbacks: globalThis.Array.isArray(object?.fallbacks)
+        ? object.fallbacks.map((e: any) => ConfiguredModelDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ModelPlanDTO): unknown {
+    const obj: any = {};
+    if (message.model_plan_id !== "") {
+      obj.model_plan_id = message.model_plan_id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.primary !== undefined) {
+      obj.primary = ConfiguredModelDTO.toJSON(message.primary);
+    }
+    if (message.fallbacks?.length) {
+      obj.fallbacks = message.fallbacks.map((e) => ConfiguredModelDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ModelPlanDTO>, I>>(base?: I): ModelPlanDTO {
+    return ModelPlanDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ModelPlanDTO>, I>>(object: I): ModelPlanDTO {
+    const message = createBaseModelPlanDTO();
+    message.model_plan_id = object.model_plan_id ?? "";
+    message.name = object.name ?? "";
+    message.primary = (object.primary !== undefined && object.primary !== null)
+      ? ConfiguredModelDTO.fromPartial(object.primary)
+      : undefined;
+    message.fallbacks = object.fallbacks?.map((e) => ConfiguredModelDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseModelPlansDTO(): ModelPlansDTO {
+  return { workspace_id: "", active_revision: 0, active_digest: "", plans: [], configured_models: [] };
+}
+
+export const ModelPlansDTO: MessageFns<ModelPlansDTO> = {
+  fromJSON(object: any): ModelPlansDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      active_revision: isSet(object.active_revision) ? globalThis.Number(object.active_revision) : 0,
+      active_digest: isSet(object.active_digest) ? globalThis.String(object.active_digest) : "",
+      plans: globalThis.Array.isArray(object?.plans) ? object.plans.map((e: any) => ModelPlanDTO.fromJSON(e)) : [],
+      configured_models: globalThis.Array.isArray(object?.configured_models)
+        ? object.configured_models.map((e: any) => ConfiguredModelDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ModelPlansDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.active_revision !== 0) {
+      obj.active_revision = Math.round(message.active_revision);
+    }
+    if (message.active_digest !== "") {
+      obj.active_digest = message.active_digest;
+    }
+    if (message.plans?.length) {
+      obj.plans = message.plans.map((e) => ModelPlanDTO.toJSON(e));
+    }
+    if (message.configured_models?.length) {
+      obj.configured_models = message.configured_models.map((e) => ConfiguredModelDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ModelPlansDTO>, I>>(base?: I): ModelPlansDTO {
+    return ModelPlansDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ModelPlansDTO>, I>>(object: I): ModelPlansDTO {
+    const message = createBaseModelPlansDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.active_revision = object.active_revision ?? 0;
+    message.active_digest = object.active_digest ?? "";
+    message.plans = object.plans?.map((e) => ModelPlanDTO.fromPartial(e)) || [];
+    message.configured_models = object.configured_models?.map((e) => ConfiguredModelDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -11522,7 +11677,7 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
 };
 
 function createBaseMessageReplayRequest(): MessageReplayRequest {
-  return { action: "", content: undefined, acknowledge_context_only: undefined };
+  return { action: "", content: undefined, acknowledge_context_only: undefined, selection_revision: undefined };
 }
 
 export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
@@ -11533,6 +11688,7 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
       acknowledge_context_only: isSet(object.acknowledge_context_only)
         ? globalThis.Boolean(object.acknowledge_context_only)
         : undefined,
+      selection_revision: isSet(object.selection_revision) ? globalThis.Number(object.selection_revision) : undefined,
     };
   },
 
@@ -11547,6 +11703,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     if (message.acknowledge_context_only !== undefined) {
       obj.acknowledge_context_only = message.acknowledge_context_only;
     }
+    if (message.selection_revision !== undefined) {
+      obj.selection_revision = Math.round(message.selection_revision);
+    }
     return obj;
   },
 
@@ -11558,6 +11717,7 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     message.action = object.action ?? "";
     message.content = object.content ?? undefined;
     message.acknowledge_context_only = object.acknowledge_context_only ?? undefined;
+    message.selection_revision = object.selection_revision ?? undefined;
     return message;
   },
 };
@@ -11632,7 +11792,7 @@ export const MessageRunAccepted: MessageFns<MessageRunAccepted> = {
 };
 
 function createBaseMessageRunRequest(): MessageRunRequest {
-  return { message: undefined, run: undefined, operation_id: "" };
+  return { message: undefined, run: undefined, operation_id: "", selection_revision: undefined };
 }
 
 export const MessageRunRequest: MessageFns<MessageRunRequest> = {
@@ -11641,6 +11801,7 @@ export const MessageRunRequest: MessageFns<MessageRunRequest> = {
       message: isSet(object.message) ? MessageCreateRequest.fromJSON(object.message) : undefined,
       run: isSet(object.run) ? RunOptions.fromJSON(object.run) : undefined,
       operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      selection_revision: isSet(object.selection_revision) ? globalThis.Number(object.selection_revision) : undefined,
     };
   },
 
@@ -11655,6 +11816,9 @@ export const MessageRunRequest: MessageFns<MessageRunRequest> = {
     if (message.operation_id !== "") {
       obj.operation_id = message.operation_id;
     }
+    if (message.selection_revision !== undefined) {
+      obj.selection_revision = Math.round(message.selection_revision);
+    }
     return obj;
   },
 
@@ -11668,6 +11832,7 @@ export const MessageRunRequest: MessageFns<MessageRunRequest> = {
       : undefined;
     message.run = (object.run !== undefined && object.run !== null) ? RunOptions.fromPartial(object.run) : undefined;
     message.operation_id = object.operation_id ?? "";
+    message.selection_revision = object.selection_revision ?? undefined;
     return message;
   },
 };
@@ -16565,7 +16730,7 @@ export const SessionControlResultDTO: MessageFns<SessionControlResultDTO> = {
 };
 
 function createBaseSessionCreateRequest(): SessionCreateRequest {
-  return { title: undefined, agent_id: undefined, folder_id: undefined };
+  return { title: undefined, agent_id: undefined, folder_id: undefined, operation_id: undefined };
 }
 
 export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
@@ -16574,6 +16739,7 @@ export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
       title: isSet(object.title) ? globalThis.String(object.title) : undefined,
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
       folder_id: isSet(object.folder_id) ? globalThis.String(object.folder_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -16588,6 +16754,9 @@ export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
     if (message.folder_id !== undefined) {
       obj.folder_id = message.folder_id;
     }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -16599,6 +16768,7 @@ export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
     message.title = object.title ?? undefined;
     message.agent_id = object.agent_id ?? undefined;
     message.folder_id = object.folder_id ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
@@ -16611,7 +16781,6 @@ function createBaseSessionDTO(): SessionDTO {
     workspace_id: "",
     title: "",
     title_source: undefined,
-    current_agent_id: "",
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: undefined,
@@ -16620,7 +16789,6 @@ function createBaseSessionDTO(): SessionDTO {
     uri: "",
     scope: "",
     thread_id: undefined,
-    current_model: undefined,
   };
 }
 
@@ -16633,7 +16801,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
       title_source: isSet(object.title_source) ? globalThis.String(object.title_source) : undefined,
-      current_agent_id: isSet(object.current_agent_id) ? globalThis.String(object.current_agent_id) : "",
       parent_session_id: isSet(object.parent_session_id) ? globalThis.String(object.parent_session_id) : undefined,
       context_source_session_id: isSet(object.context_source_session_id)
         ? globalThis.String(object.context_source_session_id)
@@ -16646,7 +16813,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
       uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
       scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
-      current_model: isSet(object.current_model) ? ModelReferenceDTO.fromJSON(object.current_model) : undefined,
     };
   },
 
@@ -16669,9 +16835,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     }
     if (message.title_source !== undefined) {
       obj.title_source = message.title_source;
-    }
-    if (message.current_agent_id !== "") {
-      obj.current_agent_id = message.current_agent_id;
     }
     if (message.parent_session_id !== undefined) {
       obj.parent_session_id = message.parent_session_id;
@@ -16697,9 +16860,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     if (message.thread_id !== undefined) {
       obj.thread_id = message.thread_id;
     }
-    if (message.current_model !== undefined) {
-      obj.current_model = ModelReferenceDTO.toJSON(message.current_model);
-    }
     return obj;
   },
 
@@ -16714,7 +16874,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     message.workspace_id = object.workspace_id ?? "";
     message.title = object.title ?? "";
     message.title_source = object.title_source ?? undefined;
-    message.current_agent_id = object.current_agent_id ?? "";
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? undefined;
@@ -16725,9 +16884,132 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     message.uri = object.uri ?? "";
     message.scope = object.scope ?? "";
     message.thread_id = object.thread_id ?? undefined;
-    message.current_model = (object.current_model !== undefined && object.current_model !== null)
-      ? ModelReferenceDTO.fromPartial(object.current_model)
+    return message;
+  },
+};
+
+function createBaseSessionCreatedDTO(): SessionCreatedDTO {
+  return {
+    created_at: undefined,
+    updated_at: undefined,
+    session_id: "",
+    workspace_id: "",
+    title: "",
+    title_source: undefined,
+    parent_session_id: undefined,
+    context_source_session_id: undefined,
+    kind: undefined,
+    generation_origin: undefined,
+    resource_identity: "",
+    uri: "",
+    scope: "",
+    thread_id: undefined,
+    initial_thread_selection: undefined,
+  };
+}
+
+export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
+  fromJSON(object: any): SessionCreatedDTO {
+    return {
+      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
+      title_source: isSet(object.title_source) ? globalThis.String(object.title_source) : undefined,
+      parent_session_id: isSet(object.parent_session_id) ? globalThis.String(object.parent_session_id) : undefined,
+      context_source_session_id: isSet(object.context_source_session_id)
+        ? globalThis.String(object.context_source_session_id)
+        : undefined,
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
+      generation_origin: isSet(object.generation_origin)
+        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
+        : undefined,
+      resource_identity: isSet(object.resource_identity) ? globalThis.String(object.resource_identity) : "",
+      uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
+      scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      initial_thread_selection: isSet(object.initial_thread_selection)
+        ? ThreadSelectionDTO.fromJSON(object.initial_thread_selection)
+        : undefined,
+    };
+  },
+
+  toJSON(message: SessionCreatedDTO): unknown {
+    const obj: any = {};
+    if (message.created_at !== undefined) {
+      obj.created_at = message.created_at;
+    }
+    if (message.updated_at !== undefined) {
+      obj.updated_at = message.updated_at;
+    }
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
+    if (message.title_source !== undefined) {
+      obj.title_source = message.title_source;
+    }
+    if (message.parent_session_id !== undefined) {
+      obj.parent_session_id = message.parent_session_id;
+    }
+    if (message.context_source_session_id !== undefined) {
+      obj.context_source_session_id = message.context_source_session_id;
+    }
+    if (message.kind !== undefined) {
+      obj.kind = message.kind;
+    }
+    if (message.generation_origin !== undefined) {
+      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
+    }
+    if (message.resource_identity !== "") {
+      obj.resource_identity = message.resource_identity;
+    }
+    if (message.uri !== "") {
+      obj.uri = message.uri;
+    }
+    if (message.scope !== "") {
+      obj.scope = message.scope;
+    }
+    if (message.thread_id !== undefined) {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.initial_thread_selection !== undefined) {
+      obj.initial_thread_selection = ThreadSelectionDTO.toJSON(message.initial_thread_selection);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionCreatedDTO>, I>>(base?: I): SessionCreatedDTO {
+    return SessionCreatedDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionCreatedDTO>, I>>(object: I): SessionCreatedDTO {
+    const message = createBaseSessionCreatedDTO();
+    message.created_at = object.created_at ?? undefined;
+    message.updated_at = object.updated_at ?? undefined;
+    message.session_id = object.session_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.title = object.title ?? "";
+    message.title_source = object.title_source ?? undefined;
+    message.parent_session_id = object.parent_session_id ?? undefined;
+    message.context_source_session_id = object.context_source_session_id ?? undefined;
+    message.kind = object.kind ?? undefined;
+    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
+      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
       : undefined;
+    message.resource_identity = object.resource_identity ?? "";
+    message.uri = object.uri ?? "";
+    message.scope = object.scope ?? "";
+    message.thread_id = object.thread_id ?? undefined;
+    message.initial_thread_selection =
+      (object.initial_thread_selection !== undefined && object.initial_thread_selection !== null)
+        ? ThreadSelectionDTO.fromPartial(object.initial_thread_selection)
+        : undefined;
     return message;
   },
 };
@@ -17069,6 +17351,7 @@ function createBaseSessionForkRequest(): SessionForkRequest {
     relationship: undefined,
     resources: [],
     goal: undefined,
+    target_agent_id: undefined,
   };
 }
 
@@ -17092,6 +17375,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
         ? object.resources.map((e: any) => SessionForkResourceChoice.fromJSON(e))
         : [],
       goal: isSet(object.goal) ? SessionForkGoalSelection.fromJSON(object.goal) : undefined,
+      target_agent_id: isSet(object.target_agent_id) ? globalThis.String(object.target_agent_id) : undefined,
     };
   },
 
@@ -17136,6 +17420,9 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     if (message.goal !== undefined) {
       obj.goal = SessionForkGoalSelection.toJSON(message.goal);
     }
+    if (message.target_agent_id !== undefined) {
+      obj.target_agent_id = message.target_agent_id;
+    }
     return obj;
   },
 
@@ -17159,6 +17446,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     message.goal = (object.goal !== undefined && object.goal !== null)
       ? SessionForkGoalSelection.fromPartial(object.goal)
       : undefined;
+    message.target_agent_id = object.target_agent_id ?? undefined;
     return message;
   },
 };
@@ -17572,6 +17860,7 @@ function createBaseSessionForkSourcePointDTO(): SessionForkSourcePointDTO {
     resource_mode: "",
     resource_anchor_mode: "",
     live_resources: [],
+    source_agent_id: "",
   };
 }
 
@@ -17594,6 +17883,7 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
       live_resources: globalThis.Array.isArray(object?.live_resources)
         ? object.live_resources.map((e: any) => WorkspaceResourceDTO.fromJSON(e))
         : [],
+      source_agent_id: isSet(object.source_agent_id) ? globalThis.String(object.source_agent_id) : "",
     };
   },
 
@@ -17635,6 +17925,9 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     if (message.live_resources?.length) {
       obj.live_resources = message.live_resources.map((e) => WorkspaceResourceDTO.toJSON(e));
     }
+    if (message.source_agent_id !== "") {
+      obj.source_agent_id = message.source_agent_id;
+    }
     return obj;
   },
 
@@ -17655,6 +17948,7 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     message.resource_mode = object.resource_mode ?? "";
     message.resource_anchor_mode = object.resource_anchor_mode ?? "";
     message.live_resources = object.live_resources?.map((e) => WorkspaceResourceDTO.fromPartial(e)) || [];
+    message.source_agent_id = object.source_agent_id ?? "";
     return message;
   },
 };
@@ -18381,14 +18675,12 @@ function createBaseSessionInformationSessionDTO(): SessionInformationSessionDTO 
     session_id: "",
     workspace_id: "",
     title: "",
-    current_agent_id: "",
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: "",
     created_at: undefined,
     updated_at: undefined,
     title_truncated: undefined,
-    current_model: undefined,
   };
 }
 
@@ -18398,7 +18690,6 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
-      current_agent_id: isSet(object.current_agent_id) ? globalThis.String(object.current_agent_id) : "",
       parent_session_id: isSet(object.parent_session_id) ? globalThis.String(object.parent_session_id) : undefined,
       context_source_session_id: isSet(object.context_source_session_id)
         ? globalThis.String(object.context_source_session_id)
@@ -18407,7 +18698,6 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       title_truncated: isSet(object.title_truncated) ? globalThis.Boolean(object.title_truncated) : undefined,
-      current_model: isSet(object.current_model) ? ModelReferenceDTO.fromJSON(object.current_model) : undefined,
     };
   },
 
@@ -18421,9 +18711,6 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
     }
     if (message.title !== "") {
       obj.title = message.title;
-    }
-    if (message.current_agent_id !== "") {
-      obj.current_agent_id = message.current_agent_id;
     }
     if (message.parent_session_id !== undefined) {
       obj.parent_session_id = message.parent_session_id;
@@ -18443,9 +18730,6 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
     if (message.title_truncated !== undefined) {
       obj.title_truncated = message.title_truncated;
     }
-    if (message.current_model !== undefined) {
-      obj.current_model = ModelReferenceDTO.toJSON(message.current_model);
-    }
     return obj;
   },
 
@@ -18457,16 +18741,12 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
     message.session_id = object.session_id ?? "";
     message.workspace_id = object.workspace_id ?? "";
     message.title = object.title ?? "";
-    message.current_agent_id = object.current_agent_id ?? "";
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? "";
     message.created_at = object.created_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
     message.title_truncated = object.title_truncated ?? undefined;
-    message.current_model = (object.current_model !== undefined && object.current_model !== null)
-      ? ModelReferenceDTO.fromPartial(object.current_model)
-      : undefined;
     return message;
   },
 };
@@ -20297,6 +20577,9 @@ function createBaseResourceNavigationRequest(): ResourceNavigationRequest {
     file_glob: undefined,
     max_snippet_bytes: 0,
     search_options: undefined,
+    read_rules: [],
+    response_envelope_bytes: 0,
+    response_uri_prefix_bytes: 0,
   };
 }
 
@@ -20321,6 +20604,15 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
       search_options: isSet(object.search_options)
         ? ResourceNavigationSearchOptions.fromJSON(object.search_options)
         : undefined,
+      read_rules: globalThis.Array.isArray(object?.read_rules)
+        ? object.read_rules.map((e: any) => ResourceNavigationReadRule.fromJSON(e))
+        : [],
+      response_envelope_bytes: isSet(object.response_envelope_bytes)
+        ? globalThis.Number(object.response_envelope_bytes)
+        : 0,
+      response_uri_prefix_bytes: isSet(object.response_uri_prefix_bytes)
+        ? globalThis.Number(object.response_uri_prefix_bytes)
+        : 0,
     };
   },
 
@@ -20374,6 +20666,15 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
     if (message.search_options !== undefined) {
       obj.search_options = ResourceNavigationSearchOptions.toJSON(message.search_options);
     }
+    if (message.read_rules?.length) {
+      obj.read_rules = message.read_rules.map((e) => ResourceNavigationReadRule.toJSON(e));
+    }
+    if (message.response_envelope_bytes !== 0) {
+      obj.response_envelope_bytes = Math.round(message.response_envelope_bytes);
+    }
+    if (message.response_uri_prefix_bytes !== 0) {
+      obj.response_uri_prefix_bytes = Math.round(message.response_uri_prefix_bytes);
+    }
     return obj;
   },
 
@@ -20400,6 +20701,45 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
     message.search_options = (object.search_options !== undefined && object.search_options !== null)
       ? ResourceNavigationSearchOptions.fromPartial(object.search_options)
       : undefined;
+    message.read_rules = object.read_rules?.map((e) => ResourceNavigationReadRule.fromPartial(e)) || [];
+    message.response_envelope_bytes = object.response_envelope_bytes ?? 0;
+    message.response_uri_prefix_bytes = object.response_uri_prefix_bytes ?? 0;
+    return message;
+  },
+};
+
+function createBaseResourceNavigationReadRule(): ResourceNavigationReadRule {
+  return { paths: [], mode: "" };
+}
+
+export const ResourceNavigationReadRule: MessageFns<ResourceNavigationReadRule> = {
+  fromJSON(object: any): ResourceNavigationReadRule {
+    return {
+      paths: globalThis.Array.isArray(object?.paths)
+        ? object.paths.map((e: any) => globalThis.String(e))
+        : [],
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+    };
+  },
+
+  toJSON(message: ResourceNavigationReadRule): unknown {
+    const obj: any = {};
+    if (message.paths?.length) {
+      obj.paths = message.paths;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResourceNavigationReadRule>, I>>(base?: I): ResourceNavigationReadRule {
+    return ResourceNavigationReadRule.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResourceNavigationReadRule>, I>>(object: I): ResourceNavigationReadRule {
+    const message = createBaseResourceNavigationReadRule();
+    message.paths = object.paths?.map((e) => e) || [];
+    message.mode = object.mode ?? "";
     return message;
   },
 };
@@ -20419,6 +20759,7 @@ function createBaseResourceNavigationSearchOptions(): ResourceNavigationSearchOp
     excluded_resource_uris: [],
     files_only: undefined,
     excluded_subtree_uris: [],
+    content_output: "",
   };
 }
 
@@ -20446,6 +20787,7 @@ export const ResourceNavigationSearchOptions: MessageFns<ResourceNavigationSearc
       excluded_subtree_uris: globalThis.Array.isArray(object?.excluded_subtree_uris)
         ? object.excluded_subtree_uris.map((e: any) => globalThis.String(e))
         : [],
+      content_output: isSet(object.content_output) ? globalThis.String(object.content_output) : "",
     };
   },
 
@@ -20490,6 +20832,9 @@ export const ResourceNavigationSearchOptions: MessageFns<ResourceNavigationSearc
     if (message.excluded_subtree_uris?.length) {
       obj.excluded_subtree_uris = message.excluded_subtree_uris;
     }
+    if (message.content_output !== "") {
+      obj.content_output = message.content_output;
+    }
     return obj;
   },
 
@@ -20513,6 +20858,7 @@ export const ResourceNavigationSearchOptions: MessageFns<ResourceNavigationSearc
     message.excluded_resource_uris = object.excluded_resource_uris?.map((e) => e) || [];
     message.files_only = object.files_only ?? undefined;
     message.excluded_subtree_uris = object.excluded_subtree_uris?.map((e) => e) || [];
+    message.content_output = object.content_output ?? "";
     return message;
   },
 };
@@ -20636,6 +20982,11 @@ function createBaseResourceNavigationResultDTO(): ResourceNavigationResultDTO {
     line_offset: undefined,
     matches: [],
     contexts: [],
+    coverage: "",
+    counts: [],
+    skip_counts: {},
+    skip_examples: [],
+    effective_depth: undefined,
   };
 }
 
@@ -20661,6 +21012,28 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
       contexts: globalThis.Array.isArray(object?.contexts)
         ? object.contexts.map((e: any) => ResourceNavigationContextDTO.fromJSON(e))
         : [],
+      coverage: isSet(object.coverage) ? globalThis.String(object.coverage) : "",
+      counts: globalThis.Array.isArray(object?.counts)
+        ? object.counts.map((e: any) => ResourceNavigationCountDTO.fromJSON(e))
+        : [],
+      skip_counts: isObject(object.skip_counts)
+        ? (globalThis.Object.entries(object.skip_counts) as [string, any][]).reduce(
+          (acc: { [key: string]: number }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.Number(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      skip_examples: globalThis.Array.isArray(object?.skip_examples)
+        ? object.skip_examples.map((e: any) => globalThis.String(e))
+        : [],
+      effective_depth: isSet(object.effective_depth) ? globalThis.Number(object.effective_depth) : undefined,
     };
   },
 
@@ -20705,6 +21078,27 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     if (message.contexts?.length) {
       obj.contexts = message.contexts.map((e) => ResourceNavigationContextDTO.toJSON(e));
     }
+    if (message.coverage !== "") {
+      obj.coverage = message.coverage;
+    }
+    if (message.counts?.length) {
+      obj.counts = message.counts.map((e) => ResourceNavigationCountDTO.toJSON(e));
+    }
+    if (message.skip_counts) {
+      const entries = globalThis.Object.entries(message.skip_counts) as [string, number][];
+      if (entries.length > 0) {
+        obj.skip_counts = {};
+        entries.forEach(([k, v]) => {
+          obj.skip_counts[k] = Math.round(v);
+        });
+      }
+    }
+    if (message.skip_examples?.length) {
+      obj.skip_examples = message.skip_examples;
+    }
+    if (message.effective_depth !== undefined) {
+      obj.effective_depth = Math.round(message.effective_depth);
+    }
     return obj;
   },
 
@@ -20728,6 +21122,91 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     message.line_offset = object.line_offset ?? undefined;
     message.matches = object.matches?.map((e) => ResourceNavigationMatchDTO.fromPartial(e)) || [];
     message.contexts = object.contexts?.map((e) => ResourceNavigationContextDTO.fromPartial(e)) || [];
+    message.coverage = object.coverage ?? "";
+    message.counts = object.counts?.map((e) => ResourceNavigationCountDTO.fromPartial(e)) || [];
+    message.skip_counts = (globalThis.Object.entries(object.skip_counts ?? {}) as [string, number][]).reduce(
+      (acc: { [key: string]: number }, [key, value]: [string, number]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.Number(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.skip_examples = object.skip_examples?.map((e) => e) || [];
+    message.effective_depth = object.effective_depth ?? undefined;
+    return message;
+  },
+};
+
+function createBaseResourceNavigationResultDTO_SkipCountsEntry(): ResourceNavigationResultDTO_SkipCountsEntry {
+  return { key: "", value: 0 };
+}
+
+export const ResourceNavigationResultDTO_SkipCountsEntry: MessageFns<ResourceNavigationResultDTO_SkipCountsEntry> = {
+  fromJSON(object: any): ResourceNavigationResultDTO_SkipCountsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.Number(object.value) : 0,
+    };
+  },
+
+  toJSON(message: ResourceNavigationResultDTO_SkipCountsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== 0) {
+      obj.value = Math.round(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResourceNavigationResultDTO_SkipCountsEntry>, I>>(
+    base?: I,
+  ): ResourceNavigationResultDTO_SkipCountsEntry {
+    return ResourceNavigationResultDTO_SkipCountsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResourceNavigationResultDTO_SkipCountsEntry>, I>>(
+    object: I,
+  ): ResourceNavigationResultDTO_SkipCountsEntry {
+    const message = createBaseResourceNavigationResultDTO_SkipCountsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? 0;
+    return message;
+  },
+};
+
+function createBaseResourceNavigationCountDTO(): ResourceNavigationCountDTO {
+  return { uri: "", matching_lines: 0 };
+}
+
+export const ResourceNavigationCountDTO: MessageFns<ResourceNavigationCountDTO> = {
+  fromJSON(object: any): ResourceNavigationCountDTO {
+    return {
+      uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
+      matching_lines: isSet(object.matching_lines) ? globalThis.Number(object.matching_lines) : 0,
+    };
+  },
+
+  toJSON(message: ResourceNavigationCountDTO): unknown {
+    const obj: any = {};
+    if (message.uri !== "") {
+      obj.uri = message.uri;
+    }
+    if (message.matching_lines !== 0) {
+      obj.matching_lines = Math.round(message.matching_lines);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResourceNavigationCountDTO>, I>>(base?: I): ResourceNavigationCountDTO {
+    return ResourceNavigationCountDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResourceNavigationCountDTO>, I>>(object: I): ResourceNavigationCountDTO {
+    const message = createBaseResourceNavigationCountDTO();
+    message.uri = object.uri ?? "";
+    message.matching_lines = object.matching_lines ?? 0;
     return message;
   },
 };
@@ -21389,6 +21868,7 @@ function createBaseSessionTurnBootstrapDTO(): SessionTurnBootstrapDTO {
     event_cursor: undefined,
     projection_epoch: 0,
     thread_id: "",
+    thread_selection: undefined,
   };
 }
 
@@ -21410,6 +21890,9 @@ export const SessionTurnBootstrapDTO: MessageFns<SessionTurnBootstrapDTO> = {
       event_cursor: isSet(object.event_cursor) ? globalThis.String(object.event_cursor) : undefined,
       projection_epoch: isSet(object.projection_epoch) ? globalThis.Number(object.projection_epoch) : 0,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      thread_selection: isSet(object.thread_selection)
+        ? ThreadSelectionDTO.fromJSON(object.thread_selection)
+        : undefined,
     };
   },
 
@@ -21448,6 +21931,9 @@ export const SessionTurnBootstrapDTO: MessageFns<SessionTurnBootstrapDTO> = {
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
     }
+    if (message.thread_selection !== undefined) {
+      obj.thread_selection = ThreadSelectionDTO.toJSON(message.thread_selection);
+    }
     return obj;
   },
 
@@ -21471,42 +21957,102 @@ export const SessionTurnBootstrapDTO: MessageFns<SessionTurnBootstrapDTO> = {
     message.event_cursor = object.event_cursor ?? undefined;
     message.projection_epoch = object.projection_epoch ?? 0;
     message.thread_id = object.thread_id ?? "";
+    message.thread_selection = (object.thread_selection !== undefined && object.thread_selection !== null)
+      ? ThreadSelectionDTO.fromPartial(object.thread_selection)
+      : undefined;
     return message;
   },
 };
 
-function createBaseSessionUpdateRequest(): SessionUpdateRequest {
-  return { agent_id: undefined, model: undefined };
+function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
+  return { session_id: "", thread_id: "", agent_id: "", model_plan_id: "", revision: 0 };
 }
 
-export const SessionUpdateRequest: MessageFns<SessionUpdateRequest> = {
-  fromJSON(object: any): SessionUpdateRequest {
+export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
+  fromJSON(object: any): ThreadSelectionDTO {
     return {
-      agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
-      model: isSet(object.model) ? ModelReferenceDTO.fromJSON(object.model) : undefined,
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : "",
+      model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : "",
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
     };
   },
 
-  toJSON(message: SessionUpdateRequest): unknown {
+  toJSON(message: ThreadSelectionDTO): unknown {
     const obj: any = {};
-    if (message.agent_id !== undefined) {
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.agent_id !== "") {
       obj.agent_id = message.agent_id;
     }
-    if (message.model !== undefined) {
-      obj.model = ModelReferenceDTO.toJSON(message.model);
+    if (message.model_plan_id !== "") {
+      obj.model_plan_id = message.model_plan_id;
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionUpdateRequest>, I>>(base?: I): SessionUpdateRequest {
-    return SessionUpdateRequest.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<ThreadSelectionDTO>, I>>(base?: I): ThreadSelectionDTO {
+    return ThreadSelectionDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionUpdateRequest>, I>>(object: I): SessionUpdateRequest {
-    const message = createBaseSessionUpdateRequest();
+  fromPartial<I extends Exact<DeepPartial<ThreadSelectionDTO>, I>>(object: I): ThreadSelectionDTO {
+    const message = createBaseThreadSelectionDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.agent_id = object.agent_id ?? "";
+    message.model_plan_id = object.model_plan_id ?? "";
+    message.revision = object.revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseThreadSelectionUpdateRequest(): ThreadSelectionUpdateRequest {
+  return { expected_revision: 0, agent_id: undefined, model_plan_id: undefined, use_agent_default: undefined };
+}
+
+export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateRequest> = {
+  fromJSON(object: any): ThreadSelectionUpdateRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+      agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
+      model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : undefined,
+      use_agent_default: isSet(object.use_agent_default) ? globalThis.Boolean(object.use_agent_default) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadSelectionUpdateRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    if (message.agent_id !== undefined) {
+      obj.agent_id = message.agent_id;
+    }
+    if (message.model_plan_id !== undefined) {
+      obj.model_plan_id = message.model_plan_id;
+    }
+    if (message.use_agent_default !== undefined) {
+      obj.use_agent_default = message.use_agent_default;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadSelectionUpdateRequest>, I>>(base?: I): ThreadSelectionUpdateRequest {
+    return ThreadSelectionUpdateRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadSelectionUpdateRequest>, I>>(object: I): ThreadSelectionUpdateRequest {
+    const message = createBaseThreadSelectionUpdateRequest();
+    message.expected_revision = object.expected_revision ?? 0;
     message.agent_id = object.agent_id ?? undefined;
-    message.model = (object.model !== undefined && object.model !== null)
-      ? ModelReferenceDTO.fromPartial(object.model)
-      : undefined;
+    message.model_plan_id = object.model_plan_id ?? undefined;
+    message.use_agent_default = object.use_agent_default ?? undefined;
     return message;
   },
 };
@@ -26001,35 +26547,33 @@ export const WorkspaceDefaultAgentUpdateRequest: MessageFns<WorkspaceDefaultAgen
   },
 };
 
-function createBaseWorkspaceDefaultModelUpdateRequest(): WorkspaceDefaultModelUpdateRequest {
-  return { model: undefined };
+function createBaseWorkspaceDefaultModelPlanUpdateRequest(): WorkspaceDefaultModelPlanUpdateRequest {
+  return { model_plan_id: "" };
 }
 
-export const WorkspaceDefaultModelUpdateRequest: MessageFns<WorkspaceDefaultModelUpdateRequest> = {
-  fromJSON(object: any): WorkspaceDefaultModelUpdateRequest {
-    return { model: isSet(object.model) ? ModelReferenceDTO.fromJSON(object.model) : undefined };
+export const WorkspaceDefaultModelPlanUpdateRequest: MessageFns<WorkspaceDefaultModelPlanUpdateRequest> = {
+  fromJSON(object: any): WorkspaceDefaultModelPlanUpdateRequest {
+    return { model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : "" };
   },
 
-  toJSON(message: WorkspaceDefaultModelUpdateRequest): unknown {
+  toJSON(message: WorkspaceDefaultModelPlanUpdateRequest): unknown {
     const obj: any = {};
-    if (message.model !== undefined) {
-      obj.model = ModelReferenceDTO.toJSON(message.model);
+    if (message.model_plan_id !== "") {
+      obj.model_plan_id = message.model_plan_id;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<WorkspaceDefaultModelUpdateRequest>, I>>(
+  create<I extends Exact<DeepPartial<WorkspaceDefaultModelPlanUpdateRequest>, I>>(
     base?: I,
-  ): WorkspaceDefaultModelUpdateRequest {
-    return WorkspaceDefaultModelUpdateRequest.fromPartial(base ?? ({} as any));
+  ): WorkspaceDefaultModelPlanUpdateRequest {
+    return WorkspaceDefaultModelPlanUpdateRequest.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<WorkspaceDefaultModelUpdateRequest>, I>>(
+  fromPartial<I extends Exact<DeepPartial<WorkspaceDefaultModelPlanUpdateRequest>, I>>(
     object: I,
-  ): WorkspaceDefaultModelUpdateRequest {
-    const message = createBaseWorkspaceDefaultModelUpdateRequest();
-    message.model = (object.model !== undefined && object.model !== null)
-      ? ModelReferenceDTO.fromPartial(object.model)
-      : undefined;
+  ): WorkspaceDefaultModelPlanUpdateRequest {
+    const message = createBaseWorkspaceDefaultModelPlanUpdateRequest();
+    message.model_plan_id = object.model_plan_id ?? "";
     return message;
   },
 };

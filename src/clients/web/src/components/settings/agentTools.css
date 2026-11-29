@@ -1,107 +1,44 @@
-.composer-tool-control {
-  position: relative;
-  display: inline-flex;
-}
-
-.composer-tool-button .codicon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  font-size: 14px;
-  line-height: 14px;
-}
-
-.composer-tool-menu {
-  display: flex;
-  flex-direction: column;
-  width: min(460px, calc(100vw - 32px), var(--anchored-overlay-available-width, 460px));
-  max-height: min(620px, 72vh, var(--anchored-overlay-available-height, 620px));
-  border: 1px solid var(--bt-panel-border);
-  border-radius: var(--bt-radius-large);
-  background: var(--bt-menu-background);
-  color: var(--bt-menu-foreground);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--bt-text-primary) 18%, transparent);
-  overflow: hidden;
-}
-
-.composer-tool-menu-inline {
-  width: 100%;
-  max-height: none;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  background: transparent;
-}
-
-.composer-tool-control-inline {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-}
-
-.native-workspace-tools {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: auto;
+/* 共用 Settings 正文的滚动区域。 */
+.configuration-agent-tools {
   container: tools-panel / inline-size;
 }
 
-.native-workspace-tools > header {
-  display: flex;
-  flex-wrap: wrap;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--bt-panel-border);
+.configuration-agent-tools > summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-tool-count {
   color: var(--bt-text-muted);
+  font-size: var(--bt-font-size-small);
+  margin-inline-start: 8px;
 }
 
-.native-workspace-tools > header label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.native-workspace-tools select {
+.composer-tool-menu {
   min-width: 0;
-  max-width: 100%;
-  padding: 4px 8px;
-}
-
-.composer-tool-control-inline > .composer-tool-menu {
-  flex: 1;
-  min-height: 0;
+  padding-inline-start: 12px;
 }
 
 .composer-tool-test-confirm {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: color-mix(in srgb, var(--bt-text-primary) 38%, transparent);
-}
-
-.composer-tool-test-confirm > section {
-  display: grid;
-  gap: 10px;
-  width: min(440px, 100%);
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
   max-height: 80vh;
   overflow: auto;
   padding: 18px;
-  border: 1px solid var(--bt-panel-border);
+  border: 1px solid var(--vscode-widget-border, var(--bt-panel-border));
   border-radius: var(--bt-radius-large);
-  background: var(--bt-menu-background);
-  color: var(--bt-menu-foreground);
-  box-shadow: 0 8px 28px color-mix(in srgb, var(--bt-text-primary) 24%, transparent);
+  background: var(--vscode-quickInput-background);
+  color: var(--vscode-quickInput-foreground);
+  box-shadow: 0 8px 28px var(--vscode-widget-shadow);
 }
+
+.composer-tool-test-confirm[open] { display: grid; gap: 10px; }
+.composer-tool-test-confirm::backdrop {
+  background: color-mix(in srgb, var(--bt-text-primary) 24%, transparent);
+}
+
+.composer-tool-test-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .composer-tool-test-confirm label {
   display: flex;
@@ -113,25 +50,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 42px;
-  padding: 7px 9px 7px 12px;
-  border-bottom: 1px solid var(--bt-panel-border);
-}
-
-.composer-tool-menu-header > div {
-  display: flex;
-  align-items: baseline;
   gap: 8px;
-  min-width: 0;
+  min-height: 32px;
 }
 
-.composer-tool-menu-header strong {
-  font-size: var(--bt-font-size);
-  font-weight: 600;
-}
-
-.composer-tool-menu-header span,
+.composer-tool-menu-header small,
 .composer-tool-group-toggle small {
   color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
@@ -160,17 +83,9 @@
   cursor: not-allowed;
 }
 
-.composer-tool-menu-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.composer-tool-refresh,
-.composer-tool-close {
-  width: 24px !important;
-  height: 24px !important;
-  min-width: 24px !important;
+.composer-tool-refresh {
+  flex: 0 0 24px;
+  height: 24px;
   padding: 0 !important;
 }
 
@@ -185,9 +100,6 @@
 }
 
 .composer-tool-tree {
-  min-height: 120px;
-  overflow: auto;
-  scrollbar-gutter: stable;
   padding: 5px 0 7px;
 }
 
@@ -282,7 +194,6 @@
 @container tools-panel (width < 450px) {
   .composer-tool-item { grid-template-columns: minmax(0, 1fr); padding-left: 12px; }
   .composer-tool-test-summary { justify-self: end; }
-  .composer-tool-menu-header { flex-wrap: wrap; }
 }
 
 .composer-tool-item:hover {
@@ -436,39 +347,4 @@
   color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
   text-align: center;
-}
-
-@media (max-width: 640px) {
-  .composer-tool-menu {
-    max-height: 66vh;
-  }
-
-  .composer-tool-item {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .composer-tool-test-summary {
-    justify-content: flex-start;
-    padding-left: 22px;
-  }
-}
-
-/* 依实际输入区宽度紧凑化；发送和停止不参与压缩。 */
-.new-chat-input-container { container: composer / inline-size; }
-.composer-actions-left { flex: 1 1 0; }
-.composer-actions-right { flex: 0 0 auto; }
-.composer-more-control { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
-.send-button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
-@container composer (width < 600px) {
-  .composer-hint { display: none; }
-}
-@container composer (width < 400px) {
-  .sessions-chat-config-toolbar .composer-agent-control,
-  .sessions-chat-config-toolbar .composer-model-control { flex: 0 0 22px; width: 22px; min-width: 0; }
-  .composer-agent-button,
-  .composer-model-pill { width: 22px !important; min-width: 22px !important; padding: 0 !important; justify-content: center !important; }
-  .composer-agent-label,
-  .composer-model-label,
-  .composer-model-pill > .codicon-chevron-down { display: none; }
-  .composer-model-pill.configuration-error > .composer-picker-button-icon { display: none; }
 }

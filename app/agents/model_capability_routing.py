@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ExtendedModelResponse
@@ -15,14 +16,27 @@ from langchain_core.callbacks.manager import (
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
+from app.agents.model_retry_policy import (
+    CURRENT_MODEL_ATTEMPT,
+    ModelAttempt,
+    ModelCandidateDeferred,
+    ModelCooldown,
+    retry_notice,
+)
 from app.agents.provider_capabilities import (
     ProviderCapability,
     detect_required_capabilities_from_messages,
     parse_provider_capabilities,
 )
-from app.core.failures import failure_detail, is_provider_failure
+from app.core.failures import (
+    failure_detail,
+    is_provider_failure,
+    mark_public_failure,
+    public_failure_message,
+)
 from app.core.turn_execution_scope import ScopeCancelledError
 from app.domain.context_compaction import ContextCapacityError
+from app.runtime.provider_errors import classify_provider_failure
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +47,7 @@ class ProviderModelCandidate:
     model_id: str
     model: BaseChatModel
     capabilities: frozenset[ProviderCapability]
+    cooldown: ModelCooldown = field(default_factory=ModelCooldown, repr=False, compare=False)
 
 
 MODEL_FAILED_CUSTOM_EVENT = "boxteam_model_failed"
@@ -49,9 +64,11 @@ class ProviderCapabilityError(RuntimeError):
     """实际模型请求的必要能力不足；属于本地候选拒绝。"""
 
 
-def require_provider_capabilities(model: BaseChatModel, messages: Iterable[object]) -> None:
+def require_provider_capabilities(
+    model: BaseChatModel, messages: Iterable[object], *, candidate: ProviderModelCandidate | None = None,
+) -> None:
     """只核已投影的实际请求；能力取本次候选或构造时冻结的模型 profile。"""
-    candidate = _SELECTED_PROVIDER.get()
+    candidate = candidate if candidate is not None else _SELECTED_PROVIDER.get()
     if candidate is not None and candidate.model is model:
         capabilities = candidate.capabilities
     else:
@@ -91,11 +108,28 @@ def _response_has_visible_output(
     return False
 
 
-def _visible_output_error(candidate: ProviderModelCandidate) -> RuntimeError:
-    return RuntimeError(
+class RejectedModelResponse(RuntimeError):
+    """候选有响应，但输出不满足本次调用合同。"""
+
+
+def _visible_output_error(candidate: ProviderModelCandidate) -> RejectedModelResponse:
+    return RejectedModelResponse(
         "模型只返回内部推理，没有用户可见正文或工具调用。"
         f" provider_id={candidate.provider_id} model={candidate.model_id}"
     )
+
+
+def _check_candidate_output(
+    response: ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any],
+    candidate: ProviderModelCandidate, *, last: bool,
+) -> None:
+    if _response_has_visible_output(response):
+        return
+    if not last:
+        raise _visible_output_error(candidate)
+    if attempt := CURRENT_MODEL_ATTEMPT.get():
+        # 末项仍交给 AgentLoop 原业务校验。只有可接纳的回复才能恢复探测状态。
+        attempt.response_rejected = True
 
 
 def _failure_payload(
@@ -112,8 +146,104 @@ def _failure_payload(
     }
 
 
+_T = TypeVar("_T")
+
+
+class _CandidateRoute:
+    def __init__(self, candidates: Sequence[ProviderModelCandidate]) -> None:
+        self.candidates = candidates
+        self.last_error: Exception | None = None
+        self.deferred: ModelCandidateDeferred | None = None
+
+    def _skip(self, candidate: ProviderModelCandidate, error: ModelCandidateDeferred) -> None:
+        logger.info("跳过模型候选: provider_id=%s model=%s reason=%s", candidate.provider_id, candidate.model_id, error)
+        if self.deferred is None or (
+            error.retry_at is not None
+            and (self.deferred.retry_at is None or error.retry_at < self.deferred.retry_at)
+        ):
+            self.deferred = error
+
+    @contextmanager
+    def attempt(self, index: int, candidate: ProviderModelCandidate) -> Iterator[ModelAttempt]:
+        route = ModelAttempt(candidate.cooldown, lambda: any(
+            other.cooldown.deferred() is None for other in self.candidates[index + 1:]
+        ))
+        selected_token = _SELECTED_PROVIDER.set(candidate)
+        attempt_token = CURRENT_MODEL_ATTEMPT.set(route)
+        error: Exception | None = None
+        accepted = False
+        try:
+            if deferred := candidate.cooldown.deferred():
+                raise deferred
+            yield route
+            accepted = not route.response_rejected
+        except Exception as failure:
+            error = failure
+            raise
+        finally:
+            CURRENT_MODEL_ATTEMPT.reset(attempt_token)
+            _SELECTED_PROVIDER.reset(selected_token)
+            route.settle(accepted=accepted, error=error)
+            if route.probe:
+                logger.info(
+                    "模型候选恢复探测已结算: provider_id=%s model=%s sent=%s accepted=%s",
+                    candidate.provider_id, candidate.model_id, bool(route.sends), accepted,
+                )
+
+    def failure(
+        self, candidate: ProviderModelCandidate, error: Exception,
+    ) -> dict[str, Any] | None:
+        if isinstance(error, ModelCandidateDeferred):
+            self._skip(candidate, error)
+            return None
+        if isinstance(error, (ContextCapacityError, ProviderCapabilityError)):
+            self.last_error = error
+            logger.info("模型候选准备拒绝: provider_id=%s model=%s: %s", candidate.provider_id, candidate.model_id, error)
+            return None
+        if isinstance(error, ScopeCancelledError):
+            raise error
+        if isinstance(error, RejectedModelResponse):
+            self.last_error = error
+            return _failure_payload(candidate, RuntimeError(str(error)), error_message=str(error))
+        if is_provider_failure(error):
+            self.last_error = error
+            if (retry_at := classify_provider_failure(error).retry_at) is not None:
+                deferred = candidate.cooldown.deferred()
+                if deferred is not None and deferred.retry_at is not None:
+                    retry_at = max(retry_at, deferred.retry_at)
+                mark_public_failure(error, f"{public_failure_message(error)}（{retry_notice(retry_at)}）")
+            return _failure_payload(candidate, error, error_message=failure_detail(
+                error, stage="model-provider",
+                label=f"模型候选调用失败: provider_id={candidate.provider_id}, model={candidate.model_id}",
+            ))
+        raise error
+
+    def exhausted(self) -> Exception:
+        return self.last_error or self.deferred or RuntimeError("模型能力路由没有产生可执行候选")
+
+
+async def route_model_candidates(
+    candidates: Sequence[ProviderModelCandidate],
+    attempt: Callable[[ProviderModelCandidate, bool], Awaitable[_T]],
+    failure: Callable[[dict[str, Any]], Awaitable[None]],
+) -> _T:
+    """正式与派生共用候选路由，实际发送 owner 在接纳后提交。"""
+    route = _CandidateRoute(candidates)
+    for index, candidate in enumerate(candidates):
+        control: ModelAttempt | None = None
+        try:
+            with route.attempt(index, candidate) as control:
+                return await attempt(candidate, index == len(candidates) - 1)
+        except Exception as error:
+            if payload := route.failure(candidate, error):
+                await failure(payload)
+            if control is not None and control.visible_text:
+                raise
+    raise route.exhausted()
+
+
 class CapabilityRoutingMiddleware(AgentMiddleware[Any, Any, Any]):
-    """按配置顺序准备候选，由实际投影核验容量和能力后才发送。"""
+    """按冻结顺序检查候选，由实际投影核验后派发。"""
 
     def __init__(self, candidates: Sequence[ProviderModelCandidate]) -> None:
         if not candidates:
@@ -125,121 +255,47 @@ class CapabilityRoutingMiddleware(AgentMiddleware[Any, Any, Any]):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        last_error: Exception | None = None
-        candidates = self._candidates
-        for index, candidate in enumerate(candidates):
-            token = _SELECTED_PROVIDER.set(candidate)
+        route = _CandidateRoute(self._candidates)
+        for index, candidate in enumerate(self._candidates):
+            control: ModelAttempt | None = None
             try:
-                response = handler(request.override(model=candidate.model))
-            except (ContextCapacityError, ProviderCapabilityError) as error:
-                last_error = error
-                logger.info("模型候选准备拒绝: provider_id=%s model=%s: %s",
-                            candidate.provider_id, candidate.model_id, error)
-                continue
-            except ScopeCancelledError:
-                # 父 turn 的用户中断、Job 总超时和内部执行取消都已经是
-                # 明确的执行边界，不能被 fallback 当成 provider 失败再次发起请求。
-                # 只有适配器标记的上游请求/流迭代异常才能触发 fallback。
-                raise
+                with route.attempt(index, candidate) as control:
+                    response = handler(request.override(model=candidate.model))
+                    _check_candidate_output(response, candidate, last=index == len(self._candidates) - 1)
+                    return response
             except Exception as error:
-                if not is_provider_failure(error):
+                if payload := route.failure(candidate, error):
+                    dispatch_custom_event(MODEL_FAILED_CUSTOM_EVENT, payload)
+                if control is not None and control.visible_text:
                     raise
-                last_error = error
-                dispatch_custom_event(
-                    MODEL_FAILED_CUSTOM_EVENT,
-                    _failure_payload(candidate, error, error_message=failure_detail(
-                        error, stage="model-provider",
-                        label=f"模型候选调用失败: provider_id={candidate.provider_id}, model={candidate.model_id}",
-                    )),
-                )
-                continue
-            finally:
-                _SELECTED_PROVIDER.reset(token)
-
-            if (
-                index == len(candidates) - 1
-                or _response_has_visible_output(response)
-            ):
-                return response
-            error = _visible_output_error(candidate)
-            last_error = error
-            logger.warning(
-                "模型候选只返回内部推理，准备尝试 fallback: provider_id=%s model=%s",
-                candidate.provider_id,
-                candidate.model_id,
-            )
-            dispatch_custom_event(
-                MODEL_FAILED_CUSTOM_EVENT,
-                _failure_payload(candidate, error, error_message=str(error)),
-            )
-        if last_error is None:
-            raise RuntimeError("模型能力路由没有产生可执行候选")
-        raise last_error
+        raise route.exhausted()
 
     async def awrap_model_call(
         self,
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        last_error: Exception | None = None
-        candidates = self._candidates
-        for index, candidate in enumerate(candidates):
-            token = _SELECTED_PROVIDER.set(candidate)
-            try:
-                response = await handler(request.override(model=candidate.model))
-            except (ContextCapacityError, ProviderCapabilityError) as error:
-                last_error = error
-                logger.info("模型候选准备拒绝: provider_id=%s model=%s: %s",
-                            candidate.provider_id, candidate.model_id, error)
-                continue
-            except ScopeCancelledError:
-                # 取消不是 provider 能力降级；保留原始 reason 交给 Job/stream
-                # 状态机分类，避免 backup_4 覆盖用户选择或把 Job 继续拖成 running。
-                raise
-            except Exception as error:
-                if not is_provider_failure(error):
-                    raise
-                last_error = error
-                await adispatch_custom_event(
-                    MODEL_FAILED_CUSTOM_EVENT,
-                    _failure_payload(candidate, error, error_message=failure_detail(
-                        error, stage="model-provider",
-                        label=f"模型候选调用失败: provider_id={candidate.provider_id}, model={candidate.model_id}",
-                    )),
-                )
-                continue
-            finally:
-                _SELECTED_PROVIDER.reset(token)
+        async def attempt(candidate: ProviderModelCandidate, last: bool):
+            response = await handler(request.override(model=candidate.model))
+            _check_candidate_output(response, candidate, last=last)
+            return response
 
-            if (
-                index == len(candidates) - 1
-                or _response_has_visible_output(response)
-            ):
-                return response
-            error = _visible_output_error(candidate)
-            last_error = error
-            logger.warning(
-                "模型候选只返回内部推理，准备尝试 fallback: provider_id=%s model=%s",
-                candidate.provider_id,
-                candidate.model_id,
-            )
-            await adispatch_custom_event(
-                MODEL_FAILED_CUSTOM_EVENT,
-                _failure_payload(candidate, error, error_message=str(error)),
-            )
-        if last_error is None:
-            raise RuntimeError("模型能力路由没有产生可执行候选")
-        raise last_error
+        async def failure(payload: dict[str, Any]) -> None:
+            await adispatch_custom_event(MODEL_FAILED_CUSTOM_EVENT, payload)
+
+        return await route_model_candidates(self._candidates, attempt, failure)
 
 
 def build_provider_model_candidate(
     *,
     provider: dict[str, Any],
     model: BaseChatModel,
+    cooldown: ModelCooldown,
 ) -> ProviderModelCandidate:
     return ProviderModelCandidate(
         provider_id=provider["provider_id"],
         model_id=provider["model_id"],
         model=model,
         capabilities=frozenset(parse_provider_capabilities(provider)),
+        cooldown=cooldown,
     )

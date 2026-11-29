@@ -32,7 +32,9 @@ Provider 新输入的密码只发送到冻结目标的命名密钥库，不进�
 
 服务适配器与新增模型使用同一个可输入的目录下拉框，搜索、手填和选择不拆成额外入口；目录读取失败显示原因，仍允许编辑名称。连接模板只补缺失的地址和协议，不清空既有字段、不改显示名或重置推理／流式参数；手填及未知目录项不推断协议，新增 Provider 也不强制覆盖父节点协议。协议编辑不得顺带更改服务适配器。
 
-新会话默认值只在用户打开原 Quick Input 时读取 active Agent 目录，复用原 SessionDefaults API；明确固定 Gateway／工作区及连接路由。它与来源的未保存定义和 `default_agent` 草稿分开，成功消费完整回执，失败只重读原 owner，不重投、不修改既有 Session，不建立另一份默认值缓存或轮询。
+`agents.tsx` 在同一原生 Settings Pane 内呈现来源定义和工作区默认值。来源定义与 `default_agent` 候选来自所选父链及同源草稿。工作区默认值复用 AgentDirectory 和 SessionDefaults API，固定 Gateway／工作区及连接路由。成功消费完整回执，失败重读原 owner。Thread 改选经其 Composer 提交。
+
+`modelPlans.tsx` 在同一 Settings Pane 展示模型方案列表及详情。方案及其成员选择读取当前 JSONC 草稿和同一来源的父链，复用原保存入口。Agent 的工作区默认覆盖单独使用 SessionDefaults API，候选读取与 Composer 共用同一工作区的已生效方案目录。
 
 打开来源 JSONC 的原命令同时消费明确目标／来源参数与交互选择，复用同一 owner 和编辑器投影。Quick Access 可指定原组、预览／固定、侧开或后台；异步读取前捕获选项，身份失效或原组关闭时拒绝打开，不重绑其它草稿。
 

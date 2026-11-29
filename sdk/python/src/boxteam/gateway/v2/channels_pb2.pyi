@@ -526,14 +526,16 @@ class ChannelRuntimeEventDTO(_message.Message):
     def __init__(self, instance_id: _Optional[str] = ..., registration_id: _Optional[str] = ..., provider_id: _Optional[str] = ..., stream_id: _Optional[str] = ..., sequence: _Optional[int] = ..., event_id: _Optional[str] = ..., occurred_at: _Optional[str] = ..., kind: _Optional[str] = ..., account_id: _Optional[str] = ..., message: _Optional[_Union[ChannelInboundMessage, _Mapping]] = ..., account_status: _Optional[_Union[ChannelAccountRuntimeStatus, _Mapping]] = ...) -> None: ...
 
 class ChannelOutboundSegment(_message.Message):
-    __slots__ = ("delivery_id", "segment_index", "text")
+    __slots__ = ("delivery_id", "segment_index", "text", "source_sequence")
     DELIVERY_ID_FIELD_NUMBER: _ClassVar[int]
     SEGMENT_INDEX_FIELD_NUMBER: _ClassVar[int]
     TEXT_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     delivery_id: str
     segment_index: int
     text: str
-    def __init__(self, delivery_id: _Optional[str] = ..., segment_index: _Optional[int] = ..., text: _Optional[str] = ...) -> None: ...
+    source_sequence: int
+    def __init__(self, delivery_id: _Optional[str] = ..., segment_index: _Optional[int] = ..., text: _Optional[str] = ..., source_sequence: _Optional[int] = ...) -> None: ...
 
 class ChannelSendRequest(_message.Message):
     __slots__ = ("target", "account_id", "conversation", "source_message_id", "segment")

@@ -1,8 +1,7 @@
 import { failureSummary } from "../../../shared/core/failurePresentation";
-import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from "../../../web/src/api/workspaceIdentity.js";
+import { gatewayWorkspaceKey, type WorkspaceOwner } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { listAgents } from '../../../web/src/api/workspace.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
@@ -30,26 +29,22 @@ import { publishPanelToolbar, releasePanelToolbar } from '../panelToolbar.js';
 import type { PanelToolbarControl } from '../../../web/src/components/panels/bottomPanel/PanelToolbar.js';
 import type { IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { ThreadInput } from '../threadInput.js';
-import ComposerToolControl from '../../../web/src/components/composer/ComposerToolControl.js';
-import type { Agent } from '../../../web/src/types/backend.js';
 import { ReactSurface } from './surface.js';
 import { TaskView } from './taskView.js';
 import { productStyles } from './productStyles.js';
 import style from './workspacePanelView.css?text';
 import panelStyle from '../../../web/src/styles/foundation/workbenchPanel.css?text';
 
-type PanelKind = 'terminal' | 'browser' | 'automation' | 'tools';
+type PanelKind = 'terminal' | 'browser' | 'automation';
 const panelKinds: Record<string, PanelKind> = {
   'boxteam.workspace.terminal': 'terminal',
   'boxteam.browser.view': 'browser',
   'boxteam.automation.tasks': 'automation',
-  'boxteam.tools.view': 'tools',
 };
 const panelViewIds = Object.fromEntries(Object.entries(panelKinds).map(([id, kind]) => [kind, id])) as Record<PanelKind, string>;
 const panelLabelKeys: Record<PanelKind, string> = {
   terminal: 'workbench.view.workspaceTerminal', browser: 'workbench.view.browser',
   automation: 'workbench.view.automation',
-  tools: 'workbench.view.tools',
 };
 const ToolbarView = createContext<string | null>(null);
 const TerminalMenus = createContext<IContextMenuService | null>(null);
@@ -62,7 +57,6 @@ function NativeProductToolbar({ controls }: { controls: readonly PanelToolbarCon
 }
 const toolbar = (controls: readonly PanelToolbarControl[]) => <NativeProductToolbar controls={controls} />;
 interface ResourceReveal { owner: WorkspaceOwner; resourceId: string }
-export interface AgentToolReveal { target: GatewayWorkspaceRequestTarget; agentId: string }
 
 function WorkspaceConnections({ workspace, input, active, kind, commands, notifications, reveal }: {
   workspace: GatewayWorkspace; input: ThreadInput | null; active: boolean; kind: 'terminal' | 'browser';
@@ -152,49 +146,18 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
 
 function WorkspaceProduct({ kind, workspace, editors, active, input, commands, notifications, reveal }: {
   kind: PanelKind; workspace: GatewayWorkspace; editors: IEditorService; active: boolean; input: ThreadInput | null;
-  commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal | AgentToolReveal;
+  commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal;
 }) {
   const owner = { workspaceKey: gatewayWorkspaceKey(workspace), workspaceId: workspace.workspace_id };
   switch (kind) {
     case 'automation': return <TaskView owner={owner} editors={editors} active={active} goalSessionId={input?.owner.sessionId ?? null} />;
-    case 'terminal': case 'browser': return <WorkspaceConnections workspace={workspace} input={input} active={active} kind={kind} commands={commands} notifications={notifications} reveal={reveal && 'owner' in reveal ? reveal : undefined} />;
-    case 'tools': return <WorkspaceToolManager workspace={workspace} active={active} reveal={reveal && 'target' in reveal ? reveal : undefined} />;
+    case 'terminal': case 'browser': return <WorkspaceConnections workspace={workspace} input={input} active={active} kind={kind} commands={commands} notifications={notifications} reveal={reveal} />;
   }
-}
-
-function WorkspaceToolManager({ workspace, active, reveal }: { workspace: GatewayWorkspace; active: boolean; reveal?: AgentToolReveal }) {
-  const [agents, setAgents] = useState<Agent[] | null>(null);
-  const [selected, setSelected] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState('');
-  useEffect(() => {
-    let disposed = false;
-    setAgents(null); setError(null); setSelected('');
-    void listAgents(0, gatewayWorkspaceKey(workspace)).then(value => {
-      if (disposed) return;
-      setAgents(value);
-      setSelected(reveal?.agentId ?? value.find(agent => agent.workspace_default)?.agent_id ?? value[0]?.agent_id ?? '');
-    }).catch(cause => { if (!disposed) setError(String(cause)); });
-    return () => { disposed = true; };
-  }, [workspace.gateway_id, workspace.workspace_id, reveal?.agentId]);
-  if (error) return <div className="native-workspace-panel-product panel-feedback-host"><p className="panel-feedback" role="alert">{failureSummary(error)}</p></div>;
-  if (!agents) return <div className="native-workspace-panel-product" aria-busy="true" />;
-  if (!agents.length) return <p role="status">{t('composer.tools.noAgents')}</p>;
-  const agent = agents.find(item => item.agent_id === selected);
-  if (reveal && !agent) return <p role="alert">找不到指定工作区中的 Agent：{reveal.agentId}</p>;
-  return <section className="native-workspace-panel-product native-workspace-tools panel-feedback-host" data-agent-id={selected}>
-    {toolbar([{ id: 'agent', kind: 'select', label: t('composer.tools.agentOwner'), icon: 'account', value: selected,
-      options: agents.map(item => ({ value: item.agent_id, label: item.name })), onChange: setSelected }])}
-    <p>{t('composer.tools.workspaceAgentImpact')}</p>
-    {agent ? <ComposerToolControl apiPort={0} agentId={agent.agent_id} workspaceId={gatewayWorkspaceKey(workspace)}
-      inline active={active} onStatus={setStatus} models={agent.models} /> : null}
-    {status ? <p className="panel-feedback" role="status">{status}</p> : null}
-  </section>;
 }
 
 function WorkspacePanelView({ editors, kind, visible, commands, notifications, reveal }: {
   editors: IEditorService; kind: PanelKind; visible: boolean;
-  commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal | AgentToolReveal;
+  commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal;
 }) {
   const snapshot = useSyncExternalStore(workspaceContext.subscribe, workspaceContext.getSnapshot);
   const [visited, setVisited] = useState(new Map<string, GatewayWorkspace>());
@@ -235,8 +198,7 @@ function WorkspacePanelView({ editors, kind, visible, commands, notifications, r
       const input = activeEditor instanceof ThreadInput && activeEditor.owner.workspaceKey === gatewayWorkspaceKey(workspace) ? activeEditor : null;
       return <section key={gatewayWorkspaceKey(workspace)} className="native-workspace-panel-content" hidden={!selected} aria-label={t('workbench.panel.label', t(panelLabelKeys[kind]), workspace.name)}>
         <ToolbarView.Provider value={visible && selected ? panelViewIds[kind] : null}><WorkspaceProduct kind={kind} workspace={workspace} editors={editors} active={visible && selected} input={input} commands={commands} notifications={notifications}
-          reveal={reveal && 'target' in reveal ? reveal.target.gateway_id === workspace.gateway_id && reveal.target.workspace_id === workspace.workspace_id ? reveal : undefined
-            : reveal?.owner.gatewayId === workspace.gateway_id && reveal.owner.workspaceId === workspace.workspace_id ? reveal : undefined} /></ToolbarView.Provider>
+          reveal={reveal?.owner.gatewayId === workspace.gateway_id && reveal.owner.workspaceId === workspace.workspace_id ? reveal : undefined} /></ToolbarView.Provider>
       </section>;
     })}
   </div>;
@@ -247,7 +209,7 @@ export class WorkspacePanelSurface {
   private readonly surface: ReactSurface;
   private readonly kind: PanelKind;
   private visible: boolean;
-  private reveal?: ResourceReveal | AgentToolReveal;
+  private reveal?: ResourceReveal;
   private readonly selectionListener: IDisposable;
   constructor(container: HTMLElement, private readonly editors: IEditorService, id: string, visible: boolean,
     private readonly notifications: INotificationService, private readonly commands: ICommandService,
@@ -267,11 +229,6 @@ export class WorkspacePanelSurface {
   revealResource(owner: WorkspaceOwner, resourceId: string): void {
     selectPanelWorkspace(owner);
     this.reveal = { owner: { ...owner }, resourceId };
-    this.render();
-  }
-  revealAgentTools(target: GatewayWorkspaceRequestTarget, agentId: string): void {
-    selectPanelWorkspace({ gatewayId: target.gateway_id, workspaceId: target.workspace_id });
-    this.reveal = { target: { ...target }, agentId };
     this.render();
   }
   focus(): void { this.surface.focus('.native-workspace-panel-content:not([hidden]) :is(button,input,select)'); }

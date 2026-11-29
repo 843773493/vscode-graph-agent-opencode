@@ -35,6 +35,7 @@ from app.api.deps import (
 from app.api.sessions import router as sessions_router
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import JobEventBus
 from app.core.path_utils import SessionCatalogComponents
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
@@ -44,7 +45,6 @@ from app.domain.background_work import BackgroundTaskHandle, BackgroundTaskStep
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.schemas.internal_v2.goal import GoalStatus, SessionGoalDTO
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationCreateRequest,
     NodeDebugConfigurationUpdateRequest,
@@ -130,15 +130,15 @@ class _RecordingCheckpointAdapter:
 class _CompactorProbe:
     def __init__(self) -> None:
         self.source_calls: list[MutationIntentOwner] = []
-        self.request_calls: list[tuple[MutationIntentOwner, str, ModelReferenceDTO | None, tuple[str, ...], bool]] = []
+        self.request_calls: list[tuple[MutationIntentOwner, str, str, tuple[str, ...], bool]] = []
 
     def source_item_ids(self, owner: MutationIntentOwner) -> tuple[str, ...]:
         self.source_calls.append(owner)
         return ("item-old-history",)
 
     async def request(self, owner: MutationIntentOwner, *, agent_id: str,
-                      preferred_model: ModelReferenceDTO | None, item_ids: tuple[str, ...], manual: bool) -> SimpleNamespace:
-        self.request_calls.append((owner, agent_id, preferred_model, item_ids, manual))
+                      model_plan: dict[str, object], item_ids: tuple[str, ...], manual: bool) -> SimpleNamespace:
+        self.request_calls.append((owner, agent_id, model_plan["model_plan_id"], item_ids, manual))
         return SimpleNamespace(task_id="short-write-compaction")
 
 
@@ -212,8 +212,9 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
     )
     workspace = build_catalog_workspace(run_context.output_root)
     bind_workspace_id(workspace.workspace_root, workspace.workspace_id)
+    config = ConfigService()
     session_service = SessionService(
-        config_service=ConfigService(),
+        config_service=config,
         trace_event_store=TraceEventStore(sessions_dir=workspace.sessions_root),
         workspace_id=workspace.workspace_id,
         path_resolver=workspace.resolver,
@@ -238,6 +239,7 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
             input_reader=lambda ref: messages.accepted_job_message(ref),
         ),
     )
+    session_service.bind_job_service(job_service)
     task_state = WorkspaceStateStore(workspace_root=workspace.workspace_root)
     goal_service = SessionGoalService(
         store=PersistentTaskStore(task_state, workspace_id=workspace.workspace_id, paths=workspace.resolver),
@@ -258,6 +260,7 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
         checkpoint_adapter=checkpoint_adapter,
         job_service=job_service,
         session_service=session_service,
+        config_service=config,
         summarization_compactor=compactor,
     )
 
@@ -299,17 +302,18 @@ async def readonly_compaction(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[ConfigService, RolloutCheckpointSaver, BackgroundTaskRegistry]]:
     document = {
-        "config_version": 4,
+        "config_version": 5,
         "extends": "builtin:workspace",
         "settings": {"workspace": {
-            "llm": {"providers": {
-                "primary": {"config_ref": "#/profiles/selected"},
-                "backup_1": {"config_ref": "#/profiles/unavailable"},
-            }},
-            "agents": {"default": {"model": {
-                "primary": {"provider_id": "primary", "model_id": "default"},
-                "fallbacks": [{"provider_id": "backup_1", "model_id": "default"}],
-            }}},
+            "llm": {
+                "providers": {
+                    "primary": {"config_ref": "#/profiles/selected"},
+                    "backup_1": {"config_ref": "#/profiles/unavailable"},
+                },
+                "model_plans": {"default": {
+                    "fallbacks": [{"provider_id": "backup_1", "model_id": "default"}],
+                }},
+            },
         }},
         "profiles": {
             "selected": {"extends": "builtin:workspace#/profiles/provider.primary", "settings": {
@@ -556,21 +560,23 @@ async def test_compact_http_rejects_foreign_and_invalid_thread_before_checkpoint
 async def test_active_short_write_endpoints_keep_their_contracts(
     harness: _Harness,
 ) -> None:
-    selected_model = ModelReferenceDTO(provider_id="backup_1", model_id="default")
     session_id = await harness.workspace.create_session(
         "原始标题",
-        current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"}),
     )
+    thread_id = harness.workspace.resolver.main_thread_id(session_id)
+    path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/selection"
+    initial_node = harness.workspace.node(session_id)
 
     update = await harness.client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"agent_id": "coder", "model": selected_model.model_dump()},
+        path, json={"expected_revision": 1, "agent_id": "coder", "model_plan_id": "default"},
     )
     assert update.status_code == 200, update.text
-    assert update.json()["data"]["current_agent_id"] == "coder"
-    assert update.json()["data"]["current_model"] == selected_model.model_dump()
-    assert harness.workspace.node(session_id).name == "原始标题"
-    assert (await harness.session_service.get(session_id)).current_agent_id == "coder"
+    assert update.json()["data"] == {
+        "session_id": session_id, "thread_id": thread_id, "agent_id": "coder",
+        "model_plan_id": "default", "revision": 2,
+    }
+    assert harness.workspace.node(session_id) == initial_node
+    assert (await harness.client.get(path)).json()["data"] == update.json()["data"]
 
     compact = await harness.client.post(f"/api/v1/sessions/{session_id}/compact")
     assert compact.status_code == 200, compact.text
@@ -579,7 +585,7 @@ async def test_active_short_write_endpoints_keep_their_contracts(
     owner = MutationIntentOwner(session_id, harness.workspace.resolver.main_thread_id(session_id))
     assert harness.compactor.source_calls == [owner]
     assert harness.compactor.request_calls == [(
-        owner, "coder", selected_model, ("item-old-history",), True,
+        owner, "coder", "default", ("item-old-history",), True,
     )]
     assert compact.json()["data"]["task_id"] == "short-write-compaction"
 
@@ -642,19 +648,20 @@ async def test_stale_goal_control_request_cannot_freeze_current_job_time(harness
 
 
 @pytest.mark.asyncio
-async def test_session_update_keeps_not_found_for_missing_and_folder_nodes(
+async def test_thread_selection_update_keeps_not_found_for_missing_and_folder_nodes(
     harness: _Harness,
 ) -> None:
     folder_id = harness.workspace.create_folder("仅供目录使用")
     missing_session_id = "ses_00000000000070008000000000000000"
+    thread_id = create_prefixed_id("thr")
 
     missing = await harness.client.patch(
-        f"/api/v1/sessions/{missing_session_id}",
-        json={"agent_id": "coder"},
+        f"/api/v1/sessions/{missing_session_id}/threads/{thread_id}/selection",
+        json={"expected_revision": 1, "agent_id": "coder"},
     )
     folder = await harness.client.patch(
-        f"/api/v1/sessions/{folder_id}",
-        json={"agent_id": "coder"},
+        f"/api/v1/sessions/{folder_id}/threads/{thread_id}/selection",
+        json={"expected_revision": 1, "agent_id": "coder"},
     )
 
     assert missing.status_code == 404, missing.text
@@ -663,14 +670,15 @@ async def test_session_update_keeps_not_found_for_missing_and_folder_nodes(
 
 
 @pytest.mark.asyncio
-async def test_session_update_rejects_title_payload(
+async def test_thread_selection_update_rejects_title_payload(
     harness: _Harness,
 ) -> None:
     session_id = await harness.workspace.create_session("保持原名")
+    thread_id = harness.workspace.resolver.main_thread_id(session_id)
 
     response = await harness.client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"title": "不得经同步接口改名"},
+        f"/api/v1/sessions/{session_id}/threads/{thread_id}/selection",
+        json={"expected_revision": 1, "agent_id": "coder", "title": "不得经同步接口改名"},
     )
 
     assert response.status_code == 422, response.text
@@ -678,61 +686,52 @@ async def test_session_update_rejects_title_payload(
 
 
 @pytest.mark.asyncio
-async def test_admitted_session_update_finishes_before_delete_drain(
+async def test_admitted_thread_selection_update_finishes_before_delete_drain(
     harness: _Harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_id = await harness.workspace.create_session(
         "删除前标题",
-        current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"}),
     )
-    initial_updated_at = harness.workspace.node(session_id).updated_at.isoformat()
+    thread_id = harness.workspace.resolver.main_thread_id(session_id)
+    path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/selection"
     write_admitted = asyncio.Event()
     continue_write = asyncio.Event()
-    drain_started = asyncio.Event()
-    drain_snapshot: tuple[str, str] | None = None
-    original_get = harness.session_service.get
-    topology_gate = harness.session_service._navigation_topology_gate
-    original_shared = topology_gate.shared
-    shared_acquisitions = 0
-    shared_acquired = asyncio.Event()
+    preparation_drain_started = asyncio.Event()
+    drain_snapshot: tuple[str, int] | None = None
+    original_admission = harness.job_service.thread_input_admission
+    original_drain = harness.job_service.drain_preparations
 
     @asynccontextmanager
-    async def count_topology_shared():
-        nonlocal shared_acquisitions
-        async with original_shared():
-            shared_acquisitions += 1
-            shared_acquired.set()
-            yield
-
-    async def pause_after_admission(current_session_id: str):
-        result = await original_get(current_session_id)
-        if current_session_id == session_id and not write_admitted.is_set():
+    async def pause_after_admission(current_session_id: str, current_thread_id: str):
+        async with original_admission(current_session_id, current_thread_id):
+            assert (current_session_id, current_thread_id) == (session_id, thread_id)
             write_admitted.set()
             await continue_write.wait()
-        return result
+            yield
 
-    monkeypatch.setattr(harness.session_service, "get", pause_after_admission)
-    monkeypatch.setattr(topology_gate, "shared", count_topology_shared)
+    async def observe_preparation_drain(session_ids):
+        assert session_ids == [session_id]
+        preparation_drain_started.set()
+        await original_drain(session_ids)
+
+    monkeypatch.setattr(harness.job_service, "thread_input_admission", pause_after_admission)
+    monkeypatch.setattr(harness.job_service, "drain_preparations", observe_preparation_drain)
 
     async def fail_drain(current_session_id: str) -> None:
         nonlocal drain_snapshot
         assert current_session_id == session_id
         node = harness.workspace.node(session_id)
         assert node.state == "deleting"
-        drain_snapshot = (node.updated_at.isoformat(), node.current_agent_id)
-        drain_started.set()
+        selection = await harness.session_service.thread_selection(session_id, thread_id)
+        drain_snapshot = (selection.agent_id, selection.revision)
         raise RuntimeError("injected drain failure")
 
     harness.workspace.delete_service.set_session_drain_callback(fail_drain)
     update_task = asyncio.create_task(
-        harness.client.patch(
-            f"/api/v1/sessions/{session_id}",
-            json={"agent_id": "coder"},
-        )
+        harness.client.patch(path, json={"expected_revision": 1, "agent_id": "coder"})
     )
     delete_task: asyncio.Task[object] | None = None
-    late_update_task: asyncio.Task[httpx.Response] | None = None
     try:
         await asyncio.wait_for(write_admitted.wait(), timeout=3)
         delete_task = asyncio.create_task(
@@ -742,44 +741,24 @@ async def test_admitted_session_update_finishes_before_delete_drain(
                 deadline=asyncio.get_running_loop().time() + 30,
             )
         )
-        for _ in range(300):
-            if harness.workspace.node(session_id).state == "deleting":
-                break
-            await asyncio.sleep(0.01)
-        else:
-            pytest.fail("删除流程未将 catalog 节点推进到 deleting")
-
-        assert not drain_started.is_set()
+        await asyncio.wait_for(preparation_drain_started.wait(), timeout=3)
+        assert harness.workspace.node(session_id).state == "active"
         assert not update_task.done()
-        late_update_task = asyncio.create_task(
-            harness.client.patch(
-                f"/api/v1/sessions/{session_id}",
-                json={"agent_id": "coder"},
-            )
+        late_update = await asyncio.wait_for(
+            harness.client.patch(path, json={"expected_revision": 1, "agent_id": "coder"}),
+            timeout=3,
         )
-        for _ in range(300):
-            if shared_acquisitions >= 2:
-                break
-            shared_acquired.clear()
-            await asyncio.wait_for(shared_acquired.wait(), timeout=3)
-        else:
-            pytest.fail("迟到更新未进入 topology shared 准入")
-        assert not late_update_task.done()
+        assert late_update.status_code == 409, late_update.text
+        assert late_update.json()["detail"]["code"] == "session_deletion_pending"
         continue_write.set()
 
         update = await asyncio.wait_for(update_task, timeout=3)
         assert update.status_code == 200, update.text
-        assert update.json()["data"]["current_agent_id"] == "coder"
-        late_update = await asyncio.wait_for(late_update_task, timeout=3)
-        assert late_update.status_code == 409, late_update.text
-        assert late_update.json()["detail"]["code"] == "session_deletion_pending"
+        assert update.json()["data"]["agent_id"] == "coder"
         with pytest.raises(RuntimeError, match="injected drain failure"):
             await asyncio.wait_for(delete_task, timeout=3)
 
-        assert drain_started.is_set()
-        assert drain_snapshot is not None
-        assert drain_snapshot[0] != initial_updated_at
-        assert drain_snapshot[1] == "coder"
+        assert drain_snapshot == ("coder", 2)
         assert harness.workspace.node(session_id).name == "删除前标题"
         assert harness.workspace.node(session_id).state == "deleting"
         assert harness.workspace.session_dir(session_id).is_dir()
@@ -787,7 +766,7 @@ async def test_admitted_session_update_finishes_before_delete_drain(
         continue_write.set()
         pending = [
             task
-            for task in (update_task, late_update_task, delete_task)
+            for task in (update_task, delete_task)
             if task is not None
         ]
         for task in pending:
@@ -803,7 +782,7 @@ async def test_deleting_session_rejects_all_new_short_write_endpoints(
 ) -> None:
     session_id = await harness.workspace.create_session(
         "保持原状",
-        current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"}),
+        current_model_plan_id="default",
     )
 
     async def fail_drain(current_session_id: str) -> None:
@@ -851,7 +830,7 @@ async def test_deleting_session_rejects_all_new_short_write_endpoints(
 def node_debug(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> NodeDebugService:
     # 调试服务读取显式配置入口；空工作区不再隐式回退到用户配置。
     (harness.workspace.workspace_root / ".boxteam/workspace.jsonc").write_text(
-        json.dumps({"config_version": 4, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8",
+        json.dumps({"config_version": 5, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8",
     )
     service = NodeDebugService(
         workspace_root=harness.workspace.workspace_root,
@@ -883,7 +862,7 @@ async def test_node_debug_state_read_finishes_before_delete_drain(
     blocked_stage: str,
 ) -> None:
     session_id = await harness.workspace.create_session(
-        "状态读取等待删除 drain", current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"})
+        "状态读取等待删除 drain", current_model_plan_id="default"
     )
     thread_id = harness.workspace.resolver.main_thread_id(session_id)
     session_path = harness.workspace.session_dir(session_id)
@@ -981,10 +960,10 @@ async def test_cross_session_configuration_copy_releases_source_gate_after_snaps
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_session_id = await harness.workspace.create_session(
-        "复制来源", current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"})
+        "复制来源", current_model_plan_id="default"
     )
     target_session_id = await harness.workspace.create_session(
-        "复制目标", current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"})
+        "复制目标", current_model_plan_id="default"
     )
     source_thread_id = harness.workspace.resolver.main_thread_id(source_session_id)
     target_thread_id = harness.workspace.resolver.main_thread_id(target_session_id)
@@ -1096,7 +1075,7 @@ async def test_admitted_node_debug_start_finishes_before_delete_drain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_id = await harness.workspace.create_session(
-        "等待调试启动完成", current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"})
+        "等待调试启动完成", current_model_plan_id="default"
     )
     thread_id = harness.workspace.resolver.main_thread_id(session_id)
     launch_entered = asyncio.Event()
@@ -1165,7 +1144,7 @@ async def test_node_debug_start_after_drain_cannot_spawn_before_session_rename(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_id = await harness.workspace.create_session(
-        "排空后的调试启动", current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"})
+        "排空后的调试启动", current_model_plan_id="default"
     )
     thread_id = harness.workspace.resolver.main_thread_id(session_id)
     drain_finished = asyncio.Event()

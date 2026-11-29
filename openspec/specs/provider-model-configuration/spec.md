@@ -152,7 +152,7 @@ Settings SHALL 能管理工作区完整模型目录，Composer 及 Session／执
 - **WHEN** primary 和 fallback 使用同一 Provider 下的不同 Model
 - **THEN** 执行保留两者的 model_id、参数及原 fallback 顺序，不按相同 provider_id 将它们去重为一个模型
 
-#### Scenario: 同服务未列入 Agent 的模型不能作为会话候选
+#### Scenario: 已配置模型与会话可选范围
 - **WHEN** 工作区已配置并收藏某 Model，但当前 Agent 的 primary／fallback 未包含它，且允许集合中有同 Provider 的另一 Model
 - **THEN** Settings 仍可管理该模型，Composer 的普通结果与收藏不提供该执行选择；直接提交也在 Session／执行准入拒绝，不能仅核 Provider ID
 

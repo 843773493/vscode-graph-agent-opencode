@@ -110,9 +110,15 @@ test("旧JSON不会自动读写；显式导入后只读SQLite，重复导入不�
   await writeFile(path.join(workspaceRoot, ".boxteam/workspace-identity.json"), JSON.stringify({ workspace_id: store.workspaceId }));
   const args = ["src/workspace-services/terminal/server/storage/migrations/v3_json_to_v1_sqlite.mjs", "--workspace", workspaceRoot];
   await assert.rejects(runNode(process.execPath, [...args, "--workspace-id", "00000000-0000-4000-8000-000000000002"]), /工作区 UUID 与权威身份文件不一致/);
+  const preview = await runNode(process.execPath, [...args, "--workspace-id", store.workspaceId, "--preview"]);
+  assert.equal(JSON.parse(preview.stdout).state, "preview");
   assert.deepEqual(await readdir(store.stateDir), ["terminals.json"]);
+  const interrupted = `${store.stateFile}.importing`;
+  await writeFile(interrupted, "中断时未发布的候选");
   const { stdout } = await runNode(process.execPath, [...args, "--workspace-id", store.workspaceId]);
   assert.deepEqual(JSON.parse(stdout), { workspace_id: store.workspaceId, terminals: 1, database: store.stateFile });
+  assert.deepEqual((await readdir(store.stateDir)).sort(), ["terminals.json", path.basename(store.stateFile), path.basename(interrupted)].sort());
+  assert.equal(await readFile(interrupted, "utf8"), "中断时未发布的候选");
   const db = new DatabaseSync(store.stateFile);
   try { assert.equal(db.prepare("PRAGMA user_version").get().user_version, 1); }
   finally { db.close(); }

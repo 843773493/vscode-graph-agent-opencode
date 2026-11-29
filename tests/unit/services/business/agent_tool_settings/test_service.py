@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from langchain_core.tools import StructuredTool
 
 from app.agents.policy import ToolPolicyResolver
 from app.api.tools import get_tool, list_tools, update_tool_selection
@@ -26,6 +27,7 @@ from app.services.business.agent_tool_settings.service import (
 from app.services.infrastructure.config import ConfigSnapshot
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
+from app.services.mapping.tool_catalog import tools_to_catalog_definitions
 
 
 class _ToolCatalogStub:
@@ -159,6 +161,30 @@ async def test_selection_resolves_default_from_catalog_snapshot(published_tools_
     assert [(tool.tool_id, tool.execution_enabled) for tool in changed] == [("write_file", False)]
     assert case.store.snapshot("coder").execution_overrides == {"write_file": False}
     assert case.store.snapshot("default").execution_overrides == {}
+
+
+async def test_terminal_display_group_preserves_builtin_execution_restriction(tmp_path: Path):
+    terminal_tool = StructuredTool.from_function(
+        lambda: None, name="exec_command", description="运行终端命令",
+    )
+    definitions = tools_to_catalog_definitions([terminal_tool])
+    resolver = ToolPolicyResolver(
+        policy_defaults={}, policy_rules={}, restrictions={"execution_disabled": ["group:default"]},
+    )
+    config = MagicMock(spec=ConfigService)
+    config.get_tool_policy_resolver.return_value = resolver
+    config.validate_agent_id.side_effect = lambda agent_id: agent_id
+    service = AgentToolSettingsService(
+        tool_catalog=SimpleNamespace(list_tool_definitions=lambda _: ("paired-snapshot", definitions)),
+        selection_store=ToolSelectionStore(boxteam_root=tmp_path / ".boxteam"),
+        config_service=config,
+        test_supported_tools=set(),
+    )
+
+    result = await service.get("exec_command", agent_id="default")
+
+    assert (result.group_id, result.group_name) == ("terminal", "终端")
+    assert result.execution_locked and not result.execution_enabled
 
 
 @pytest.fixture

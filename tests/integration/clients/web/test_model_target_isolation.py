@@ -57,9 +57,10 @@ def model_target_configuration(
             "custom_llm_provider": "openai",
             "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True}}},
     }
-    for agent in workspace["agents"].values():
-        agent["model"] = {"primary": {"provider_id": "primary", "model_id": "default"},
-            "fallbacks": [{"provider_id": "primary", "model_id": "backup"}]}
+    workspace["llm"]["model_plans"] = {
+        "default": {"name": "same-main", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
+        "backup": {"name": "same-backup", "primary": {"provider_id": "primary", "model_id": "backup"}},
+    }
     source.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(probe_web_assets))
     monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])

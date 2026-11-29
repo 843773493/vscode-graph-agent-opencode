@@ -55,16 +55,15 @@ async def config_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     install_user_configuration(config_root=tmp_path, profile="default", workspace_root=workspace)
     monkeypatch.setenv("TEST_CONFIG_KEY", "test-key")
     payload: dict[str, object] = {
-        "config_version": 4, "extends": "builtin:workspace",
+        "config_version": 5, "extends": "builtin:workspace",
         "settings": {"workspace": {
-            "llm": {"providers": {"primary": {"config_ref": "#/profiles/primary",
+            "llm": {"model_plans": {"default": {"fallbacks": []}}, "providers": {"primary": {"config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}}}}},
             "default_agent": "default",
             "agents": {"default": {
                 "name": "Default Agent", "instructions": {"system_prompt": "hello"},
-                "model": {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
-            }, **{name: {"model": {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}}
-                  for name in ("coder", "reviewer", "researcher")}},
+                "model_plan_id": "default",
+            }},
         }},
         "profiles": {"primary": {"extends": "context:workspace", "settings": {"model_options": {
             "endpoint": "https://example.com/v1", "api_key": "${TEST_CONFIG_KEY}",
@@ -103,7 +102,7 @@ async def source_edit_case(config_case: ConfigCase) -> AsyncIterator[tuple[Confi
     case = config_case
     source = case.workspace / ".boxteam/workspace.jsonc"
     source.write_text("// 原来源注释\n" + json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {
             "ui": {"auto_summarize": True, "ignored_paths": ["source-only"]},
             "mcp": {"servers": {"private": {"enabled": False, "transport": "streamable_http",
@@ -572,7 +571,7 @@ async def test_failure_state_persists_facts_and_recovers_through_original_owner(
     candidate = json.loads(json.dumps(case.payload))
     candidate["settings"]["workspace"]["agents"] = {"default": {
         "name": "Updated Agent", "instructions": {"system_prompt": "hello"},
-        "model": {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
+        "model_plan_id": "default",
     }}
     case.config_path.write_text(json.dumps(candidate), encoding="utf-8")
     original = PermissionError(13, f"配置故障 {native}", native)
@@ -679,7 +678,7 @@ async def test_gateway_restart_failure_posts_facts_to_real_workspace_owner(
     candidate = json.loads(json.dumps(case.payload))
     candidate["settings"]["workspace"]["agents"] = {"default": {
         "name": "Restart Agent", "instructions": {"system_prompt": "hello"},
-        "model": {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
+        "model_plan_id": "default",
     }}
     case.config_path.write_text(json.dumps(candidate), encoding="utf-8")
 

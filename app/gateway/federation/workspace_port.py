@@ -14,6 +14,7 @@ from boxteam_plugin_sdk.request_context import require_current_request_id
 from pydantic import ValidationError
 
 from app.abstractions.session_context import (
+    ForkTargetAgentUnavailableError,
     SessionContextCursorError,
     SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
@@ -260,6 +261,10 @@ class WorkspaceSessionMainPort:
                 raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标文件不存在", detail=detail)
             if path == "/api/v1/sessions/fork-transfer" and response.status_code == 409 and isinstance(detail, dict) and detail.get("owner") == "fork_source_capture" and detail.get("code") == "fork_source_capture_incomplete":
                 raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标工作区拒绝 fork 来源捕获", detail=detail)
+            if (path == "/api/v1/sessions/fork-transfer" and response.status_code == 409
+                    and isinstance(detail, dict) and detail.get("owner") == ForkTargetAgentUnavailableError.owner
+                    and detail.get("code") == ForkTargetAgentUnavailableError.code):
+                raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标工作区拒绝 fork Agent", detail=detail)
             if path in {"/api/v1/context/read", "/api/v1/context/search", "/api/v1/resources/navigation"}:
                 if response.status_code in {403, 404}:
                     raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "上下文资源未共享或不存在")

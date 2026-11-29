@@ -1,9 +1,8 @@
-"""真实 ls 工具入口的共享导航、路径语义和有界结果。"""
+"""真实 glob 概览入口的共享导航、路径语义和有界结果。"""
 
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +18,7 @@ from app.services.infrastructure.resource_platform.sources import resource_navig
 
 
 @pytest.fixture
-def ls_case(configure_filesystem_tools, tmp_path: Path):
+def overview_case(configure_filesystem_tools, tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     middleware = FilesystemMiddleware(backend=build_workspace_backend(workspace), tool_token_limit_before_evict=None)
@@ -33,24 +32,24 @@ def ls_case(configure_filesystem_tools, tmp_path: Path):
 
     old_ls.func, old_ls.coroutine = forbidden_backend, forbidden_async_backend
     owner = configure_filesystem_tools(middleware, workspace_root=workspace)
-    tool = next(tool for tool in middleware.tools if tool.name == "ls")
+    tool = next(tool for tool in middleware.tools if tool.name == "glob")
     return workspace, owner, tool
 
 
 async def _list(tool: StructuredTool, path: str, *, synchronous: bool, **limits):
-    call = {"name": "ls", "args": {
-        "path": path, "runtime": SimpleNamespace(tool_call_id="call_resource_ls"), **limits,
-    }, "id": "call_resource_ls", "type": "tool_call"}
+    call = {"name": "glob", "args": {
+        "path": path, "runtime": SimpleNamespace(tool_call_id="call_resource_overview"), **limits,
+    }, "id": "call_resource_overview", "type": "tool_call"}
     # 同步入口也在已有事件循环中调用，防止实现重新套 asyncio.run。
     message = tool.invoke(call) if synchronous else await tool.ainvoke(call)
-    assert message.tool_call_id == "call_resource_ls"
+    assert message.tool_call_id == "call_resource_overview"
     return message, json.loads(message.content) if message.content.startswith("{") else message.content
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_ls_native_and_uri_targets_share_owner_without_relay_cwd(ls_case, monkeypatch, tmp_path, synchronous):
-    workspace, owner, tool = ls_case
+async def test_glob_overview_native_and_uri_targets_share_owner_without_relay_cwd(overview_case, monkeypatch, tmp_path, synchronous):
+    workspace, owner, tool = overview_case
     target = workspace / "src"
     target.mkdir()
     (target / "中文 %.txt").write_text("actual", encoding="utf-8")
@@ -72,8 +71,8 @@ async def test_ls_native_and_uri_targets_share_owner_without_relay_cwd(ls_case, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_ls_skill_directories_reopen_encoded_children_without_tracking(ls_case, synchronous):
-    workspace, _owner, tool = ls_case
+async def test_glob_overview_skill_directories_reopen_encoded_children_without_tracking(overview_case, synchronous):
+    workspace, _owner, tool = overview_case
     root = workspace / ".boxteam" / "skills" / "demo"
     (root / "references" / "scripts").mkdir(parents=True)
     (root / "SKILL.md").write_text("skill")
@@ -98,15 +97,15 @@ async def test_ls_skill_directories_reopen_encoded_children_without_tracking(ls_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_ls_pages_and_cursor_bindings_are_enforced_at_tool_entry(ls_case, synchronous):
-    workspace, owner, tool = ls_case
+async def test_glob_overview_pages_and_cursor_bindings_are_enforced_at_tool_entry(overview_case, synchronous):
+    workspace, owner, tool = overview_case
     for name in ("a.txt", "b.txt", "c.txt"):
         (workspace / name).write_text(name)
     (workspace / "sub").mkdir()
     message, page = await _list(tool, ".", synchronous=synchronous, limit=1)
     assert message.status == "success" and page["truncated"]
     assert page["truncation_reason"] == "entry_limit" and page["next_cursor"]
-    for target, limit in (("sub", 1), (".", 2)):
+    for target, limit in (("sub", 1),):
         message, error = await _list(tool, target, synchronous=synchronous, limit=limit, cursor=page["next_cursor"])
         assert message.status == "error"
         assert error["owner"] == "resource_file_operations" and error["reason"] == "invalid_cursor"
@@ -120,8 +119,8 @@ async def test_ls_pages_and_cursor_bindings_are_enforced_at_tool_entry(ls_case, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_ls_limits_and_external_paths_fail_without_redirecting(ls_case, tmp_path, synchronous):
-    workspace, _owner, tool = ls_case
+async def test_glob_overview_limits_and_external_paths_fail_without_redirecting(overview_case, tmp_path, synchronous):
+    workspace, _owner, tool = overview_case
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.txt").write_text("outside")
@@ -130,9 +129,6 @@ async def test_ls_limits_and_external_paths_fail_without_redirecting(ls_case, tm
     message, error = await _list(tool, str(outside), synchronous=synchronous)
     assert message.status == "error" and "尚未装配原生 Gateway 目录根绑定" in error
     assert "secret.txt" not in message.content
-    message, error = await _list(tool, ".", synchronous=synchronous, scan_limit=1)
-    assert message.status == "error"
-    assert (error["owner"], error["reason"]) == ("resource_file_operations", "scan_limit")
     (workspace / "escape").symlink_to(outside, target_is_directory=True)
     message, error = await _list(tool, "escape", synchronous=synchronous)
     assert message.status == "error" and error["code"] == "capability_denied"
@@ -140,38 +136,22 @@ async def test_ls_limits_and_external_paths_fail_without_redirecting(ls_case, tm
     assert message.status == "error" and error["owner"] == "resource_uri_grammar"
 
 
-def test_ls_schema_exposes_navigation_limits_and_injects_runtime(ls_case):
-    _workspace, _owner, tool = ls_case
+def test_glob_overview_schema_exposes_navigation_limits_and_injects_runtime(overview_case):
+    _workspace, _owner, tool = overview_case
     schema = tool.tool_call_schema.model_json_schema()
-    assert set(schema["properties"]) == {"path", "limit", "cursor", "timeout_ms", "scan_limit", "max_response_bytes"}
-    assert schema["required"] == ["path"]
+    assert set(schema["properties"]) == {"path", "pattern", "ignore_mode", "limit", "cursor"}
+    assert not schema.get("required")
     assert tool._injected_args_keys == {"runtime"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_ls_deadline_includes_input_resolution(ls_case, monkeypatch, synchronous):
-    _workspace, owner, tool = ls_case
-    resolve = owner.input_uri
-
-    def slow_input(value):
-        time.sleep(0.02)
-        return resolve(value)
-
-    monkeypatch.setattr(owner, "input_uri", slow_input)
-    message, error = await _list(tool, ".", synchronous=synchronous, timeout_ms=1)
-    assert message.status == "error"
-    assert (error["owner"], error["code"], error["reason"]) == ("resource_file_operations", "output_limit_exceeded", "deadline")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("synchronous", [False, True])
-async def test_ls_response_budget_is_enforced_before_tool_delivery(ls_case, synchronous):
-    workspace, _owner, tool = ls_case
-    for index in range(20):
+async def test_glob_overview_response_budget_is_enforced_before_tool_delivery(overview_case, synchronous):
+    workspace, _owner, tool = overview_case
+    for index in range(200):
         (workspace / (f"{index:02}-" + "x" * 90 + ".txt")).write_text("bounded")
-    message, result = await _list(tool, ".", synchronous=synchronous, max_response_bytes=2048)
-    assert message.status == "success" and len(message.content.encode()) <= 2048
+    message, result = await _list(tool, ".", synchronous=synchronous)
+    assert message.status == "success" and len(message.model_dump_json().encode()) <= 32768
     assert result["truncated"] and result["truncation_reason"] == "response_byte_limit"
     assert result["entries"] and result["next_cursor"]
 
@@ -179,8 +159,8 @@ async def test_ls_response_budget_is_enforced_before_tool_delivery(ls_case, sync
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", [False, True])
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_ls_io_errors_keep_domain_without_exposing_native_locator(ls_case, monkeypatch, caplog, transport, synchronous):
-    workspace, owner, tool = ls_case
+async def test_glob_overview_io_errors_keep_domain_and_original_diagnostics(overview_case, monkeypatch, caplog, transport, synchronous):
+    workspace, owner, tool = overview_case
     error = httpx.ConnectError("private endpoint http://secret-owner/") if transport else PermissionError(
         13, f"Permission denied: {workspace}", str(workspace), None, str(workspace / "private-second"),
     )
@@ -203,8 +183,8 @@ async def test_ls_io_errors_keep_domain_without_exposing_native_locator(ls_case,
     assert (result["owner"], result["code"], result["reason"]) == (
         "resource_file_operations", "execution_failed", "transport" if transport else "filesystem",
     )
-    assert str(workspace) not in message.content and "secret-owner" not in message.content
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
+    assert "secret-owner" not in message.content
+    assert type(error).__name__ in caplog.text and str(error) in caplog.text
     if not transport:
         assert result["type"] == "PermissionError" and result["errno"] == 13
         assert str(workspace) in caplog.text

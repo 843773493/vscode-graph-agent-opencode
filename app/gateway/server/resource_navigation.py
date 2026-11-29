@@ -45,6 +45,7 @@ from app.schemas.internal_v2.resource_navigation import (
 )
 from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
     qualify_navigation_result,
+    reserve_navigation_envelope,
 )
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     NAVIGATION_DEADLINE_HEADER,
@@ -156,10 +157,12 @@ async def _navigate_target(
                     request_body=payload.model_dump_json(exclude_unset=True).encode("utf-8"),
                     navigation_deadline_at=navigation_deadline_at(deadline),
                 )
-            result = await request.app.state.skill_source_owner.navigate(payload, deadline=deadline, workspace_id=skill_workspace_id)
+            result = await request.app.state.skill_source_owner.navigate(
+                reserve_navigation_envelope(payload, get_request_id(request)), deadline=deadline, workspace_id=skill_workspace_id)
         else:
             if resource.scope not in {"workspace", "gateway"}:
                 raise ResourceUriResolveError("scope_mismatch", "远端导航 scope 需要明确的目标 owner")
+            payload = payload.model_copy(update={"response_uri_prefix_bytes": len(resource.gateway_authority) + 1})
             target = ResourceNavigationGrantTarget(gateway_id=resource.gateway_authority, uri=resource.display_uri)
             envelope = ResourceNavigationRelayRequest(source_gateway_id=gateway_id, navigation_target=target,
                                                      navigation=payload, workspace_id=skill_workspace_id)

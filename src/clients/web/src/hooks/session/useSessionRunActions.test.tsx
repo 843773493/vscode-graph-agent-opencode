@@ -68,7 +68,7 @@ afterEach(async () => {
   }
 });
 
-/** 回归用的固定会话：网关工作区、当前 agent 与时间戳都取稳定值。 */
+/** 回归用的固定会话：网关工作区、主 Thread 与时间戳取稳定值。 */
 function session(): Session {
   return {
     session_id: SESSION_ID,
@@ -79,12 +79,15 @@ function session(): Session {
     scope: "workspace",
     title: "发送回归",
     title_source: "user",
-    current_agent_id: "default",
     parent_session_id: null,
     created_at: "2026-07-20T00:00:00Z",
     updated_at: "2026-07-20T00:00:00Z",
   };
 }
+
+const selection = (sessionId: string, threadId: string) => ({
+  session_id: sessionId, thread_id: threadId, revision: 1, agent_id: "default", model_plan_id: "default",
+});
 
 /** 会话级镜像：只保留本文件断言涉及的字段，其余沿用生产初始状态。 */
 function state(currentSession: Session | null): AppState {
@@ -98,6 +101,7 @@ function state(currentSession: Session | null): AppState {
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),
     currentSession,
+    threadSelection: currentSession?.thread_id ? selection(currentSession.session_id, currentSession.thread_id) : null,
     currentSessionWorkspaceId: WORKSPACE_A,
     activeGatewayWorkspaceId: WORKSPACE_A,
     sessionHistoryReloadNonce: 0,
@@ -288,7 +292,9 @@ describe("发送消息状态更新", () => {
     const sending = mounted.actions.sendMessage("自动创建后发送");
     mounted.actions.selectSession(selected.session_id);
     const selectedStatus = mounted.state().status;
-    resolveCreate(apiSuccessResponse({ ...session(), session_id: "ses_created_late", thread_id: "thr_created_late" }));
+    const created = selection("ses_created_late", "thr_created_late");
+    resolveCreate(apiSuccessResponse({ ...session(), session_id: created.session_id, thread_id: created.thread_id,
+      initial_thread_selection: created }));
     await sending;
     expect(mounted.state().currentSession?.session_id).toBe(selected.session_id);
     expect(mounted.state().status).toBe(selectedStatus);
@@ -377,6 +383,7 @@ describe("发送消息状态更新", () => {
           job_id: "job_send_regression",
           turn_id: "turn_send_regression",
           thread_id: "thr_run_actions",
+          initial_thread_selection: selection("ses_created_on_send", "thr_run_actions"),
           status: "running",
           dispatch: dispatchFacts({
             job_id: "job_send_regression",
@@ -590,9 +597,9 @@ describe("发送消息状态更新", () => {
         return apiSuccessResponse({
           session_id: "ses_created_on_send",
           thread_id: "thr_run_actions",
+          initial_thread_selection: selection("ses_created_on_send", "thr_run_actions"),
           workspace_id: OWNER_A.workspaceId,
           title: "新会话",
-          current_agent_id: "default",
           created_at: "2026-07-20T00:00:00Z",
           updated_at: "2026-07-20T00:00:00Z",
         });
@@ -676,6 +683,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
         receiveExecutionSteer: () => undefined,
         apiPort: 8014,
         currentSession: options.startedSession,
+        threadSelection: mirror.current().threadSelection,
         activeGatewayWorkspaceId: startedWorkspaceId,
         currentSessionGatewayWorkspaceId: startedWorkspaceId,
         currentSessionCacheKey: sessionScopeKey(
@@ -976,6 +984,7 @@ test("子 Thread 手动压缩传递精确目标，回执保留 scheduled 与原�
     actions = useSessionRunActions({
         receiveExecutionSteer: () => undefined,
       apiPort: 0, currentSession: session(), currentThreadId: child,
+      threadSelection: selection(SESSION_ID, child),
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
       currentSessionCacheKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
       contentView: "default", setState: mirror.setState, refreshAgentStateSnapshot: async () => undefined,
@@ -1016,6 +1025,7 @@ test("显式子 Thread 发送始终冻结目标，不改写主线程 metadata", 
     actions = useSessionRunActions({
         receiveExecutionSteer: () => undefined,
       apiPort: 0, currentSession: session(), currentThreadId: child,
+      threadSelection: selection(SESSION_ID, child),
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
       currentSessionCacheKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
       contentView: "default", setState: mirror.setState, refreshAgentStateSnapshot: async () => undefined,

@@ -12,8 +12,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.policy import ToolPolicyResolver
 from app.core.path_utils import get_session_catalog_components
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.runtime.derived_tools import build_derived_tools
@@ -22,7 +24,6 @@ from app.schemas.internal_v2.derived_execution import (
     DerivedExecutionSourceDTO,
     DerivedExecutionSubmitRequest,
 )
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.derived_execution_service import DerivedExecutionService
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
@@ -98,20 +99,30 @@ async def derived_preparation_case(production_context, summary_model, request, m
         "endpoint": "https://opencode.ai/zen/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
         "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
     config = SimpleNamespace(
+        model_cooldowns=ModelCooldowns(),
         get_snapshot=lambda: SimpleNamespace(revision="first-config"), use_snapshot=lambda _: nullcontext(),
         validate_agent_id=lambda value: value,
         get_tool_policy_resolver=lambda _: ToolPolicyResolver(
             policy_defaults={"execution_enabled": True, "model_visible": True, "confirmation_required": False},
             policy_rules={"by_origin": {}, "by_kind": {}, "by_group": {}, "by_tool": {}}, restrictions={}),
-        resolve_agent_model=lambda *_: ModelReferenceDTO(provider_id="summary", model_id="summary"),
-        freeze_model_recipe=lambda _: recipe,
         get_agent_runtime_config=lambda *_, **__: {"system_prompt": "初始冻结规则", "runtime_identity_description": "独立派生"},
     )
 
-    async def prepare_recipe(frozen):
-        return {**frozen, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
+    model_plan = {"model_plan_id": "summary", "model_plan_name": "摘要", "models": [recipe],
+                  "config_revision": config.get_snapshot().revision,
+                  **config.get_agent_runtime_config("default")}
 
-    config.prepare_model_recipe = prepare_recipe
+    async def prepare_frozen_model_plan(frozen):
+        assert frozen == model_plan
+        return frozen, {}
+
+    def expand_llm_model(model):
+        return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
+
+    config.freeze_model_plan = lambda *_: model_plan
+    config.prepare_frozen_model_plan = prepare_frozen_model_plan
+    config.expand_llm_model = expand_llm_model
+    config.use_llm_credentials = nullcontext
     settings = AgentToolSettingsService(
         tool_catalog=SimpleNamespace(list_tool_definitions=lambda _: (config.get_snapshot(), definitions)),
         selection_store=ToolSelectionStore(boxteam_root=context.workspace_root / ".boxteam"),
@@ -125,11 +136,12 @@ async def derived_preparation_case(production_context, summary_model, request, m
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)
     registry = BackgroundTaskRegistry(store=store, residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
 
-    async def get_session(_):
-        return SimpleNamespace(current_agent_id="default")
+    async def thread_selection(session_id, thread_id):
+        assert (session_id, thread_id) == (session, thread)
+        return ThreadSelection("default", "summary")
 
     service = DerivedExecutionService(registry=registry, handler=handler, store=store, saver=saver,
-        sessions=SimpleNamespace(get=get_session), config=config, tool_settings=lambda: settings)
+        sessions=SimpleNamespace(thread_selection=thread_selection), config=config, tool_settings=lambda: settings)
     requests = []
     overflow = [False]
 
@@ -223,7 +235,7 @@ async def test_public_freeze_selects_ready_once_and_preserves_prefix_tail_and_co
     assert receipt.status == "completed", receipt.error
     assert again.task_id == first.task_id
     assert case.handler.read_input(handle) == frozen and frozen.deadline == deadline
-    assert frozen.model_recipe["model"] == case.model_name
+    assert frozen.model_plan["models"][0]["model"] == case.model_name
     assert (frozen.summary_result_ref is not None) == (summary_state == "ready")
     result = case.handler.completed_result(frozen)
     snapshot = saver.get_context_assembly(session, thread, assembly_id=result["dispatch_ref"]["assembly_id"])

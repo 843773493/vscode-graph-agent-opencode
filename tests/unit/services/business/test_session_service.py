@@ -2,6 +2,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -24,7 +25,7 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.event import JobStartedEvent, JobStartedPayload
 from app.schemas.internal_v2.session import (
     SessionCreateRequest,
-    SessionUpdateRequest,
+    ThreadSelectionUpdateRequest,
 )
 from app.services.business.session_navigation.service import SessionCatalogService
 from app.services.business.session_service import SessionService
@@ -39,8 +40,8 @@ from tests.support.session_navigation.catalog_intents import (
     submit_catalog_intent,
 )
 from tests.unit.services.business.session_service_test_support import (
-    BACKUP_MODEL,
-    PRIMARY_MODEL,
+    BACKUP_PLAN,
+    PRIMARY_PLAN,
     SessionServiceConfigStub,
     prepare_session_test_workspace,
 )
@@ -55,7 +56,13 @@ def test_config_stub_preserves_explicit_empty_configuration():
     config_service = SessionServiceConfigStub({})
 
     with pytest.raises(ValueError, match="agent default 不存在"):
-        config_service.resolve_agent_model(None)
+        config_service.resolve_agent_model_plan_id(None)
+
+
+class _ThreadAdmission:
+    @asynccontextmanager
+    async def thread_input_admission(self, session_id, thread_id):
+        yield
 
 
 class TestSessionService:
@@ -96,6 +103,7 @@ class TestSessionService:
                     creation_service=self.creation_service,
 
                 )
+                self.service.bind_job_service(_ThreadAdmission())
                 # 目录父关系变更的唯一路径：导航 SessionCatalogService（executor）。
                 self.catalog = SessionCatalogService(session_service=self.service)
                 yield
@@ -147,9 +155,9 @@ class TestSessionService:
         assert session.workspace_id == self.workspace_id
         assert session.title == "Test Session"
         assert session.title_source == "user"
-        assert isinstance(session.current_agent_id, str)
-        assert session.current_agent_id
-        assert session.current_model == PRIMARY_MODEL
+        initial = session.initial_thread_selection
+        assert initial.agent_id == "default"
+        assert initial.model_plan_id == PRIMARY_PLAN
         assert session.created_at is not None
         assert session.updated_at == session.created_at
 
@@ -167,8 +175,7 @@ class TestSessionService:
         )
         assert set(data) == {"session_id", "workspace_id", "created_at"}
         node = self.path_resolver.catalog_store.get_node(session.session_id)
-        assert node.current_agent_id == session.current_agent_id
-        assert node.current_model_json == PRIMARY_MODEL.canonical_json()
+        assert await self.service.thread_selection(session.session_id, node.main_thread_id) == initial
         assert not self.saver._storage.storage.root(
             session.session_id, thread_id=node.main_thread_id,
         ).exists(), "创建Session不得在execution admission之前物化rollout"
@@ -194,17 +201,15 @@ class TestSessionService:
         assert resolved.is_relative_to(get_sessions_dir())
 
     @pytest.mark.asyncio
-    async def test_update_session_model_is_persisted(self):
+    async def test_update_thread_model_is_persisted(self):
         config = {
             "default_agent": "default",
+            "llm": {"model_plans": {PRIMARY_PLAN: {}, BACKUP_PLAN: {}}},
             "agents": {
                 "default": {
                     "name": "Default Agent",
                     "instructions": {"system_prompt": "hello"},
-                    "model": {
-                        "primary": PRIMARY_MODEL.model_dump(mode="json"),
-                        "fallbacks": [BACKUP_MODEL.model_dump(mode="json")],
-                    },
+                    "model_plan_id": PRIMARY_PLAN,
                 }
             },
         }
@@ -219,12 +224,15 @@ class TestSessionService:
         )
         created = await service.create(SessionCreateRequest(title="模型持久化"))
 
-        updated = await service.update(
-            created.session_id,
-            SessionUpdateRequest(model=BACKUP_MODEL),
+        service.bind_job_service(_ThreadAdmission())
+        initial = created.initial_thread_selection
+        updated = await service.update_thread_selection(
+            created.session_id, initial.thread_id,
+            ThreadSelectionUpdateRequest(expected_revision=initial.revision, model_plan_id=BACKUP_PLAN),
         )
 
-        assert updated.current_model == BACKUP_MODEL
+        assert updated.model_plan_id == BACKUP_PLAN
+        assert updated.revision == initial.revision + 1
         restarted_service = SessionService(
             config_service=config_service,
             trace_event_store=self.trace_event_store,
@@ -233,37 +241,30 @@ class TestSessionService:
             creation_service=self.creation_service,
 
         )
-        restored = await restarted_service.get(created.session_id)
-        assert restored.current_model == BACKUP_MODEL
-        persisted = self.path_resolver.catalog_store.get_node(created.session_id)
-        assert persisted.current_model_json == BACKUP_MODEL.canonical_json()
+        restored = await restarted_service.thread_selection(created.session_id, initial.thread_id)
+        assert restored == updated
 
-        with pytest.raises(ValueError, match="不允许使用模型"):
-            await service.update(
-                created.session_id,
-                SessionUpdateRequest(model={"provider_id": "team", "model_id": "unknown"}),
+        with pytest.raises(ValueError, match="模型方案不存在"):
+            await service.update_thread_selection(
+                created.session_id, initial.thread_id,
+                ThreadSelectionUpdateRequest(expected_revision=updated.revision, model_plan_id="unknown"),
             )
 
     @pytest.mark.asyncio
     async def test_workspace_defaults_only_affect_new_sessions(self):
         config = {
             "default_agent": "default",
+            "llm": {"model_plans": {PRIMARY_PLAN: {}, BACKUP_PLAN: {}}},
             "agents": {
                 "default": {
                     "name": "Default Agent",
                     "instructions": {"system_prompt": "hello"},
-                    "model": {
-                        "primary": PRIMARY_MODEL.model_dump(mode="json"),
-                        "fallbacks": [BACKUP_MODEL.model_dump(mode="json")],
-                    },
+                    "model_plan_id": PRIMARY_PLAN,
                 },
                 "coder": {
                     "name": "Coder",
                     "instructions": {"system_prompt": "code"},
-                    "model": {
-                        "primary": PRIMARY_MODEL.model_dump(mode="json"),
-                        "fallbacks": [BACKUP_MODEL.model_dump(mode="json")],
-                    },
+                    "model_plan_id": PRIMARY_PLAN,
                 },
             },
         }
@@ -279,16 +280,16 @@ class TestSessionService:
         existing = await service.create(SessionCreateRequest(title="Existing"))
 
         config_service.set_workspace_default_agent("coder")
-        config_service.set_workspace_default_model("coder", BACKUP_MODEL)
+        config_service.set_workspace_default_model_plan("coder", BACKUP_PLAN)
         created_after_change = await service.create(
             SessionCreateRequest(title="Created later")
         )
 
-        assert existing.current_agent_id == "default"
-        assert existing.current_model == PRIMARY_MODEL
-        assert (await service.get(existing.session_id)).current_model == PRIMARY_MODEL
-        assert created_after_change.current_agent_id == "coder"
-        assert created_after_change.current_model == BACKUP_MODEL
+        assert existing.initial_thread_selection.agent_id == "default"
+        assert existing.initial_thread_selection.model_plan_id == PRIMARY_PLAN
+        assert (await service.thread_selection(existing.session_id, existing.initial_thread_selection.thread_id)) == existing.initial_thread_selection
+        assert created_after_change.initial_thread_selection.agent_id == "coder"
+        assert created_after_change.initial_thread_selection.model_plan_id == BACKUP_PLAN
 
     @pytest.mark.asyncio
     async def test_create_default_session_title_source(self):
@@ -302,7 +303,7 @@ class TestSessionService:
         request = SessionCreateRequest(title="Agent Session", agent_id="coder")
         session = await self.service.create(request)
 
-        assert session.current_agent_id == "coder"
+        assert session.initial_thread_selection.agent_id == "coder"
 
     @pytest.mark.asyncio
     async def test_public_create_rejects_internal_session_kind(self):
@@ -313,15 +314,20 @@ class TestSessionService:
 
     def test_generic_update_rejects_parent_change(self):
         with pytest.raises(ValidationError, match="parent_session_id"):
-            SessionUpdateRequest.model_validate({"parent_session_id": None})
+            ThreadSelectionUpdateRequest.model_validate({"expected_revision": 1, "agent_id": "coder", "parent_session_id": None})
 
     @pytest.mark.asyncio
-    async def test_update_session_can_switch_agent(self):
+    async def test_update_thread_can_switch_agent(self):
         created = await self.service.create(SessionCreateRequest(title="Switch Agent Session"))
 
-        updated = await self.service.update(created.session_id, SessionUpdateRequest(agent_id="coder"))
+        initial = created.initial_thread_selection
+        updated = await self.service.update_thread_selection(
+            created.session_id, initial.thread_id,
+            ThreadSelectionUpdateRequest(expected_revision=initial.revision, agent_id="coder"),
+        )
 
-        assert updated.current_agent_id == "coder"
+        assert updated.agent_id == "coder"
+        assert updated.model_plan_id == initial.model_plan_id
 
     @pytest.mark.asyncio
     async def test_get_session(self):
@@ -361,7 +367,7 @@ class TestSessionService:
     @pytest.mark.asyncio
     async def test_session_update_does_not_accept_title_changes(self):
         with pytest.raises(ValidationError):
-            SessionUpdateRequest.model_validate({"title": "Updated Title"})
+            ThreadSelectionUpdateRequest.model_validate({"expected_revision": 1, "agent_id": "coder", "title": "Updated Title"})
 
     @pytest.mark.asyncio
     async def test_session_parent_relationship_is_persisted_and_can_be_removed(self):
@@ -762,7 +768,7 @@ class TestSessionListReadAmplification:
             # provider 解析（与外部环境变量无关）。
             session_ids = [
                 await workspace.create_session(
-                    f"读放大-{index:02d}", current_model_json=PRIMARY_MODEL.canonical_json()
+                    f"读放大-{index:02d}", current_model_plan_id=PRIMARY_PLAN
                 )
                 for index in range(population)
             ]

@@ -62,7 +62,7 @@ try {
   const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
   const panel = form.getByRole('region', { name: '发现与测试模型', exact: true });
   await expect(panel).toBeVisible();
-  await panel.getByText('测试选项', { exact: true }).click();
+  await openDetails(panel.locator('.configuration-probe-more'));
   assert.equal(result.requests.filter(item => ['/api/v1/config/llm/discover', '/api/v1/config/llm/test'].includes(item.path)).length, 0, '打开设置不能探测');
   result.phase = 'connection-commit';
   await form.locator('.configuration-provider-connection > summary').click();
@@ -225,10 +225,15 @@ try {
   assert(result.responses.every(item => item.status === 200 && item.requestId));
   result.phase = 'same-source-jsonc';
   await command('boxteam.settings.openSource', { location });
-  await expect(page.locator('.editor-instance:visible .monaco-editor .view-lines').last()).toContainText('upstream-new');
+  const sourceEditor = page.locator('.editor-instance:visible .monaco-editor').last();
+  await expect(sourceEditor).toBeVisible();
+  await page.keyboard.press('Control+f');
+  await sourceEditor.locator('.find-widget.visible .find-part textarea').fill('upstream-new');
+  await expect(sourceEditor.locator('.view-lines')).toContainText('upstream-new');
+  await page.keyboard.press('Escape');
   result.phase = 'create-provider-without-model';
   await command('boxteam.settings.modelsProviders', location);
-  await openDetails(panel.locator(':scope > details').first());
+  await openDetails(panel.locator('.configuration-probe-more'));
   await panel.getByLabel('连接编辑结束后自动获取一次模型', { exact: true }).uncheck();
   await form.getByRole('button', { name: '添加模型服务', exact: true }).click();
   const quick = page.locator('.quick-input-widget');
@@ -244,8 +249,8 @@ try {
   await form.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
   await form.getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
   await form.getByRole('textbox', { name: '显示名', exact: true }).fill('new-probe');
-  await panel.getByText('测试选项', { exact: true }).click();
-  await expect(panel.getByRole('button', { name: '测试配置模式', exact: true })).toBeDisabled();
+  await openDetails(panel.locator('.configuration-probe-more'));
+  await expect(panel.getByRole('button', { name: '测试模型', exact: true })).toHaveCount(0);
   const beforeNewConnection = result.requests.filter(item => item.path.endsWith('/llm/discover')).length;
   await form.getByLabel('API 地址').first().fill(fixture.endpoint);
   await form.getByRole('button', { name: '设置 API 密钥', exact: true }).click();
@@ -303,8 +308,8 @@ try {
   assert.equal((await metadata).status(), 200);
   await expect(newStream).toContainText('已过期');
   assert.equal(result.requests.filter(item => item.path.endsWith('/llm/test')).length, testsBeforeRefresh);
-  await panel.getByRole('button', { name: '测试配置模式', exact: true }).click();
-  const latest = panel.locator('.configuration-probe-result').filter({ hasText: '测试配置模式' });
+  await panel.getByRole('button', { name: '测试模型', exact: true }).click();
+  const latest = panel.locator('.configuration-probe-result').filter({ hasText: '测试模型' });
   await expect(latest.getByRole('status')).toContainText('本次通过');
   await openDetails(latest.locator('details').first());
   await expect(latest).toContainText('r2');
@@ -323,7 +328,7 @@ try {
   assert.equal(result.requests.filter(item => item.method === 'PUT').length, 0);
   result.phase = 'cancel-before-first-content';
   for (const model of ['blocked-1', 'blocked-2', 'blocked-3', 'blocked-4', 'slow-content']) {
-    await openDetails(form.locator('.configuration-model-add'));
+    await form.getByRole('button', { name: '添加模型…', exact: true }).click();
     await form.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill(model);
     await form.getByRole('button', { name: '添加模型', exact: true }).click();
     await expect(form.getByRole('button', { name: model, exact: true })).toBeVisible();
@@ -351,12 +356,12 @@ try {
   for (let index = 1; index <= 3; index++) {
     await expect(panel.locator(`.configuration-probe-result[data-probe-model="blocked-${index}"]`).getByRole('status')).toContainText('已取消');
   }
-  await expect(panel.locator('.configuration-probe-result[data-probe-model="blocked-4"]').filter({ hasText: '测试配置模式' })).toHaveCount(0);
+  await expect(panel.locator('.configuration-probe-result[data-probe-model="blocked-4"]').filter({ hasText: '测试模型' })).toHaveCount(0);
   assert.equal(result.requests.filter(item => item.path.endsWith('/llm/test')).length, beforeBatch + 3);
   result.phase = 'slow-first-content-retains-test-deadline';
   await form.getByRole('button', { name: 'slow-content', exact: true }).click();
   const slowResponse = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/llm/test'));
-  await panel.getByRole('button', { name: '测试配置模式', exact: true }).click();
+  await panel.getByRole('button', { name: '测试模型', exact: true }).click();
   const slow = panel.locator('.configuration-probe-result[data-probe-model="slow-content"]');
   await expect(slow.getByRole('status')).toContainText('进行中');
   await expect(slow.getByRole('status')).toContainText('本次通过', { timeout: 30_000 });
@@ -419,7 +424,7 @@ try {
   assert.equal(partial.error.category, 'count_limit');
   await expect(panel.getByText('目录不完整：0 个模型，已有模型继续保留', { exact: true })).toBeVisible();
   await expect(form.getByRole('button', { name: 'blocked-4', exact: true })).toBeVisible();
-  await openDetails(form.locator('.configuration-model-add'));
+  await form.getByRole('button', { name: '添加模型…', exact: true }).click();
   await form.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('manual-after-partial');
   await form.getByRole('button', { name: '添加模型', exact: true }).click();
   await expect(form.getByRole('button', { name: 'manual-after-partial', exact: true })).toBeVisible();
@@ -427,7 +432,7 @@ try {
   result.directoryBoundary = { delayedRealResponse: true, partialModels: partial.models.length, manualEntryRetained: true };
 
   result.phase = 'catalog-model-defaults';
-  await openDetails(form.locator('.configuration-model-add'));
+  await form.getByRole('button', { name: '添加模型…', exact: true }).click();
   await chooseCatalog(form, 'model', 'gpt-6-luna');
   await expect(form.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true })).toHaveValue('gpt-6-luna');
   await expect(quick).not.toBeVisible();
@@ -453,7 +458,7 @@ try {
 
   await command('boxteam.settings.modelsProviders', location, 'primary', 'default');
   await expect(form.locator('[data-definition-id="primary"] [data-model-id="default"]')).toBeVisible();
-  await panel.getByText('测试选项', { exact: true }).click();
+  await openDetails(panel.locator('.configuration-probe-more'));
   await panel.getByLabel(/^本次操作使用的输入/).selectOption('draft');
   const sourcePath = '/api/v1/config/sources/workspace_mutable_override';
   const sourceExchange = (method, url, body) => page.evaluate(async ({ method, url, body, fixture }) => {
@@ -487,7 +492,7 @@ try {
   assert.equal((await staleActiveCatalog).status(), 409);
   const staleActiveInput = result.requests.filter(item => item.path.endsWith('/llm/discover')).at(-1).body;
   const staleActiveTest = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/llm/test'));
-  await panel.getByRole('button', { name: '测试配置模式', exact: true }).click();
+  await panel.getByRole('button', { name: '测试模型', exact: true }).click();
   assert.equal((await staleActiveTest).status(), 409, '发现与推理均须拒绝已过期来源');
   await expect(panel.locator('.configuration-probe-result').getByRole('status')).toContainText('本次失败');
   const beforeActiveRefresh = result.requests.filter(item => ['/api/v1/config/llm/discover', '/api/v1/config/llm/test'].includes(item.path)).length;
@@ -504,7 +509,7 @@ try {
   assert.equal(activeInput.edit_version, staleActiveInput.edit_version, '外部保存及观察刷新不算本页编辑');
   assert.notDeepEqual(activeInput.expected_source_baseline, staleActiveInput.expected_source_baseline);
   const activeTest = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/llm/test'));
-  await panel.getByRole('button', { name: '测试配置模式', exact: true }).click();
+  await panel.getByRole('button', { name: '测试模型', exact: true }).click();
   const activeEvents = await (await activeTest).text();
   await expect(panel.locator('.configuration-probe-result').getByRole('status')).toContainText('本次通过');
   const activeTerminal = JSON.parse(activeEvents.split('\n\n').find(event => event.startsWith('event: result\n')).split('data: ')[1]);
@@ -525,7 +530,7 @@ try {
   assert.equal((await rejected).status(), 409, '另一来源已保存后，旧浏览器基线必须在联网前拒绝');
   const staleInput = result.requests.filter(item => item.path.endsWith('/llm/discover')).at(-1).body;
   await panel.getByLabel(/^本次操作使用的输入/).selectOption('active');
-  await panel.getByRole('button', { name: '测试配置模式', exact: true }).click();
+  await panel.getByRole('button', { name: '测试模型', exact: true }).click();
   await expect(panel.locator('.configuration-probe-result').getByRole('status')).toContainText('本次通过');
   await panel.getByRole('button', { name: '刷新观察版本', exact: true }).click();
   await expect(panel.getByRole('button', { name: '刷新观察版本', exact: true })).toBeEnabled();
@@ -536,7 +541,7 @@ try {
   const currentInput = result.requests.filter(item => item.path.endsWith('/llm/discover')).at(-1).body;
   assert.equal(currentInput.edit_version, staleInput.edit_version, '显式刷新基线不冒充本页编辑');
   assert.notDeepEqual(currentInput.expected_source_baseline, staleInput.expected_source_baseline);
-  await panel.getByRole('button', { name: '测试配置模式', exact: true }).click();
+  await panel.getByRole('button', { name: '测试模型', exact: true }).click();
   await expect(panel.locator('.configuration-probe-result').getByRole('status')).toContainText('本次通过');
   result.pendingSource = { state: savedPending.edit.state, editVersion: currentInput.edit_version,
     oldBaselineRejected: true, activeSeparate: true };
@@ -612,7 +617,7 @@ try {
   await form.getByRole('button', { name: '添加模型服务', exact: true }).click();
   await expect(quick).not.toBeVisible();
   const azureSection = form.locator('article[data-definition-id]');
-  await panel.getByText('测试选项', { exact: true }).click();
+  await openDetails(panel.locator('.configuration-probe-more'));
   await form.getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).check();
   const providerCatalog = await providersResponse;
   assert.equal(providerCatalog.status(), 200, await providerCatalog.text());

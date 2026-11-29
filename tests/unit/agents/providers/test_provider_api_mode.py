@@ -13,6 +13,7 @@ from langchain_core.messages import (
     message_chunk_to_message,
 )
 
+from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.providers.litellm_chat import (
     BoxteamLiteLLMChatModel,
     _StreamPartState,
@@ -36,7 +37,7 @@ from app.agents.upstream_request_trace import (
 from app.core.failures import is_provider_failure, public_error
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.runtime.agent_runtime import prepare_agent_model
+from app.runtime.agent_runtime import build_model_plan_candidates, prepare_agent_model
 from app.runtime.chatgpt_auth import ChatGPTCredential
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_model import (
@@ -492,20 +493,28 @@ def test_runtime_skips_invalid_fallback_without_blocking_selected_model(
     direct_proxy_routes, monkeypatch,
 ):
     primary_model = MagicMock(spec=BaseChatModel)
+    primary_model.model_source = None
+    primary_model.cooldown_identity = "model:selected"
     providers = [_provider("responses", direct_proxy_routes), _provider("responses", direct_proxy_routes)]
     providers[0]["model_id"] = "selected"
     providers[1]["model_id"] = "broken-fallback"
     selected = ModelReferenceDTO(provider_id="provider-test", model_id="selected")
 
     class ConfigServiceStub:
-        def get_revision(self):
-            return "config:runtime-fallback"
+        model_cooldowns = ModelCooldowns()
 
-        def get_agent_runtime_config(self, _agent_id, *, preferred_model=None):
-            assert preferred_model == selected
-            return {"models": providers, "system_prompt": "test", "runtime_identity_description": ""}
+        def get_snapshot(self):
+            return None
 
-    def build(provider, _runtime, *, prompt_cache_key=None, gateway_id=None):
+        def use_snapshot(self, _snapshot):
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+        def expand_llm_model(self, candidate):
+            return candidate
+
+    def build(provider, _runtime, *, prompt_cache_key=None, gateway_id=None, invocation_purpose="agent"):
         assert prompt_cache_key is None
         assert gateway_id is None
         if provider["model_id"] == "broken-fallback":
@@ -517,7 +526,8 @@ def test_runtime_skips_invalid_fallback_without_blocking_selected_model(
     model_setup = prepare_agent_model(
         "default",
         config_service=ConfigServiceStub(),
-        preferred_model=selected,
+        model_plan={"models": providers, "system_prompt": "test", "runtime_identity_description": "",
+                    "config_revision": "config:runtime-fallback"},
     )
 
     assert model_setup.model is primary_model
@@ -526,18 +536,49 @@ def test_runtime_skips_invalid_fallback_without_blocking_selected_model(
     assert len(model_setup.routing_middleware._candidates) == 1
 
 
+@pytest.mark.parametrize("oauth", [False, True], ids=["api-key", "oauth"])
+def test_plan_candidates_share_provider_cooldown_across_invocation_purposes(
+    provider_workspace_scope, direct_proxy_routes, monkeypatch, oauth,
+):
+    provider = _provider("responses", direct_proxy_routes)
+    account_id = "account-one"
+    if oauth:
+        provider.update(
+            endpoint="https://chatgpt.com/backend-api/codex", custom_llm_provider="chatgpt",
+            auth={"type": "oauth", "method": "chatgpt"}, auth_proxy_routes=direct_proxy_routes,
+            api_key="", credential_source=None,
+        )
+        monkeypatch.setattr("app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory", lambda: None)
+        monkeypatch.setattr("app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities", lambda _: False)
+        monkeypatch.setattr("app.runtime.chatgpt_auth.prepare_chatgpt_oauth",
+                            lambda _token_dir, **_kwargs: ChatGPTCredential("test-token", account_id))
+    config = SimpleNamespace(model_cooldowns=ModelCooldowns(), expand_llm_model=dict)
+    agent, = build_model_plan_candidates(config, {"models": [provider]}, gateway_id="gateway-test", release=lambda _: None)
+    derived, = build_model_plan_candidates(config, {"models": [provider]}, invocation_purpose="derived", release=lambda _: None)
+    compaction, = build_model_plan_candidates(config, {"models": [provider]}, invocation_purpose="compaction", release=lambda _: None)
+    account_id = "account-two"
+    rotated = provider if oauth else {**provider, "api_key": "different-test-key"}
+    after_rotation, = build_model_plan_candidates(config, {"models": [rotated]}, invocation_purpose="compaction", release=lambda _: None)
+
+    assert agent.cooldown is derived.cooldown is compaction.cooldown
+    assert after_rotation.cooldown is not compaction.cooldown
+
+
 def test_runtime_reports_invalid_selected_model(direct_proxy_routes, monkeypatch):
     providers = [_provider("responses", direct_proxy_routes)]
     providers[0]["model_id"] = "broken-selected"
-    selected = ModelReferenceDTO(provider_id="provider-test", model_id="broken-selected")
 
     class ConfigServiceStub:
-        def get_revision(self):
-            return "config:runtime-fallback"
+        def get_snapshot(self):
+            return None
 
-        def get_agent_runtime_config(self, _agent_id, *, preferred_model=None):
-            assert preferred_model == selected
-            return {"models": providers, "system_prompt": "test", "runtime_identity_description": ""}
+        def use_snapshot(self, _snapshot):
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+        def expand_llm_model(self, candidate):
+            return candidate
 
     monkeypatch.setattr(
         "app.runtime.provider_model.build_model_from_provider",
@@ -551,7 +592,8 @@ def test_runtime_reports_invalid_selected_model(direct_proxy_routes, monkeypatch
         prepare_agent_model(
             "default",
             config_service=ConfigServiceStub(),
-            preferred_model=selected,
+            model_plan={"models": providers, "system_prompt": "test", "runtime_identity_description": "",
+                    "config_revision": "config:runtime-fallback"},
         )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from app.core.config_migration_guard import (
 from app.core.session_control_store.migrations.v20_sqlite_to_v21_sqlite import (
     upgrade_control_v20,
 )
+from configs.maintenance import session_history
 
 # 冻结来源 cecd06d38778a28d7ec0de4eef66a3446fa2eb17 的真实 DDL；不从现行结构倒造来源。
 _SOURCE_SQL = """
@@ -141,3 +143,27 @@ def test_interrupted_publish_points_to_same_explicit_recovery(tmp_path: Path) ->
     config_migration_marker(target).write_text(json.dumps({"journal": str(journal)}))
     with pytest.raises(RuntimeError, match="--queue-dispatch.*--restore"):
         require_settled_config_migration(target)
+
+
+def test_publish_rejects_source_changed_during_candidate_conversion(
+    source: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / ".boxteam/session-control.sqlite"
+    target.parent.mkdir()
+    with closing(sqlite3.connect(target)) as original:
+        source.backup(original)
+        assert original.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+
+        def convert(candidate: sqlite3.Connection) -> None:
+            upgrade_control_v20(candidate)
+            before = target.read_bytes()
+            with original:
+                original.execute("UPDATE retained SET value='转换期间写入'")
+            assert target.read_bytes() == before
+
+        plan = session_history.SessionHistoryPlan(tmp_path, ((target, convert),), ())
+        monkeypatch.setattr(session_history, "preview_queue_dispatch", lambda _workspace: plan)
+        with pytest.raises(RuntimeError, match="外部修改"):
+            session_history.migrate_session_history(tmp_path, queue_dispatch=True)
+        assert original.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert original.execute("SELECT value FROM retained").fetchone()[0] == "转换期间写入"

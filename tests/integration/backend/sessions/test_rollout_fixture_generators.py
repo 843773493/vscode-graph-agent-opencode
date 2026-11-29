@@ -14,6 +14,7 @@ from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.runtime.network_proxy import ProxyRoutes
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
@@ -95,6 +96,7 @@ def real_generator_case(
             "endpoint": endpoint,
             "api_key": http_state.api_key, "custom_llm_provider": "openai",
             "api_mode": {"protocol": protocol},
+            "proxy_routes": ProxyRoutes(()),
         }
         for identity, protocol in zip(("provider-a", "provider-b"), request.param[:2], strict=True)
     ]
@@ -106,10 +108,11 @@ def real_generator_case(
         def validate_workspace_config(self):
             pass
 
-        def get_agent_runtime_config(self, _agent_id, preferred_model=None):
-            ordered = sorted(models, key=lambda model: preferred_model is not None
-                             and ModelReferenceDTO(provider_id=model["provider_id"], model_id=model["model_id"]) != preferred_model)
-            return {"models": ordered}
+        def get_agent_runtime_config(self, _agent_id):
+            return {"models": models, "model_plan_id": "default"}
+
+        def expand_llm_model(self, model):
+            return model
 
         async def prepare_llm_credentials(self, _models):
             return {}
@@ -124,8 +127,7 @@ def real_generator_case(
     tool_every = request.param[2]
     if tool_every:
         http_state.output_tool_name = "inspect_fixture"
-    expected = ModelReferenceDTO(provider_id=models[1]["provider_id"], model_id=models[1]["model_id"])
-    return workspace, bundle, http_state, tool_every, expected
+    return workspace, bundle, http_state, tool_every
 
 
 @pytest.mark.parametrize("real_generator_case", [
@@ -138,14 +140,14 @@ def real_generator_case(
 def test_provider_stub_generator_writes_real_canonical_owner_and_admissions(
     real_generator_case,
 ) -> None:
-    workspace, bundle, http_state, tool_every, expected_model = real_generator_case
+    workspace, bundle, http_state, tool_every = real_generator_case
     generator.generate(workspace, end_turn=2, tool_every=tool_every, strict_model_sequence=True)
     expected_calls = 3 if tool_every else 2
     manifest = json.loads((bundle.directory / "session.json").read_text(encoding="utf-8"))
     assert manifest["workspace_id"] == bundle.node.workspace_id
     assert set(manifest) == {"session_id", "workspace_id", "created_at"}
     resolver = get_session_path_resolver(workspace / ".boxteam" / "sessions")
-    assert json.loads(resolver.catalog_store.get_node(bundle.session_id).current_model_json) == expected_model.model_dump()
+    assert resolver.thread_selection(bundle.session_id, bundle.main_thread_id).model_plan_id == "default"
     rollout = resolver.resolve_thread_node(bundle.session_id, bundle.main_thread_id) / "rollout"
     assert rollout.is_dir()
     with sqlite3.connect(rollout / "index.sqlite") as connection:

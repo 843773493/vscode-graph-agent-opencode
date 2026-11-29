@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections import Counter
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,12 +12,15 @@ from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from app.agents import model_retry_policy
 from app.agents.model_capability_routing import (
     CapabilityRoutingMiddleware,
     ProviderCapabilityError,
     ProviderModelCandidate,
     require_provider_capabilities,
+    route_model_candidates,
 )
+from app.agents.model_retry_policy import ModelCooldown, asend_model_request
 from app.agents.provider_capabilities import (
     detect_required_capabilities_from_messages,
     parse_provider_capabilities,
@@ -46,6 +52,131 @@ def _candidate(
         model=model,
         capabilities=frozenset({"text_input", *capabilities}),
     )
+
+
+@pytest.mark.asyncio
+async def test_shared_cooldown_admits_one_probe_and_switches_to_slow_ladder():
+    now = 100.0
+    primary = ProviderModelCandidate("primary", "primary", _model(), frozenset(), ModelCooldown(lambda: now))
+    backup = _candidate("backup", _model())
+    entered, release = asyncio.Event(), asyncio.Event()
+    sends: Counter[str] = Counter()
+    elapsed = 0.0
+    hold = recovered = False
+
+    async def attempt(candidate, _last):
+        async def send():
+            nonlocal now
+            sends[candidate.provider_id] += 1
+            if candidate is primary and not recovered:
+                if hold:
+                    entered.set()
+                    await release.wait()
+                now += elapsed
+                raise mark_provider_failure(TimeoutError("temporary model timeout"))
+            return candidate.provider_id
+
+        return await asend_model_request(send, limit=4)
+
+    async def ignore_event(_payload):
+        pass
+
+    async def request():
+        return await route_model_candidates((primary, backup), attempt, ignore_event)
+
+    assert await request() == "backup"
+    assert await request() == "backup"
+    assert sends == {"primary": 1, "backup": 2}
+    assert primary.cooldown.deferred().retry_at == now + 20
+    now += 20
+    assert await request() == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 40
+    now += 40
+    elapsed, hold = 12, True
+    probe = asyncio.create_task(request())
+    await entered.wait()
+    assert await request() == "backup"
+    assert sends["primary"] == 3
+    release.set()
+    assert await probe == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 60
+    hold = False
+    elapsed = 0
+    for previous, expected in [(60, 600), (600, 1200), (1200, 1200)]:
+        now += previous
+        assert await request() == "backup"
+        assert primary.cooldown.deferred().retry_at == now + expected
+    now += 1200
+    recovered = True
+    assert await request() == "primary"
+    recovered = False
+    assert await request() == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 20
+    now += 20
+    last_candidate = CapabilityRoutingMiddleware([primary])
+    reasoning = AIMessage(content=[{"type": "reasoning", "reasoning": "内部推理"}])
+
+    async def reasoning_only(_request):
+        async def send():
+            return ModelResponse(result=[reasoning])
+
+        return await asend_model_request(send, limit=4)
+
+    assert (await last_candidate.awrap_model_call(ModelRequest(model=primary.model, messages=[]), reasoning_only)).result == [reasoning]
+    assert await request() == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 40
+    now += 40
+    entered.clear()
+    release.clear()
+    hold = True
+    probe = asyncio.create_task(request())
+    await entered.wait()
+    probe.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await probe
+    assert primary.cooldown.deferred() is None
+    recovered = True
+    assert await request() == "primary"
+
+
+@pytest.mark.asyncio
+async def test_pending_retry_preserves_error_when_another_request_starts_cooldown(monkeypatch):
+    candidate = _candidate("primary", _model())
+    delayed, resume = asyncio.Event(), asyncio.Event()
+    first_error = mark_provider_failure(TimeoutError("first request timed out"))
+    later_error = mark_provider_failure(TimeoutError("later request timed out"))
+    sends = []
+
+    async def delay_retry(_seconds):
+        delayed.set()
+        await resume.wait()
+
+    monkeypatch.setattr(model_retry_policy, "asyncio", SimpleNamespace(sleep=delay_retry))
+
+    async def ignore_event(_payload):
+        pass
+
+    async def request(error, *, limit):
+        async def attempt(_candidate, _last):
+            async def send():
+                sends.append(error)
+                raise error
+
+            return await asend_model_request(send, limit=limit, delay=4)
+
+        return await route_model_candidates((candidate,), attempt, ignore_event)
+
+    pending = asyncio.create_task(request(first_error, limit=2))
+    await delayed.wait()
+    with pytest.raises(TimeoutError) as later:
+        await request(later_error, limit=1)
+    assert later.value is later_error
+    assert candidate.cooldown.deferred() is not None
+    resume.set()
+    with pytest.raises(TimeoutError) as first:
+        await pending
+    assert first.value is first_error
+    assert sends == [first_error, later_error]
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])

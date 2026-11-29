@@ -22,8 +22,9 @@ from app.api.deps import (
     get_session_turn_replay_service,
     verify_local_token,
 )
-from app.api.errors import not_found_http_error, state_conflict_http_error
+from app.api.errors import not_found_http_error, state_conflict_error, state_conflict_http_error
 from app.core.exceptions import NotFoundError
+from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.itemized.execution_queue import (
     MessageSubmissionConflictError,
@@ -236,6 +237,8 @@ async def create_message_and_run(
 ):
     try:
         result = await session_orchestrator.submit_user_message(session_id, payload)
+    except ThreadSelectionChangedError as error:
+        raise state_conflict_error(error) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except MessageSubmissionConflictError as error:
@@ -259,6 +262,8 @@ async def create_thread_message_and_run(
 ):
     try:
         result = await session_orchestrator.submit_user_message(session_id, payload, thread_id=thread_id)
+    except ThreadSelectionChangedError as error:
+        raise state_conflict_error(error) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except (KeyError, NotFoundError) as error:
@@ -615,6 +620,8 @@ async def replay_message_turn(
 ):
     try:
         result = await replay_service.replay_message(session_id, message_id, payload)
+    except ThreadSelectionChangedError as error:
+        raise state_conflict_error(error) from error
     except (KeyError, NotFoundError) as exc:
         # 回退入口先解析权威 main thread，缺失时由 owner 查询抛出明确错误。
         raise not_found_http_error(exc) from exc
@@ -644,6 +651,8 @@ async def replay_turn(
 ):
     try:
         result = await replay_service.replay_turn(session_id, turn_id, payload)
+    except ThreadSelectionChangedError as error:
+        raise state_conflict_error(error) from error
     except (KeyError, NotFoundError) as exc:
         # 会话缺失时由 message/job 链路的 catalog 解析抛 KeyError。
         raise not_found_http_error(exc) from exc

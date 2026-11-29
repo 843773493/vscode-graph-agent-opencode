@@ -24,12 +24,14 @@ message AgentDTO {
   string agent_id = 1;
   string name = 2;
   optional string description = 3;
-  string model = 4;
+  reserved 4, 7, 9;
+  reserved "model", "models";
   repeated string tools = 5;
   repeated string capabilities = 6;
-  reserved 7;
-  repeated AgentModelDTO models = 9;
   optional bool workspace_default = 8;
+  string default_model_plan_id = 10;
+  optional string workspace_default_model_plan_id = 11;
+  optional bool workspace_default_override = 12;
 }
 
 message ModelReferenceDTO {
@@ -37,16 +39,26 @@ message ModelReferenceDTO {
   string model_id = 2;
 }
 
-message AgentModelDTO {
-  reserved 1;
-  ModelReferenceDTO model_ref = 7;
+message ConfiguredModelDTO {
+  ModelReferenceDTO model_ref = 1;
   string model = 2;
-  string custom_llm_provider = 3;
-  optional bool workspace_default = 4;
-  bool available = 5;
-  optional string configuration_error = 6;
-  optional string name = 8;
-  optional string provider_name = 9;
+  optional string name = 3;
+  optional string provider_name = 4;
+}
+
+message ModelPlanDTO {
+  string model_plan_id = 1;
+  string name = 2;
+  ConfiguredModelDTO primary = 3;
+  repeated ConfiguredModelDTO fallbacks = 4;
+}
+
+message ModelPlansDTO {
+  string workspace_id = 1;
+  int64 active_revision = 2;
+  string active_digest = 3;
+  repeated ModelPlanDTO plans = 4;
+  repeated ConfiguredModelDTO configured_models = 5;
 }
 
 message AgentStateMessagesDTO {
@@ -1078,6 +1090,7 @@ message MessageReplayRequest {
   string action = 1;
   optional string content = 2;
   optional bool acknowledge_context_only = 3;
+  optional int64 selection_revision = 4;
 }
 
 message MessageRunAccepted {
@@ -1094,6 +1107,7 @@ message MessageRunRequest {
   MessageCreateRequest message = 1;
   RunOptions run = 2;
   string operation_id = 3;
+  optional int64 selection_revision = 4;
 }
 
 message MessageSubmissionResultDTO {
@@ -1845,6 +1859,7 @@ message SessionCreateRequest {
   optional string title = 1;
   optional string agent_id = 2;
   optional string folder_id = 4;
+  optional string operation_id = 5;
 }
 
 message SessionDTO {
@@ -1852,13 +1867,14 @@ message SessionDTO {
   reserved "delegation";
   // Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。
   google.protobuf.Timestamp created_at = 1;
-  // catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。
+  // catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。
   google.protobuf.Timestamp updated_at = 2;
   string session_id = 3;
   string workspace_id = 4;
   string title = 5;
   optional string title_source = 6;
-  string current_agent_id = 7;
+  reserved 7;
+  reserved "current_agent_id";
   reserved 8;
   reserved "current_provider_id";
   // catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。
@@ -1871,7 +1887,42 @@ message SessionDTO {
   string uri = 15;
   string scope = 16;
   optional string thread_id = 17;
-  optional ModelReferenceDTO current_model = 18;
+  reserved 18;
+  reserved "current_model";
+  reserved 19;
+  reserved "current_model_plan_id";
+}
+
+message SessionCreatedDTO {
+  reserved 12;
+  reserved "delegation";
+  // Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。
+  google.protobuf.Timestamp created_at = 1;
+  // catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。
+  google.protobuf.Timestamp updated_at = 2;
+  string session_id = 3;
+  string workspace_id = 4;
+  string title = 5;
+  optional string title_source = 6;
+  reserved 7;
+  reserved "current_agent_id";
+  reserved 8;
+  reserved "current_provider_id";
+  // catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。
+  optional string parent_session_id = 9;
+  // 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。
+  optional string context_source_session_id = 10;
+  optional string kind = 11;
+  optional SessionGenerationOriginDTO generation_origin = 13;
+  string resource_identity = 14;
+  string uri = 15;
+  string scope = 16;
+  optional string thread_id = 17;
+  reserved 18;
+  reserved "current_model";
+  reserved 19;
+  reserved "current_model_plan_id";
+  ThreadSelectionDTO initial_thread_selection = 20;
 }
 
 message SessionExecutionSnapshotDTO {
@@ -1944,6 +1995,7 @@ message SessionForkRequest {
   optional string relationship = 14;
   repeated SessionForkResourceChoice resources = 15;
   optional SessionForkGoalSelection goal = 16;
+  optional string target_agent_id = 17;
 }
 
 message SessionForkGoalSelection {
@@ -2026,6 +2078,7 @@ message SessionForkSourcePointDTO {
   string resource_anchor_mode = 11;
   // 当前工作区领域 owner 的实时投影，不属于冻结历史快照。
   repeated WorkspaceResourceDTO live_resources = 12;
+  string source_agent_id = 13;
 }
 
 message SessionGenerationOriginDTO {
@@ -2147,7 +2200,8 @@ message SessionInformationSessionDTO {
   string session_id = 1;
   string workspace_id = 2;
   string title = 3;
-  string current_agent_id = 4;
+  reserved 4;
+  reserved "current_agent_id";
   reserved 5;
   reserved "current_provider_id";
   // catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。
@@ -2157,10 +2211,13 @@ message SessionInformationSessionDTO {
   string kind = 8;
   // Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。
   google.protobuf.Timestamp created_at = 9;
-  // catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。
+  // catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。
   google.protobuf.Timestamp updated_at = 10;
   optional bool title_truncated = 11;
-  optional ModelReferenceDTO current_model = 12;
+  reserved 12;
+  reserved "current_model";
+  reserved 13;
+  reserved "current_model_plan_id";
 }
 
 message SessionInformationResourceSummaryDTO {
@@ -2463,6 +2520,15 @@ message ResourceNavigationRequest {
   optional string file_glob = 14;
   uint32 max_snippet_bytes = 15;
   optional ResourceNavigationSearchOptions search_options = 16;
+  repeated ResourceNavigationReadRule read_rules = 17;
+  uint32 response_envelope_bytes = 18;
+  uint32 response_uri_prefix_bytes = 19;
+  // 来源端读取规则的 URI 基准；只保留匹配身份，不改变目标或授予能力。
+}
+
+message ResourceNavigationReadRule {
+  repeated string paths = 1;
+  string mode = 2;
 }
 
 message ResourceNavigationSearchOptions {
@@ -2486,6 +2552,7 @@ message ResourceNavigationSearchOptions {
   optional bool files_only = 12;
   // 交由独立目录分支查询的严格子树；遍历前剪枝，不读取其正文或 ignore 规则。
   repeated string excluded_subtree_uris = 13;
+  string content_output = 14;
 }
 
 message ResourceNavigationNodeDTO {
@@ -2523,6 +2590,16 @@ message ResourceNavigationResultDTO {
   reserved "content_hash";
   // 与命中来自同一次读取；每页按资源及行号去重，不计入匹配条数。
   repeated ResourceNavigationContextDTO contexts = 14;
+  string coverage = 15;
+  repeated ResourceNavigationCountDTO counts = 16;
+  map<string, uint32> skip_counts = 17;
+  repeated string skip_examples = 18;
+  optional uint32 effective_depth = 19;
+}
+
+message ResourceNavigationCountDTO {
+  string uri = 1;
+  uint64 matching_lines = 2;
 }
 
 message ResourceNavigationContextDTO {
@@ -2635,19 +2712,24 @@ message SessionTurnBootstrapDTO {
   optional string event_cursor = 9;
   int64 projection_epoch = 10;
   string thread_id = 11;
+  ThreadSelectionDTO thread_selection = 12;
 }
 
-message SessionUpdateRequest {
-  reserved 1;
-  reserved 4;
-  reserved "title";
-  reserved "title_source";
+message ThreadSelectionDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string agent_id = 3;
+  string model_plan_id = 4;
+  int64 revision = 5;
+}
 
+message ThreadSelectionUpdateRequest {
+  int64 expected_revision = 1;
   optional string agent_id = 2;
-  reserved 3;
-  reserved "provider_id";
-  optional ModelReferenceDTO model = 5;
+  optional string model_plan_id = 3;
+  optional bool use_agent_default = 4;
 }
+
 
 message StaleTurnCursorErrorDTO {
   optional string code = 1;
@@ -3396,9 +3478,8 @@ message WorkspaceDefaultAgentUpdateRequest {
   string agent_id = 1;
 }
 
-message WorkspaceDefaultModelUpdateRequest {
-  reserved 1;
-  ModelReferenceDTO model = 2;
+message WorkspaceDefaultModelPlanUpdateRequest {
+  string model_plan_id = 1;
 }
 
 message WorkspaceFileChangeBatchDTO {

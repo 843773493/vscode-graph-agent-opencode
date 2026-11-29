@@ -15,7 +15,11 @@ from app.schemas.internal_v2.goal import (
     SessionGoalStateDTO,
 )
 from app.schemas.internal_v2.task_usage import TaskJobAccountingDTO
-from app.services.infrastructure.persistent_tasks.goal_import import import_legacy_goals
+from app.services.infrastructure.persistent_tasks.goal_import import (
+    import_legacy_goals,
+    preview_legacy_goals,
+    require_current_goals,
+)
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
@@ -71,6 +75,13 @@ async def test_goal_uses_task_row_and_reuses_unchanged_definition(goal_case):
 async def test_import_preserves_exact_state_and_does_not_overwrite_after_unlink_failure(goal_case, monkeypatch):
     workspace, state, store, goal = goal_case
     path = _legacy(workspace, goal)
+    original = path.read_bytes()
+    archive = path.with_name("goal.json.migrated.bak")
+    with pytest.raises(RuntimeError, match="有旧 Goal 数据"):
+        require_current_goals(workspace.resolver)
+    assert preview_legacy_goals(workspace.resolver, state.path) == 1
+    assert not archive.exists() and path.read_bytes() == original
+    assert store.goal_read(goal.session_id) is None
     unlink = Path.unlink
 
     def fail_unlink(candidate, *args, **kwargs):
@@ -88,6 +99,8 @@ async def test_import_preserves_exact_state_and_does_not_overwrite_after_unlink_
     cold = PersistentTaskStore(state, workspace_id=workspace.workspace_id, paths=workspace.resolver)
     assert import_legacy_goals(cold) == 1
     assert not path.exists()
+    assert archive.read_bytes() == original
+    require_current_goals(workspace.resolver)
     assert cold.goal_read(goal.session_id) == edited
     assert import_legacy_goals(cold) == 0
 
@@ -114,8 +127,11 @@ async def test_import_rejects_conflict_without_deleting_original(goal_case):
     path = _legacy(workspace, goal)
     store.goal_write(goal.model_copy(update={"objective": "统一 owner 已有不同事实"}))
     with pytest.raises(RuntimeError, match="owner 冲突"):
+        preview_legacy_goals(workspace.resolver, state.path)
+    with pytest.raises(RuntimeError, match="owner 冲突"):
         import_legacy_goals(store)
     assert path.exists()
+    assert not path.with_name("goal.json.migrated.bak").exists()
     with closing(state.connection()) as connection:
         assert connection.execute("SELECT COUNT(*) FROM persistent_task_imports").fetchone()[0] == 0
 

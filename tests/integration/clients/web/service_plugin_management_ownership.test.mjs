@@ -968,7 +968,7 @@ test('MCP 配置和插件私有参数交给各自原命令，Gateway 插件不�
   const accessor = { get: token => token === serviceToken ? service : { async executeCommand(...args) { commands.push(args); } } };
   await run(accessor, server);
   expect(commands[0]).toEqual(['boxteam.settings.openTarget', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
-    name: 'gateway-original', connection_kind: 'remote_gateway' }, { workspace_id: 'workspace-a', source_scope: 'workspace' }, { settingsCategory: 'tools' }]);
+    name: 'gateway-original', connection_kind: 'remote_gateway' }, { workspace_id: 'workspace-a', source_scope: 'workspace' }, { settingsCategory: 'agents', settingsGroup: 'mcp' }]);
   await run(accessor, server, true);
   expect(commands[1]).toEqual(['boxteam.settings.pluginParameters', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
     workspace_id: undefined, package_id: 'sample', package_version: '1.0.0', plugin_id: 'probe' }]);

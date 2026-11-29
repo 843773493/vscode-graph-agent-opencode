@@ -30,10 +30,12 @@ from app.core.job_context import (
     reset_active_tool_name,
     reset_current_agent_id,
     reset_current_job_id,
+    reset_current_model_plan,
     reset_interruptible_phase,
     set_active_tool_name,
     set_current_agent_id,
     set_current_job_id,
+    set_current_model_plan,
     set_interruptible_phase,
 )
 from app.core.job_event_bus import EventType
@@ -68,8 +70,10 @@ from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
 from app.schemas.event import ModelTokenUsagePayload
 from app.schemas.gateway.channels import ChannelThreadContextRequest
 from app.schemas.internal_v2.message import AttachmentRef
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.message_display import DISPLAY_CONTENT_METADATA_KEY
+from app.services.infrastructure.config.state import (
+    restore_environment_secret_references,
+)
 from app.services.infrastructure.message_stream_store import (
     MessageStreamWriter,
 )
@@ -208,7 +212,7 @@ class StepRunner:
         config_snapshot = self.ports.config_service.get_snapshot()
         with self.ports.config_service.use_snapshot(config_snapshot):
             resolved_agent_id = self.ports.config_service.resolve_agent_id(agent_id)
-            agent_runtime_config = self.ports.config_service.get_agent_runtime_config(
+            agent_runtime_config = self.ports.config_service.get_agent_behavior(
                 resolved_agent_id
             )
             require_delegated_report = agent_runtime_config.get(
@@ -313,14 +317,9 @@ class StepRunner:
             raise TypeError("v2 checkpoint saver 缺少可调用端口: mark_execution_lost")
 
         resolved_message_metadata = dict(message_metadata or {})
-        preferred_model_value = resolved_message_metadata.get(
-            "boxteam_session_model"
-        )
+        resolved_message_metadata.pop("boxteam_model_plan_id", None)
         if isinstance(execution_binding, UserExecutionIdentity):
             resolved_message_metadata.pop(DISPLAY_CONTENT_METADATA_KEY, None)
-            resolved_message_metadata.pop("boxteam_session_model", None)
-        preferred_model = (ModelReferenceDTO.model_validate(preferred_model_value)
-                           if preferred_model_value is not None else None)
         next_input_messages: list[HumanMessage] = []
         message_source = resolved_message_metadata.get("source")
         message_kind = resolved_message_metadata.get("kind")
@@ -382,7 +381,7 @@ class StepRunner:
         activation_token = None
         job_token = agent_token = interruptible_phase_token = active_tool_name_token = None
         turn_scope = control_loop_stop_event = control_loop_task = None
-        turn_scope_token = message_delta_token = execution_admission_token = None
+        turn_scope_token = message_delta_token = execution_admission_token = model_plan_token = None
         event_publisher = StepEventPublisher(
             bus, job_id=job_id, agent_id=resolved_agent_id,
         )
@@ -466,6 +465,25 @@ class StepRunner:
             admission = accepted_input.admission
             next_input_messages = [accepted_input.message]
             validate_admission(admission)
+            queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
+            plan_binding = None
+            if queue_record.claim_generation > 1 or resume_checkpoint_id is not None:
+                plan_binding = await asyncio.to_thread(
+                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                )
+            # 领取后、发出首个模型请求前也可能退出。恢复时先沿用已冻结配置。
+            if plan_binding is None and resume_checkpoint_id is None:
+                with self.ports.config_service.use_snapshot(config_snapshot):
+                    binding = self.ports.config_service.freeze_model_plan(
+                        resolved_agent_id, queue_record.input.model_plan_id,
+                    )
+                plan_binding = await run_sync_shielded(
+                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                    binding=binding,
+                )
+            if plan_binding is None or plan_binding["model_plan_id"] != queue_record.input.model_plan_id:
+                raise CheckpointRecoveryRejectedError("原执行缺少一致的冻结模型方案，拒绝改投当前配置")
+            model_plan_token = set_current_model_plan(plan_binding)
             with self.ports.config_service.use_snapshot(config_snapshot):
                 tool_config = self.ports.config_service.get_agent_tool_config(resolved_agent_id)
                 policy_resolver = self.ports.config_service.get_tool_policy_resolver(resolved_agent_id)
@@ -601,7 +619,7 @@ class StepRunner:
                     agent_id=resolved_agent_id,
                     execution_overrides=execution_overrides,
                     model_visibility_overrides=model_visibility_overrides,
-                    preferred_model=preferred_model,
+                    model_plan=restore_environment_secret_references(plan_binding),
                     include_team_tools=include_team_tools,
                 )
             )
@@ -808,6 +826,8 @@ class StepRunner:
             # ContextVar token 必须由创建它的原 task 复原；异步资源清理由独立 task 排空。
             if activation_token is not None:
                 reset_current_execution_resource_activation(activation_token)
+            if model_plan_token is not None:
+                reset_current_model_plan(model_plan_token)
             if execution_admission_token is not None:
                 reset_current_execution_admission(execution_admission_token)
             if message_delta_token is not None:

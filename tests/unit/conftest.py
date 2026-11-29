@@ -1,17 +1,36 @@
 from __future__ import annotations
 
-from copy import deepcopy
 import json
+from collections.abc import Callable
+from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.config import ConfigSnapshot, build_config_snapshot
 from app.services.infrastructure.config_service import ConfigService
 from configs.inheritance import ConfigGraph
+from configs.installer import install_user_configuration
 from configs.network import DirectProxy
+
+
+@pytest.fixture
+def resource_http(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> Callable[[Callable[[httpx.Request], httpx.Response]], None]:
+    """两类资源客户端共用 HTTPX 编解码，并隔离本地凭据。"""
+    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+
+    def install(handler: Callable[[httpx.Request], httpx.Response]) -> None:
+        client = partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
+        monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.AsyncClient", client)
+        monkeypatch.setattr("app.services.infrastructure.browser_manager_client.AsyncClient", client)
+
+    return install
 
 
 @pytest.fixture
@@ -31,13 +50,19 @@ def provider_with_direct_network(direct_proxy_routes: ProxyRoutes):
 
 
 @pytest.fixture
-def workspace_config_snapshots(tmp_path: Path):
-    """以正式 v4 Workspace 配置和来源图构造可变业务快照。"""
-    service = ConfigService(
+def workspace_config_service(tmp_path: Path) -> ConfigService:
+    """从正式安装器生成的隔离来源读取 Workspace 配置。"""
+    install_user_configuration(config_root=tmp_path, profile="default")
+    return ConfigService(
         config_dir=Path.cwd() / "configs",
         config_path=tmp_path / "workspace.jsonc",
     )
-    base = service.get_snapshot()
+
+
+@pytest.fixture
+def workspace_config_snapshots(tmp_path: Path, workspace_config_service: ConfigService):
+    """以当前 Workspace 配置和来源图构造可变业务快照。"""
+    base = workspace_config_service.get_snapshot()
 
     def build(
         payload: dict[str, object] | None = None,

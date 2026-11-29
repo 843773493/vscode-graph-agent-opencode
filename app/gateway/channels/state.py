@@ -44,6 +44,7 @@ class _StoredSource(BaseModel):
     source_key: str
     source_message_id: str
     sender: ChannelRuntimeSender | None = None
+    source_sequence: int = Field(default=0, ge=0)
     chat: ChannelChatIdentity
     state: Literal[
         "discovered", "preparing", "forwarding", "accepted", "not_received", "terminal", "unknown",
@@ -63,6 +64,7 @@ class _StoredDelivery(BaseModel):
     binding_revision: int = Field(ge=1)
     binding: ChannelBindingDTO | None = None
     active_segment: int | None = Field(default=None, ge=0)
+    source_sequence: int | None = Field(default=None, ge=1)
 
 
 class _ChannelState(BaseModel):
@@ -632,15 +634,25 @@ class ChannelStateOwner:
                     or delivery.total_segments not in {0, total_segments}):
                 raise ConfigConflictError("通道 segment 已开始、顺序错误或投递已结清")
             now = utc_now_text()
+            sources = state.sources
+            source_sequence = None
+            if delivery.source_message_id is not None:
+                source_key = source_state_key(delivery.chat, delivery.source_message_id)
+                source = sources.get(source_key)
+                if source is None:
+                    raise ConfigConflictError("原发送来源已不可确认，不能重新领取来源序号")
+                source_sequence = source.source_sequence + 1
+                sources = {**sources, source_key: source.model_copy(update={"source_sequence": source_sequence})}
             item = item.model_copy(update={
                 "active_segment": segment_index,
+                "source_sequence": source_sequence,
                 "delivery": delivery.model_copy(update={
                     "status": "sending",
                     "total_segments": total_segments,
                     "updated_at": now,
                 }),
             })
-            return state.model_copy(update={"deliveries": {**state.deliveries, key: item}}), item, True
+            return state.model_copy(update={"sources": sources, "deliveries": {**state.deliveries, key: item}}), item, True
 
         return self._mutate(mutate)
 

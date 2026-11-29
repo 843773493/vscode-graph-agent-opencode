@@ -35,10 +35,14 @@ def ownership_scene(
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     shared = context.runtime_root_for_node("shared-source") / "shared-parent.jsonc"
     shared.parent.mkdir(parents=True, exist_ok=True)
-    shared.write_text(json.dumps({"config_version": 4, "extends": "user:workspace_local", "settings": {}}) + "\n", encoding="utf-8")
+    shared.write_text(json.dumps({"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {
+        "agents": {"shared-review": {"name": "共享审查 Agent", "model_plan_id": "default", "instructions": {"system_prompt": "审查。"}}},
+    }}}) + "\n", encoding="utf-8")
     source = Path(integration_workspace_config_path)
     document = commentjson.loads(source.read_text(encoding="utf-8"))
     document["extends"] = str(shared)
+    plans = document["settings"]["workspace"]["llm"]["model_plans"]
+    plans["workspace-only"] = {**plans["default"], "name": "工作区专属方案"}
     source.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return shared
 

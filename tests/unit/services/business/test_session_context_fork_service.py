@@ -116,7 +116,7 @@ def fork_result(fork_request: SessionForkRequest) -> SessionForkResultDTO:
             session_id=TARGET_SESSION_ID, workspace_id=TARGET_WORKSPACE_ID,
             resource_identity=session_resource_identity(TARGET_WORKSPACE_ID, TARGET_SESSION_ID),
             uri=session_resource_uri(TARGET_WORKSPACE_ID, TARGET_SESSION_ID),
-            scope="workspace", title="远端目标", current_agent_id="default", created_at=now, updated_at=now,
+            scope="workspace", title="远端目标", created_at=now, updated_at=now,
         ),
         thread_id=TARGET_THREAD_ID,
         thread_uri=thread_resource_uri(

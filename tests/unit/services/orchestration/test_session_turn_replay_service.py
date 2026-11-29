@@ -11,6 +11,10 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.session_control_store.contracts import (
+    ThreadSelection,
+    ThreadSelectionChangedError,
+)
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.execution_admission import ExecutionAdmission
@@ -93,8 +97,9 @@ class RecordingDispatcher:
         session_id: str,
         message,
         *,
-        requested_agent_id: str | None,
+        selection: ThreadSelection,
     ) -> MessageRunAccepted:
+        assert selection == ThreadSelection("reviewer", "review", 4)
         owner = self.saver.forks.source.resolve_main_thread_owner(session_id)
         with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
             checkpoint_tuple = await self.saver.aget_tuple(
@@ -273,23 +278,21 @@ async def _build_service(
         todos=["after_second"],
     )
     dispatcher = RecordingDispatcher(saver)
-    session_service = SimpleNamespace(
-        get=lambda session_id: None,
-    )
-
-    async def get_session(session_id: str):
-        return SimpleNamespace(current_agent_id="default")
-
     async def resolve_main_thread(session_id: str) -> str:
         return saver.forks.source.resolve_main_thread_owner(session_id).thread_id
 
-    session_service.get = get_session
-    session_service.resolve_main_thread = resolve_main_thread
+    async def resolve_thread_input_selection(session_id: str, thread_id: str, *, expected_revision: int | None):
+        assert (session_id, thread_id) == (owner.session_id, owner.thread_id)
+        if expected_revision not in (None, 4):
+            raise ThreadSelectionChangedError("Thread 选择已变更")
+        return ThreadSelection("reviewer", "review", 4)
+
     service = SessionTurnReplayService(
         attachment_holder=OperationHolderGate(tmp_path, namespace="attachment_ingest"),
         checkpointer=saver,
         message_service=build_message_service(tmp_path, checkpointer=saver),
-        session_service=session_service,
+        session_service=SimpleNamespace(resolve_main_thread=resolve_main_thread,
+            resolve_thread_input_selection=resolve_thread_input_selection),
         job_service=FakeJobService([JobDTO(thread_id=owner.thread_id, **job) for job in jobs]),
         dispatcher=dispatcher,
         trace_event_store=FakeTraceEventStore(trace_events),
@@ -301,6 +304,26 @@ async def _read_latest(saver: RolloutCheckpointSaver):
     owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
         return await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
+
+
+@pytest.mark.asyncio
+async def test_replay_rejects_stale_selection_before_mutating_checkpoint(
+    tmp_path, session_bundle_factory, frozen_provider_prepare,
+) -> None:
+    service, saver, dispatcher = await _build_service(
+        frozen_provider_prepare, tmp_path, session_bundle_factory, [],
+    )
+    before = await _read_latest(saver)
+    assert before is not None
+    with pytest.raises(ThreadSelectionChangedError):
+        await service.replay_message(
+            "ses_019c205391bb7a4b81b6728df70f63e6", "msg_2",
+            MessageReplayRequest(action="edit_and_continue", content="旧版本的草稿",
+                                 acknowledge_context_only=True, selection_revision=3),
+        )
+    after = await _read_latest(saver)
+    assert after is not None and after.checkpoint == before.checkpoint
+    assert dispatcher.dispatched_message_id == ""
 
 
 @pytest.mark.asyncio

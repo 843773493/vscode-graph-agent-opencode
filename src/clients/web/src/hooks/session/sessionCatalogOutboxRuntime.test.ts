@@ -1029,7 +1029,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
   const owner: Session = {
     session_id: "ses_catalog_owner", workspace_id: WORKSPACE_ID,
     resource_identity: "catalog-owner", uri: "boxteam://catalog-owner", scope: "workspace",
-    title: "已打开 owner", title_source: "user", current_agent_id: "default", parent_session_id: null,
+    title: "已打开 owner", title_source: "user", parent_session_id: null,
     created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:00:00Z",
   };
   // 已移出子树的会话可能仍保留旧 parent 镜像；owner 404 不能证明它已删除。

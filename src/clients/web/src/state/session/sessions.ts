@@ -92,13 +92,17 @@ export function replaceSessionMetadata(
   updatedSession: Session,
   workspaceIdOverride?: string | null,
 ): AppState {
+  const workspaceId = workspaceIdOverride ?? state.activeGatewayWorkspaceId;
+  if (!workspaceId) throw new Error("更新会话元数据缺少 Gateway／UUID 归属");
+  const visible = (state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId) === workspaceId
+    && state.currentSession?.session_id === updatedSession.session_id ? state.currentSession : undefined;
+  const cached = state.sessionsByWorkspace.get(workspaceId)?.find(session => session.session_id === updatedSession.session_id);
+  if ([visible, cached].some(session => session && session.updated_at > updatedSession.updated_at)) return state;
   const next: AppState = {
     ...state,
     sessionsByWorkspace: new Map(state.sessionsByWorkspace),
     sessionGatewayWorkspaceById: new Map(state.sessionGatewayWorkspaceById),
   };
-  const workspaceId = workspaceIdOverride ?? state.activeGatewayWorkspaceId;
-  if (!workspaceId) throw new Error("更新会话元数据缺少 Gateway／UUID 归属");
   if (workspaceId === state.activeGatewayWorkspaceId) {
     next.sessions = state.sessions.map((session) =>
       session.session_id === updatedSession.session_id ? updatedSession : session,

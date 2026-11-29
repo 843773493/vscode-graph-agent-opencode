@@ -10,7 +10,6 @@ import json
 import math
 import mimetypes
 import os
-import re
 import stat
 import time
 from collections.abc import Callable, Iterator
@@ -22,7 +21,6 @@ from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, NamedTuple
 
-import regex
 from wcmatch import glob as wcglob
 
 from app.abstractions.resource_file_content import ResourceFileReader
@@ -41,8 +39,6 @@ from app.core.resource_uri import (
 )
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationBudget,
-    ResourceNavigationContextDTO,
-    ResourceNavigationMatchDTO,
     ResourceNavigationNodeDTO,
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
@@ -56,10 +52,6 @@ from app.schemas.internal_v2.skill_sources import (
 from app.services.infrastructure.resource_platform.sources.resource_search_ignore import (
     IgnorePatternError,
     IgnoreScope,
-)
-from app.services.infrastructure.resource_platform.sources.resource_text_search import (
-    ContentMatch,
-    content_matches,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -282,7 +274,7 @@ class ResourceNavigation:
             return None
         if self._gateway_navigation is None:
             raise ResourceUriResolveError("scope_mismatch", "此文件 owner 未装配目标 Gateway 路由")
-        return request.model_copy(update={"uri": resource_display_uri(
+        return request.model_copy(update={"response_uri_prefix_bytes": len(parsed.gateway_authority or gateway_id) + 1, "uri": resource_display_uri(
             scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
             tail_segments=parsed.tail_segments, gateway_authority=parsed.gateway_authority or gateway_id,
         )})
@@ -330,7 +322,16 @@ class ResourceNavigation:
                 cancelled = Event()
                 token = _navigation_cancelled.set(cancelled)
                 try:
-                    return await asyncio.to_thread(self._navigate_local, parsed, request, local_gateway_id, deadline, artifact_reader)
+                    if request.operation != "search" or request.search_mode not in {"glob", "content"}:
+                        return await asyncio.to_thread(self._navigate_local, parsed, request, local_gateway_id, deadline, artifact_reader)
+                    worker = asyncio.create_task(asyncio.to_thread(self._navigate_local, parsed, request, local_gateway_id, deadline, artifact_reader))
+                    try:
+                        return await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+                        cancelled.set()
+                        await run_cleanup_shielded(lambda: worker)
+                        raise
                 finally:
                     cancelled.set()
                     _navigation_cancelled.reset(token)
@@ -353,7 +354,6 @@ class ResourceNavigation:
                                              owner_id=self._workspace_id if self._workspace_root is not None else self._gateway_id)
         if parsed.session_artifact_kind is not None:
             return self._navigate_owned_file(parsed, request, gateway_id, deadline, artifact_reader or self._artifact_reader, owner_id=self._workspace_id)
-        pattern = self._text_pattern(request)
         root, children = self._root(parsed)
         path = self._contained(root, children, parsed)
         excluded = self._excluded_resources(parsed, options.excluded_resource_uris, gateway_id, root, path, deadline)
@@ -377,6 +377,19 @@ class ResourceNavigation:
                 # 工作区附件按工作区权限访问；Session 私有产物才消费调用者的精确 capability。
                 return self._navigate_owned_file(parsed, request, gateway_id, deadline, self._artifact_reader, owner_id=self._workspace_id)
             return self._read(path, node, request, deadline)
+        if request.operation == "list" or request.search_mode in {"glob", "content"}:
+            from app.services.infrastructure.resource_platform.sources.resource_file_query import (
+                execute_query,
+            )
+            private_paths = (self._file_paths.private_path_filter(root_uri=parsed.display_uri)
+                             if parsed.kind in {"files", "attachments"} else nullcontext(None))
+            try:
+                with private_paths as is_private:
+                    result = execute_query(self, parsed, node, request, deadline, gateway_id=gateway_id, root=root, path=path,
+                        is_private=is_private, excluded=excluded, subtrees=subtrees)
+            except ForbiddenError as error:
+                raise ResourceUriResolveError("capability_denied", "私有存储只允许由业务 owner 访问") from error
+            return self._response(result, request, deadline)
         # 输出页预算不改变查询身份；扫描、读取、匹配选项及原文件观察仍绑定续点。
         binding = hashlib.sha256(json.dumps(
             {**request.model_dump(exclude={"uri", "cursor", "limit", "max_response_bytes"}), "uri": parsed.display_uri, "gateway_id": gateway_id},
@@ -384,8 +397,6 @@ class ResourceNavigation:
         ).encode()).hexdigest()
         resume = self._decode_cursor(request.cursor, binding)
         entries: list[ResourceNavigationNodeDTO] = []
-        matches: list[ResourceNavigationMatchDTO] = []
-        contexts: dict[tuple[str, int], ResourceNavigationContextDTO] = {}
         seen: set[str] = set()
         # 按扫描及单文件预算计算续点的最大编码长度，避免固定预留量挤掉合法小页。
         cursor_reserve = self._encode_cursor(binding, SearchPosition(request.scan_limit, request.max_bytes + 1, "x" * 64))
@@ -398,19 +409,14 @@ class ResourceNavigation:
             # 作用域由当前同步请求持有；即使小页提前返回，也在返回前重核根。
             # _walk 仍按需分类，不能为一页少量结果预先 realpath 整个目录。
             with private_paths as is_private:
-                for child_node, hit, position in self._search_items(root, children, parsed, node, request, deadline, pattern, excluded, subtrees, resume, is_private):
+                for child_node, position in self._search_items(root, children, parsed, node, request, deadline, excluded, subtrees, resume, is_private):
                     if node.canonical_uri is not None:
                         # 扫描的子段直接来自真实目录项；只复用本次根的规范拼写，不逐文件重查。
                         child_node = child_node.model_copy(update={
                             "canonical_uri": node.canonical_uri + child_node.uri[len(node.uri):],
                         })
-                    match = hit.match if hit is not None else None
-                    additions = {(line.uri, line.line): line for line in hit.context if (line.uri, line.line) not in contexts} if hit is not None else {}
                     entry_bytes = 0 if child_node.uri in seen else len(child_node.model_dump_json().encode()) + 1
-                    if match is not None:
-                        entry_bytes += len(match.model_dump_json().encode()) + 1
-                    entry_bytes += sum(len(line.model_dump_json().encode()) + 1 for line in additions.values())
-                    reason = "entry_limit" if (len(matches) if request.search_mode == "content" else len(entries)) == request.limit else (
+                    reason = "entry_limit" if len(entries) == request.limit else (
                         "response_byte_limit" if response_bytes + entry_bytes > request.max_response_bytes else None
                     )
                     if reason is not None:
@@ -418,18 +424,15 @@ class ResourceNavigation:
                             raise ResourceFileOperationError("output_limit_exceeded", "响应预算不足以容纳一个文件节点及续页凭据", reason="response_byte_limit")
                         # 续点指向首条未交付项；页预算不能推进越过该命中。
                         cursor = self._encode_cursor(binding, position)
-                        result = ResourceNavigationResultDTO(node=node, entries=tuple(entries), matches=tuple(matches), contexts=tuple(contexts.values()),
+                        result = ResourceNavigationResultDTO(node=node, entries=tuple(entries),
                             truncated=True, next_cursor=cursor, truncation_reason=reason)
                         break
                     if child_node.uri not in seen:
                         entries.append(child_node)
                         seen.add(child_node.uri)
-                    if match is not None:
-                        matches.append(match)
-                    contexts.update(additions)
                     response_bytes += entry_bytes
                 else:
-                    result = ResourceNavigationResultDTO(node=node, entries=tuple(entries), matches=tuple(matches), contexts=tuple(contexts.values()))
+                    result = ResourceNavigationResultDTO(node=node, entries=tuple(entries))
         except ForbiddenError as error:
             raise ResourceUriResolveError("capability_denied", "私有存储只允许由业务 owner 访问") from error
         return self._response(result, request, deadline)
@@ -440,7 +443,6 @@ class ResourceNavigation:
     ) -> ResourceNavigationResultDTO:
         if parsed.gateway_authority is not None or parsed.scope_id != owner_id or reader is None:
             raise ResourceUriResolveError("capability_denied", "会话产物缺少此目标的原 owner 读取能力")
-        pattern = self._text_pattern(request)
         node = ResourceNavigationNodeDTO.model_validate(resource_navigation_node(parsed, resource_shape="file"))
         if request.operation not in node.operations:
             raise ResourceUriResolveError("capability_denied", "会话产物只提供精确单文件能力，不开放私有目录")
@@ -464,53 +466,10 @@ class ResourceNavigation:
             return self._read_content(owned.data, node, request, deadline, media_type=media, mime_type=mime_type)
         if request.search_mode != "content":
             raise ResourceUriResolveError("capability_denied", "工具结果仅支持单文件正文搜索，不提供产物目录匹配")
-        binding = hashlib.sha256(json.dumps({**request.model_dump(exclude={"uri", "cursor", "limit", "max_response_bytes"}), "uri": parsed.display_uri,
-                                            "gateway_id": gateway_id}, sort_keys=True).encode()).hexdigest()
-        version = hashlib.sha256(owned.data).hexdigest()
-        resume = self._decode_cursor(request.cursor, binding)
-        offset = resume.offset
-        if request.cursor is not None and (resume.prefix != version or resume.matches):
-            raise ResourceFileOperationError("execution_failed", "工具结果已改变，不能使用原 cursor", reason="stale_cursor")
-        if not self._file_included(parsed.tail_segments[-1], request):
-            if offset:
-                raise ResourceFileOperationError("execution_failed", "工具结果 cursor 超出匹配范围", reason="stale_cursor")
-            return self._response(ResourceNavigationResultDTO(node=node), request, deadline)
-        if len(owned.data) > request.max_bytes:
-            raise ResourceFileOperationError("output_limit_exceeded", "工具结果超过搜索字节预算", reason="file_byte_limit")
-        try:
-            content = owned.data.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise ResourceFileOperationError("invalid_encoding", "工具结果不是有效 UTF-8 文本", reason="utf8") from error
-        matches = []
-        contexts: dict[tuple[str, int], ResourceNavigationContextDTO] = {}
-        consumed = 0
-        truncated = False
-        reason = None
-        response_bytes = 0
-        for hit in self._content_matches(node.uri, content, request, deadline, pattern, skip_matches=offset):
-            consumed += 1
-            if hit is None:
-                continue
-            additions = {(line.uri, line.line): line for line in hit.context if (line.uri, line.line) not in contexts}
-            # 只编码新增正文；空数组的信封与累计字节数共同保留原分页预算。
-            entry_bytes = len(hit.match.model_dump_json().encode()) + bool(matches)
-            entry_bytes += sum(len(line.model_dump_json().encode()) + 1 for line in additions.values()) - bool(additions and not contexts)
-            envelope = ResourceNavigationResultDTO(node=node, entries=(node,), truncated=True,
-                next_cursor=self._encode_cursor(binding, SearchPosition(consumed, 0, version)), truncation_reason="response_byte_limit", view="live")
-            if len(matches) >= request.limit or self._size(envelope) + response_bytes + entry_bytes > request.max_response_bytes:
-                truncated, reason = True, "entry_limit" if len(matches) >= request.limit else "response_byte_limit"
-                break
-            matches.append(hit.match)
-            contexts.update(additions)
-            response_bytes += entry_bytes
-        if truncated and not matches:
-            raise ResourceFileOperationError("output_limit_exceeded", "预算不足以容纳一条工具结果匹配", reason="response_byte_limit")
-        if consumed < offset:
-            raise ResourceFileOperationError("execution_failed", "工具结果 cursor 超出匹配范围", reason="stale_cursor")
-        return self._response(ResourceNavigationResultDTO(node=node, entries=(node,) if matches else (), matches=tuple(matches),
-            contexts=tuple(contexts.values()),
-            view="live", truncated=truncated, truncation_reason=reason,
-            next_cursor=self._encode_cursor(binding, SearchPosition(offset + len(matches), 0, version)) if truncated else None), request, deadline)
+        from app.services.infrastructure.resource_platform.sources.resource_file_query import (
+            execute_query,
+        )
+        return self._response(execute_query(self, parsed, node, request, deadline, gateway_id=gateway_id, data=owned.data), request, deadline)
 
     @staticmethod
     @lru_cache(maxsize=256)
@@ -524,25 +483,6 @@ class ResourceNavigation:
                 and (options is None or (
                     (not options.include_globs or any(self._glob_pattern(pattern).match(name) for pattern in options.include_globs))
                     and not any(self._glob_pattern(pattern).match(name) for pattern in options.exclude_globs))))
-
-    @staticmethod
-    def _text_pattern(request: ResourceNavigationRequest) -> regex.Pattern[str] | None:
-        options = request.search_options or _DEFAULT_SEARCH_OPTIONS
-        if request.operation != "search" or request.search_mode != "content":
-            return None
-        if request.query is None:
-            raise ValueError("内容搜索缺少 query")
-        query = request.query
-        capitals = re.sub(r"\\.", "", query) if options.is_regex else query
-        sensitive = options.case_mode == "sensitive" or (options.case_mode == "smart" and capitals.lower() != capitals)
-        source = query if options.is_regex else regex.escape(query)
-        if options.whole_word:
-            word = r"\w" if options.word_separators is None else r"[^\s" + regex.escape(options.word_separators) + "]"
-            source = f"(?<!{word})(?:{source})(?!{word})"
-        try:
-            return regex.compile(source, (0 if sensitive else regex.IGNORECASE) | regex.MULTILINE)
-        except regex.error as error:
-            raise ResourceFileOperationError("execution_failed", f"内容搜索正则无效: {error}", reason="invalid_search_pattern") from error
 
     @staticmethod
     def _excluded_resources(parsed: ParsedResourceUri, uris: tuple[str, ...], gateway_id: str,
@@ -566,10 +506,10 @@ class ResourceNavigation:
 
     def _search_items(
         self, root: Path, children: tuple[str, ...], parsed: ParsedResourceUri,
-        node: ResourceNavigationNodeDTO, request: ResourceNavigationRequest, deadline: float, pattern: regex.Pattern[str] | None,
+        node: ResourceNavigationNodeDTO, request: ResourceNavigationRequest, deadline: float,
         excluded: frozenset[FileEntryIdentity], subtrees: frozenset[FileEntryIdentity], resume: SearchPosition,
         is_private: Callable[[Path, Path], bool] | None,
-    ) -> Iterator[tuple[ResourceNavigationNodeDTO, ContentMatch | None, SearchPosition]]:
+    ) -> Iterator[tuple[ResourceNavigationNodeDTO, SearchPosition]]:
         path = self._contained(root, children, parsed, is_private)
         candidates = self._walk(root, children, parsed, request, deadline, subtrees, is_private) if node.resource_shape == "directory" else iter(((parsed, path, FileObservation(self._stat(path)), _entry_identity(root.joinpath(*children), path)),))
         root_stat = path.stat()
@@ -577,8 +517,6 @@ class ResourceNavigation:
         prefix_checked = not resume.prefix
         index = 0
         fuzzy_query = request.query.casefold() if request.search_mode == "fuzzy" and request.query is not None else ""
-        # TODO：目录前缀仍逐页观察；64 文件小页实测见 test_content_cursor_skips_completed_file_bodies。
-        # 后续复用须沿原 watcher/cacheKey 生命周期，不能缓存另一份权威目录或绕过重启续页校验。
         for child, child_path, metadata, identity in candidates:
             self._check_deadline(deadline)
             is_file = stat.S_ISREG(metadata.stat[2])
@@ -597,67 +535,13 @@ class ResourceNavigation:
                 if (current_prefix if resume.matches else previous_prefix) != resume.prefix:
                     raise ResourceFileOperationError("execution_failed", "目录已改变，不能沿旧 cursor 续页", reason="stale_cursor")
                 prefix_checked = True
-            skipped = resume.matches if index == resume.offset + 1 else 0
             name = "/".join(child.tail_segments[len(parsed.tail_segments):]) or parsed.tail_segments[-1]
-            if request.operation == "list" or request.search_mode == "content":
-                included = True
-            elif request.search_mode == "glob":
-                included = is_file and self._glob_pattern(request.query).match(name)
-            elif request.search_mode == "fuzzy":
-                included = is_file and is_subsequence(fuzzy_query, name.casefold())
-            else:
-                included = request.query in "/".join(child.tail_segments[1:])
-            if included and request.operation == "search" and request.search_mode != "content":
-                included = self._file_included(name, request)
-            hits = self._file_matches(parsed, child, child_path, metadata, request, deadline, pattern, skip_matches=skipped) if (
-                request.operation == "search" and request.search_mode == "content" and is_file
-            ) else iter((None,))
-            child_node = None
-            for match_index, hit in enumerate(hits):
-                if skipped:
-                    skipped -= 1
-                    continue
-                if not included or (request.operation == "search" and request.search_mode == "content" and hit is None):
-                    continue
-                # 非命中项只参与扫描和续点校验；实际交付时才构造完整结果。
-                if child_node is None:
-                    child_node = self._node(child, child_path)
-                yield child_node, hit, SearchPosition(index - 1, match_index, current_prefix if match_index else previous_prefix)
-            if skipped:
-                raise ResourceFileOperationError("execution_failed", "文件内 cursor 的位置不存在", reason="stale_cursor")
+            included = (is_file and is_subsequence(fuzzy_query, name.casefold()) if request.search_mode == "fuzzy"
+                        else request.query in "/".join(child.tail_segments[1:]))
+            if included and self._file_included(name, request):
+                yield self._node(child, child_path), SearchPosition(index - 1, 0, previous_prefix)
         if not prefix_checked:
             raise ResourceFileOperationError("execution_failed", "目录已改变，旧 cursor 的位置不存在", reason="stale_cursor")
-
-    def _file_matches(
-        self, parsed: ParsedResourceUri, child: ParsedResourceUri, file: Path, metadata: FileObservation,
-        request: ResourceNavigationRequest, deadline: float, pattern: regex.Pattern[str] | None, *, skip_matches: int = 0,
-    ) -> Iterator[ContentMatch | None]:
-        name = "/".join(child.tail_segments[len(parsed.tail_segments):]) or child.tail_segments[-1]
-        if not self._file_included(name, request) or Path(name).suffix.lower() in _MEDIA_EXTENSIONS:
-            return
-        # 遍历与单文件入口已确认真实路径及边界；读取沿用同次观察值核对文件变化。
-        data = self._read_bytes(file, request.max_bytes, deadline, before=metadata.stat)
-        # 与既有 grep 一致跳过二进制；已知媒体不进入文本解码。
-        if b"\0" in data:
-            return
-        if len(data) > request.max_bytes:
-            raise ResourceFileOperationError("output_limit_exceeded", "搜索文件超过读取上限，请缩小过滤或增加 max_bytes", reason="file_byte_limit")
-        try:
-            content = data.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise ResourceFileOperationError("invalid_encoding", "搜索文件不是有效的 UTF-8 文本", reason="utf8") from error
-        yield from self._content_matches(child.display_uri, content, request, deadline, pattern, skip_matches=skip_matches)
-
-    def _content_matches(
-        self, uri: str, content: str, request: ResourceNavigationRequest,
-        deadline: float, pattern: regex.Pattern[str] | None, *, skip_matches: int = 0,
-    ) -> Iterator[ContentMatch | None]:
-        if pattern is None:
-            raise ValueError("内容搜索缺少已编译查询")
-        try:
-            yield from content_matches(uri, content, request, deadline, pattern, time.monotonic, skip_matches)
-        except TimeoutError as error:
-            raise ResourceFileOperationError("output_limit_exceeded", "文件内容匹配超过本次总期限", reason="deadline") from error
 
     @staticmethod
     def _stat(path: Path | os.DirEntry[str]) -> tuple[int, ...]:
@@ -795,10 +679,6 @@ class ResourceNavigation:
                     scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
                     tail_segments=(parsed.tail_segments[0], *child_parts),
                 )
-                if request.search_mode == "content" and child.name in {".git", "node_modules", ".boxteam"} and (
-                    request.search_options is None or request.search_options.ignore_mode == "default"
-                ):
-                    continue
                 name = "/".join(child_parts[len(children):])
                 if request.search_options is not None and any(
                     self._glob_pattern(pattern).match(name) or self._glob_pattern(pattern).match(name + "/")
@@ -830,10 +710,8 @@ class ResourceNavigation:
                 child_uri = replace(parsed, display_uri=uri, tail_segments=(parsed.tail_segments[0], *child_parts))
                 # 仅校验续页前缀的可变视图，不作为文件内容 hash 或历史 revision。
                 yield child_uri, child_path, FileObservation(metadata, scope.version if scope is not None else ()), _entry_identity(entry_path, child_path)
-                if request.operation == "search" and stat.S_ISDIR(metadata[2]):
+                if stat.S_ISDIR(metadata[2]):
                     pending.append((child_parts, scope))
-            if request.operation == "list":
-                break
 
     @staticmethod
     def _check_deadline(deadline: float) -> None:
@@ -850,6 +728,8 @@ class ResourceNavigation:
     def _response(self, result: ResourceNavigationResultDTO, request: ResourceNavigationRequest,
                   deadline: float) -> ResourceNavigationResultDTO:
         self._check_deadline(deadline)
+        if result.truncated and result.coverage != "partial":
+            result = result.model_copy(update={"coverage": "partial"})
         if self._size(result) > request.max_response_bytes:
             raise ResourceFileOperationError("output_limit_exceeded", "资源导航响应超过总字节上限", reason="response_byte_limit")
         self._check_deadline(deadline)

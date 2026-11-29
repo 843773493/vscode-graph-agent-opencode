@@ -41,6 +41,7 @@ from app.core.session_catalog_store.creation_envelope import (
     validate_session_creation_envelope,
 )
 from app.core.session_control_store import ThreadCreationRecord
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import (
     ThreadCreationAbortedError,
@@ -56,10 +57,10 @@ from app.core.trace_middleware import (
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.gateway.federation_targets import ForkGrantTarget
-from app.schemas.internal_v2.goal import SessionGoalSetRequest
 from app.schemas.internal_v2.session import (
     SessionDTO,
     SessionForkExportReleaseDTO,
+    SessionForkGoalSelection,
     SessionForkMode,
     SessionForkOwnerReference,
     SessionForkRequest,
@@ -78,6 +79,7 @@ from app.schemas.internal_v2.workspace_resource import (
     ResourceThreadRef,
     WorkspaceResourceDTO,
 )
+from app.services.business.persistent_tasks.goal import normalize_objective
 from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
     session_resource_identity,
@@ -263,6 +265,7 @@ class SessionContextForkService:
             anchor_item_id=point.anchor_item_id, child_container_uri=session.uri,
             main_container_uri=workspace_session_inventory_uri(session.workspace_id),
             title=f"{session.title}（上下文分支）", goal_available=await self._goals.get(session_id) is not None,
+            source_agent_id=(await self._session_service.thread_selection(session_id, thread_id)).agent_id,
             resources=list(resources), resource_mode=mode, resource_anchor_mode=anchor_mode,
             live_resources=[WorkspaceResourceDTO.from_owner(snapshot)
                             for owner in (self._terminal_owner, self._browser_owner)
@@ -626,11 +629,9 @@ class SessionContextForkService:
             goal_snapshot = intent["goal_snapshot"]
             if goal_snapshot is not None:
                 TypeAdapter(str).validate_python(goal_snapshot["goal_id"], strict=True)
-                goal_settings = SessionGoalSetRequest.model_validate({
-                    "objective": goal_snapshot["objective"], "token_budget": goal_snapshot["token_budget"],
-                }, strict=True)
-                if goal_settings.objective is None or not goal_settings.objective.strip():
-                    raise ValueError("fork source intent 的 Goal objective 不能为空")
+                objective = TypeAdapter(str).validate_python(goal_snapshot["objective"], strict=True)
+                normalize_objective(objective)
+                SessionForkGoalSelection.model_validate({"token_budget": goal_snapshot["token_budget"]}, strict=True)
         except (KeyError, TypeError, ValueError) as error:
             detail = failure_detail(
                 error, stage="source_intent_validation", label=(
@@ -684,6 +685,7 @@ class SessionContextForkService:
         ) if request.item_selector is None else None
         with self._threads.for_owner_session(source_session_id) as thread_owner:
             binding = thread_owner.control_store.get_thread_graph_binding(source_thread_id)
+            selection = thread_owner.control_store.get_thread_selection(source_thread_id)
         if binding is None or binding.as_tuple() != DEEP_AGENT_GRAPH_BINDING.selector_fields():
             raise RuntimeError("fork_source_graph_binding_unavailable: 来源持久 GraphBinding 不能由当前代码重建")
         goal_snapshot = None
@@ -708,7 +710,7 @@ class SessionContextForkService:
             },
             "source_point": asdict(point) if point is not None else None, "source_graph_binding": asdict(binding),
             "display_title": request.title or f"{session.title}（上下文分支）",
-            "source_agent_id": session.current_agent_id, "goal_snapshot": goal_snapshot,
+            "source_agent_id": selection.agent_id, "goal_snapshot": goal_snapshot,
         }
 
     async def _materialize(
@@ -895,7 +897,8 @@ class SessionContextForkService:
         if record is None:
             intent = await self._new_intent(request, source_session_id, source_thread_id, generation_origin)
             _, record = await self._session_service.prepare_context_fork(
-                idempotency_key=key, title=intent["display_title"], agent_id=intent["source_agent_id"],
+                idempotency_key=key, title=intent["display_title"],
+                agent_id=request.target_agent_id or intent["source_agent_id"],
                 parent_session_id=self._session_service.path_resolver.nearest_session_ancestor(parent_node_id),
                 context_source_session_id=source_session_id, generation_origin=generation_origin,
                 parent_node_id=parent_node_id, request_intent=intent,
@@ -1023,6 +1026,14 @@ class SessionContextForkService:
     ) -> ThreadCreationResult:
         """上下文先物化；catalog/member/初始 intent 仍由原 creation owner 原子发布。"""
         request = SessionForkRequest.model_validate(intent["request"])
+        task_seed = session_metadata["task_seed"]
+        selection = ThreadSelection(task_seed["agent_id"], task_seed["model_plan_id"]) if task_seed is not None else None
+        source_thread_id = (
+            str(intent["source_thread_id"])
+            if intent["capture_decision"]["capture_owner"] == "local"
+            and intent["source_session_id"] == target_session_id
+            else None
+        )
 
         async def materialize(record: ThreadCreationRecord) -> None:
             await self._materialize(request, intent, target_session_id, child=record)
@@ -1040,6 +1051,8 @@ class SessionContextForkService:
                     purpose="task" if delegation_id is not None else "fork", request_intent=intent,
                     fork_delivery_request_id=delivery_request_id, session_metadata=session_metadata,
                     collaboration_member=collaboration_member,
+                    source_thread_id=source_thread_id,
+                    selection=selection,
                     artifact_manifest={}, before_publish=materialize, before_abort=abort,
                     on_published=lambda current: self._checkpointer.forks.mark_published_child_fork(target_session_id, current),
                 )

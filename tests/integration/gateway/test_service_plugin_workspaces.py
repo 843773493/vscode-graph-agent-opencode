@@ -496,9 +496,9 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
                     "supports_reasoning": {"reasoning_content": False}},
             }},
         }
-        for agent in workspace_settings["agents"].values():
-            if "model" in agent:
-                agent["model"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+        workspace_settings["llm"]["model_plans"] = {"default": {
+            "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
+        }}
         config_path.write_text(json.dumps(source), encoding="utf-8")
 
         missing = defaults([binding])

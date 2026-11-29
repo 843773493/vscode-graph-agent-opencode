@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.model_call_execution import ModelCallExecution
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.summarization.generation import (
     CompactionGenerator,
     SummaryCallBudget,
@@ -216,7 +217,7 @@ async def test_stream_and_checkpoint_carriers_share_one_frozen_range_and_atomic_
             (view, shadow.item_id)).fetchone() == (1, 1)
         candidate = saver._storage.compactions.freeze(session, thread, candidate_id="dual-carrier-range", task_id="dual-carrier-task",
             item_ids=tuple(item.item_id for item in items), model_config_hash=sha256_jcs({"model": "frozen"}))
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
         candidate, budget=SummaryCallBudget(time.time() + 60),
     )
     assert result.coverage == candidate.refs and controller.transport.hit_counts == {0: 1}
@@ -260,13 +261,13 @@ async def test_real_partial_head_and_tail_must_merge_before_candidate_can_be_rea
                              item_ids=(ref.ref_id,), model_config_hash=full.model_config_hash)
     item, = saver.read_canonical_items(session, thread, item_ids=(ref.ref_id,))
     length = len(item.payload)
-    generator = CompactionGenerator(saver=saver, model=model, activation=activation)
+    generator = CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation)
     execution = ModelCallExecution(checkpointer=saver, session_id=session, thread_id=thread)
     budget = SummaryCallBudget(time.time() + 60)
     results = []
     for ordinal, (start, end) in enumerate(((0, length // 3), (length // 3, 2 * length // 3), (2 * length // 3, length))):
         part = CanonicalTextRange(ref, start, end, length)
-        request = generator._plan(candidate, execution, _Sources((item,), (ref,), text_range=part), stage="chunk", level=0, ordinal=ordinal)
+        request = generator._plan(candidate, execution, _Sources((item,), (ref,), text_range=part), stage="chunk", level=0, ordinal=ordinal, candidates=generator._candidates)
         result = await generator._invoke(candidate, execution, request, budget, False)
         assert result.coverage == (ref,) and result.text_ranges == (part,)
         assert set(result.detail()) == {"output_refs", "dispatch_ref", "coverage"}
@@ -274,12 +275,12 @@ async def test_real_partial_head_and_tail_must_merge_before_candidate_can_be_rea
             owner.publish_result(candidate, output_refs=result.output_refs, dispatch_ref=result.dispatch_ref)
         assert owner.read_result(session, thread, candidate.candidate_id) is None
         results.append(result)
-    request = generator._plan(candidate, execution, _Sources(summaries=tuple(results[:2])), stage="merge", level=1, ordinal=0)
+    request = generator._plan(candidate, execution, _Sources(summaries=tuple(results[:2])), stage="merge", level=1, ordinal=0, candidates=generator._candidates)
     partial = await generator._invoke(candidate, execution, request, budget, False)
     assert partial.coverage == (ref,) and partial.text_ranges == (CanonicalTextRange(ref, 0, 2 * length // 3, length),)
     with pytest.raises(ValueError, match="实际摘要输入未按顺序完整覆盖"):
         owner.publish_result(candidate, output_refs=partial.output_refs, dispatch_ref=partial.dispatch_ref)
-    request = generator._plan(candidate, execution, _Sources(summaries=(partial, results[2])), stage="merge", level=2, ordinal=0)
+    request = generator._plan(candidate, execution, _Sources(summaries=(partial, results[2])), stage="merge", level=2, ordinal=0, candidates=generator._candidates)
     merged = await generator._invoke(candidate, execution, request, budget, False)
     assert merged.coverage == (ref,) and merged.text_ranges == ()
     assert owner.publish_result(candidate, output_refs=merged.output_refs, dispatch_ref=merged.dispatch_ref) == merged.result_ref

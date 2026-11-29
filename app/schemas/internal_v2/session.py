@@ -11,8 +11,8 @@ from app.core.session_catalog_store.contracts import (
 )
 from app.schemas.canonical_params import CanonicalThreadId
 
+from .agent import ModelPlanId
 from .common import TimestampedDTO
-from .model_reference import ModelReferenceDTO
 from .session_context import (
     SessionContextScope,
     SessionContextURI,
@@ -35,6 +35,7 @@ class SessionCreateRequest(BaseModel):
     title: str | None = "新会话"
     agent_id: str | None = None
     folder_id: str | None = None
+    operation_id: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class ForkItemSelector(BaseModel):
@@ -132,6 +133,7 @@ class SessionForkRequest(BaseModel):
     relationship: Literal["detached", "pinned"] = "detached"
     resources: list[SessionForkResourceChoice] = Field(default_factory=list)
     goal: SessionForkGoalSelection | None = None
+    target_agent_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_fork_point(self) -> Self:
@@ -143,6 +145,8 @@ class SessionForkRequest(BaseModel):
             raise ValueError("full_rollout_copy 不能携带截断锚点")
         if self.creation_kind == "new_child_thread" and self.goal is not None:
             raise ValueError("Goal 只能在显式创建新 Session main 时继承")
+        if self.creation_kind == "new_child_thread" and self.target_agent_id is not None:
+            raise ValueError("只能为新会话指定目标 Agent")
         identities = [
             ("uri", choice.resource_uri) if choice.owner_reference is None else
             (choice.owner_reference.kind, choice.owner_reference.workspace_id, choice.owner_reference.resource_id)
@@ -181,24 +185,43 @@ class SessionForkSourcePointDTO(BaseModel):
     main_container_uri: SessionContextURI
     title: str = Field(description="新目标名称的可编辑预填值，不是来源 Session 名称。")
     goal_available: bool = Field(description="来源 Session 是否有可选 Goal，不表示已经继承到目标。")
+    source_agent_id: str
     resources: list[SessionForkResourceSourceDTO]
     resource_mode: SessionForkMode
     resource_anchor_mode: Literal["inclusive", "before"]
     live_resources: list[WorkspaceResourceDTO] = Field(default_factory=list)
 
 
-class SessionUpdateRequest(BaseModel):
+class ThreadSelectionDTO(BaseModel):
+    session_id: str
+    thread_id: str
+    agent_id: str
+    model_plan_id: ModelPlanId
+    revision: int
+
+
+class ThreadSelectionUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    agent_id: str | None = None
-    model: ModelReferenceDTO | None = None
+    expected_revision: int = Field(ge=1)
+    agent_id: str | None = Field(default=None, min_length=1)
+    model_plan_id: ModelPlanId | None = None
+    use_agent_default: bool = False
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        if self.model_plan_id is not None and self.use_agent_default:
+            raise ValueError("显式模型方案与采用 Agent 默认互斥")
+        if self.agent_id is None and self.model_plan_id is None and not self.use_agent_default:
+            raise ValueError("请选择 Agent、模型方案或采用默认")
+        return self
 
 
 class SessionDTO(TimestampedDTO):
     """Session catalog 投影；导航祖先、fork 来源及会话时间各有独立来源。"""
 
     created_at: datetime = Field(description="Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。")
-    updated_at: datetime = Field(description="catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。")
+    updated_at: datetime = Field(description="catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。")
     session_id: str
     workspace_id: str
     resource_identity: SessionResourceIdentity
@@ -206,8 +229,6 @@ class SessionDTO(TimestampedDTO):
     scope: SessionContextScope
     title: str
     title_source: TitleSource = "default"
-    current_agent_id: str
-    current_model: ModelReferenceDTO | None = None
     parent_session_id: str | None = Field(default=None, description="catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。")
     context_source_session_id: str | None = Field(default=None, description="创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。")
     kind: SessionKind = "normal"
@@ -305,6 +326,10 @@ class SessionMainThreadDTO(BaseModel):
     thread_id: str = Field(min_length=1)
 
 
+class SessionCreatedDTO(SessionDTO):
+    initial_thread_selection: ThreadSelectionDTO
+
+
 class SessionInformationWorkspaceDTO(BaseModel):
     workspace_id: str
     name: str
@@ -316,13 +341,11 @@ class SessionInformationSessionDTO(BaseModel):
     session_id: str
     workspace_id: str
     title: str = Field(max_length=512)
-    current_agent_id: str
-    current_model: ModelReferenceDTO | None = None
     parent_session_id: str | None = Field(default=None, description="catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。")
     context_source_session_id: str | None = Field(default=None, description="创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。")
     kind: SessionKind
     created_at: datetime = Field(description="Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。")
-    updated_at: datetime = Field(description="catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。")
+    updated_at: datetime = Field(description="catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。")
     title_truncated: bool = False
 
 

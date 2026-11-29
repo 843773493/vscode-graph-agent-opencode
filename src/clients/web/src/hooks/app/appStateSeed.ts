@@ -25,6 +25,7 @@ export const INITIAL_APP_STATE: AppState = {
   sessions: [],
   sessionAttachmentSummaries: new Map(),
   currentSession: null,
+  threadSelection: null,
   currentSessionWorkspaceId: null,
   turnTimelinesBySession: new Map(),
   messageStreamsByTurnStream: new Map(),

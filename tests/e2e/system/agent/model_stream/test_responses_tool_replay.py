@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app.testing.model_stream import load_scenario
+from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.api_helpers import (
     read_llm_request_logs,
     with_message_run_operation_id,
@@ -175,12 +176,9 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
     assert create_response.status_code == 200, create_response.text
     session_id = create_response.json()["data"]["session_id"]
 
-    provider_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"model": {"provider_id": "backup_3", "model_id": "default"}},
-    )
+    provider_response = await patch_main_thread_selection(client, session_id, model_plan_id="backup-3")
     assert provider_response.status_code == 200, provider_response.text
-    assert provider_response.json()["data"]["current_model"] == {"provider_id": "backup_3", "model_id": "default"}
+    assert provider_response.json()["data"]["model_plan_id"] == "backup-3"
 
     async with client.stream(
         "GET",

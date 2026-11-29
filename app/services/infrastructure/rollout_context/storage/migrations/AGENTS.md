@@ -40,4 +40,4 @@ migrations/
 - 按职责归组仅改变资源路径，不改变既有 SQL 名称、schema 版本、加载后的语句文本或有序迁移登记。
 - 修改后验证建库、冷重开、失败回滚及对应 fork/activation 入口。
 - v29→v30 仅通过显式维护入口执行，复用原 owner 的停写锁、备份、事务与 codec；正常读取不自动转换开发数据，不能只更改版本号或填空轮廓。
-- v34→v35 仅供本次用户授权的 dev 来源：队列已终结、无唤醒记录；复用当前队列、steer DDL 与原迁移审计，不改 canonical JSONL、冻结输入及其 hash。显式入口为原 `configs.maintenance.session_history --queue-dispatch`。
+- v34→v35 仅供用户授权的固定 dev 来源：队列已终结、无唤醒记录；DDL 固定为原 v35 定义。可编辑调度列和冻结输入的投递字段分别转换，核验原 hash 后重算目标 hash，完整旧输入由原库备份保留，canonical JSONL 不改写。显式入口仍为 `configs.maintenance.session_history --queue-dispatch`。

@@ -34,7 +34,6 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.team import TeamBoardDTO, TeamEventDTO
 from app.services.business.resource_derivations.team import (
     TEAM_EVENT_SOURCE_ID,
@@ -142,7 +141,7 @@ async def team_case(request):
     workspace_id = load_or_create_workspace_id(workspace)
     sessions_root = workspace / ".boxteam/sessions"
     bundle = seed_catalog_session_bundle(sessions_root, SESSION,
-        current_model=ModelReferenceDTO(provider_id="test-provider", model_id="test-model"))
+        current_model_plan_id="default")
     with workspace_context(workspace_id, workspace):
         resolver = get_session_path_resolver(sessions_root)
         saver = RolloutCheckpointSaver(sessions_root)

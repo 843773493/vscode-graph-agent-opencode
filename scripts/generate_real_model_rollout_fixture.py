@@ -120,11 +120,11 @@ def _configured_environment_names(config_paths: tuple[Path, ...]) -> set[str]:
 def _update_fixture_configuration(
     resolver: SessionCatalogPathResolver,
     *,
-    current_model: ModelReferenceDTO,
+    model_plan_id: str,
 ) -> None:
     """fixture 业务配置只写 catalog，身份 envelope 保持不可变。"""
     resolver.catalog_store.update_session_configuration(
-        SESSION_ID, current_agent_id="default", current_model_json=current_model.canonical_json(),
+        SESSION_ID, current_agent_id="default", current_model_plan_id=model_plan_id,
         updated_at=datetime.fromisoformat(resolver.catalog_store.get_node(SESSION_ID).updated_at),
     )
 
@@ -268,7 +268,7 @@ def _invoke_fixture_model(
         try:
             with sealed_assembly_dispatch_scope(
                 prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
-                native_projection=prepared.get("native_projection"),
+                provider_params=prepared["provider_params"],
             ):
                 options = {"tools": prepared["tools"]} if prepared["tools"] else {}
                 response = model.invoke(prepared["messages"], **options)
@@ -422,16 +422,14 @@ def generate(
         model_specs: dict[ModelReferenceDTO, dict[str, Any]] = {}
         with config_service.use_llm_credentials(credentials):
             for model_ref in model_refs:
-                runtime = config_service.get_agent_runtime_config("default", preferred_model=model_ref)
-                provider = runtime["models"][0]
-                models[model_ref] = build_model_from_provider(provider, runtime)
+                provider = config_service.expand_llm_model(configured_models[model_ref])
+                models[model_ref] = build_model_from_provider(provider, runtime_config)
                 model_specs[model_ref] = provider
-        _update_fixture_configuration(resolver, current_model=model_refs[0])
+        _update_fixture_configuration(resolver, model_plan_id=runtime_config["model_plan_id"])
 
         saver = RolloutCheckpointSaver(sessions_dir)
         config = build_checkpoint_config(thread_id)
         messages: list[BaseMessage] = []
-        last_model = model_refs[0]
         observed_model_refs: set[ModelReferenceDTO] = set()
         model_available = {model_ref: True for model_ref in model_refs}
         previous_request_model: ModelReferenceDTO | None = None
@@ -531,7 +529,6 @@ def generate(
                     "真实模型 fixture 未按要求使用模型: "
                     f"turn={turn} requested={requested_model} actual={model_ref}"
                 )
-            last_model = model_ref
             observed_model_refs.add(model_ref)
             response = _ensure_message_id(response, turn, "tool-or-first")
             response = _stamp_actual_model(
@@ -591,7 +588,6 @@ def generate(
                     )
                 model_ref = final_model
                 observed_model_refs.add(model_ref)
-                last_model = model_ref
                 final_response = _ensure_message_id(final_response, turn, "final")
                 final_response = _stamp_actual_model(
                     final_response,
@@ -662,10 +658,6 @@ def generate(
             )
         if previous_rollout_backup is not None:
             shutil.rmtree(previous_rollout_backup)
-        _update_fixture_configuration(
-            resolver,
-            current_model=last_model,
-        )
 
 
 def main() -> None:

@@ -7,6 +7,7 @@ import {
   forkSessionContext as apiForkSessionContext,
   listSessions as apiListSessions,
 } from "../../../api";
+import type { SessionCreationOptions } from "../../../api/session/sessions";
 import type { SessionForkRequest } from "../../../types/backend";
 import { cloneMaps } from "../../../state/appStateMaps";
 import { sessionScopeKey } from "../../../state/session/sessionScope";
@@ -32,6 +33,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
       title: string = DEFAULT_SESSION_TITLE,
       workspaceId?: string | null,
       folderId?: string | null,
+      options?: SessionCreationOptions,
     ) => {
       const selectionIntent = ++selectionIntentRef.current;
       invalidateAgentState();
@@ -46,6 +48,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
           normalizedTitle,
           targetWorkspaceId,
           folderId,
+          { ...options, operation_id: options?.operation_id ?? crypto.randomUUID() },
         );
         setState((prev) => {
           const next = cloneMaps(prev);
@@ -79,6 +82,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
             next.sessionHistoryReloadNonce = prev.sessionHistoryReloadNonce + 1;
             next.currentSession = session;
             Object.assign(next, resetSessionScopedFields(next));
+            next.threadSelection = session.initial_thread_selection;
             next.status = t('navigation.sessions.created');
             next.contentView = "default";
             Object.assign(next, resetAgentStateFields(next));
@@ -99,7 +103,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
           );
           return next;
         });
-        await context.onSessionCreated?.(session, targetWorkspaceId);
+        if (selectionIntent === selectionIntentRef.current) await context.onSessionCreated?.(session, targetWorkspaceId);
         return session;
       } catch (error) {
         const message = errorMessage(error);

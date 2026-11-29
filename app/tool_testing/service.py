@@ -96,18 +96,15 @@ class ToolTestService:
         snapshot = self._config_service.get_snapshot()
         with self._config_service.use_snapshot(snapshot):
             agent_id = self._config_service.resolve_agent_id(request.agent_id)
-            runtime_config = self._config_service.get_agent_runtime_config(agent_id)
-            model_map = {
-                ModelReferenceDTO(provider_id=model["provider_id"], model_id=model["model_id"]): model
-                for model in runtime_config["models"]
-            }
-            references = request.model_refs or list(model_map)
-            unknown = set(references) - model_map.keys()
-            if unknown:
-                raise ValueError(f"包含当前 Agent 不允许的模型: {list(unknown)}")
-            credentials = await self._config_service.prepare_llm_credentials([model_map[ref] for ref in references])
+            runtime_config = self._config_service.get_agent_behavior(agent_id)
+            references = request.model_refs or [
+                ModelReferenceDTO(provider_id=model["provider_id"], model_id=model["model_id"])
+                for model in self._config_service.list_llm_models()
+            ]
+            model_map = {ref: self._config_service.get_llm_model(ref) for ref in references}
+            credentials = await self._config_service.prepare_llm_credentials(list(model_map.values()))
             with self._config_service.use_llm_credentials(credentials):
-                model_map = {ref: self._config_service.get_llm_model(ref) for ref in references}
+                model_map = {ref: self._config_service.expand_llm_model(model) for ref, model in model_map.items()}
         if tool_name in self._active_tools:
             raise RuntimeError(f"工具测试正在运行，不能重复启动: {tool_name}")
 
@@ -246,7 +243,10 @@ class ToolTestService:
                 run_id,
                 lambda run: self._set_provider_status(run, model_ref, "running"),
             )
-            redacted_provider = _redact_secrets(provider)
+            redacted_provider = _redact_secrets({
+                key: value for key, value in provider.items()
+                if key not in {"proxy_environment", "proxy_routes", "auth_proxy_routes"}
+            })
             provider_model: Any | None = None
             for case in cases:
                 for _ in range(repetitions):

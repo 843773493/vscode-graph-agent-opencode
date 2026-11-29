@@ -89,11 +89,17 @@ class ExecutionQueueService:
     def _legacy_path(self, session_id: str) -> Path:
         return self._path_resolver.resolve_session_node_for_runtime(session_id) / "pending_requests.json"
 
+    def _require_current_input(self, session_id: str) -> None:
+        if self._legacy_path(session_id).exists():
+            raise RuntimeError(
+                f"pending-migration-required: session_id={session_id}; "
+                "当前版本未登记旧 pending 输入转换，原件保持不变"
+            )
+
     def _owners(self, session_id: str) -> tuple[MutationIntentOwner, ...]:
         owners = self._owner.execution_queue_owners(session_id=session_id)
         for identity in dict.fromkeys(owner.session_id for owner in owners):
-            if self._legacy_path(identity).exists():
-                raise RuntimeError(f"pending v5 控制引用须显式 migrate_schema 后再启动: session_id={identity}")
+            self._require_current_input(identity)
         return owners
 
     def _snapshots(self, session_id: str) -> tuple[tuple[MutationIntentOwner, ExecutionQueueSnapshot], ...]:
@@ -198,7 +204,7 @@ class ExecutionQueueService:
             **reference.model_dump(), content=message.content, attachments=message.attachments,
             reorderable=record.priority == 0 and record.cursor.admission.execution_origin == "user_turn",
             message_created_at=message.created_at.isoformat(),
-            message_metadata={**message.metadata, "boxteam_session_model": record.input.model},
+            message_metadata={**message.metadata, "boxteam_model_plan_id": record.input.model_plan_id},
         )
 
     async def project(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
@@ -279,7 +285,7 @@ class ExecutionQueueService:
             raise
         return ExecutionQueueClaim(claimed, holder, self._owner)
 
-    async def migrate_schema(self, session_id: str) -> None:
+    async def migrate_schema(self, session_id: str, *, source_model_plan_id: str | None = None) -> None:
         """只接受已登记 v5 控制引用；逐 Thread 原子导入，全部成功才删除输入。"""
         from app.services.infrastructure.pending_queue_migration import (
             PendingQueueV5Migration,
@@ -304,9 +310,11 @@ class ExecutionQueueService:
                 )
             # 原 canonical reader 同时校验正文和 typed admission，不从旧 JSON 补正文。
             await asyncio.to_thread(self._input_reader, reference)
+            if source_model_plan_id is None:
+                raise ValueError("pending v5 转换需要停写备份中的原 Session 模型方案")
             groups.setdefault(reference.thread_id, []).append((reference.job_id, ExecutionQueueInput(
                 execution_binding=reference.execution_binding, message_id=reference.message_id,
-                agent_id=reference.agent_id, model=None,
+                agent_id=reference.agent_id, model_plan_id=source_model_plan_id,
                 queue_dispatch_policy=reference.delivery_policy, gateway_id=reference.gateway_id,
                 request_id=reference.request_id, created_at=reference.created_at.isoformat(),
             )))
@@ -316,19 +324,15 @@ class ExecutionQueueService:
             raise RuntimeError("迁移期间 pending v5 原件已变化，保留原件")
         path.unlink()
 
-    async def migrate_all(self) -> int:
+    async def migrate_all(self, *, source_model_plans: dict[str, str] | None = None) -> int:
         migrated = 0
         for node in self._path_resolver.list_nodes(kind="session"):
             if self._legacy_path(node.node_id).exists():
-                await self.migrate_schema(node.node_id)
+                await self.migrate_schema(node.node_id, source_model_plan_id=(source_model_plans or {}).get(node.node_id))
                 migrated += 1
         return migrated
 
     async def check_legacy_inputs(self) -> None:
         """启动只检查旧输入，离线转换不能由工作区启动隐式执行。"""
         for node in self._path_resolver.list_nodes(kind="session"):
-            if self._legacy_path(node.node_id).exists():
-                raise RuntimeError(
-                    f"pending-migration-required: session_id={node.node_id}; "
-                    "存在旧 pending 输入，须核实来源和受支持离线转换，原件保持不变"
-                )
+            self._require_current_input(node.node_id)

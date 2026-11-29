@@ -11,11 +11,13 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.core.job_event_bus import JobEventBus
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.domain.itemized.execution_admission import (
     UserExecutionIdentity,
 )
+from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.common import MessageRole
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.message import (
@@ -24,7 +26,6 @@ from app.schemas.internal_v2.message import (
     MessageRunRequest,
     RunOptions,
 )
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.job.input_admission import ThreadInputAdmission
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _RolloutOperationLock,
@@ -77,7 +78,6 @@ def prepared_child_dispatch_context(attachment_holder, execution_scope_registry)
         attachment_holder=attachment_holder,
         message_service=messages,
         session_service=sessions,
-        config_service=_FakeConfigService(),
         job_service=jobs,
         job_event_bus=bus,
     )
@@ -186,7 +186,7 @@ async def test_prepared_message_owner_conflict_rejects_before_acceptance_job_or_
     with pytest.raises(ValueError, match="与持久 owner 不一致"):
         await context.session_orchestrator.dispatch_prepared_message(
             "ses_foreign" if conflict == "session" else prepared.session_id,
-            prepared, requested_agent_id="default",
+            prepared,
             execution_binding=_user_identity("job_prepared_child"),
             thread_id="thr_foreign" if conflict == "thread" else None,
         )
@@ -225,24 +225,13 @@ class _FakeSession:
     ):
         self.session_id = session_id
         self.current_agent_id = current_agent_id
-        self.current_model = ModelReferenceDTO(provider_id="primary", model_id="default")
+        self.current_model_plan_id = "default"
         # SessionDTO 的权威 main thread 身份。生产实现取自 catalog 冻结的
         # main_thread_id，绝不用 session_id 冒充；替身默认给可区分的 thr_ 前缀，
         # 使「误用 session_id」的变异能被 thread_id 断言杀掉。
         self.thread_id = f"thr_{session_id}" if thread_id is _UNSET else thread_id
         self.created_at = datetime.now(UTC)
         self.updated_at = self.created_at
-
-
-class _FakeConfigService:
-    def resolve_agent_id(self, agent_id):
-        return agent_id
-
-    def validate_agent_id(self, agent_id):
-        return agent_id
-
-    def get_default_agent_id(self):
-        return "default"
 
 
 class _FakeMessageService:
@@ -290,12 +279,15 @@ class _FakeSessionService:
             raise RuntimeError("缺少权威 main thread 身份")
         return result
 
+    async def resolve_thread_input_selection(self, _session_id, _thread_id, *, expected_revision=None, agent_id=None):
+        return ThreadSelection(agent_id or self._current_agent_id, "default")
+
     async def get(self, session_id: str):
         return _FakeSession(session_id, self._current_agent_id, thread_id=self._thread_id)
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_uses_session_current_agent_when_request_omits_agent(attachment_holder, execution_scope_registry):
+async def test_orchestrator_uses_thread_current_agent_when_request_omits_agent(attachment_holder, execution_scope_registry):
 
     captured: dict[str, str] = {}
 
@@ -317,12 +309,22 @@ async def test_orchestrator_uses_session_current_agent_when_request_omits_agent(
             captured["agent_id"] = agent_id
             return _running_dispatch(session_id, "job_test_001")
 
+    class SubmissionProbe(_FakeMessageService):
+        def message_submission(self, session_id, thread_id, operation_id, *, submission_hash=None):
+            assert (session_id, thread_id) == ("ses_test", "thr_ses_test")
+            assert submission_hash == sha256_jcs({
+                "operation_id": operation_id,
+                "message": {"role": "user", "content": "hello", "attachments": [], "metadata": {}},
+                "run": {"mode": "single_agent", "agent_id": None, "response_mode": "stream", "async": True,
+                        "max_steps": 20, "timeout_seconds": 600, "context": {}, "queue_dispatch_policy": "after_execution"},
+            })
+            captured["read_original_receipt"] = True
+
     orchestrator = SessionMessageOrchestrator(
         execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
-        message_service=_FakeMessageService(),
+        message_service=SubmissionProbe(),
         session_service=_FakeSessionService("default"),
-        config_service=_FakeConfigService(),
         job_service=_FakeJobService(),
         job_event_bus=JobEventBus(),
     )
@@ -338,6 +340,7 @@ async def test_orchestrator_uses_session_current_agent_when_request_omits_agent(
     assert captured["session_id"] == "ses_test"
     assert captured["message"] == "hello"
     assert captured["agent_id"] == "default"
+    assert captured["read_original_receipt"]
     assert result.job_id == "job_test_001"
     assert result.turn_id == "turn_job_test_001"
     assert result.turn_id != result.job_id
@@ -367,7 +370,6 @@ async def test_orchestrator_allows_literal_internal_markup_on_plain_user_path(at
         attachment_holder=attachment_holder,
         message_service=message_service,
         session_service=_FakeSessionService("default"),
-        config_service=_FakeConfigService(),
         job_service=_FakeJobService(),
         job_event_bus=JobEventBus(),
     )
@@ -412,7 +414,6 @@ async def test_orchestrator_rejects_reserved_internal_metadata_on_user_path(
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
-        config_service=_FakeConfigService(),
         job_service=MagicMock(),
         job_event_bus=JobEventBus(),
     )
@@ -457,7 +458,6 @@ async def test_orchestrator_forwards_cross_session_queue_dispatch_policy(attachm
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
-        config_service=_FakeConfigService(),
         job_service=_FakeJobService(),
         job_event_bus=JobEventBus(),
     )
@@ -493,8 +493,8 @@ async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_
 
         async def start_job(self, session_id: str, message: str, agent_id: str = "default", **kwargs):
             captured["agent_id"] = agent_id
-            captured["model"] = kwargs["message_metadata"][
-                "boxteam_session_model"
+            captured["model_plan_id"] = kwargs["message_metadata"][
+                "boxteam_model_plan_id"
             ]
             return _running_dispatch(session_id, "job_test_002")
 
@@ -503,7 +503,6 @@ async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
-        config_service=_FakeConfigService(),
         job_service=_FakeJobService(),
         job_event_bus=JobEventBus(),
     )
@@ -517,7 +516,7 @@ async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_
     )
 
     assert captured["agent_id"] == "coder"
-    assert captured["model"] == {"provider_id": "primary", "model_id": "default"}
+    assert captured["model_plan_id"] == "default"
 
 
 @pytest.mark.asyncio
@@ -541,7 +540,6 @@ async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachme
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default", thread_id=None),
-        config_service=_FakeConfigService(),
         job_service=_FakeJobService(),
         job_event_bus=JobEventBus(),
     )

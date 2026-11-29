@@ -66,8 +66,7 @@ async def metadata_case(
     )
     config = commentjson.loads(config_path.read_text())
     clear_test_provider_api_keys(config, endpoint=f"http://127.0.0.1:{provider_port}/v1")
-    for agent in config["settings"]["workspace"]["agents"].values():
-        agent["model"]["fallbacks"] = []
+    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
     with model_stream_replay(
         context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),

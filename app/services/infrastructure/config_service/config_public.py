@@ -8,6 +8,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.runtime.network_proxy import ProxyRoutes
 from app.schemas.gateway.secrets import ResolvedSecret
+from app.schemas.internal_v2.agent import (
+    ConfiguredModelDTO,
+    ModelPlanDTO,
+    ModelPlansDTO,
+)
 from app.schemas.internal_v2.config import (
     ConfigActiveOptionsInspectionDTO,
     ConfigDTO,
@@ -16,6 +21,7 @@ from app.schemas.internal_v2.config import (
     ConfigUpdateRequest,
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+from app.services.infrastructure.config.llm_resolution import LlmResolution
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.snapshot import ConfigSnapshot
 from app.services.infrastructure.config.state import (
@@ -222,6 +228,35 @@ class ConfigPublicMixin:
     def list_llm_models(self) -> list[dict[str, Any]]:
         return self._llm_resolution.list_models(self._require_snapshot().graph)
 
+    def get_active_model_plans(self, *, include_models: bool) -> ModelPlansDTO:
+        service = cast("ConfigService", self)
+        with service.publication_lock:
+            snapshot = service.get_snapshot()
+            active = service._workspace_state_store.get_active_config_snapshot(service._CONFIG_DOMAIN)
+            if active is None or active.effective_digest != snapshot.revision:
+                raise ConfigConflictError("模型方案目录与已发布配置版本不一致")
+
+        workspace = snapshot.read_only
+        providers = workspace["llm"]["providers"]
+
+        def describe(ref: ModelReferenceDTO) -> ConfiguredModelDTO:
+            provider = providers[ref.provider_id]
+            model = provider["models"][ref.model_id]
+            return ConfiguredModelDTO(model_ref=ref, model=model["model"], name=model.get("name"), provider_name=provider.get("name"))
+
+        plans = []
+        for plan_id, plan in sorted(workspace["llm"]["model_plans"].items()):
+            primary, *fallbacks = LlmResolution.plan_references(workspace, plan_id)
+            plans.append(ModelPlanDTO(model_plan_id=plan_id, name=plan["name"], primary=describe(primary),
+                                     fallbacks=[describe(ref) for ref in fallbacks]))
+        models = ([
+            describe(ModelReferenceDTO(provider_id=provider_id, model_id=model_id))
+            for provider_id, provider in sorted(providers.items())
+            for model_id in sorted(provider["models"])
+        ] if include_models else None)
+        return ModelPlansDTO(workspace_id=snapshot.graph.owner_id, active_revision=active.active_revision,
+                             active_digest=active.effective_digest, plans=plans, configured_models=models)
+
     def get_active_options_inspection(
         self, *, gateway_id: str, provider_id: str, model_id: str | None = None,
     ) -> ConfigActiveOptionsInspectionDTO:
@@ -288,27 +323,21 @@ class ConfigPublicMixin:
         """只在构建／执行作用域展开；配置快照始终保留引用。"""
         return self._llm_resolution.use_secrets(credentials)
 
+    def expand_llm_model(self, model: Mapping[str, object]) -> dict[str, Any]:
+        return self._llm_resolution.expand_model(model)
+
     async def resolve_llm_model(self, model: ModelReferenceDTO) -> dict[str, Any]:
         resolved = self.get_llm_model(model)
         credentials = await self.prepare_llm_credentials([resolved])
         with self.use_llm_credentials(credentials):
             return self._llm_resolution.expand_model(resolved)
 
-    def freeze_model_recipe(self, reference: ModelReferenceDTO) -> dict[str, object]:
-        """冻结已选模型的解析选项；凭据保留引用，沿原配置 owner 序列化。"""
-        resolved = self._llm_resolution.resolve_model_reference(
-            self._require_snapshot().graph, reference, expand_credentials=False,
-        )
-        return prepare_config_for_persistence(thaw(resolved))
+    def freeze_model_plan(self, agent_id: str, model_plan_id: str) -> dict[str, object]:
+        return prepare_config_for_persistence(thaw(self.get_agent_runtime_config(agent_id, model_plan_id)))
 
-    async def prepare_model_recipe(self, recipe: Mapping[str, object]) -> dict[str, Any]:
-        """执行只展开首次冻结的模型，不重新查询热更新后的默认配置。"""
-        resolved = cast(
-            dict[str, Any], restore_environment_secret_references(dict(recipe)),
-        )
-        credentials = await self.prepare_llm_credentials([resolved])
-        with self.use_llm_credentials(credentials):
-            return self._llm_resolution.expand_model(resolved)
+    async def prepare_frozen_model_plan(self, plan: Mapping[str, object]) -> tuple[dict[str, Any], dict[str, ResolvedSecret]]:
+        runtime = cast(dict[str, Any], restore_environment_secret_references(dict(plan)))
+        return runtime, await self.prepare_llm_credentials(runtime["models"])
 
     async def resolve_workspace_proxy_routes(self, *, snapshot: ConfigSnapshot | None = None) -> ProxyRoutes:
         """当前或指定候选的默认出口；实际网络只交给原消费者创建和释放。"""

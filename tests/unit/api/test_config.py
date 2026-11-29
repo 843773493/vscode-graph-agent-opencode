@@ -51,7 +51,7 @@ def test_config_source_dtos_share_the_closed_logical_layer_set() -> None:
 
 def _base_config() -> dict[str, object]:
     return {
-        "config_version": 4,
+        "config_version": 5,
         "extends": "builtin:workspace",
         "settings": {"workspace": {
             "llm": {"providers": {"primary": {
@@ -62,7 +62,7 @@ def _base_config() -> dict[str, object]:
             "agents": {"default": {
                 "name": "Default Agent",
                 "instructions": {"system_prompt": "hello"},
-                "model": {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
+                "model_plan_id": "default",
             }},
         }},
         "profiles": {"primary": {"extends": "context:workspace", "settings": {"model_options": {
@@ -103,7 +103,7 @@ async def test_config_sources_endpoint_exposes_layers_and_schema(
     config_path = _write_config(tmp_path, _base_config())
     local_path = tmp_path / "workspace_local.jsonc"
     local_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace",
+        "config_version": 5, "extends": "user:workspace",
         "settings": {"workspace": {"development": {"test_tools": True}}},
     }), encoding="utf-8")
     service = ConfigService(
@@ -228,14 +228,14 @@ async def test_config_endpoint_metadata_never_exposes_real_path(
     config_path = _write_config(tmp_path, _base_config())
     local_path = tmp_path / "workspace_local.jsonc"
     local_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace",
+        "config_version": 5, "extends": "user:workspace",
         "settings": {"workspace": {"development": {"test_tools": True}}},
     }), encoding="utf-8")
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
     workspace_path = install_workspace_configuration(workspace_root=workspace_root)
     workspace_path.write_text(json.dumps({
-        "config_version": 4, "extends": "user:workspace_local",
+        "config_version": 5, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Workspace Agent"}}}},
     }), encoding="utf-8")
     service = ConfigService(

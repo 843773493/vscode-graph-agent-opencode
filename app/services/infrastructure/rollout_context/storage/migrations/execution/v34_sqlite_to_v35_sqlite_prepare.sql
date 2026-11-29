@@ -1,8 +1,0 @@
-DROP TRIGGER execution_queue_terminal;
-DROP TRIGGER execution_queue_insert_revision;
-DROP TRIGGER execution_queue_update_revision;
-DROP INDEX execution_queue_single_active;
-DROP INDEX execution_queue_runnable;
-DROP INDEX execution_queue_scheduling;
-DROP INDEX execution_queue_dispatch_order;
-ALTER TABLE execution_queue RENAME TO execution_queue_v34;

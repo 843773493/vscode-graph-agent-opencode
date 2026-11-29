@@ -1398,6 +1398,13 @@ export declare type ChannelOutboundSegment = Message<"boxteam.gateway.v2.Channel
    * @generated from field: string text = 3;
    */
   text: string;
+
+  /**
+   * 同一真实来源的发送序号；供 QQ 等接口关联 msg_id/msg_seq，不表示回复额度。
+   *
+   * @generated from field: optional uint32 source_sequence = 4;
+   */
+  sourceSequence?: number | undefined;
 };
 
 /**

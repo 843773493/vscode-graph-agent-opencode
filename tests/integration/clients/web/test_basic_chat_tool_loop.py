@@ -73,8 +73,7 @@ def chat_backend(
         }
     )
     provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
-    for agent in workspace["agents"].values():
-        agent["model"]["fallbacks"] = []
+    workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
     gateway_connection = workspace.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})
     if gateway_connection.get("url") in {None, "http://127.0.0.1:8014"}:
         gateway_connection["url"] = f"http://127.0.0.1:{port_block.port(20)}"

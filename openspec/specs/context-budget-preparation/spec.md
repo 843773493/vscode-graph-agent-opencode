@@ -169,7 +169,7 @@ HTTP手动压缩 SHALL 支持显式Thread目标并核Session归属，省略目�
 - **WHEN** 用户在子Thread界面发起压缩或该Thread模型调用compact_conversation
 - **THEN** 登记并作用于该真实Thread，main Thread上下文不变；模型工具回执仍沿原调用身份提交
 
-#### Scenario: 手动压缩选择了非默认模型
+#### Scenario: 手动压缩从发起入口取得模型选择
 - **WHEN** 用户已通过会话控制入口选择合法的非默认模型，随后发起HTTP手动压缩，或发起Agent的模型工具已绑定明确模型选择
 - **THEN** 相应入口将已有的typed模型引用交给共用准备入口，在同一配置快照中解析并冻结摘要模型；不重新使用Agent默认模型覆盖该选择
 - **AND** 自动准备或fallback已提供本次实际目标的冻结模型配方时继续使用该配方，不为手动入口另建模型选择链

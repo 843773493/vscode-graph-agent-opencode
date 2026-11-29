@@ -114,18 +114,19 @@ def test_unwired_producer_cannot_pose_as_enabled(
     assert register_error.value.code == "instruction-producer-not-wired"
 
 
-@pytest.mark.parametrize("binding", [
-    None,
-    InstructionUpdateBinding("skill_catalog", _SOURCE_REVISION, "resource_activation"),
-    InstructionUpdateBinding("workspace_config", _NEXT_SOURCE_REVISION, "next_job"),
+@pytest.mark.parametrize("producer_id,binding", [
+    ("R01", None),
+    ("R01", InstructionUpdateBinding("skill_catalog", _SOURCE_REVISION, "resource_activation")),
+    ("R10", InstructionUpdateBinding("software_release", _NEXT_SOURCE_REVISION, "epoch")),
 ])
 def test_registration_requires_matching_publication_before_mutating_manager(
     instruction_context_source_manager: ContextSourceManager,
+    producer_id: str,
     binding: InstructionUpdateBinding | None,
 ) -> None:
     manager = instruction_context_source_manager
     with pytest.raises(InstructionProducerError, match="instruction-(producer-not-wired|update-binding-conflict)"):
-        register_instruction_producer(manager, _instruction_producer_spec(update_binding=binding))
+        register_instruction_producer(manager, _instruction_producer_spec(producer_id=producer_id, update_binding=binding))
     assert manager.descriptors() == ()
     assert manager.prepare_pending() is None
 
@@ -250,6 +251,22 @@ def test_root_placement_is_single_domain_definition() -> None:
     assert RootPlacement == _DomainRootPlacement
     # tail_only 指引(如 MCP 工具指引)永远只能投影为独立 user-role item。
     assert resolve_source_wire_role("tail_only", compiled_into_root=False) == "user"
+
+
+def test_r01_keeps_its_content_revision_when_only_configuration_publication_changes():
+    def produce(content: str, config_revision: str) -> InstructionProducerSpec:
+        return next(spec for spec in runtime_instruction_producers(
+            agent_id="default", content=content, config_revision=config_revision,
+            provider_candidates=(("first", "model-a"),), runtime_identity_description="",
+        ) if spec.producer_id == "R01")
+
+    initial = produce("原说明", "config:1")
+    unchanged = produce("原说明", "config:2")
+    edited = produce("修订说明", "config:3")
+    assert unchanged.update_binding != initial.update_binding
+    assert unchanged.revision == initial.revision
+    assert edited.revision != initial.revision
+    assert_producer_registrable(unchanged)
 
 
 def test_r02_description_is_separate_from_software_facts_and_revision():

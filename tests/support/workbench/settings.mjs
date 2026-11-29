@@ -34,7 +34,8 @@ async function writeSettingsFile({ page, command }, settings, target) {
   await expect(dialog).toBeVisible();
   await dialog.locator('.view-lines').click();
   await command('editor.action.selectAll');
-  await page.keyboard.press('ControlOrMeta+V');
+  // 原生粘贴命令等待剪贴板和粘贴处理完成；键盘事件返回不代表内容已应用。
+  await command('editor.action.clipboardPasteAction');
   await command('workbench.action.files.save');
   await expect.poll(async () => JSON.parse((await readSavedSettings(page, target.database))[target.key])).toEqual(settings);
   await command('workbench.action.closeActiveEditor');

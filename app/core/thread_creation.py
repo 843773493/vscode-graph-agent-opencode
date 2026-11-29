@@ -108,6 +108,7 @@ from app.core.session_control_store import (
     ThreadCreationRecord,
     validate_thread_id,
 )
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import (
     NavigationTopologyGate,
     OperationHolderGate,
@@ -737,6 +738,8 @@ class ThreadCreationService:
         before_publish: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
         before_abort: Callable[[ThreadCreationRecord], Awaitable[bool]] | None = None,
         on_published: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
+        selection: ThreadSelection | None = None,
+        source_thread_id: str | None = None,
     ) -> ThreadCreationResult:
         """执行（或幂等恢复）一次 child thread 创建（协议见类 docstring）。
 
@@ -829,6 +832,8 @@ class ThreadCreationService:
                         title=str(collaboration_member["title"]),
                     ) if collaboration_member is not None else None),
                     purpose=purpose,
+                    selection=selection,
+                    source_thread_id=source_thread_id,
                     request_intent_json=canonical_json_text(request_intent) if request_intent is not None else None,
                     fork_delivery_request_id=fork_delivery_request_id,
                     task_seed=(

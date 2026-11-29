@@ -3,7 +3,7 @@ import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/work
 import type { GatewayWorkspace, Session, SessionCatalogNode } from '../../types/backend';
 import { formatDateTime } from '../../utils/format';
 
-export type SessionFilterMode = 'all' | 'current' | 'attachments' | 'agent' | 'named';
+export type SessionFilterMode = 'all' | 'current' | 'attachments' | 'named';
 export type SessionSortMode = 'created' | 'updated';
 export type SessionGroupingMode = 'workspace' | 'time';
 

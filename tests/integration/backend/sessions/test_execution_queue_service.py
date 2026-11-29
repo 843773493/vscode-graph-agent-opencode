@@ -81,13 +81,13 @@ class QueueCase:
     session: str
     thread: str
 
-    def accept(self, text: str = "不可变正文", *, internal: bool = False, model: dict[str, str] | None = None):
+    def accept(self, text: str = "不可变正文", *, internal: bool = False, model_plan_id: str = "default"):
         now = datetime.now(UTC)
         identity = JobService.reserve_user_execution_identity()
         message_id = create_prefixed_id("msg")
         binding = (InternalExecutionIntent(message_id, create_prefixed_id("exec"), identity.admission_idempotency_key)
                    if internal else identity)
-        frozen = ExecutionQueueInput(binding, message_id, "default", model, "after_execution",
+        frozen = ExecutionQueueInput(binding, message_id, "default", model_plan_id, "after_execution",
                                      "frozen-gateway", "frozen-request", now.isoformat())
         if internal:
             prepared = internal_message_factory.build(kind="checkpoint_reminder", control=text)
@@ -102,7 +102,7 @@ class QueueCase:
 
     def legacy(self, records) -> Path:
         """只为显式旧格式迁移准备输入；关键 acceptance 仍由产品入口生成。"""
-        assert all(record.input.model is None for record in records), "v5 无法表达完整模型引用"
+        assert all(record.input.model_plan_id == "default" for record in records), "旧 fixture 只生成默认配置"
         controls = [{
             "job_id": record.cursor.admission.job_id, "execution_binding": asdict(record.input.execution_binding),
             "message_id": record.input.message_id, "session_id": self.session, "thread_id": self.thread,
@@ -143,22 +143,22 @@ async def queue_case(request: pytest.FixtureRequest) -> AsyncIterator[QueueCase]
 @pytest.mark.parametrize("internal", [False, True])
 async def test_cold_projection_reads_canonical_body_and_frozen_identity(queue_case: QueueCase, internal: bool):
     case = queue_case
-    model = {"provider_id": "frozen-provider", "model_id": "frozen-model"}
-    record = case.accept(internal=internal, model=model)
+    plan_id = "frozen-plan"
+    record = case.accept(internal=internal, model_plan_id=plan_id)
     batch = await case.store.load(case.session)
     loaded = await case.store.read_input(batch.records[0], position=0, snapshot_version=batch.snapshot_version)
     assert batch.records == (record,)
     assert loaded.snapshot_version == batch.snapshot_version > 0
     assert (loaded.job_id, loaded.execution_binding, loaded.message_id) == (
         record.cursor.admission.job_id, record.input.execution_binding, record.input.message_id)
-    assert (loaded.gateway_id, loaded.request_id, loaded.message_metadata["boxteam_session_model"]) == (
-        "frozen-gateway", "frozen-request", model)
+    assert (loaded.gateway_id, loaded.request_id, loaded.message_metadata["boxteam_model_plan_id"]) == (
+        "frozen-gateway", "frozen-request", plan_id)
     assert loaded.turn_id == record.cursor.admission.turn_id
     assert loaded.content == case.messages.accepted_job_message(loaded).content
     public = (await case.store.snapshot(case.session, case.thread)).requests[0]
     if internal:
         assert public.content == "" and "不可变正文" not in public.model_dump_json()
-        assert "boxteam_session_model" not in public.message_metadata
+        assert "boxteam_model_plan_id" not in public.message_metadata
     else:
         assert public.content == loaded.content
     with case.saver._storage.storage.read_connection(case.session, case.thread) as connection:

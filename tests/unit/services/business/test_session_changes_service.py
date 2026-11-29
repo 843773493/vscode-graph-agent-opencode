@@ -53,14 +53,13 @@ def session_changes_workspace(
     local_config_path.write_text(
         json.dumps(
             {
-                "config_version": 4,
+                "config_version": 5,
                 "extends": "builtin:workspace",
                 "settings": {"workspace": {
                     "llm": {"providers": {"test-local": {
                         "config_ref": "#/profiles/test-local",
                         "models": {"default": {"model": "offline-test-model", "config_ref": "context:provider/test-local"}},
-                    }}},
-                    "agents": {"default": {"model": {
+                    }}, "model_plans": {"default": {
                         "primary": {"provider_id": "test-local", "model_id": "default"}, "fallbacks": [],
                     }}},
                 }},

@@ -56,7 +56,6 @@ from app.core.thread_creation import (
     validate_thread_session_metadata,
     verify_node_directory,
 )
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from tests.support.canonical_id_at import thread_id_for_name_at
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 
@@ -172,7 +171,7 @@ async def owner(
             "delegation": None,
             "generation_origin": None,
             "current_agent_id": "default",
-            "current_model_json": ModelReferenceDTO(provider_id="default_provider", model_id="default").canonical_json(),
+            "current_model_plan_id": "default_provider",
             "context_source_session_id": None,
         },
     )
@@ -1839,7 +1838,8 @@ async def test_create_fails_with_control_store_misbinding(
     other_control = SessionControlStore(other_dir / "session-control.sqlite")
     try:
         other_control.initialize_main_thread(
-            make_thread_id(), OWNER_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), OWNER_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         other_control.initialize_fence("active", 1)
         misbound = ThreadCreationService(
@@ -2074,6 +2074,8 @@ def test_thread_node_files_deterministic() -> None:
         membership_preimage_hash=None,
         initial_state="running",
         admission_intent="{}",
+        initial_agent_id="default",
+        initial_model_plan_id="default",
         abort_reason=None,
         child_created_at=OWNER_CREATED_AT.isoformat(),
         record_created_at=OWNER_CREATED_AT.isoformat(),

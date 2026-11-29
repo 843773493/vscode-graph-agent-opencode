@@ -8,14 +8,21 @@ import time
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 
-from app.agents.providers.wire_finalize import chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params
+from app.agents.model_capability_routing import ProviderModelCandidate
+from app.agents.providers.wire_finalize import (
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
+)
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.rollout_context.checkpoint.seal.preparation import (
     PreparedProviderContext,
 )
@@ -51,7 +58,7 @@ async def test_simulated_candidate_matches_final_frozen_request_without_early_se
     saver, session, thread, connection, model, controller, activation, freeze = generation_case
     manager = production_context[4]
     candidate = freeze(count=1, payload_size=2400)
-    summary = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+    summary = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
         candidate, budget=SummaryCallBudget(time.time() + 60),
     )
     accepted = saver.accept_turn(
@@ -168,7 +175,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
         context_source_manager=production_context[4], tool_set_producer=producer,
         resource_activation=activation, context_read_admission=nullcontext,
         context_control_admission=lambda *_args: nullcontext(), compaction_runtime=compactor,
-        agent_id="default", compaction_model_recipe=lambda _model: recipe,
+        agent_id="default",
     )
     create_model_call_agent(model, execution=execution, tools=[])
     with (session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
@@ -177,6 +184,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
         parent = await activation.freeze_execution(
             admission=admission, policy=ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={}),
         )
+        plan_token = set_current_model_plan(recipe)
         token = set_current_execution_resource_activation(parent, admission=admission)
         selected = _SELECTED_PROVIDER.set(ProviderModelCandidate(
             "summary", "summary", model, frozenset({"text_input", "image_input"} if media_mode else {"text_input"}),
@@ -194,6 +202,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
             assert not controller.installed
             yield execution, incoming, model, tokens, enabled, compactor, registry, connection, controller, session, thread
         finally:
+            reset_current_model_plan(plan_token)
             _SELECTED_PROVIDER.reset(selected)
             reset_current_execution_resource_activation(token)
 
@@ -220,8 +229,9 @@ async def test_manual_ready_candidate_is_adopted_below_auto_threshold(model_prep
     async def admission(_session_id):
         yield
 
-    async def get_session(_session_id):
-        return SimpleNamespace(current_agent_id="default", current_model=ModelReferenceDTO(provider_id="summary", model_id="summary"))
+    async def thread_selection(session_id, thread_id):
+        assert (session_id, thread_id) == (session, thread)
+        return ThreadSelection("default", "summary")
 
     async def resolve_thread(_session_id, requested):
         assert requested == thread
@@ -233,8 +243,9 @@ async def test_manual_ready_candidate_is_adopted_below_auto_threshold(model_prep
     service = ContextCompactionService(
         checkpoint_adapter=ManualCompactionCheckpointAdapter(checkpointer=execution._checkpointer),
         job_service=SimpleNamespace(run_thread_idle_operation=idle_operation),
-        session_service=SimpleNamespace(session_write_admission=admission, get=get_session, resolve_thread=resolve_thread),
-        summarization_compactor=compactor,
+        session_service=SimpleNamespace(session_write_admission=admission,
+                                        thread_selection=thread_selection, resolve_thread=resolve_thread),
+        config_service=compactor._config, summarization_compactor=compactor,
     )
     scheduled = await service.request_compaction(session, thread_id=thread)
     assert scheduled.status == "scheduled"
@@ -278,7 +289,7 @@ async def test_background_successor_inherits_unconsumed_manual_intent_before_nex
     owner = MutationIntentOwner(session, thread)
     first = candidates.freeze(session, thread, candidate_id="manual-prefix", task_id="manual-prefix-task",
         item_ids=tuple(item.item_id for item in saver.read_canonical_items(session, thread)[:2]), model_config_hash=sha256_jcs(recipe))
-    await CompactionGenerator(saver=saver, model=model, activation=execution._resource_activation).generate(
+    await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=execution._resource_activation).generate(
         first, budget=SummaryCallBudget(time.time() + 60),
     )
     assert compactor.ready(owner, include_automatic=False) is None
@@ -293,7 +304,7 @@ async def test_background_successor_inherits_unconsumed_manual_intent_before_nex
         return await dispatch(request, **kwargs)
 
     monkeypatch.setattr(controller.transport, "handle_async_request", hold_successor)
-    handle = await compactor.request(owner, agent_id="default", model_recipe=recipe)
+    handle = await compactor.request(owner, agent_id="default", model_plan=recipe)
     try:
         async with asyncio.timeout(10):
             await entered.wait()
@@ -504,7 +515,7 @@ async def test_ready_old_media_summary_allows_text_model_but_new_media_still_req
         session, thread, candidate_id="media-summary", task_id="media-summary-task",
         item_ids=[item.item_id for item in items[:-1]], model_config_hash=sha256_jcs({"model": "vision"}),
     )
-    result = await CompactionGenerator(saver=saver, model=model, activation=execution._resource_activation).generate(
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input", "image_input"})),), activation=execution._resource_activation).generate(
         candidate, budget=SummaryCallBudget(time.time() + 60),
     )
     assert result.coverage == candidate.refs
@@ -568,7 +579,7 @@ async def test_insufficient_ready_candidate_is_only_simulated_before_one_complet
         # 第一条装具消息很短；连同下一条真实历史生成确有缩减、但仍不足最终窗口的摘要。
         item_ids=tuple(item.item_id for item in items[:2]), model_config_hash=sha256_jcs({"model": "original-large-window"}),
     )
-    await CompactionGenerator(saver=saver, model=model, activation=execution._resource_activation).generate(
+    await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=execution._resource_activation).generate(
         first, budget=SummaryCallBudget(time.time() + 60),
     )
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
@@ -631,7 +642,7 @@ async def test_inflight_old_prefix_gets_one_successor_with_shared_deadline_and_o
     try:
         first = await compactor.request(
             owner, agent_id="default", item_ids=tuple(item.item_id for item in items[:2]),
-            model_recipe=execution._compaction_model_recipe(model),
+            model_plan=compactor._config.freeze_model_plan("default", "summary"),
         )
         async with asyncio.timeout(10):
             await entered.wait()
@@ -752,9 +763,11 @@ async def test_real_400k_to_200k_routing_reprepares_and_compacts_only_for_actual
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("asynchronous", [True, False])
-@pytest.mark.parametrize("automatic,repeated_overflow", [(True, False), (True, True), (False, False)])
-async def test_unknown_capacity_sdk_overflow_compacts_once_and_preserves_failed_request(
-    model_preparation_case, monkeypatch, automatic, repeated_overflow, asynchronous,
+@pytest.mark.parametrize("known_capacity,automatic,repeated_overflow", [
+    (False, True, False), (True, True, False), (True, True, True), (True, False, False),
+])
+async def test_sdk_overflow_compacts_once_and_preserves_failed_request(
+    model_preparation_case, monkeypatch, known_capacity, automatic, repeated_overflow, asynchronous,
 ):
     import json
 
@@ -765,9 +778,10 @@ async def test_unknown_capacity_sdk_overflow_compacts_once_and_preserves_failed_
 
     execution, incoming, model, _tokens, enabled, compactor, _registry, connection, controller, session, thread = model_preparation_case
     enabled[0] = automatic
-    model.profile = {**model.profile, "max_input_tokens": None, "context_window": None}
+    expected_capacity = model.profile["max_input_tokens"] if known_capacity else None
+    model.profile = {**model.profile, "max_input_tokens": expected_capacity, "context_window": None}
     model = model.model_copy(update={"invocation_purpose": "agent"})
-    request = incoming("unknown-overflow").override(model=model)
+    request = incoming("provider-overflow").override(model=model)
     controller.ensure_installed()
     dispatch = controller.transport.handle_async_request
     dispatch_sync = controller.transport.handle_request
@@ -826,8 +840,7 @@ async def test_unknown_capacity_sdk_overflow_compacts_once_and_preserves_failed_
         assert final.request_hash_preimage["messages"] == requests[-1]["messages"]
         assert "保留新的最终目标" in str(requests[-1])
         assert "需要保留的旧约束。" * 10 not in str(requests[-1])
-        # 没有可信容量，缩减不能伪装成已知的预算适配。
-        assert model.profile["max_input_tokens"] is None and model.profile["context_window"] is None
+        assert model.profile["max_input_tokens"] == expected_capacity and model.profile["context_window"] is None
         assert compactor.status(MutationIntentOwner(session, thread))["effective_prepare_fraction"] == 0.80
 
 

@@ -45,6 +45,7 @@ from app.api.event_stream import (
 )
 from app.core.exceptions import NotFoundError
 from app.core.resource_uri import parse_session_thread_uri
+from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
 from app.protocol.codecs.workspace_events import trace_to_json, trace_to_proto
@@ -68,6 +69,7 @@ from app.schemas.internal_v2.session import (
     ChildThreadRuntimeDTO,
     SessionCompactResultDTO,
     SessionControlResultDTO,
+    SessionCreatedDTO,
     SessionCreateRequest,
     SessionDTO,
     SessionForkMode,
@@ -79,7 +81,8 @@ from app.schemas.internal_v2.session import (
     SessionMainThreadDTO,
     SessionSkillUntrackRequest,
     SessionSkillUntrackResultDTO,
-    SessionUpdateRequest,
+    ThreadSelectionDTO,
+    ThreadSelectionUpdateRequest,
 )
 from app.schemas.internal_v2.session_changes import (
     SessionChangesetDTO,
@@ -338,7 +341,7 @@ async def transfer_session_fork(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.post("", response_model=APIResponse[SessionDTO], summary="创建会话")
+@router.post("", response_model=APIResponse[SessionCreatedDTO], summary="创建会话")
 async def create_session(
     payload: SessionCreateRequest,
     _: str = Depends(verify_local_token),
@@ -347,6 +350,8 @@ async def create_session(
 ):
     try:
         result = await session_service.create(payload)
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
     except KeyError as error:
         raise not_found_http_error(error) from error
     except ValidationError:
@@ -419,23 +424,72 @@ async def thread_history_events(
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
+@router.get("/{session_id}/threads/{thread_id}/selection", response_model=APIResponse[ThreadSelectionDTO])
+async def get_thread_selection(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+):
+    try:
+        async with service.session_read_admission(session_id):
+            result = await service.thread_selection(session_id, thread_id)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.patch("/{session_id}/threads/{thread_id}/selection", response_model=APIResponse[ThreadSelectionDTO])
+async def update_thread_selection(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadSelectionUpdateRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+):
+    try:
+        result = await service.update_thread_selection(session_id, thread_id, payload)
+    except ThreadSelectionChangedError as error:
+        raise state_conflict_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except ValueError as error:
+        raise _not_found_or_invalid_input_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.get("/{session_id}/child-threads/events", response_class=StreamingResponse, responses=event_responses(
-    "子 Thread 清单失效通知", {"children_changed": WorkspaceResourceChangesDTO},
+    "Thread 清单和精确选择事件",
+    {"children_changed": WorkspaceResourceChangesDTO, "thread_selection": ThreadSelectionDTO},
 ))
 async def child_thread_events(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[SessionService, Depends(get_session_service)],
+    thread_id: CanonicalThreadId | None = None,
 ):
-    await service.get(session_id)
+    if thread_id is None:
+        await service.get(session_id)
+    else:
+        await service.resolve_thread(session_id, thread_id)
+
     async def events():
+        source_events = (
+            service.child_thread_changes(session_id) if thread_id is None
+            else service.thread_selection_changes(session_id, thread_id)
+        )
         async with aclosing(stream_events_with_heartbeat(
-            service.child_thread_changes(session_id),
+            source_events,
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
         )) as source:
             async for change in source:
                 if isinstance(change, str):
                     yield change
+                elif change is not None:
+                    yield encode_event("thread_selection", change.model_dump(mode="json"))
                 else:
                     yield encode_event("children_changed", {"resource_ids": None})
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
@@ -1149,25 +1203,6 @@ async def remove_workspace_file_tree_shortcut(
         raise not_found_http_error(error) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.patch(
-    "/{session_id}", response_model=APIResponse[SessionDTO], summary="更新会话"
-)
-async def update_session(
-    session_id: CanonicalSessionId,
-    payload: SessionUpdateRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_service: SessionService = Depends(get_session_service),
-):
-    try:
-        result = await session_service.update(session_id, payload)
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (NotFoundError, ValueError) as error:
-        raise _not_found_or_invalid_input_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 

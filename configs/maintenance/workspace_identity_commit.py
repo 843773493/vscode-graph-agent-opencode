@@ -154,6 +154,7 @@ def commit_workspace_identity_migration(
         journal = cast(IdentityMigrationJournal | None, _registry_file(journal_path))
         if journal is not None and journal["gateway_root"] != str(root):
             raise ValueError("身份迁移原件属于另一 Gateway 根，禁止重绑定")
+        restore = restore or journal is not None and journal["state"] == "restoring"
         if restore and journal is None:
             raise ValueError("没有可恢复的身份迁移原件")
         # completed 只读取冻结回执；显式恢复仍须经过原 CAS、备份校验和屏障。

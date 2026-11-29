@@ -324,6 +324,16 @@ class CreationJournalMixin:
                 )
             return session_creation_record_from_row(row)
 
+    def get_published_creation_for_session(self, session_id: str) -> SessionCreationRecord:
+        with self.read_transaction() as connection:
+            row = connection.execute(
+                f"SELECT {_CREATION_RECORD_COLUMNS} FROM session_creation_records WHERE session_id = ? AND state = 'published'",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Session 缺少已发布创建意图: {session_id}")
+            return session_creation_record_from_row(row)
+
     def list_preparing_creation_records(
         self,
         *,
@@ -465,8 +475,6 @@ class CreationJournalMixin:
             node = self.create_session_node(
                 session_id, workspace_id, parent_node_id, display_name,
                 created_at, locator, main_thread_id, title_source,
-                current_agent_id=metadata["current_agent_id"],
-                current_model_json=metadata["current_model_json"],
                 session_kind=metadata["kind"],
                 context_source_session_id=metadata["context_source_session_id"],
                 generation_origin_json=(

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
@@ -18,7 +18,6 @@ from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
@@ -47,9 +46,13 @@ if TYPE_CHECKING:
 
     from app.agents.graph_binding import GraphBinding
     from app.agents.instruction_producers import InstructionProducerSpec
-    from app.agents.model_capability_routing import CapabilityRoutingMiddleware
+    from app.agents.model_capability_routing import (
+        CapabilityRoutingMiddleware,
+        ProviderModelCandidate,
+    )
     from app.agents.skill_catalog import PublishedSkillCatalog
     from app.runtime.context_compaction import AgentSummarizationCompactor
+    from app.runtime.provider_model import ProviderInvocationPurpose
     from app.services.business.communication.user_questions import UserQuestionService
     from app.services.business.message_service import MessageService
     from app.services.business.session_goal_service import SessionGoalService
@@ -73,14 +76,40 @@ class AgentModelSetup:
     model: BaseChatModel
     routing_middleware: CapabilityRoutingMiddleware
     instruction_producers: tuple[InstructionProducerSpec, ...]
-    model_recipes: tuple[tuple[BaseChatModel, Mapping[str, object]], ...]
 
-    def recipe_for(self, model: BaseChatModel) -> Mapping[str, object]:
-        """实际候选复用构造时的配置快照，不回读热更新后的同名模型。"""
-        for candidate, recipe in self.model_recipes:
-            if candidate is model:
-                return recipe
-        raise ValueError("compaction-model-mismatch: 模型不属于本次冻结候选")
+
+def build_model_plan_candidates(
+    config_service: ConfigService, model_plan: Mapping[str, object], *,
+    invocation_purpose: ProviderInvocationPurpose = "agent",
+    prompt_cache_key: str | None = None, gateway_id: str | None = None,
+    release: Callable[[BaseChatModel], None],
+) -> tuple[ProviderModelCandidate, ...]:
+    """同一冻结方案共用首选失败、备用跳过和模型实例释放合同。"""
+    from app.agents.model_capability_routing import build_provider_model_candidate
+    from app.runtime.provider_model import (
+        build_model_from_provider,
+        provider_build_failure,
+    )
+
+    runtime_config = dict(model_plan) if invocation_purpose == "agent" else {}
+    candidates = []
+    for index, recipe in enumerate(cast(list[dict[str, Any]], model_plan["models"])):
+        try:
+            provider = config_service.expand_llm_model(recipe)
+            model = build_model_from_provider(provider, runtime_config, prompt_cache_key=prompt_cache_key,
+                                              gateway_id=gateway_id, invocation_purpose=invocation_purpose)
+        except Exception as error:
+            detail = provider_build_failure(recipe, error)
+            if index == 0:
+                raise RuntimeError(
+                    f"当前选择的模型配置不可用: provider_id={recipe['provider_id']}, model_id={recipe['model_id']}; {detail}"
+                ) from error
+            continue
+        release(model)
+        candidates.append(build_provider_model_candidate(
+            provider=provider, model=model, cooldown=config_service.model_cooldowns.for_identity(model.cooldown_identity),
+        ))
+    return tuple(candidates)
 
 
 def prepare_agent_model(
@@ -88,65 +117,32 @@ def prepare_agent_model(
     config_service: ConfigService | None = None,
     *,
     prompt_cache_key: str | None = None,
-    preferred_model: ModelReferenceDTO | None = None,
+    model_plan: Mapping[str, object] | None = None,
     gateway_id: str | None = None,
     lifetime_scope: LifetimeScope | None = None,
 ) -> AgentModelSetup:
     """准备配置中的模型候选、路由和指令来源，供正式执行使用。"""
     from app.agents.instruction_producers import runtime_instruction_producers
-    from app.agents.model_capability_routing import (
-        CapabilityRoutingMiddleware,
-        build_provider_model_candidate,
-    )
-    from app.runtime.provider_model import (
-        build_model_from_provider,
-        provider_build_failure,
-    )
+    from app.agents.model_capability_routing import CapabilityRoutingMiddleware
 
     if config_service is None:
         raise RuntimeError("prepare_agent_model 需要显式传入 ConfigService")
-    # 模型、容量和后台配方必须来自同一份配置，不能跨过热更新代际。
     with config_service.use_snapshot(config_service.get_snapshot()):
-        runtime_config = config_service.get_agent_runtime_config(
-            agent_id,
-            preferred_model=preferred_model,
-        )
-        providers = runtime_config["models"]
-        candidates = []
-        model_recipes = []
-        for index, provider in enumerate(providers):
-            try:
-                model = build_model_from_provider(
-                    provider,
-                    runtime_config,
-                    prompt_cache_key=prompt_cache_key,
-                    gateway_id=gateway_id,
-                )
-            except Exception as error:
-                provider_id = provider["provider_id"]
-                detail = provider_build_failure(provider, error)
-                if index == 0:
-                    raise RuntimeError(
-                        f"当前选择的模型配置不可用: provider_id={provider_id}, model_id={provider['model_id']}; {detail}"
-                    ) from error
-                continue
+        runtime_config = (config_service.get_agent_runtime_config(agent_id) if model_plan is None else dict(model_plan))
+        def release(model: BaseChatModel) -> None:
             if lifetime_scope is not None:
-                lifetime_scope.register(model.aclose, label=f"model:{provider['provider_id']}/{provider['model_id']}")
-            candidates.append(
-                build_provider_model_candidate(provider=provider, model=model)
-            )
-            model_recipes.append((model, config_service.freeze_model_recipe(
-                ModelReferenceDTO(provider_id=provider["provider_id"], model_id=provider["model_id"]),
-            )))
-        if not candidates:
-            raise RuntimeError("未能构建任何模型实例")
+                lifetime_scope.register(model.aclose, label=f"model:{model.model_name}")
+
+        candidates = build_model_plan_candidates(
+            config_service, runtime_config, prompt_cache_key=prompt_cache_key,
+            gateway_id=gateway_id, release=release,
+        )
         return AgentModelSetup(
             model=candidates[0].model,
             routing_middleware=CapabilityRoutingMiddleware(candidates),
-            model_recipes=tuple(model_recipes),
             instruction_producers=runtime_instruction_producers(
                 agent_id=agent_id, content=runtime_config["system_prompt"],
-                config_revision=config_service.get_revision(),
+                config_revision=runtime_config["config_revision"],
                 runtime_identity_description=runtime_config["runtime_identity_description"],
                 provider_candidates=[
                     (candidate.provider_id, candidate.model_id)
@@ -235,7 +231,7 @@ def assemble_agent(
     tool_denylist: set[str] | None = None,
     execution_overrides: Mapping[str, bool] | None = None,
     model_visibility_overrides: Mapping[str, bool] | None = None,
-    preferred_model: ModelReferenceDTO | None = None,
+    model_plan: Mapping[str, object] | None = None,
     tool_timeout_seconds: float | None = None,
     workspace_file_resource_registry: WorkspaceFileResourceRegistry | None = None,
     reactor_lifetime_scope: LifetimeScope | None = None,
@@ -246,7 +242,7 @@ def assemble_agent(
 ) -> AgentEventSource:
     """注入真实执行依赖，严格使用 Thread 冻结的图工厂。"""
     from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY
-    from app.agents.policy import parse_custom_tool_specs
+    from app.agents.policy import resolve_agent_custom_tool_specs
 
     resolved_agent_id = config_service.resolve_agent_id(agent_id)
     checkpointer = dependency_provider.get_checkpointer()
@@ -274,8 +270,8 @@ def assemble_agent(
         config_service.resolve_agent_confirmation_tool_names(resolved_agent_id)
         & tool_policy.enabled_names
     )
-    custom_tool_specs = parse_custom_tool_specs(
-        list(tool_config.get("custom", [])),
+    custom_tool_specs = resolve_agent_custom_tool_specs(
+        tool_config["custom"],
         context=f"agent {resolved_agent_id} 的 tools.custom",
     )
     configured_custom_tool_names = {spec.name for spec in custom_tool_specs}
@@ -286,7 +282,7 @@ def assemble_agent(
     builder = cast("Callable[..., AgentEventSource]", GRAPH_FACTORY_REGISTRY.resolve(graph_binding))
     return builder(
         model=override_model,
-        preferred_model=preferred_model,
+        model_plan=model_plan,
         model_routing_enabled=model_routing_enabled,
         response_format=None,
         instruction_producers=(),

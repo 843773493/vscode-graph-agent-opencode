@@ -260,6 +260,6 @@ Settings SHALL 管理当前工作区全部模型，Composer 的可选结果 SHAL
 - **WHEN** 用户在 A 使用一个模型后进入 B 的选择器，两处有同名服务及模型
 - **THEN** A 的偏好不冒充 B 的当前或最近模型，选择 B 的项仍提交完整 B 归属，不按显示名路由
 
-#### Scenario: 收藏模型不扩大 Agent 的候选范围
+#### Scenario: 收藏不会改变可执行的选择
 - **WHEN** 一个 Model 在工作区已配置并被收藏，但当前 Agent 只允许同 Provider 下另一个 Model
 - **THEN** Settings 可查看和测试前者，Composer 的搜索、最近与收藏不提供它作为执行选择；管理 Agent 允许集合是独立显式配置动作，切换 Agent 后重新筛选

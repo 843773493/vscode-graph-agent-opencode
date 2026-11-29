@@ -195,7 +195,13 @@ export function useTurnBootstrap({
           ) {
             return previous;
           }
-          let next = replaceSessionMetadata(previous, bootstrap.session, workspaceId);
+          const sessionState = replaceSessionMetadata(previous, bootstrap.session, workspaceId);
+          let next = cloneMaps(sessionState);
+          const selection = bootstrap.thread_selection;
+          if (selection?.session_id === sessionId && selection.thread_id === bootstrap.thread_id
+            && (next.threadSelection?.thread_id !== selection.thread_id || next.threadSelection.revision < selection.revision)) {
+            next.threadSelection = selection;
+          }
           const timeline = timelineForScope(next.turnTimelinesBySession, sessionCacheKey);
           next.turnTimelinesBySession = writeTurnTimelineCache(
             next.turnTimelinesBySession,

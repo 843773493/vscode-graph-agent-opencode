@@ -49,7 +49,7 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
     source = Path(integration_workspace_config_path)
     external = source.with_name("node-shared.jsonc")
     external.write_text(json.dumps({
-        "config_version": 4, "settings": {}, "profiles": {
+        "config_version": 5, "settings": {}, "profiles": {
             "provider": {"extends": "builtin:workspace#/profiles/provider.primary", "settings": {
                 "model_options": {"endpoint": catalog.endpoint, "api_key": "", "custom_llm_provider": "openai",
                     "api_mode": {"protocol": "chat_completions", "supports_reasoning": {},
@@ -71,8 +71,7 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
         }},
         "peer": {"name": "共享节点同伴", "config_ref": "./node-shared.jsonc#/profiles/provider", "models": {}},
     }
-    for agent in business["agents"].values():
-        agent["model"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    business["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []})
     ports = integration_ports_for_file(Path(request.node.path))
     backend_port, gateway_port = ports.port(0), ports.port(20)
     gateway_url = f"http://127.0.0.1:{gateway_port}"

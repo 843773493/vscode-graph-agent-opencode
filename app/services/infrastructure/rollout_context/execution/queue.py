@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
@@ -360,6 +361,35 @@ class RolloutExecutionQueueMixin:
     ) -> ExecutionQueueRecord:
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns, snapshot=snapshot) as connection:
             return self._execution_queue_record(connection, session_id, thread_id, checkpoint_ns, job_id)
+
+    def execution_model_plan(
+        self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
+        binding: Mapping[str, object] | None = None,
+    ) -> dict[str, object] | None:
+        """只在首次准入写入冻结配置，恢复只读同一事实。"""
+        owner = (admission.session_id, admission.thread_id, admission.execution_id, admission.job_id)
+        query = ("SELECT model_plan_binding_json FROM executions "
+                 "WHERE session_id=? AND thread_id=? AND execution_id=? AND job_id=?")
+        if binding is None:
+            with self._storage.read_connection(admission.session_id, admission.thread_id, checkpoint_ns) as connection:
+                row = connection.execute(query, owner).fetchone()
+                return json.loads(row[0]) if row is not None and row[0] is not None else None
+        with (
+            self._storage._lock(admission.thread_id, checkpoint_ns, session_id=admission.session_id),
+            self._storage._connect(admission.thread_id, checkpoint_ns, session_id=admission.session_id) as connection,
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "UPDATE executions SET model_plan_binding_json=? "
+                "WHERE session_id=? AND thread_id=? AND execution_id=? AND job_id=? "
+                "AND model_plan_binding_json IS NULL AND outcome='unknown'",
+                (canonical_json_text(dict(binding)), *owner),
+            )
+            row = connection.execute(query, owner).fetchone()
+            if row is None or row[0] is None:
+                raise RuntimeError("无法绑定已准入 Execution 的模型方案")
+            self._storage._commit_connection(connection)
+            return json.loads(row[0])
 
     def claim_execution_queue(
         self, session_id: str, thread_id: str, *, job_id: str, claim_owner: str,

@@ -59,7 +59,8 @@ export {
   getWorkspace,
   listAgents,
   setWorkspaceDefaultAgent,
-  setWorkspaceDefaultModel,
+  listModelPlans,
+  setWorkspaceDefaultModelPlan,
 } from "./api/workspace";
 export {
   compactSessionContext,
@@ -71,9 +72,8 @@ export {
   getSessionMainThread,
   listChildThreads,
   listSessions,
-  updateSession,
-  updateSessionAgent,
-  updateSessionModel,
+  getThreadSelection,
+  updateThreadSelection,
 } from "./api/session/sessions";
 export { untrackSessionSkill } from "./api/session/sessionSkillTracking";
 export {

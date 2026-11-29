@@ -11,8 +11,9 @@ const scope = TestRunContext.fromTestFile('tests/integration/clients/web/test_mo
 const result = { phase: 'initialization', pageErrors: [], sessions: [], probes: [], initialization: [] };
 let page, token, failure;
 const quick = () => page.locator('.quick-input-widget');
-const row = model => quick().locator('.monaco-list-row').filter({
-  has: page.locator('.label-name', { hasText: new RegExp(`^same-${model}$`) }),
+const menu = () => page.locator('.action-widget:not(.action-list-submenu-panel)');
+const row = plan => menu().locator('.monaco-list-row').filter({
+  has: page.locator('.title', { hasText: new RegExp(`^same-${plan}$`) }),
 });
 async function api(url, gatewayId, init = {}) {
   return page.evaluate(async ({ url, gatewayId, token, workspaceId, init }) => {
@@ -36,25 +37,33 @@ async function open(index) {
 async function picker(index) {
   const thread = await open(index);
   await thread.locator('.composer-model-pill').click();
-  await expect(quick()).toBeVisible();
+  await expect(menu()).toBeVisible();
   await expect(row('backup')).toBeVisible();
   return thread;
 }
-async function action(model, name) {
-  await row(model).hover();
-  await row(model).getByRole('button', { name, exact: true }).click();
+async function preferences(plan) {
+  await row(plan).hover();
+  await row(plan).getByRole('button', { name: '方案偏好', exact: true }).click();
+  return quick();
+}
+async function action(plan, name) {
+  await (await preferences(plan)).getByRole('option', { name, exact: true }).click();
+  await expect(quick()).toBeHidden();
+}
+async function closePicker() {
+  if (await quick().isVisible()) await page.keyboard.press('Escape');
+  if (await menu().isVisible()) await page.keyboard.press('Escape');
+  await expect(menu()).toBeHidden();
 }
 async function verifyPreferences() {
   await picker(0);
   await expect(row('main')).toHaveCount(0);
-  await row('backup').hover();
-  await expect(row('backup').getByRole('button', { name: '取消收藏', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect((await preferences('backup')).getByRole('option', { name: '取消收藏', exact: true })).toBeVisible();
+  await closePicker();
   await picker(1);
   await expect(row('main')).toBeVisible();
-  await row('backup').hover();
-  await expect(row('backup').getByRole('button', { name: '收藏模型', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect((await preferences('backup')).getByRole('option', { name: '收藏方案', exact: true })).toBeVisible();
+  await closePicker();
 }
 
 try {
@@ -84,10 +93,12 @@ try {
   await row('backup').click();
   await expect(local.locator('.composer-model-label')).toHaveText('same-backup');
   await picker(0);
-  await action('backup', '收藏模型');
-  await action('main', '隐藏模型');
+  await action('backup', '收藏方案');
+  if (!await menu().isVisible()) await picker(0);
+  await action('main', '隐藏方案');
+  if (!await menu().isVisible()) await picker(0);
   await expect(row('main')).toHaveCount(0);
-  await page.keyboard.press('Escape');
+  await closePicker();
   result.phase = 'same-uuid-owner-isolation';
   await verifyPreferences();
   await command('boxteam.flushViewState');
@@ -97,8 +108,8 @@ try {
   result.preferencesRestored = true;
   result.phase = 'settings-and-native-credentials';
   for (const index of [1, 0]) {
-    await picker(index);
-    await action('backup', '模型与 Provider');
+    await open(index);
+    await command('boxteam.settings.modelsProviders', { gatewayId: fixture.gatewayIds[index], workspaceId: fixture.workspaceId }, 'primary', 'backup');
     const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
     await expect(form.locator('article[data-definition-id="primary"] section[data-model-id="backup"]')).toBeVisible();
     const panel = form.getByRole('region', { name: '发现与测试模型', exact: true });
@@ -106,7 +117,7 @@ try {
     await expect(panel).toContainText(fixture.workspaceId);
     await panel.locator('details.configuration-probe-more > summary').click();
     const started = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/config/llm/test');
-    await panel.getByRole('button', { name: '测试配置模式', exact: true }).click();
+    await panel.getByRole('button', { name: '测试模型', exact: true }).click();
     const response = await started;
     assert.equal(response.status(), 200, await response.text());
     const request = response.request(), headers = request.headers(), body = request.postDataJSON();

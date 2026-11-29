@@ -146,7 +146,7 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
       const results = new Map<string, IFileMatch>();
       const contexts = new Map<string, Map<number, ResourceNavigationContextDTO>>();
       const messages: ISearchComplete['messages'] = [];
-      let limitHit = false;
+      let limitHit = false, hadCoverageGap = false;
       let continuation = resume && { scope: resume.scope, branches: [resume.branch] };
       let frozenScope = resume?.scope;
       const failures: FederatedSearchEventDTO[] = [];
@@ -240,10 +240,13 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
             if (event.branch.state === 'failed' || event.branch.state === 'cancelled') { failures.push(event); return; }
             if (event.branch.state === 'limited') {
               if (query.type === QueryType.File && event.branch.code === 'result_limit') moreFiles = true;
-              if (event.branch.cursor || event.branch.code === 'output_limit') branches.push({ branch: event.branch.branch, cursor: event.branch.cursor });
+              if (event.branch.cursor) branches.push({ branch: event.branch.branch, cursor: event.branch.cursor });
               else {
                 limitHit = true;
-                messages.push({ type: TextSearchCompleteMessageType.Warning, text: t('quickAccess.files.limited', diagnostic, owner.path) });
+                messages.push({ type: TextSearchCompleteMessageType.Warning, text:
+                  event.branch.message || event.branch.error_owner || event.branch.reason
+                    ? t('quickAccess.files.limited', diagnostic, owner.path)
+                    : t('quickAccess.files.incomplete', event.branch.code ?? 'result_limit', event.request_id) });
               }
             }
             return;
@@ -252,6 +255,13 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
           const page = event.page?.files;
           if (!page || page.node?.uri !== owner.path) throw new Error(t('quickAccess.files.targetMismatch'));
           if (exact && page.node.resource_shape !== 'file') throw new Error(t('quickAccess.files.expectedFile'));
+          if (Object.keys(page.skip_counts).length) {
+            hadCoverageGap = true;
+            messages.push({
+            type: TextSearchCompleteMessageType.Warning,
+            text: t('quickAccess.files.coverageGap', JSON.stringify(page.skip_counts)), trusted: false,
+            });
+          }
           const canonical = new Map(page.entries.map(entry => [entry.uri, entry.canonical_uri ?? entry.uri]));
           const rows = query.type === QueryType.Text ? page.matches.map(hit => ({ uri: hit.uri, hit })) : page.entries
             .filter(entry => entry.resource_shape === 'file').map(entry => ({ uri: entry.uri, hit: undefined }));
@@ -324,11 +334,11 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
             return this.search(query, progress, retryToken, models, { deadlineAt: Date.now() + 10000, watchRetryModels: prepared?.watchRetryModels },
               { identityGeneration: run.generation, scope, branch, pageLimit, exactResources, budget });
           } : undefined;
-          return new WorkspaceSearchBranchError(event, messages, limitHit || budget.remaining <= 0, retry);
+          return new WorkspaceSearchBranchError(event, messages, limitHit || hadCoverageGap || budget.remaining <= 0, retry);
         });
         throw errors.length === 1 ? errors[0] : new AggregateError(errors, errors.map(error => error.message).join('\n'));
       }
-      return { results: [...results.values()], messages, limitHit };
+      return { results: [...results.values()], messages, limitHit: limitHit || hadCoverageGap };
     } catch (error) {
       run.validate();
       modelWatch?.validate();

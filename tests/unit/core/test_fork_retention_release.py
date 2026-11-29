@@ -59,6 +59,7 @@ def control(tmp_path: Path, release_inputs: tuple[ForkRetentionClaim, ForkSource
     store = SessionControlStore(tmp_path / "session-control.sqlite")
     store.initialize_main_thread(
         json.loads(release_inputs[1].request_json)["target_main_thread_id"], datetime(2026, 6, 1, tzinfo=UTC), TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_fence("active", 1)
     try:

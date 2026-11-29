@@ -57,7 +57,6 @@ from app.runtime.agent_runtime import (
     assemble_agent,
 )
 from app.schemas.internal_v2.message import AttachmentRef
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.job.service import JobState
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
@@ -216,7 +215,7 @@ class AgentExecutionService(JobStepExecutor):
         agent_id: str,
         execution_overrides: Mapping[str, bool],
         model_visibility_overrides: Mapping[str, bool],
-        preferred_model: ModelReferenceDTO | None,
+        model_plan: Mapping[str, object],
         include_team_tools: bool,
         mcp_tools: Sequence[BaseTool],
         mcp_catalog_owner: McpCatalogOwner | None = None,
@@ -242,7 +241,7 @@ class AgentExecutionService(JobStepExecutor):
             resource_activation=resource_activation,
             execution_overrides=execution_overrides,
             model_visibility_overrides=model_visibility_overrides,
-            preferred_model=preferred_model,
+            model_plan=model_plan,
             tool_timeout_seconds=self._tool_timeout_seconds,
             workspace_file_resource_registry=self._workspace_file_resource_registry,
             reactor_lifetime_scope=lifetime_scope,
@@ -259,7 +258,7 @@ class AgentExecutionService(JobStepExecutor):
         agent_id: str,
         execution_overrides: Mapping[str, bool],
         model_visibility_overrides: Mapping[str, bool],
-        preferred_model: ModelReferenceDTO | None,
+        model_plan: Mapping[str, object],
         include_team_tools: bool,
     ) -> ThreadRuntimeLease[StepAgentRuntime]:
         """只有真实准入可物化 runtime；代 key 与 builder 均不保留该 admission。"""
@@ -271,13 +270,8 @@ class AgentExecutionService(JobStepExecutor):
             owner=GraphBindingOwnerKey(pair.session_id, pair.thread_id),
         )
         snapshot = self._config_service.get_snapshot()
-        # 默认选择与同一显式选择属于同一个已冻结 Provider，不应更换 thread generation。
         with self._config_service.use_snapshot(snapshot):
-            selected_model = self._config_service.resolve_agent_model(
-                agent_id, preferred_model
-            )
-            runtime_providers = self._config_service.get_agent_runtime_config(agent_id, preferred_model=selected_model)["models"]
-            credentials = await self._config_service.prepare_llm_credentials(runtime_providers)
+            credentials = await self._config_service.prepare_llm_credentials(model_plan["models"])
         mcp_owner = self._dependency_provider.get_mcp_catalog_owner()
         publication = mcp_owner.publication_snapshot()
         mcp_tools = tuple(publication.tools.values())
@@ -296,7 +290,8 @@ class AgentExecutionService(JobStepExecutor):
             # MCP target 的开关由 dispatch 读取，固定信封不因此重新编译。
             tuple(sorted((name, enabled) for name, enabled in execution_overrides.items() if not name.startswith("mcp__"))),
             tuple(sorted((name, visible) for name, visible in model_visibility_overrides.items() if not name.startswith("mcp__"))),
-            selected_model,
+            model_plan["model_plan_id"],
+            model_plan["config_revision"],
             include_team_tools,
             gateway_id,
         )
@@ -343,7 +338,7 @@ class AgentExecutionService(JobStepExecutor):
                         agent_id=agent_id,
                         execution_overrides=execution_overrides,
                         model_visibility_overrides=model_visibility_overrides,
-                        preferred_model=selected_model,
+                        model_plan=model_plan,
                         include_team_tools=include_team_tools,
                         mcp_tools=mcp_tools,
                         mcp_catalog_owner=mcp_owner,

@@ -142,11 +142,24 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
     await input(b).press('Enter');
     const rejected = await rejectedResponse;
     expect(rejected.status()).toBe(404);
-    const error = await rejected.json(), message = 'Gateway 工作区不存在: stage=gateway-workspace-resolve, error=LookupError';
+    const error = await rejected.json(), message = 'Gateway 工作区不存在: stage=gateway-workspace-resolve, error=LookupError'
+      + `, reason=Gateway 工作区不存在: ('${ownerB.gatewayId}', '${ownerB.workspaceId}')`;
     expect(error.detail).toBe(message);
     expect(error.request_id).toBeTruthy();
     expect(error.request_id).toBe(rejected.headers()['x-request-id']);
-    await expect(page.locator('.notifications-toasts')).toContainText(`请求失败 404 Not Found: ${message}`);
+    // 原生通知中心保留瞬时通知，后台对账通知不会替换这里的搜索错误。
+    // 默认显示摘要；从原生操作取得完整诊断以核对目标身份。
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await command('notifications.showList');
+    const notification = page.locator('.notifications-center .monaco-list-row')
+      .filter({ has: page.locator('.notification-list-item-message')
+        .filter({ hasText: /^Gateway 工作区不存在: stage=gateway-workspace-resolve/ }) });
+    await expect(notification).toBeVisible();
+    await notification.hover();
+    await notification.getByRole('button', { name: '更多操作...', exact: true }).click();
+    await page.getByRole('menuitem', { name: '复制安全诊断', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(message);
+    await command('notifications.hideList');
     expect(admissions.length).toBeGreaterThan(0);
     expect(admissions.every(request => request.gatewayId === ownerB.gatewayId && request.workspaceId === ownerB.workspaceId
       && request.paths.every(path => path.startsWith(ownerB.root + '/')))).toBe(true);

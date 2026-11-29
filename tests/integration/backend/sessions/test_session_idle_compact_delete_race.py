@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -23,7 +22,6 @@ from app.api.sessions import router as sessions_router
 from app.core.job_event_bus import JobEventBus
 from app.core.workspace_identity import bind_workspace_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationEnqueueRequest,
@@ -76,8 +74,8 @@ class _CompactorProbe:
         raise AssertionError("空 checkpoint 不应读取压缩范围")
 
     async def request(self, owner: MutationIntentOwner, *, agent_id: str,
-                      preferred_model: ModelReferenceDTO | None, item_ids: tuple[str, ...], manual: bool) -> None:
-        del owner, agent_id, preferred_model, item_ids, manual
+                      model_plan: dict[str, object], item_ids: tuple[str, ...], manual: bool) -> None:
+        del owner, agent_id, model_plan, item_ids, manual
         self.request_calls += 1
         raise AssertionError("空 checkpoint 不应登记后台压缩")
 
@@ -165,7 +163,7 @@ async def test_active_compaction_and_missing_session_keep_their_api_contracts(
 ) -> None:
     session_id = await harness.workspace.create_session(
         "可压缩会话",
-        current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"}),
+        current_model_plan_id="default",
     )
 
     compact = await harness.client.post(f"/api/v1/sessions/{session_id}/compact")
@@ -187,7 +185,7 @@ async def test_compaction_during_real_delete_returns_conflict_before_checkpoint_
 ) -> None:
     session_id = await harness.workspace.create_session(
         "删除排空中的会话",
-        current_model_json=json.dumps({"provider_id": "test-provider", "model_id": "default"}),
+        current_model_plan_id="default",
     )
     drain_started = asyncio.Event()
     continue_drain = asyncio.Event()

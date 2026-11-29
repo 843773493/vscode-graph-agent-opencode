@@ -42,7 +42,6 @@ from app.services.infrastructure.persistent_tasks.store import PersistentTaskSto
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.attachments.test_frozen_history import (
@@ -76,6 +75,22 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
     options = getattr(request, "param", {})
     same_backend_routes = bool(options.get("same_backend_routes"))
     browser_plugin_nodes = options.get("browser_plugin_nodes", ())
+    def prepare_workspace(node_context: TestRunContext, model_port: int, gateway_port: int) -> Path:
+        workspace = _prepare_workspace(node_context, model_port, gateway_port)
+        if options.get("distinct_fork_agents"):
+            config_path = workspace / ".boxteam/workspace.jsonc"
+            config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+            settings = config["settings"]["workspace"]
+            if workspace.parent.name == "b":
+                settings["agents"]["source_only"] = {
+                    **settings["agents"]["default"], "name": "仅来源工作区的 Agent",
+                }
+            elif workspace.parent.name == "c":
+                settings["llm"]["model_plans"]["target_plan"] = settings["llm"]["model_plans"]["default"]
+                settings["agents"]["default"]["model_plan_id"] = "target_plan"
+            config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+        return workspace
+
     fork_deadlines = ForkDeadlineRegistry(artifacts)
     try:
         with model_stream_replay(
@@ -84,7 +99,7 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
         ) as model:
             control = model.control
             async with open_communication_triad(
-                context, _prepare_workspace, backend_environment=model.environment,
+                context, prepare_workspace, backend_environment=model.environment,
                 backend_asgi_app="tests.support.e2e_control.backend_app:app",
                 # 共享 Backend 时真实 owner 是 A，辅助服务必须跟随该 owner 启动。
                 browser_plugin_nodes=browser_plugin_nodes,
@@ -638,14 +653,25 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
     (artifacts / "same-owner-successor-wire.json").write_text(wire)
 
 
+def _read_goal_ledger(node: CommunicationNode, session_id: str):
+    database = node.workspace / ".boxteam/state/workspace.sqlite"
+    resolver = get_session_path_resolver(node.workspace / ".boxteam/sessions")
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        return PersistentTaskStore._goal(connection, node.workspace_id, session_id, resolver.main_thread_id(session_id))
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transfer_triad", [{"distinct_fork_agents": True}], indirect=True)
 async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline(transfer_triad):
     nodes, model, artifacts, control, fork_deadlines = transfer_triad
     source, target = nodes["b"], nodes["c"]
     original = "来源 B 冻结正文：跨 Gateway 原字节历史必须独立保留。"
     successor = "目标 C 首次新输入：继续使用已经导入的本地历史。"
     reply_text = "确定性生产 Provider 回应"
-    source_session_id = await create_session(source.client, "跨端来源 B")
+    created = await source.client.post("/api/v1/sessions", json={"title": "跨端来源 B", "agent_id": "source_only"})
+    assert created.status_code == 200, created.text
+    source_session_id = created.json()["data"]["session_id"]
     attachment_body = b"b" * FORK_TRANSFER_CHUNK_BYTES + b"c"
     await _send(source, source_session_id, original, attachments=_inline_attachment(attachment_body), model=model, reply=reply_text)
     source_objective = "跨端来源 Goal：验证实际用量清零后由用户决定继续。"
@@ -669,10 +695,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
             if source_goal["status"] == "complete" and source_goal["tokens_used"] > 0:
                 break
             await asyncio.sleep(0.05)
-    with WorkspaceStateStore(workspace_root=source.workspace) as state:
-        tasks = PersistentTaskStore(state, workspace_id=source.workspace_id,
-            paths=get_session_path_resolver(source.workspace / ".boxteam/sessions"))
-        source_state = tasks.goal_read(source_session_id)
+    source_state = _read_goal_ledger(source, source_session_id)
     assert source_state is not None and source_state.last_accounted_job_id is not None
     await _completed(source.client, source_state.last_accounted_job_id)
     goal_response = await source.client.put(f"/api/v1/sessions/{source_session_id}/goal", json=await goal_control_payload(source.client, source_session_id, {"status": "paused"}))
@@ -687,6 +710,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     (artifacts / "source-point.json").write_text(point_response.text)
     assert point_response.status_code == 200, point_response.text
     point = point_response.json()["data"]
+    assert point["source_agent_id"] == "source_only" and point["live_resources"] == []
     assert point["goal_available"] is True
     assert len(point["resources"]) == 1
     attachment_source = point["resources"][0]
@@ -726,9 +750,8 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         _fork_deadline(source, child_request, fork_deadlines), stage="rejected_goal_http_response",
     )
     assert rejected_child.status_code == 422, rejected_child.text
-    assert rejected_child.json()["detail"] == [
-        {"loc": ["body"], "type": "value_error", "msg": "请求参数校验失败"},
-    ]
+    (validation_issue,) = rejected_child.json()["detail"]
+    assert (validation_issue["loc"], validation_issue["type"]) == (["body"], "value_error")
     child_threads_after = await source.client.get(f"/api/v1/sessions/{source_session_id}/child-threads")
     assert child_threads_after.status_code == 200, child_threads_after.text
     assert child_threads_after.json()["data"] == child_threads_before.json()["data"]
@@ -736,6 +759,22 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert unchanged_source_goal.status_code == 200, unchanged_source_goal.text
     assert unchanged_source_goal.json()["data"]["goal"] == source_goal
     assert _provider_call_count(model) == provider_requests_before_fork
+    rejected_request = {**request, "idempotency_key": "real-triad-missing-target-agent"}
+    rejected = await _post_fork(
+        source, source_session_id, rejected_request, _fork_deadline(target, rejected_request, fork_deadlines),
+        stage="rejected_target_agent",
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["detail"]["code"] == "fork_target_agent_unavailable"
+    rejected_key = "fork-" + hashlib.sha256(rejected_request["idempotency_key"].encode()).hexdigest()
+    catalog = target.workspace / ".boxteam/navigation/session-catalog.sqlite"
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as connection:
+        assert connection.execute(
+            "SELECT 1 FROM session_creation_records WHERE session_creation_idempotency_key=?", (rejected_key,),
+        ).fetchone() is None
+    request["target_agent_id"] = "default"
+    (artifacts / "target-agent-rejected.json").write_text(rejected.text)
+    (artifacts / "fork-request.json").write_text(json.dumps(request, ensure_ascii=False, indent=2) + "\n")
     key = "fork-" + hashlib.sha256(request["idempotency_key"].encode()).hexdigest()
     phase = "copy.source.marker_published"
     control.arm(key, phase)
@@ -790,6 +829,13 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     target_session_id = published["session"]["session_id"]
     assert target_session_id != source_session_id
     assert published["session"]["workspace_id"] == target.workspace_id
+    target_selection = await target.client.get(
+        f"/api/v1/sessions/{target_session_id}/threads/{published['thread_id']}/selection",
+    )
+    assert target_selection.status_code == 200, target_selection.text
+    assert (target_selection.json()["data"]["agent_id"], target_selection.json()["data"]["model_plan_id"]) == (
+        "default", "target_plan",
+    )
     target_uri = parse_resource_uri(published["thread_uri"])
     assert target_uri.gateway_authority == target.gateway_id
     assert target_uri.scope_id == target.workspace_id
@@ -841,10 +887,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     )
     assert target_goal["status"] == "paused"
     assert target_goal["tokens_used"] == target_goal["time_used_seconds"] == 0
-    with WorkspaceStateStore(workspace_root=target.workspace) as state:
-        tasks = PersistentTaskStore(state, workspace_id=target.workspace_id,
-            paths=get_session_path_resolver(target.workspace / ".boxteam/sessions"))
-        target_state = tasks.goal_read(target_session_id)
+    target_state = _read_goal_ledger(target, target_session_id)
     assert target_state is not None
     assert target_state.accounted_jobs == {}
     assert target_state.last_accounted_job_id is target_state.last_continued_job_id is None

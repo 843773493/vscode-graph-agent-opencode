@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from langchain_core.tools import BaseTool
 
 from app.abstractions.communication import SessionCommunicationProtocol
@@ -25,6 +26,7 @@ def build_agent_collaboration_tools(
     invocation_context: ToolInvocationContext,
     session_communication_service: SessionCommunicationProtocol | None = None,
     include_team_tools: bool = False,
+    agents: Mapping[str, Mapping[str, object]] | None = None,
 ) -> list[BaseTool]:
     """构建跨 Session 协作工具；团队面板工具按运行模式显式启用。"""
     if session_communication_service is None:
@@ -45,6 +47,7 @@ def build_agent_collaboration_tools(
             parent_agent_id=agent_id,
             session_subagent_service=session_subagent_service,
             invocation_context=invocation_context,
+            agents=agents,
         ),
     ]
     if include_team_tools:

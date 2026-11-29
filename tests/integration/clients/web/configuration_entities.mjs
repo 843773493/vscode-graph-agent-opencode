@@ -150,6 +150,7 @@ try {
   await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
   await form('providers').getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
   await form('providers').getByRole('textbox', { name: '显示名', exact: true }).fill('entities-provider');
+  await openDetails(form('providers').locator('.configuration-probe-more'));
   await form('providers').getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
   await form('providers').getByRole('textbox', { name: /^API 地址/ }).first().fill('https://entities.example/v1');
   await form('providers').getByRole('button', { name: '设置 API 密钥', exact: true }).first().click();
@@ -166,10 +167,10 @@ try {
   await command('boxteam.settings.modelsProviders', location, providerId);
   await expect(form('providers').getByRole('textbox', { name: /^API 地址/ }).first()).toHaveValue('https://entities.example/v1');
   await expect(form('providers').getByText('尚未添加模型。', { exact: false })).toBeVisible();
-  await openDetails(form('providers').locator('.configuration-model-add'));
+  await form('providers').getByRole('button', { name: '添加模型…', exact: true }).click();
   await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('entities-model');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
-  await openDetails(form('providers').locator('.configuration-model-add'));
+  await form('providers').getByRole('button', { name: '添加模型…', exact: true }).click();
   await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('entities-backup');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   await form('providers').getByRole('navigation', { name: '模型列表', exact: true }).getByText('entities-model', { exact: true }).click();
@@ -177,7 +178,12 @@ try {
   result.phase = 'same-jsonc-model';
   await more('providers', '打开来源 JSONC');
   await expect(page.locator('.tabs-container .tab.active')).toContainText(location.source_key + '.jsonc');
-  await expect(page.locator('.editor-instance:visible .monaco-editor .view-lines').last()).toContainText(providerId);
+  const sourceEditor = page.locator('.editor-instance:visible .monaco-editor').last();
+  await expect(sourceEditor).toBeVisible();
+  await page.keyboard.press('Control+f');
+  await sourceEditor.locator('.find-widget.visible .find-part textarea').fill(providerId);
+  await expect(sourceEditor.locator('.view-lines')).toContainText(providerId);
+  await page.keyboard.press('Escape');
   await command('boxteam.settings.modelsProviders', location, providerId);
   await expect(form('providers').locator(`[data-definition-id="${providerId}"]`)).toBeVisible();
   await form('providers').locator('[data-model-id="entities-model"]').getByRole('textbox', { name: /^模型名称/ }).fill('entities-model-edited');
@@ -344,9 +350,10 @@ try {
   await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
   await form('providers').getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
   await form('providers').getByRole('textbox', { name: '显示名', exact: true }).fill('entities-provider-shared');
+  await openDetails(form('providers').locator('.configuration-probe-more'));
   await form('providers').getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
   await form('providers').getByRole('textbox', { name: /^API 地址/ }).first().fill('https://entities.example/v1');
-  await openDetails(form('providers').locator('.configuration-model-add'));
+  await form('providers').getByRole('button', { name: '添加模型…', exact: true }).click();
   await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('shared-model');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   await setSecret(); await chooseSavedKey();
@@ -452,21 +459,21 @@ try {
   await expect(form('agents')).toBeVisible();
   await form('agents').getByRole('button', { name: '新增 Agent', exact: true }).click();
   await input('entities-agent'); await input('定义管理 Agent'); await input('此提示词来自真实管理表单');
-  await expect(quick).toBeVisible(); await quick.getByRole('option', { name: `${providerId} / entities-model`, exact: true }).click();
+  await expect(quick).toBeVisible(); await quick.locator('.monaco-list-row').filter({ hasText: '默认方案' }).click();
   await expect(form('agents').locator('[data-definition-id="entities-agent"]')).toBeVisible();
   await form('agents').getByRole('textbox', { name: /^显示名/ }).fill('修改后的显示名');
   await save('agents');
   const created = (await api(sourceUrl, fixture)).data;
   assert.equal(parse(created.jsonc).settings.workspace.agents['entities-agent'].name, '修改后的显示名');
   assert.equal(created.source_effective.agents['entities-agent'].instructions.system_prompt, '此提示词来自真实管理表单');
-  assert.deepEqual(created.source_effective.agents['entities-agent'].model.primary, { provider_id: providerId, model_id: 'entities-model' });
+  assert.equal(created.source_effective.agents['entities-agent'].model_plan_id, 'default');
   // 来源保存与运行应用分开断言，不能把待重启的候选冒充当前生效值。
   if (created.status.restart_required) {
     assert.equal(created.effective.agents['entities-agent'], undefined);
     await expect(form('agents')).toContainText('当前生效配置中不存在');
     await expect(page.locator('.settings-context-label')).toContainText('需要重启');
   } else {
-    assert.deepEqual(created.effective.agents['entities-agent'].model.primary, { provider_id: providerId, model_id: 'entities-model' });
+    assert.equal(created.effective.agents['entities-agent'].model_plan_id, 'default');
   }
   result.phase = 'agent-reload-remove';
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -522,18 +529,19 @@ try {
   await command('boxteam.settings.agents', location, 'coder');
   await expect(form('agents')).toBeVisible();
   const beforeDefaults = (await api(sourceUrl, fixture)).data;
-  const beforeSession = (await api('/api/v1/sessions/' + session.session_id, fixture)).data;
+  const selectionPath = `/api/v1/sessions/${session.session_id}/threads/${mainThread.thread_id}/selection`;
+  const beforeSelection = (await api(selectionPath, fixture)).data;
   const activeAgents = (await api('/api/v1/agents', fixture)).data;
   const coder = activeAgents.find(agent => agent.agent_id === 'coder');
   assert(coder && !coder.workspace_default, 'fixture必须提供与原默认值不同的 coder');
-  const modelRef = coder.models[0].model_ref;
+  const planId = coder.default_model_plan_id;
   // 来源 default_agent 保留为未保存草稿；会话默认值仍使用当前 active 定义和独立 owner。
   await form('agents').getByRole('button', { name: '设为本来源的配置默认 Agent', exact: true }).click();
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
   const sourceWritesBeforeDefaults = result.writes.length;
   const defaultsWrites = [];
   page.on('request', request => {
-    if (request.method() === 'PUT' && /\/api\/v1\/agents\/(?:workspace-default|[^/]+\/workspace-default-model)$/.test(new URL(request.url()).pathname)) {
+    if (request.method() === 'PUT' && /\/api\/v1\/agents\/(?:workspace-default|[^/]+\/workspace-default-model-plan)$/.test(new URL(request.url()).pathname)) {
       const headers = request.headers();
       defaultsWrites.push({ path: new URL(request.url()).pathname, body: request.postDataJSON(), headers: {
         'x-boxteam-target-gateway-id': headers['x-boxteam-target-gateway-id'],
@@ -544,53 +552,45 @@ try {
   const openDefaults = async () => {
     await more('agents', '工作区新会话默认值');
     await expect(quick).toBeVisible();
-    await quick.locator('.monaco-list-row').filter({ hasText: 'coder' }).click();
-    await expect(quick).toBeVisible();
   };
   await openDefaults();
-  await quick.locator('.monaco-list-row').filter({ hasText: '设为新会话默认 Agent' }).click();
-  await expect(modal).toContainText(fixture.workspaceId);
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
-  assert.equal(defaultsWrites.length, 0, '取消默认值确认必须零PUT');
+  await page.keyboard.press('Escape');
+  assert.equal(defaultsWrites.length, 0, '取消默认值选择必须零 PUT');
   await openDefaults();
-  await quick.locator('.monaco-list-row').filter({ hasText: '设为新会话默认 Agent' }).click();
   const agentDefaultResponse = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname === '/api/v1/agents/workspace-default');
-  await modal.getByRole('button', { name: '保存新会话默认值', exact: true }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: coder.name }).click();
   const changedAgent = await agentDefaultResponse, changedAgentEnvelope = await changedAgent.json();
   assert.equal(changedAgent.status(), 200);
   assert.equal(changedAgentEnvelope.request_id, changedAgent.headers()['x-request-id']);
   assert.equal(changedAgentEnvelope.data.length, activeAgents.length);
   assert.equal(changedAgentEnvelope.data.find(agent => agent.workspace_default).agent_id, 'coder');
-  await openDefaults();
-  await quick.locator('.monaco-list-row').filter({ hasText: `${modelRef.provider_id} / ${modelRef.model_id}` }).click();
-  const providerDefaultResponse = page.waitForResponse(response => response.request().method() === 'PUT'
-    && new URL(response.url()).pathname === '/api/v1/agents/coder/workspace-default-model');
-  await modal.getByRole('button', { name: '保存新会话默认值', exact: true }).click();
-  const changedProvider = await providerDefaultResponse, changedProviderEnvelope = await changedProvider.json();
-  assert.equal(changedProvider.status(), 200);
-  assert.equal(changedProviderEnvelope.request_id, changedProvider.headers()['x-request-id']);
-  assert.equal(changedProviderEnvelope.data.length, activeAgents.length);
-  assert.deepEqual(changedProviderEnvelope.data.find(agent => agent.agent_id === 'coder').models.find(model => model.workspace_default).model_ref, modelRef);
+  const planDefaultResponse = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === '/api/v1/agents/coder/workspace-default-model-plan');
+  await form('agents').getByRole('combobox', { name: /^工作区默认方案/ }).selectOption(planId);
+  const changedPlan = await planDefaultResponse, changedPlanEnvelope = await changedPlan.json();
+  assert.equal(changedPlan.status(), 200);
+  assert.equal(changedPlanEnvelope.request_id, changedPlan.headers()['x-request-id']);
+  assert.equal(changedPlanEnvelope.data.length, activeAgents.length);
+  assert.equal(changedPlanEnvelope.data.find(agent => agent.agent_id === 'coder').workspace_default_model_plan_id, planId);
   assert.equal(defaultsWrites.length, 2);
   assert.deepEqual(defaultsWrites.map(write => write.body), [
-    { agent_id: coder.agent_id }, { model: modelRef },
+    { agent_id: coder.agent_id }, { model_plan_id: planId },
   ]);
   assert(defaultsWrites.every(write => write.headers['x-boxteam-target-gateway-id'] === fixture.gatewayId
     && write.headers['x-boxteam-workspace-id'] === fixture.workspaceId));
-  assert.equal(result.writes.length, sourceWritesBeforeDefaults, 'SessionDefaults不能提交未保存的来源');
+  assert.equal(result.writes.length, sourceWritesBeforeDefaults, 'SessionDefaults 不能提交未保存的来源');
   const afterDefaults = (await api(sourceUrl, fixture)).data;
   assert.equal(afterDefaults.file_digest, beforeDefaults.file_digest);
   assert.equal(afterDefaults.jsonc, beforeDefaults.jsonc);
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
-  const preserved = (await api('/api/v1/sessions/' + session.session_id, fixture)).data;
-  assert.equal(preserved.current_agent_id, beforeSession.current_agent_id);
-  assert.deepEqual(preserved.current_model, beforeSession.current_model);
+  const preserved = (await api(selectionPath, fixture)).data;
+  assert.deepEqual(preserved, beforeSelection);
   const nextSession = (await api('/api/v1/sessions', fixture, { method: 'POST', body: JSON.stringify({ title: '采用新默认值的会话' }) })).data;
-  assert.equal(nextSession.current_agent_id, 'coder');
-  assert.deepEqual(nextSession.current_model, modelRef);
+  assert.equal(nextSession.initial_thread_selection.agent_id, 'coder');
+  assert.equal(nextSession.initial_thread_selection.model_plan_id, planId);
   result.sessionDefaults = { cancelled: true, writes: defaultsWrites, agentReceipt: changedAgentEnvelope,
-    providerReceipt: changedProviderEnvelope, originalSessionId: session.session_id, newSessionId: nextSession.session_id };
+    planReceipt: changedPlanEnvelope, originalSessionId: session.session_id, newSessionId: nextSession.session_id };
   // 本切片只采一个实际复用的列表 API；保存来源详情仍沿已有领域证据。
   const samples = [];
   for (let index = 0; index < 21; index++) {
@@ -623,7 +623,7 @@ try {
   lowerJsonc.settings.workspace.llm.providers[lowerProviderId] = lowerProvider;
   lowerJsonc.settings.workspace.agents ??= {};
   lowerJsonc.settings.workspace.agents['inherited-agent'] = { name: '下层 Agent', instructions: { system_prompt: '提示词来自下层来源' },
-    model: { primary: { provider_id: lowerProviderId, model_id: 'default' }, fallbacks: [] } };
+    model_plan_id: 'default' };
   const lowerIntent = { gateway_id: fixture.gatewayId, workspace_id: fixture.workspaceId, source_key: lowerKey,
     jsonc: JSON.stringify(lowerJsonc, null, 2), base_file_digest: lowerBefore.file_digest,
     base_layer_revision: lowerBefore.layer_revision, base_layer_digest: lowerBefore.layer_digest,
@@ -642,7 +642,7 @@ try {
   await input('本层覆盖 Agent');
   await input('提示词来自本层覆盖');
   await expect(quick).toBeVisible();
-  await quick.locator('.monaco-list-row').filter({ hasText: `${lowerProviderId} / default` }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: '默认方案' }).click();
   await expect(modal).toContainText('覆盖继承的 Agent inherited-agent');
   await modal.getByRole('button', { name: '新增 Agent', exact: true }).click();
   await expect(form('agents').locator('[data-definition-id="inherited-agent"]')).toBeVisible();

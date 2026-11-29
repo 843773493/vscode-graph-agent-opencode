@@ -2,9 +2,12 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { buildPluginSdk } from "../../scripts/plugins/build-sdk.mjs";
 
+import { buildRipgrep } from "../../scripts/build-ripgrep.mjs";
+
 const PYTHON_CACHE_DIRECTORY_PATH = `${path.sep}__pycache__${path.sep}`;
 
 export function copyApplicationSources(projectRoot, applicationRoot) {
+  buildRipgrep({ projectRoot, outputRoot: applicationRoot });
   const copyOptions = {
     recursive: true,
     filter(source) {

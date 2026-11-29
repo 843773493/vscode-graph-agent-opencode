@@ -29,7 +29,7 @@ export function releasePanelToolbar(owner: object): void {
 const selectWorkspaceCommand = 'boxteam.panel.selectWorkspace';
 // 原生窗口、插件等通道有明确来源，不为它们增加与当前内容无关的范围选择。
 const scopeWhen = ContextKeyExpr.or(
-  ...['terminal', 'boxteam.browser', 'boxteam.automation', 'boxteam.mcp', 'boxteam.tools']
+  ...['terminal', 'boxteam.browser', 'boxteam.automation', 'boxteam.mcp']
     .map(id => ContextKeyExpr.equals('activePanel', id)),
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', 'workbench.panel.output'),
     ContextKeyExpr.equals('boxteamOutputWorkspaceScoped', true)),

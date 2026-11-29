@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -77,36 +78,19 @@ class WorkspaceSourceOwner:
         return connection
 
     def _initialize(self) -> None:
-        connection = self._connect()
-        try:
+        with closing(sqlite3.connect(sqlite_file_uri(self.path), uri=True, timeout=5)) as connection:
+            connection.execute("BEGIN")
+            columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(config_source_journal)"))
+            if "uri" in columns and "source_path" not in columns:
+                return
+            if connection.execute("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
+                raise ConfigConflictError(
+                    "共享配置来源库格式不支持，原件保持不变。旧 source_path 库须停写后使用 "
+                    "uv run python -m app.services.infrastructure.config.migrations.source_owner_uri_migration "
+                    "准备并核验独立候选。"
+                )
+            connection.rollback()
             connection.executescript(self._SCHEMA)
-            self._migrate_legacy_source_path(connection)
-        finally:
-            connection.close()
-
-    @staticmethod
-    def _migrate_legacy_source_path(connection: sqlite3.Connection) -> None:
-        """把旧库的 ``config_source_journal.source_path`` 重建为 ``uri``。
-
-        真实路径 MUST NOT 持久化（三层分离）：本 owner 只承载用户级 workspace.jsonc，
-        其 URI 由调用方在访问点构造；旧列一律丢弃、不迁移其值，重建后写 ``NULL``。
-        该 owner 的库不自带迁移账本，故用列存在性做幂等判定（旧库只迁移一次）。
-        """
-        columns = {
-            str(row[1])
-            for row in connection.execute(
-                "PRAGMA table_info(config_source_journal)"
-            ).fetchall()
-        }
-        if "source_path" not in columns or "uri" in columns:
-            return
-        connection.executescript(
-            "PRAGMA foreign_keys = OFF;\n"
-            "BEGIN IMMEDIATE;\n"
-            f"{load_sql(__package__, 'migrations/source_owner_uri_migration.sql')}\n"
-            "COMMIT;\n"
-            "PRAGMA foreign_keys = ON;"
-        )
 
     def observe(
         self,

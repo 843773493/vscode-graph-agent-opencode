@@ -89,6 +89,7 @@ def test_execution_service_passes_frozen_binding_to_runtime() -> None:
         team_resource_subscriber=MagicMock(),
     )
 
+    model_plan = {"model_plan_id": "default"}
     with patch(
         "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as build_runtime:
@@ -99,7 +100,7 @@ def test_execution_service_passes_frozen_binding_to_runtime() -> None:
             agent_id="default",
             execution_overrides={},
             model_visibility_overrides={},
-            preferred_model=None,
+            model_plan=model_plan,
             include_team_tools=False,
             mcp_tools=[],
             resource_registry=resource_registry,
@@ -108,6 +109,7 @@ def test_execution_service_passes_frozen_binding_to_runtime() -> None:
         )
 
     assert build_runtime.call_args.kwargs["graph_binding"] is DEEP_AGENT_GRAPH_BINDING
+    assert build_runtime.call_args.kwargs["model_plan"] is model_plan
     store.load_graph_binding.assert_not_called()
     assert build_runtime.call_args.kwargs["thread_id"] == "thread_test"
     assert build_runtime.call_args.kwargs["resource_registry"] is resource_registry

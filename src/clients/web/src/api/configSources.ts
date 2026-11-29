@@ -225,7 +225,9 @@ export async function discardConfigPending(port: number, target: GatewayWorkspac
 }
 
 /** 配置正文仍由原来源读取；提交事件只使订阅范围失效。 */
-export async function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: () => void): Promise<void> {
+type ConfigChange = { active_revision?: number | null; source: string; result: string; applied_paths: string[] };
+
+export async function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: (event?: ConfigChange) => void): Promise<void> {
   let cursor = 0;
   const observe = () => consumeRealtimeSubscription(0, () => {
     const query = new URLSearchParams({ after: String(cursor) });
@@ -233,12 +235,12 @@ export async function watchConfigChanges(target: GatewayRequestTarget, signal: A
     return { path: `${target.workspace_id ? '/api/v1/config' : '/api/gateway/config'}/events/stream?${query}`,
       headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id,
         ...(target.workspace_id ? { 'X-BoxTeam-Workspace-Id': target.workspace_id } : {}) } };
-  }, { signal, onConnected: changed, events: { config: defineRealtimeEvent((data, frame) => {
+  }, { signal, onConnected: () => changed(), events: { config: defineRealtimeEvent((data, frame) => {
     const value = data;
     const validate = target.workspace_id ? validateConfigEventDTO : validateGatewayConfigEventDTO;
     if (!validate(value) || !frame.id || !Number.isSafeInteger(Number(frame.id))) throw new RealtimeProtocolError('配置事件格式无效');
-    return Number(frame.id);
-  }, next => { cursor = next; changed(); }) } });
+    return { next: Number(frame.id), event: value as ConfigChange };
+  }, ({ next, event }) => { cursor = next; changed(event); }) } });
   try { await observe(); }
   catch (error) {
     // 已保留的提交窗口之外只重置一次游标；最新正文由原 owner 补读。

@@ -1034,7 +1034,6 @@ def _build_app_container(
         execution_scope_registry=agent_execution_service.execution_scope_registry,
         message_service=message_service,
         session_service=session_service,
-        config_service=config_service,
         job_service=job_service,
         job_event_bus=job_event_bus,
         runtime_source_dispatcher=runtime_source_dispatcher,
@@ -1067,10 +1066,11 @@ def _build_app_container(
         jobs=job_service, dispatcher=runtime_source_dispatcher,
     )
     session_subagent_service = SessionSubagentService(
-        parent_session_reader=session_service, thread_creation_factory=thread_creation_factory,
+        thread_creation_factory=thread_creation_factory,
         initial_execution_binder=thread_initial_execution_service.binder,
         bind_owner=thread_initial_execution_service.bind_owner,
         context_forks=session_context_fork_service,
+        resolve_default_model_plan=config_service.get_workspace_default_model_plan_id,
     )
     dependency_provider.set_session_subagent_service(session_subagent_service)
     team_fanout_service = TeamFanoutService(
@@ -1190,6 +1190,7 @@ def _build_app_container(
         checkpoint_adapter=compaction_checkpoint_adapter,
         job_service=job_service,
         session_service=session_service,
+        config_service=config_service,
         summarization_compactor=summarization_compactor,
     )
     llm_request_log_reader = LLMRequestLogReader(

@@ -13,7 +13,7 @@ REF = ModelReferenceDTO(provider_id="team", model_id="general")
 
 @pytest.fixture
 def model_config() -> dict:
-    return {"config_version": 4, "settings": {
+    return {"config_version": 5, "settings": {
         "network": {"proxy": {"mode": "environment"}},
         "model_options": {"api_mode": {"streaming": True}},
         "workspace": {"agents": {}, "llm": {"providers": {"team": {
@@ -42,7 +42,7 @@ def model_config() -> dict:
 def resolver_factory(model_graph_factory, workspace_config_schema: dict):
     def create(document: dict, **kwargs):
         graph = model_graph_factory(document, **kwargs)
-        resolver = LlmResolution(graph_provider=lambda: graph, default_agent_id_provider=lambda: "default",
+        resolver = LlmResolution(graph_provider=lambda: graph,
                                  schema_provider=lambda: workspace_config_schema)
         return resolver, graph
     return create

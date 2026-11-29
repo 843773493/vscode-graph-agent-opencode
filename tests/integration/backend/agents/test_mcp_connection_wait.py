@@ -29,7 +29,7 @@ from tests.integration.backend.agents.test_mcp_connection_control import (
     product_case as product_case,  # noqa: PLC0414 - Gateway／Backend 产品装具
 )
 from tests.integration.backend.agents.test_mcp_connection_control import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 本文件正式隔离工作区
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
@@ -42,8 +42,8 @@ from tests.support.processes.workspace import start_backend_process, terminate_p
 
 
 @pytest.fixture
-def wait_mount(recovery_case):
-    return recovery_case.mount
+def wait_mount(product_workspace):
+    return product_workspace.mount
 
 
 @pytest.fixture
@@ -84,7 +84,7 @@ def wait_plan():
 
 
 @pytest.fixture
-def idle_child(recovery_case):
+def idle_child(product_workspace):
     registry = None
 
     async def create(client: httpx.AsyncClient, replay: ModelStreamReplay, session: str, main_thread: str) -> str:
@@ -106,7 +106,7 @@ def idle_child(recovery_case):
         assert response.status_code == 200, response.text
         await wait_for_job_done(client, response.json()["data"]["job_id"], max_attempts=100)
         # 关键 child 和历史由公开 fork 入口创建，不预填 Thread／checkpoint。
-        registry = ForkDeadlineRegistry(recovery_case.context.artifacts_dir)
+        registry = ForkDeadlineRegistry(product_workspace.context.artifacts_dir)
         deadline = registry.for_operation(session, "mcp-cold-child")
         response = await deadline.wait(client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
             "thread_id": main_thread, "mode": "last_completed_turn_fork",
@@ -139,7 +139,11 @@ async def task_resource(client, session, task_id, status):
             resources = response.json()["data"]["items"]
             item = next((item for item in resources if item["resource_id"] == task_id), None)
             if item is not None and item["status"] == status:
-                return item
+                if status != "completed":
+                    return item
+                detail = await client.get(f"/api/v1/sessions/{session}/resources/background_task/{task_id}")
+                assert detail.status_code == 200, detail.text
+                return detail.json()["data"]
             assert item is None or item["status"] not in {"failed", "cancelled", "deleted"}, item
             await asyncio.sleep(0.05)
 
@@ -232,8 +236,10 @@ async def test_authorization_continues_without_new_user_turn(
                 },
             )
             backends.append(replacement)
-        completed = await task_resource(client, session, task_id, "completed")
-        assert completed["metadata"]["result"]["delivery"] == "submitted"
+        await task_resource(client, session, task_id, "completed")
+        completed = await client.get(f"/api/v1/sessions/{session}/resources/background_task/{task_id}")
+        assert completed.status_code == 200, completed.text
+        assert completed.json()["data"]["metadata"]["result"]["delivery"] == "submitted"
         async with asyncio.timeout(45):
             while not (replay.artifacts / f"{call_ids[-1]}.json").exists():
                 await asyncio.sleep(0.05)

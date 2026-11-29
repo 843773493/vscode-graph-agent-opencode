@@ -50,7 +50,7 @@ def internal_input() -> tuple[InternalExecutionIntent, HumanMessage, ExecutionQu
     )
     queue_input = ExecutionQueueInput(
         execution_binding=intent, message_id=intent.message_id,
-        agent_id="default", model=None, queue_dispatch_policy="after_execution",
+        agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution",
         gateway_id=None, request_id=None, created_at="2026-10-29T00:00:00+00:00",
     )
     return intent, message, queue_input

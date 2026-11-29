@@ -20,7 +20,7 @@ SECRET_ID = "sec_00000000000040008000000000000001"
 
 @pytest.fixture
 def config() -> dict:
-    return {"config_version": 4, "settings": {"network": {"proxy": {"mode": "environment"}},
+    return {"config_version": 5, "settings": {"network": {"proxy": {"mode": "environment"}},
         "model_options": {"api_mode": {"streaming": True}}, "workspace": {"llm": {"providers": {name: {
             "config_ref": "#/profiles/shared", "models": {"general": {"model": "test-model", "config_ref": "#/profiles/shared"}},
         } for name in ("aa", "bb")}}}}, "profiles": {"shared": {"extends": "context:workspace", "settings": {"model_options": {
@@ -41,7 +41,7 @@ def test_reference_roundtrip_stays_visible_but_never_resolves_into_snapshots(con
 def test_two_providers_share_scoped_value_and_rotation_does_not_mutate_config(config: dict, workspace_config_schema: dict, model_graph_factory) -> None:
     original = deepcopy(config)
     graph = model_graph_factory(config)
-    resolver = LlmResolution(graph_provider=lambda: graph, default_agent_id_provider=lambda: "default", schema_provider=lambda: workspace_config_schema)
+    resolver = LlmResolution(graph_provider=lambda: graph, schema_provider=lambda: workspace_config_schema)
     first_model = {"provider_id": "aa", "model_id": "general"}
     assert resolver.get_model(first_model)["api_key"] == "secret:" + SECRET_ID
     first = {SECRET_ID: ResolvedSecret(revision=1, value="before")}
@@ -58,6 +58,6 @@ def test_two_providers_share_scoped_value_and_rotation_does_not_mutate_config(co
 
 def test_unresolved_reference_cannot_be_sent_as_model_api_key(config: dict, workspace_config_schema: dict, model_graph_factory) -> None:
     graph = model_graph_factory(config)
-    resolver = LlmResolution(graph_provider=lambda: graph, default_agent_id_provider=lambda: "default", schema_provider=lambda: workspace_config_schema)
+    resolver = LlmResolution(graph_provider=lambda: graph, schema_provider=lambda: workspace_config_schema)
     with pytest.raises(ValueError, match="尚未解析"):
         build_model_from_provider(resolver.get_model({"provider_id": "aa", "model_id": "general"}), {})

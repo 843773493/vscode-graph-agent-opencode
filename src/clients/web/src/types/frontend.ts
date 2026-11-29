@@ -6,6 +6,7 @@ import type {
   LLMRequestLogSummaryDTO,
   Message,
   Session,
+  ThreadSelectionDTO,
   SessionChangeset,
   SessionChangesetListItem,
   SessionCompactResult,
@@ -197,6 +198,7 @@ export interface AppState {
   sessions: Session[];
   sessionAttachmentSummaries: Map<string, SessionAttachmentSummary>;
   currentSession: Session | null;
+  threadSelection: ThreadSelectionDTO | null;
   currentSessionWorkspaceId: string | null;
   turnTimelinesBySession: Map<string, SessionTurnTimeline>;
   messageStreamsByTurnStream?: Map<string, MessageStreamState>;

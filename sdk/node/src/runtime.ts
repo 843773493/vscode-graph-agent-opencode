@@ -1,15 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
-  PluginInstanceStatus as GeneratedPluginInstanceStatus,
-  PluginServiceContribution,
+  PluginRuntimeIdentity as GeneratedPluginRuntimeIdentity,
+  PluginServiceDescriptor,
 } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
 import type { PluginCommandHandlers } from "./commands.js";
 import type { PluginChannelHandlers } from "./channels.js";
-export type PluginServiceDeclaration = PluginServiceContribution;
-export type PluginRuntimeIdentity = Omit<Pick<GeneratedPluginInstanceStatus,
-  "gateway_id" | "package_id" | "plugin_id" | "package_version" | "workspace_id" |
-  "instance_scope" | "instance_id" | "management_protocol_version" | "extension_contract_version" | "services"
->, "workspace_id" | "services"> & {
+export type PluginServiceDeclaration = PluginServiceDescriptor;
+export type PluginRuntimeIdentity = Omit<GeneratedPluginRuntimeIdentity, "workspace_id" | "services"> & {
   workspace_id: string | null;
   services: readonly PluginServiceDeclaration[];
 };
@@ -27,7 +24,7 @@ export interface PluginRuntimeManagement {
   handleRequest(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
 }
 import { fromJson, toJson } from "@bufbuild/protobuf";
-import { PluginInstanceStatusSchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
+import { PluginRuntimeIdentitySchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
 import {
   handleRuntimeLoggingRequest,
   verifyLocalRuntimeControlRequest,
@@ -54,9 +51,9 @@ function parseInstanceIdentity(raw: string): PluginRuntimeIdentity {
   }
   let identity;
   try {
-    identity = toJson(PluginInstanceStatusSchema, fromJson(PluginInstanceStatusSchema, {
-      ...value, status: "ready", process_id: 1, capabilities: [], log_sink: null,
-    }), { useProtoFieldName: true }) as unknown as GeneratedPluginInstanceStatus;
+    identity = toJson(PluginRuntimeIdentitySchema,
+      fromJson(PluginRuntimeIdentitySchema, value, { ignoreUnknownFields: true }),
+      { useProtoFieldName: true }) as unknown as GeneratedPluginRuntimeIdentity;
   } catch (cause) {
     throw new TypeError("BOXTEAM_PLUGIN_INSTANCE 不符合生成的插件管理合同", { cause });
   }
@@ -77,6 +74,21 @@ function parseInstanceIdentity(raw: string): PluginRuntimeIdentity {
     invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "管理或扩展合同版本不受支持");
   }
   const services = identity.services ?? [];
+  const ids = new Set<string>();
+  const protocols: Readonly<Record<string, readonly string[]>> = {
+    mcp: ["streamable-http"], terminal: ["http", "websocket"],
+    browser: ["http", "websocket"], debug: ["dap"], channel: ["http"],
+  };
+  for (const service of services) {
+    if (typeof service.service_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(service.service_id)
+        || ids.has(service.service_id)) {
+      invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "运行服务标识无效或重复");
+    }
+    ids.add(service.service_id);
+    if (!protocols[service.service_type]?.includes(service.protocol)) {
+      invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "服务协议与 service_type 不匹配");
+    }
+  }
   return Object.freeze({
     ...identity,
     workspace_id: identity.workspace_id ?? null,

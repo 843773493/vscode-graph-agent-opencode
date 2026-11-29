@@ -15,19 +15,24 @@ from app.agents.summarization.retry import (
     validate_summary_text,
 )
 from app.agents.summarization.tool_middleware import CompactionToolsMiddleware
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 
 
-@pytest.fixture(params=[None, ModelReferenceDTO(provider_id="selected", model_id="model")])
-def compaction_tool_case(request):
+@pytest.fixture
+async def compaction_tool_case():
     owner = MutationIntentOwner("session-tools", "thread-tools")
     submit = AsyncMock(return_value=SimpleNamespace(task_id="task-summary"))
     compactor = SimpleNamespace(request=submit)
-    middleware = CompactionToolsMiddleware(compactor=compactor, owner=owner, agent_id="coder", preferred_model=request.param)
+    middleware = CompactionToolsMiddleware(compactor=compactor, owner=owner, agent_id="coder")
     runtime = ToolRuntime(state={}, context=None, config={}, stream_writer=lambda _: None,
                           tool_call_id="compact-call", store=None, tools=middleware.tools)
-    return owner, submit, middleware, runtime, request.param
+    plan = {"model_plan_id": "frozen-plan", "models": [{"provider_id": "selected", "model_id": "model"}]}
+    token = set_current_model_plan(plan)
+    try:
+        yield owner, submit, middleware, runtime, plan
+    finally:
+        reset_current_model_plan(token)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -51,7 +56,7 @@ async def test_compact_tool_closes_original_call_after_task_acceptance(compactio
         assert "未创建摘要任务" in message.content
     else:
         assert "task_id=task-summary" in message.content and "尚未切换当前上下文" in message.content
-    request.assert_awaited_once_with(owner, agent_id="coder", preferred_model=selected, manual=True)
+    request.assert_awaited_once_with(owner, agent_id="coder", model_plan=selected, manual=True)
 
 
 async def test_compact_tool_does_not_turn_capacity_or_owner_failure_into_success(compaction_tool_case):

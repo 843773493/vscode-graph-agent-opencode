@@ -18,10 +18,10 @@ from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecut
 from app.agents.model_call_graph import run_derived_agent
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_uuid_hex
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import (
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
@@ -36,7 +36,7 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ref_identity
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
-from app.runtime.provider_model import build_model_from_provider
+from app.runtime.agent_runtime import build_model_plan_candidates
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 class DerivedExecutionHandler:
     kind = "derived_execution"
-    version = 1
+    version = 2
     effect: Literal["derived_request"] = "derived_request"
 
     def __init__(self, *, saver: RolloutCheckpointSaver, config: ConfigService,
@@ -140,8 +140,6 @@ class DerivedExecutionHandler:
                 self._saver.release_derived_input, frozen.session_id, frozen.thread_id,
                 plan_id=frozen.plan_id, checkpoint_ns=frozen.checkpoint_ns,
             ))
-            gateway_token = set_current_gateway_id(frozen.gateway_id)
-            resources.callback(reset_current_gateway_id, gateway_token)
             tools, middleware = await run_sync_shielded(self._tool_runtime, frozen)
 
             def permit(tool_id: str) -> bool:
@@ -149,9 +147,15 @@ class DerivedExecutionHandler:
                 policy = policies[tool_id]
                 return policy.execution_enabled and not policy.confirmation_required
 
-            provider = await self._config.prepare_model_recipe(frozen.model_recipe)
-            model = await run_sync_shielded(build_model_from_provider, provider, {}, invocation_purpose="derived")
-            resources.push_async_callback(run_cleanup_shielded, model.aclose)
+            runtime, credentials = await self._config.prepare_frozen_model_plan(frozen.model_plan)
+            with self._config.use_llm_credentials(credentials):
+                candidates = await run_sync_shielded(
+                    build_model_plan_candidates, self._config, runtime, invocation_purpose="derived",
+                    gateway_id=frozen.gateway_id,
+                    release=lambda model: resources.push_async_callback(run_cleanup_shielded, model.aclose),
+                )
+            model = candidates[0].model
+            resources.callback(reset_current_model_plan, set_current_model_plan(frozen.model_plan))
             reference = DerivedExecutionReference(frozen.task_id, frozen.plan_id)
             owner = ModelCallExecution(checkpointer=self._saver, session_id=frozen.session_id, thread_id=frozen.thread_id)
             materialized = await run_sync_shielded(
@@ -186,7 +190,7 @@ class DerivedExecutionHandler:
                 await run_derived_agent(DerivedModelRequest(
                     reference, admission, frozen.checkpoint_ns, model, plan, preparation, bodies,
                     activation, str(UUID(hex=create_uuid_hex(namespace=f"model_call/{frozen.session_id}/{frozen.thread_id}"))),
-                ), execution=owner, max_model_calls=frozen.max_model_calls,
+                ), execution=owner, max_model_calls=frozen.max_model_calls, candidates=candidates,
                     tools=tools, middleware=middleware, allowed_tool_ids=frozen.allowed_tool_ids,
                     derived_tool_permit=permit, completion_deadline=frozen.deadline,
                     publication_gate=self._registry().derived_publication(handle), trace_sink=self._trace_sink)

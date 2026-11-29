@@ -21,7 +21,7 @@ from tests.integration.backend.agents.test_mcp_connection_control import (
     product_case as product_case,  # noqa: PLC0414 - 真实Gateway与工作区Backend
 )
 from tests.integration.backend.agents.test_mcp_connection_control import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 当前文件正式隔离目录
+    product_workspace as product_workspace,  # noqa: PLC0414 - 当前文件正式隔离目录
 )
 from tests.support.api_helpers import create_session
 from tests.support.goal_control import goal_control_payload

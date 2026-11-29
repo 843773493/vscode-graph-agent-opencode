@@ -146,8 +146,7 @@ def provider_403_runtime(
         provider["models"]["default"]["model"] = (
             "provider-403-integration-model" if provider_id == "primary" else f"provider-403-unexpected-{provider_id}"
         )
-    for agent in workspace_settings["agents"].values():
-        agent["model"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    workspace_settings["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []})
     config_path.write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -387,10 +386,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
     config = commentjson.loads(
         (workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8")
     )
-    assert all(
-        agent["model"]["fallbacks"] == []
-        for agent in config["settings"]["workspace"]["agents"].values()
-    )
+    assert config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] == []
     assert list(config["settings"]["workspace"]["llm"]["providers"]) == [
         "primary",
         "backup_1",

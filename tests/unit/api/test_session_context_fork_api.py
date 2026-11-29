@@ -58,7 +58,6 @@ class _ForkService:
             uri=session_resource_uri(WORKSPACE_ID, session_id),
             scope="workspace",
             title="来源会话副本",
-            current_agent_id="agent_default",
             context_source_session_id=SOURCE_SESSION_ID if request.creation_kind == "new_session_main" else None,
             kind="context_fork" if request.creation_kind == "new_session_main" else "normal",
             created_at=now,
@@ -80,7 +79,7 @@ class _ForkService:
             source_view_id="view-source", source_view_revision=4, anchor_item_id=None,
             child_container_uri=session_resource_uri(WORKSPACE_ID, SOURCE_SESSION_ID),
             main_container_uri=workspace_session_inventory_uri(WORKSPACE_ID),
-            title="完整历史分支", goal_available=False, resources=[],
+            title="完整历史分支", goal_available=False, source_agent_id="default", resources=[],
             resource_mode="full_rollout_copy", resource_anchor_mode="inclusive",
         )
 

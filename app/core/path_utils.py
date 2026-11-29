@@ -17,6 +17,7 @@ from app.core.session_creation import SessionCreationService
 from app.core.session_subtree_delete import SessionSubtreeDeleteService
 from app.core.workspace_identity import (
     load_or_create_workspace_id,
+    read_workspace_id,
     validate_workspace_id,
 )
 
@@ -214,6 +215,8 @@ def get_sessions_dir() -> Path:
 def build_session_catalog_components(
     sessions_root: Path,
     workspace_id: str,
+    *,
+    read_only: bool = False,
 ) -> SessionCatalogComponents:
     """构造 SQLite catalog 的 resolver 与原子创建服务（共享同一 store）。
 
@@ -263,13 +266,15 @@ def build_session_catalog_components(
     # catalog 已存在时打开并 fail-closed 校验 user_version；全新工作区则
     # 建表初始化空 catalog（store 构造即完成建表与版本检查）。
     workspace_id = validate_workspace_id(workspace_id)
-    actual_workspace_id = load_or_create_workspace_id(workspace_root)
+    actual_workspace_id = (
+        read_workspace_id(workspace_root) if read_only else load_or_create_workspace_id(workspace_root)
+    )
     if actual_workspace_id != workspace_id:
         raise RuntimeError(
             "会话 catalog workspace UUID 与工作区身份文件不一致: "
             f"expected={workspace_id}, actual={actual_workspace_id}"
         )
-    store = SessionCatalogStore(database_path, sessions_root)
+    store = SessionCatalogStore(database_path, sessions_root, read_only=read_only)
     try:
         creation_service = SessionCreationService(
             store=store,

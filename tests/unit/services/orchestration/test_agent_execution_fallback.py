@@ -40,7 +40,6 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.gateway.secrets import ResolvedSecret
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.resource_derivations.agents import (
     WORKSPACE_AGENTS_RESOURCE_ID,
 )
@@ -291,9 +290,6 @@ def agent_execution_dependencies(
     config_service.prepare_llm_credentials = AsyncMock(return_value={})
     config_service.use_llm_credentials.side_effect = lambda _credentials: nullcontext()
     config_service.resolve_agent_id.return_value = "test_agent"
-    config_service.resolve_agent_model.return_value = ModelReferenceDTO(
-        provider_id="test-service", model_id="primary",
-    )
     config_service.validate_agent_id.side_effect = lambda agent_id: (
         "test_agent" if agent_id is None else agent_id
     )
@@ -325,6 +321,12 @@ def agent_execution_dependencies(
         "runtime_identity_description": "",
         "require_delegated_report": False,
     }
+    config_service.freeze_model_plan.side_effect = lambda _agent, plan: {
+        **config_service.get_agent_runtime_config.return_value,
+        "model_plan_id": plan, "model_plan_name": "测试方案", "config_revision": "fixture-revision",
+    }
+    config_service.get_agent_behavior.side_effect = lambda _agent: config_service.get_agent_runtime_config.return_value
+    config_service.expand_llm_model.side_effect = lambda model: model
     config_service.get_agent_tool_config.return_value = {"denylist": []}
     config_service.resolve_agent_tool_policy.return_value.enabled_names = frozenset(
         {"test_tool_2"}
@@ -356,6 +358,8 @@ def agent_execution_dependencies(
             "update_model_call_outcome",
             "execution_for_turn",
             "execution_admission_for_job",
+            "execution_queue_record",
+            "execution_model_plan",
             "execution_admission",
             "internal_execution_interrupt",
             "read_canonical_items",
@@ -377,6 +381,11 @@ def agent_execution_dependencies(
             if (stored_session, stored_thread) == (session_id, thread_id)]
         admission, = [candidate for candidate in admissions if candidate.execution_id == execution_id]
         return admission
+    saver.execution_queue_record.return_value.input.model_plan_id = "default"
+    saver.execution_queue_record.return_value.claim_generation = 1
+    saver.execution_model_plan.side_effect = lambda _admission, *, checkpoint_ns, binding=None: (
+        binding if binding is not None else config_service.freeze_model_plan("test_agent", "default")
+    )
     saver.execution_admission.side_effect = read_execution_admission
     saver.internal_execution_interrupt.return_value = None
     saver.context_owner_namespace.side_effect = lambda checkpoint_ns: checkpoint_ns
@@ -2302,7 +2311,7 @@ async def test_runtime_generation_reuses_authoritative_selector_read_in_worker(
                     execution_origin="user_turn", turn_id="turn_frozen_graph",
                 ),
                 agent_id="test_agent", execution_overrides={},
-                model_visibility_overrides={}, preferred_model=None,
+                model_visibility_overrides={}, model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
                 include_team_tools=False,
             )
             async with lease:
@@ -2341,7 +2350,7 @@ async def test_generation_reactor_release_is_isolated_per_thread(agent_execution
             agent_id="test_agent",
             execution_overrides={},
             model_visibility_overrides={},
-            preferred_model=None,
+            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
             include_team_tools=False,
         )
 
@@ -2405,7 +2414,7 @@ async def test_mcp_catalog_change_updates_resident_registry_without_rebuilding_r
             agent_id="test_agent",
             execution_overrides={} if mcp_enabled is None else {"mcp__mini__echo": mcp_enabled},
             model_visibility_overrides={} if mcp_enabled is None else {"mcp__mini__echo": mcp_enabled},
-            preferred_model=None, include_team_tools=False,
+            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"), include_team_tools=False,
         )
 
     try:
@@ -2485,7 +2494,7 @@ async def test_named_secret_rotation_rebuilds_resident_model_on_next_turn(agent_
             session_id="ses_named_secret", thread_id="thr_test", execution_id=f"exec_{job_id}", job_id=job_id,
             admission_idempotency_key=f"adm_{job_id}", execution_origin="user_turn", turn_id=f"turn_{job_id}"),
             agent_id="test_agent", execution_overrides={}, model_visibility_overrides={},
-            preferred_model=None, include_team_tools=False)
+            model_plan=config.freeze_model_plan("test_agent", "default"), include_team_tools=False)
 
     try:
         with patch("app.services.orchestration.agent_execution_service.assemble_agent", side_effect=build) as builder:

@@ -12,7 +12,7 @@ from langchain.agents.middleware import InterruptOnConfig
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain.agents.structured_output import ResponseFormat
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from app.abstractions.communication import SessionCommunicationProtocol
@@ -79,6 +79,7 @@ from app.agents.tools.extension_invocation import (
     create_extension_tool_invoker_tool,
 )
 from app.agents.tools.skill_loading import create_skill_load_tool
+from app.agents.tools.terminal import apply_terminal_tool_ui
 from app.agents.tools.tool_discovery import create_search_tools_tool
 from app.agents.workspace_backend import build_workspace_backend
 from app.core.failures import (
@@ -94,7 +95,6 @@ from app.runtime.agent_runtime import (
     prepare_agent_model,
 )
 from app.runtime.context_compaction import AgentSummarizationCompactor
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
@@ -227,7 +227,7 @@ def assemble_deep_agent(
     resource_navigation: ResourceNavigation,
     text_mutations: WorkspaceTextMutationOwner,
     include_team_tools: bool = False,
-    preferred_model: ModelReferenceDTO | None = None,
+    model_plan: Mapping[str, object] | None = None,
     model_routing_enabled: bool = True,
 ) -> AgentEventSource:
     """装配真实 Thread 的单代图，本地工具检查先于模型 SDK 构造。"""
@@ -447,15 +447,11 @@ def assemble_deep_agent(
             session_communication_service=session_communication_service,
             include_test_tools=config_service.development_test_tools_enabled(),
             include_team_tools=include_team_tools,
+            agents=config_service.list_agents(),
             filesystem_permissions=permissions,
             text_mutations=text_mutations,
         )
-        # 默认工具中的终端出口由原 factory 确认，不能按全局同名工具借用文案。
-        for tool in visible_tools:
-            if isinstance(tool, StructuredTool) and tool.coroutine is not None and tool.coroutine.__module__ == "app.agents.tools.terminal":
-                ui = config_service.get_plugin_tool_ui(tool.name, plugin_id="terminal", service_id="http")
-                if ui is not None:
-                    tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
+        apply_terminal_tool_ui([*visible_tools, *declared_custom_tools], config_service)
         declared_tools = [*visible_tools, *declared_custom_tools, *(mcp_tools or ())]
         custom_tools = []
         for tool in declared_custom_tools:
@@ -710,6 +706,7 @@ def assemble_deep_agent(
         backend=backend, workspace_root=workspace_root,
         resource_navigation=resource_navigation, text_mutations=text_mutations,
         artifact_reader=read_artifact, permissions=permissions,
+        response_byte_limit=tool_output_store.inline_byte_limit,
     )
     local_tools = [
         *declared_tools,
@@ -723,27 +720,25 @@ def assemble_deep_agent(
     for tool in local_tools:
         if isinstance(tool, BaseTool):
             export_model_tool_json_schema(tool)
-    compaction_model_recipe = None
     if model is None:
         model_setup = prepare_agent_model(
             agent_id=agent_id, config_service=config_service,
-            prompt_cache_key=session_id, preferred_model=preferred_model,
+            prompt_cache_key=session_id, model_plan=model_plan,
             gateway_id=resolved_skills.gateway_id,
             lifetime_scope=reactor_lifetime_scope,
         )
         model = model_setup.model
-        compaction_model_recipe = model_setup.recipe_for
         instruction_producers = model_setup.instruction_producers
         model_routing_middleware = model_setup.routing_middleware if model_routing_enabled else None
     elif not instruction_producers:
         from app.agents.instruction_producers import runtime_instruction_producers
 
-        runtime_config = config_service.get_agent_runtime_config(agent_id, preferred_model=preferred_model)
+        runtime_config = config_service.get_agent_behavior(agent_id)
         instruction_producers = runtime_instruction_producers(
             agent_id=agent_id, content=runtime_config["system_prompt"],
             config_revision=config_service.get_revision(),
             runtime_identity_description=runtime_config["runtime_identity_description"],
-            provider_candidates=[(provider["provider_id"], provider["model_id"]) for provider in runtime_config["models"]],
+            provider_candidates=[],
         )
     for producer in instruction_producers:
         register_instruction_producer(context_source_manager, producer)
@@ -774,7 +769,6 @@ def assemble_deep_agent(
         compaction_runtime=compaction_runtime,
         compaction_owner=MutationIntentOwner(session_id, thread_id),
         agent_id=agent_id,
-        preferred_model=preferred_model,
         context_source_manager=context_source_manager,
         source_registry=workspace_file_resource_registry,
         context_source_reactor=context_source_reactor,
@@ -809,7 +803,6 @@ def assemble_deep_agent(
         tool_set_producer=tool_set_producer,
         compaction_runtime=compaction_runtime,
         agent_id=agent_id,
-        compaction_model_recipe=compaction_model_recipe,
         extension_policy_resolver=resolve_extension_capabilities,
         extension_call_scope=extension_call_scope,
         resource_activation=resource_activation,

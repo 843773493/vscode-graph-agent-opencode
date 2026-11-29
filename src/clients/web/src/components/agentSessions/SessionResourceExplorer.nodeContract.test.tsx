@@ -149,7 +149,7 @@ test("树选择与已读取会话独立，后端迟到更新不抢回高亮", as
 test("无子节点会话使用相同展开入口，空目录不混入 Thread，名称独立打开会话", async () => {
   const session = { session_id: "ses_threads", workspace_id: WORKSPACE_ID, thread_id: "thr_main", title: "独立会话",
     resource_identity: "session:ses_threads", uri: "boxteam://gateway-test/workspace/test/resources/session/ses_threads",
-    scope: "workspace", current_agent_id: "default", parent_session_id: null,
+    scope: "workspace", parent_session_id: null,
     created_at: "2026-11-17T00:00:00Z", updated_at: "2026-11-17T00:00:00Z" };
   let catalogReads = 0;
   const openedSessions: string[] = [];

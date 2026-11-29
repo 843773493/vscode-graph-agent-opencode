@@ -17,6 +17,8 @@ def background_task_to_session_resource(
     available_actions: list[SessionResourceAction],
 ) -> SessionResourceDTO:
     updated_at = handle.ended_at or handle.started_at or handle.created_at
+    metadata = dict(handle.metadata)
+    metadata.pop("request_context", None)
     return SessionResourceDTO(
         resource_id=handle.task_id,
         session_id=handle.session_id,
@@ -28,7 +30,7 @@ def background_task_to_session_resource(
         started_at=handle.started_at,
         ended_at=handle.ended_at,
         available_actions=available_actions,
-        metadata={**handle.metadata, "thread_id": handle.thread_id, "agent_id": handle.agent_id,
+        metadata={**metadata, "thread_id": handle.thread_id, "agent_id": handle.agent_id,
                   "descriptor_kind": handle.task_name, "descriptor_version": handle.descriptor_version},
     )
 

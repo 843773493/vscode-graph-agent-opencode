@@ -392,11 +392,11 @@ def test_resolve_fails_on_capability_hash_drift(
 def test_deep_agent_graph_binding_is_descriptor_stable() -> None:
     binding = DEEP_AGENT_GRAPH_BINDING
     assert binding.graph_id == DEEP_AGENT_GRAPH_ID == "deep-agent"
-    assert binding.graph_revision == 18
+    assert binding.graph_revision == 19
     assert "PatchToolCallsMiddleware" not in DEEP_AGENT_MIDDLEWARE_STACK
     assert (
         binding.graph_schema_hash
-        == "sha256:0ca1a44d9bc22f190529165c3e7e8bf31add82bb7a84d78f077e6d436ec9dd69"
+        == "sha256:8f30989b43be4afa2270e94e611aefb62726e50736eb506e2a5a0dbc362fec3a"
     )
     assert (
         binding.capability_profile_hash
@@ -446,6 +446,7 @@ def test_session_control_adapter_loads_catalog_binding_without_json_store(
         thread_id,
         datetime(2026, 6, 1, tzinfo=UTC),
         record,
+        agent_id="default", model_plan_id="default",
     )
     control.close()
 
@@ -468,8 +469,8 @@ def test_session_control_adapter_returns_none_for_unbound_catalog_row(
     thread_id = thread_id_at(datetime(2026, 6, 1, tzinfo=UTC))
     control = SessionControlStore(database_path)
     control.connection.execute(
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'main', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, agent_id, model_plan_id, created_at) "
+        "VALUES (?, 'main', 'default', 'default', ?)",
         (thread_id, datetime(2026, 6, 1, tzinfo=UTC).isoformat()),
     )
     control.close()

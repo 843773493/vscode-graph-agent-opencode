@@ -31,6 +31,7 @@ from app.core.failures import (
     failure_message,
     report_failure,
 )
+from app.core.job_context import get_current_model_plan
 from app.core.path_utils import get_session_path_resolver, get_sessions_dir
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
@@ -170,6 +171,7 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             else []
         )
         job_id = admission.job_id
+        plan = get_current_model_plan()
         request_log = {
             "timestamp": logged_at_ms,
             "session_id": session_id,
@@ -178,6 +180,9 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             "execution_id": admission.execution_id,
             "turn_id": admission.turn_id,
             "purpose": request.purpose,
+            "model_plan": None if plan is None else {
+                key: plan[key] for key in ("model_plan_id", "model_plan_name", "config_revision")
+            },
             "derived_reference": asdict(request.derived_reference) if request.derived_reference is not None else None,
             "model_name": (
                 getattr(request.model, "model_name", None)

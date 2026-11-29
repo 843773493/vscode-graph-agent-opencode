@@ -14,7 +14,6 @@ function session(
     scope: "workspace",
     title: sessionId,
     title_source: "user",
-    current_agent_id: "default",
     parent_session_id: parentSessionId,
     created_at: updatedAt,
     updated_at: updatedAt,

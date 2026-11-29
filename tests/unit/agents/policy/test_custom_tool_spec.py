@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 
 from app.agents.policy import (
-    custom_tool_spec_names,
     parse_custom_tool_spec,
     parse_custom_tool_specs,
+    resolve_agent_custom_tool_specs,
 )
 
 TEST_TOOL_SPEC = {
@@ -14,8 +14,12 @@ TEST_TOOL_SPEC = {
 }
 
 
-def test_custom_tool_spec_names_reads_names_from_config_spec() -> None:
-    assert custom_tool_spec_names([TEST_TOOL_SPEC]) == {"test_tool_2"}
+def test_resolve_agent_custom_tool_specs_includes_product_terminal_extensions() -> None:
+    assert [spec.name for spec in resolve_agent_custom_tool_specs([TEST_TOOL_SPEC])] == [
+        "test_tool_2", "list_terminal_sessions", "kill_terminal",
+    ]
+    with pytest.raises(ValueError, match="不能重新声明"):
+        resolve_agent_custom_tool_specs([{**TEST_TOOL_SPEC, "name": "kill_terminal"}])
 
 
 def test_builtin_tool_id_resolves_current_factory_and_preserves_stable_config() -> None:

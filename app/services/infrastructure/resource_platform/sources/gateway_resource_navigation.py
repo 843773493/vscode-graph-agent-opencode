@@ -78,6 +78,15 @@ def send_navigation_request_sync(outgoing: httpx.Request, *, deadline: float) ->
         return executor.submit(context.run, asyncio.run, send_navigation_request(outgoing, deadline=deadline)).result()
 
 
+
+def reserve_navigation_envelope(request: ResourceNavigationRequest, request_id: str) -> ResourceNavigationRequest:
+    """原生查询在生产页时预留实际 HTTP 信封，不在交付后截断或重跑。"""
+    if request.operation != "list" and not (request.operation == "search" and request.search_mode in {"glob", "content"}):
+        return request
+    overhead = len(APIResponse(data={}, request_id=request_id).model_dump_json().encode()) - 2
+    return request.model_copy(update={"max_response_bytes": request.max_response_bytes - overhead})
+
+
 def qualify_navigation_result(
     result: ResourceNavigationResultDTO, *, uri: str, gateway_id: str,
 ) -> ResourceNavigationResultDTO:
@@ -116,7 +125,7 @@ def qualify_navigation_result(
             tail_segments=tail, gateway_authority=None if canonical else gateway_id)
 
     file_uris = {node.uri for node in result.entries if node.resource_shape == "file"}
-    if any(match.uri not in file_uris for match in (*result.matches, *result.contexts)):
+    if any(match.uri not in file_uris for match in (*result.matches, *result.contexts, *result.counts)):
         raise FederationError(FEDERATION_MALFORMED_FRAME, "搜索匹配没有对应的文件节点")
     def qualify_node(node: ResourceNavigationNodeDTO, *, child: bool) -> ResourceNavigationNodeDTO:
         canonical = node.canonical_uri
@@ -131,6 +140,8 @@ def qualify_navigation_result(
         "node": qualify_node(result.node, child=False),
         "entries": tuple(qualify_node(node, child=True) for node in result.entries),
         "matches": tuple(match.model_copy(update={"uri": qualify_uri(match.uri, child=True)}) for match in result.matches),
+        "counts": tuple(count.model_copy(update={"uri": qualify_uri(count.uri, child=True)}) for count in result.counts),
+        "skip_examples": tuple(qualify_uri(uri, child=True) for uri in result.skip_examples),
         "contexts": tuple(line.model_copy(update={"uri": qualify_uri(line.uri, child=True)}) for line in result.contexts),
     })
 

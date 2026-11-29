@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PluginRuntimeIdentity } from "./runtime.js";
-import type { PluginCommandContribution } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
+import type { PluginCommandDescriptor } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
 import type { PluginCommandCancelRequest } from "./generated-json/boxteam/gateway/v2/plugin_commands.js";
 import type { DescMessage, JsonValue } from "@bufbuild/protobuf";
 import type { PluginCommandCallRequest } from "./generated-json/boxteam/gateway/v2/plugin_commands.js";
@@ -12,7 +12,7 @@ import { fromJson, toJson } from "@bufbuild/protobuf";
 import {
   PluginCommandCallRequestSchema, PluginCommandCancelRequestSchema, PluginCommandEventDTOSchema,
 } from "./generated/boxteam/gateway/v2/plugin_commands_pb.js";
-import { PluginCommandContributionSchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
+import { PluginCommandDescriptorSchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
 
 function protocol(schema: DescMessage, value: unknown) {
   return toJson(schema, fromJson(schema, value as JsonValue), { useProtoFieldName: true });
@@ -40,7 +40,19 @@ export function createPluginCommands(
   const handlers = Object.freeze({ ...providedHandlers });
   const raw = JSON.parse(process.env.BOXTEAM_PLUGIN_COMMANDS ?? "[]");
   if (!Array.isArray(raw)) throw new TypeError("BOXTEAM_PLUGIN_COMMANDS 必须是数组");
-  const declarations = raw.map(value => protocol(PluginCommandContributionSchema, value) as unknown as PluginCommandContribution);
+  const declarations = raw.map(value => toJson(PluginCommandDescriptorSchema,
+    fromJson(PluginCommandDescriptorSchema, value, { ignoreUnknownFields: true }),
+    { useProtoFieldName: true }) as unknown as PluginCommandDescriptor);
+  const ids = new Set<string>();
+  for (const command of declarations) {
+    if (typeof command.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(command.id) || ids.has(command.id)) {
+      throw new TypeError("运行命令标识无效或重复");
+    }
+    ids.add(command.id);
+    if (typeof command.handler !== "string" || !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(command.handler)) {
+      throw new TypeError("运行命令 handler 无效");
+    }
+  }
   const declaredHandlers = new Set(declarations.map(command => command.handler));
   if (Object.keys(handlers).length !== declaredHandlers.size
       || Object.keys(handlers).some(name => !declaredHandlers.has(name) || typeof handlers[name] !== "function")) {

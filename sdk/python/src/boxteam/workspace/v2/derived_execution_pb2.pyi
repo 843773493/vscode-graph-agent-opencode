@@ -1,6 +1,5 @@
 import datetime
 
-from boxteam.workspace.v2 import public_pb2 as _public_pb2
 from google.protobuf import timestamp_pb2 as _timestamp_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf import descriptor as _descriptor
@@ -17,28 +16,28 @@ class DerivedExecutionSourceDTO(_message.Message):
     def __init__(self, item_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class DerivedExecutionSubmitRequest(_message.Message):
-    __slots__ = ("session_id", "thread_id", "idempotency_key", "instruction", "source", "allowed_tool_ids", "model", "timeout_seconds", "max_model_calls", "foreground")
+    __slots__ = ("session_id", "thread_id", "idempotency_key", "instruction", "source", "allowed_tool_ids", "timeout_seconds", "max_model_calls", "foreground", "model_plan_id")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     IDEMPOTENCY_KEY_FIELD_NUMBER: _ClassVar[int]
     INSTRUCTION_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     ALLOWED_TOOL_IDS_FIELD_NUMBER: _ClassVar[int]
-    MODEL_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_SECONDS_FIELD_NUMBER: _ClassVar[int]
     MAX_MODEL_CALLS_FIELD_NUMBER: _ClassVar[int]
     FOREGROUND_FIELD_NUMBER: _ClassVar[int]
+    MODEL_PLAN_ID_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     idempotency_key: str
     instruction: str
     source: DerivedExecutionSourceDTO
     allowed_tool_ids: _containers.RepeatedScalarFieldContainer[str]
-    model: _public_pb2.ModelReferenceDTO
     timeout_seconds: float
     max_model_calls: int
     foreground: bool
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., instruction: _Optional[str] = ..., source: _Optional[_Union[DerivedExecutionSourceDTO, _Mapping]] = ..., allowed_tool_ids: _Optional[_Iterable[str]] = ..., model: _Optional[_Union[_public_pb2.ModelReferenceDTO, _Mapping]] = ..., timeout_seconds: _Optional[float] = ..., max_model_calls: _Optional[int] = ..., foreground: _Optional[bool] = ...) -> None: ...
+    model_plan_id: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., instruction: _Optional[str] = ..., source: _Optional[_Union[DerivedExecutionSourceDTO, _Mapping]] = ..., allowed_tool_ids: _Optional[_Iterable[str]] = ..., timeout_seconds: _Optional[float] = ..., max_model_calls: _Optional[int] = ..., foreground: _Optional[bool] = ..., model_plan_id: _Optional[str] = ...) -> None: ...
 
 class DerivedExecutionScopeRequest(_message.Message):
     __slots__ = ("session_id", "thread_id")

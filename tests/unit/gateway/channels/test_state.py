@@ -115,6 +115,27 @@ def test_independent_progress_calls_no_shared_reply_quota(channel_state, channel
         assert not created and same.delivery.platform_message_ids == [f"receipt-{index}"]
 
 
+def test_source_sequence_is_shared_across_calls_and_owner_reopen(channel_state, channel_chat, binding_target):
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="inbound")
+    for index in range(1, 4):
+        owner = ChannelStateOwner(channel_state._store)
+        request = _request(binding_target, operation=f"progress-{index}", source=source.operation_id)
+        owner.begin_send(request, 1)
+        segment, _ = owner.qualify_segment(operation_id=request.operation_id, segment_index=0, total_segments=1)
+        assert segment.source_sequence == index
+        owner.finish_segment(operation_id=request.operation_id, segment_index=0,
+            result="unknown" if index == 1 else "sent")
+        _, created, _ = owner.begin_send(request, 1)
+        assert not created
+        # 重复的原平台事件也不能把来源序号清零。
+        owner.record_source(chat=channel_chat, source_message_id="inbound")
+    proactive = _request(binding_target, operation="proactive")
+    channel_state.begin_send(proactive, 1)
+    segment, _ = channel_state.qualify_segment(operation_id=proactive.operation_id, segment_index=0, total_segments=1)
+    assert segment.source_sequence is None
+
+
 @pytest.mark.parametrize("revoke", ["unbind", "stop"])
 def test_inflight_receipt_preserved_and_remainder_revoked(channel_state, channel_chat, binding_target, revoke):
     binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)

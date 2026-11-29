@@ -69,7 +69,8 @@ def build_session_directory(
     control = SessionControlStore(directory / "session-control.sqlite")
     try:
         control.initialize_main_thread(
-            main_thread_id, created_at, TEST_THREAD_GRAPH_BINDING
+            main_thread_id, created_at, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         control.initialize_fence("active", 1)
     finally:
@@ -94,7 +95,6 @@ def create_physical_session(
         _MOMENT,
         locator,
         make_thread_id(),
-        current_agent_id="default",
     )
     build_session_directory(
         sessions_root / _DATE_DIR / session_id,

@@ -45,7 +45,7 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
 
     before = registry()
     session = await create_session(case.client, "模型读取未注册目录")
-    first_call, = await case.plan(session, [_tool("ls", {"path": str(external)}, "call_native_ls")])
+    first_call, = await case.plan(session, [_tool("glob", {"path": str(external)}, "call_native_ls")])
     listing_call = first_call + ":tool-call:call_native_ls"
     case.replay.control.arm(listing_call, "test.tool_result.committed")
     accepted = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({

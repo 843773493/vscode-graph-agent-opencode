@@ -11,7 +11,6 @@ import httpx
 from deepagents.backends.utils import (
     check_empty_content,
     format_content_with_line_numbers,
-    format_grep_matches,
 )
 from deepagents.middleware.filesystem import (
     FilesystemMiddleware,
@@ -36,8 +35,10 @@ from app.core.trace_middleware import require_current_gateway_id
 from app.gateway.federation.errors import FederationError
 from app.runtime.image_preparation import prepare_image
 from app.schemas.internal_v2.resource_navigation import (
+    ResourceNavigationReadRule,
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
+    ResourceNavigationSearchOptions,
 )
 from app.schemas.internal_v2.text_mutation import CreateText, EditText, TextMutation
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
@@ -63,23 +64,9 @@ class _ToolSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class WorkspaceLsSchema(_ToolSchema):
-    path: str = Field(
-        description=(
-            "Directory target: a workspace-relative/native path or resource URI; use '.' for the workspace root."
-        )
-    )
-    limit: int = Field(default=100, ge=1, le=1000)
-    cursor: str | None = Field(default=None, min_length=1, max_length=2048)
-    timeout_ms: int = Field(default=10000, ge=1, le=30000)
-    scan_limit: int = Field(default=10000, ge=1, le=100000)
-    max_response_bytes: int = Field(default=1048576, ge=1024, le=1048576)
-    runtime: Annotated[object, InjectedToolArg]
-
-
 class WorkspaceReadFileSchema(_ToolSchema):
     path: str = Field(
-        description="File target: a workspace-relative/native path or a resource URI returned by ls."
+        description="File target: a workspace-relative/native path or a resource URI returned by glob."
     )
     line_offset: int = Field(
         default=1,
@@ -121,36 +108,24 @@ class WorkspaceEditFileSchema(_ToolSchema):
 class _SearchSchema(_ToolSchema):
     limit: int = Field(default=100, ge=1, le=1000)
     cursor: str | None = Field(default=None, min_length=1, max_length=2048)
-    timeout_ms: int = Field(default=10000, ge=1, le=30000)
-    scan_limit: int = Field(default=10000, ge=1, le=100000)
-    max_response_bytes: int = Field(default=1048576, ge=1024, le=1048576)
     runtime: Annotated[object, InjectedToolArg]
 
 
 class WorkspaceGlobSchema(_SearchSchema):
-    pattern: str = Field(description="Glob pattern to match files.")
-    path: str = Field(
-        default=".",
-        description="Base directory; prefer a workspace-relative path and defaults to '.'.",
-    )
+    pattern: str | None = Field(default=None, min_length=1, description="省略时列目录第一层；非空模式递归查找文件。")
+    path: str = Field(default=".", description="当前目标的相对／原生绝对路径或资源 URI。")
+    ignore_mode: Literal["respect", "none"] = "respect"
 
 
 class WorkspaceGrepSchema(_SearchSchema):
-    pattern: str = Field(description="Literal text to search for.")
-    path: str | None = Field(
-        default=None,
-        description="Directory to search; prefer a workspace-relative path and omit to search from '.'.",
-    )
-    glob: str | None = Field(
-        default=None,
-        description="Optional glob pattern used to filter searched files.",
-    )
-    output_mode: GrepOutputMode = Field(
-        default="files_with_matches",
-        description="Output format for matching files.",
-    )
-    max_bytes: int = Field(default=10485760, ge=1, le=33554432)
-    max_snippet_bytes: int = Field(default=2048, ge=16, le=8192)
+    pattern: str = Field(min_length=1, description="查询词；默认字面量。例：grep({\"pattern\":\"配置\"})。")
+    path: str | None = None
+    glob: str | None = Field(default=None, min_length=1)
+    output_mode: GrepOutputMode = "files_with_matches"
+    is_regex: bool = False
+    case_mode: Literal["sensitive", "insensitive", "smart"] = "sensitive"
+    ignore_mode: Literal["respect", "none"] = "respect"
+    context_lines: int = Field(default=0, ge=0, le=100)
 
 
 def _path_error(
@@ -167,7 +142,7 @@ def _path_error(
             "owner": "resource_uri_grammar" if isinstance(error, ResourceUriGrammarError) else "resource_uri_resolver",
             "code": error.reason_code, "message": str(error),
         }, ensure_ascii=False)
-    elif tool_name in {"ls", "read_file", "glob", "grep"} and isinstance(error, (OSError, httpx.HTTPError)):
+    elif tool_name in {"read_file", "glob", "grep"} and isinstance(error, (OSError, httpx.HTTPError)):
         content = json.dumps({
             "owner": "resource_file_operations", "code": "execution_failed",
             "reason": "filesystem" if isinstance(error, OSError) else "transport",
@@ -261,22 +236,6 @@ def _validate_glob_pattern(pattern: str) -> None:
         raise _runtime_path_error("glob", pattern)
 
 
-def _grep_scope_error(relative_path: str, glob: str | None) -> ValueError:
-    scope = f"path={relative_path!r}"
-    if glob is not None:
-        scope += f", glob={glob!r}"
-    return ValueError(
-        "grep 拒绝无界搜索运行时或根目录范围（"
-        f"{scope}）。.boxteam 包含会话日志、message stream 和 trace；"
-        "请把 path 限定到源码目录（例如 parry_arena 或 src），"
-        "并按需用 glob 分批搜索。"
-    )
-
-
-
-
-
-
 def configure_workspace_filesystem_tools(
     middleware: FilesystemMiddleware,
     *,
@@ -284,6 +243,7 @@ def configure_workspace_filesystem_tools(
     resource_navigation: ResourceNavigation,
     text_mutations: WorkspaceTextMutationOwner,
     artifact_reader: ResourceFileReader | None = None,
+    response_byte_limit: int = 50 * 1024,
 ) -> None:
     """普通目录和文件读取交共享 owner；产物继续交其独立业务 owner。"""
 
@@ -292,59 +252,6 @@ def configure_workspace_filesystem_tools(
             error = PermissionError("产物读取缺少当前 SessionThread capability")
             raise mark_public_failure(error, str(error))
         artifact_reader = deny_artifact
-
-    def sync_ls(
-        path: str,
-        runtime: ToolRuntime[None, FilesystemState],
-        limit: int = 100, cursor: str | None = None, timeout_ms: int = 10000,
-        scan_limit: int = 10000, max_response_bytes: int = 1048576,
-    ) -> ToolMessage:
-        deadline = time.monotonic() + timeout_ms / 1000
-        try:
-            gateway_id = require_current_gateway_id("ls")
-            uri = resource_navigation.input_uri(path)
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            result = resource_navigation.navigate_sync(ResourceNavigationRequest(
-                uri=uri, operation="list", limit=limit, cursor=cursor,
-                timeout_ms=timeout_ms, scan_limit=scan_limit, max_response_bytes=max_response_bytes,
-            ), local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline)
-            message = ToolMessage(content=result.model_dump_json(), name="ls", tool_call_id=runtime.tool_call_id, status="success")
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            return message
-        except (TimeoutError, httpx.TimeoutException):
-            return _path_error("ls", runtime, ResourceFileOperationError(
-                "output_limit_exceeded", "目录导航超过本次总期限", reason="deadline",
-            ))
-        except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
-            return _path_error("ls", runtime, error)
-
-    async def async_ls(
-        path: str,
-        runtime: ToolRuntime[None, FilesystemState],
-        limit: int = 100, cursor: str | None = None, timeout_ms: int = 10000,
-        scan_limit: int = 10000, max_response_bytes: int = 1048576,
-    ) -> ToolMessage:
-        deadline = time.monotonic() + timeout_ms / 1000
-        try:
-            gateway_id = require_current_gateway_id("ls")
-            async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                uri = await asyncio.to_thread(resource_navigation.input_uri, path)
-                result = await resource_navigation.navigate(ResourceNavigationRequest(
-                    uri=uri, operation="list", limit=limit, cursor=cursor,
-                    timeout_ms=timeout_ms, scan_limit=scan_limit, max_response_bytes=max_response_bytes,
-                ), local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline)
-                message = ToolMessage(content=result.model_dump_json(), name="ls", tool_call_id=runtime.tool_call_id, status="success")
-                if time.monotonic() >= deadline:
-                    raise TimeoutError
-                return message
-        except (TimeoutError, httpx.TimeoutException):
-            return _path_error("ls", runtime, ResourceFileOperationError(
-                "output_limit_exceeded", "目录导航超过本次总期限", reason="deadline",
-            ))
-        except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
-            return _path_error("ls", runtime, error)
 
     def sync_read_file(
         path: str,
@@ -463,124 +370,81 @@ def configure_workspace_filesystem_tools(
         return await mutate_file_async("edit_file", EditText(target=file_path, old_string=old_string, new_string=new_string,
             replace_all=replace_all), runtime)
 
+    search_byte_limit = min(32 * 1024, response_byte_limit)
+
     def search_request(
-        tool_name: str, pattern: str, path: str | None, glob: str | None,
-        limit: int, cursor: str | None, timeout_ms: int, scan_limit: int,
-        max_response_bytes: int, max_bytes: int, max_snippet_bytes: int,
+        tool_name: str, runtime: ToolRuntime[None, FilesystemState], pattern: str | None, path: str | None,
+        glob: str | None, output_mode: GrepOutputMode, limit: int, cursor: str | None,
+        is_regex: bool, case_mode: Literal["sensitive", "insensitive", "smart"],
+        ignore_mode: Literal["respect", "none"], context_lines: int,
     ) -> ResourceNavigationRequest:
-        if tool_name == "glob":
+        if pattern == "" or (tool_name == "grep" and pattern is None):
+            raise ValueError('提供非空 pattern，例如 grep({"pattern":"配置"})；glob({})可列目录。')
+        if tool_name == "glob" and pattern is not None:
             _validate_glob_pattern(pattern)
-        resource_uri = resource_navigation.input_uri("." if path is None else path)
-        parsed_resource_uri = parse_resource_uri(resource_uri)
-        if (
-            tool_name == "grep"
-            and parsed_resource_uri.kind == "files"
-            and (
-                ".boxteam" in parsed_resource_uri.tail_segments[1:]
-                or (
-                    parsed_resource_uri.scope == "workspace"
-                    and len(parsed_resource_uri.tail_segments) == 1
-                    and (glob is None or "**" in glob)
-                )
-            )
-        ):
-            raise _grep_scope_error(resource_uri, glob)
-        require_read_permission(resource_uri, parsed_resource_uri)
+        uri = resource_navigation.input_uri(path or ".")
+        require_read_permission(uri, parse_resource_uri(uri))
+        overview = tool_name == "glob" and pattern is None
+        empty = ToolMessage(content="", name=tool_name, tool_call_id=runtime.tool_call_id, status="success")
+        read_rules = tuple(ResourceNavigationReadRule(paths=tuple(rule.paths), mode=rule.mode)
+            for rule in middleware._permissions if "read" in rule.operations)
         return ResourceNavigationRequest(
-            uri=resource_uri,
-            operation="search",
-            query=pattern,
-            search_mode="glob" if tool_name == "glob" else "content",
-            file_glob=glob,
-            limit=limit,
-            cursor=cursor,
-            timeout_ms=timeout_ms,
-            scan_limit=scan_limit,
-            max_response_bytes=max_response_bytes,
-            max_bytes=max_bytes,
-            max_snippet_bytes=max_snippet_bytes,
+            uri=uri, operation="list" if overview else "search", query=pattern,
+            search_mode="path" if overview else "glob" if tool_name == "glob" else "content",
+            file_glob=glob, limit=limit, cursor=cursor, timeout_ms=10000, scan_limit=50000,
+            max_response_bytes=search_byte_limit, max_bytes=10 * 1024 * 1024, max_snippet_bytes=512,
+            response_envelope_bytes=len(empty.model_dump_json().encode()) - 2,
+            read_rules=read_rules,
+            search_options=None if overview else ResourceNavigationSearchOptions(
+                ignore_mode=ignore_mode, content_output=output_mode if tool_name == "grep" else "content",
+                is_regex=is_regex, case_mode=case_mode, context_lines=context_lines),
         )
 
-    def search_message(
-        tool_name: str, result: ResourceNavigationResultDTO, output_mode: GrepOutputMode,
-        runtime: ToolRuntime[None, FilesystemState], max_response_bytes: int,
-    ) -> ToolMessage:
-        entries = []
-        for entry in result.entries:
-            parsed = parse_resource_uri(entry.uri)
-            permission_path = "/" + "/".join(parsed.tail_segments[1:]) if parsed.scope == "workspace" and parsed.kind == "files" else entry.uri
-            if _check_fs_permission(middleware._permissions, "read", permission_path) != "deny":
-                entries.append(entry)
-        allowed = {entry.uri for entry in entries}
-        result = result.model_copy(update={"entries": tuple(entries),
-            "matches": tuple(match for match in result.matches if match.uri in allowed)})
-        if tool_name == "glob":
-            message = ToolMessage(content=result.model_dump_json(), name=tool_name,
-                tool_call_id=runtime.tool_call_id, status="success")
-        else:
-            matches = [{"path": match.uri, "line": match.line,
-                        "text": match.text + (" [片段已截断]" if match.truncated else "")} for match in result.matches]
-            metadata = result.model_dump(exclude={"entries", "matches", "content"})
-            content = format_grep_matches(matches, output_mode)
-            content += "\n" + json.dumps(metadata, ensure_ascii=False)
-            message = ToolMessage(content=content, name=tool_name, tool_call_id=runtime.tool_call_id,
-                                  status="success", additional_kwargs={"resource_navigation": metadata})
-        if len(message.model_dump_json().encode()) > max_response_bytes:
-            raise ResourceFileOperationError("output_limit_exceeded", "搜索工具回执超过字节预算，请减少 limit 或片段长度", reason="response_byte_limit")
+    def search_message(tool_name: str, result: ResourceNavigationResultDTO,
+                       runtime: ToolRuntime[None, FilesystemState]) -> ToolMessage:
+        message = ToolMessage(content=result.model_dump_json(), name=tool_name,
+            tool_call_id=runtime.tool_call_id, status="success")
+        if len(message.model_dump_json().encode()) > search_byte_limit:
+            raise ResourceFileOperationError("output_limit_exceeded", "搜索回执超过最终字节预算", reason="response_byte_limit")
         return message
 
-
     def sync_search(
-        pattern: str, runtime: ToolRuntime[None, FilesystemState], path: str | None = None,
+        runtime: ToolRuntime[None, FilesystemState], pattern: str | None = None, path: str | None = None,
         glob: str | None = None, output_mode: GrepOutputMode = "files_with_matches",
-        limit: int = 100, cursor: str | None = None, timeout_ms: int = 10000, scan_limit: int = 10000,
-        max_response_bytes: int = 1048576, max_bytes: int = 10485760, max_snippet_bytes: int = 2048,
-        *, tool_name: str,
+        limit: int = 100, cursor: str | None = None, is_regex: bool = False,
+        case_mode: Literal["sensitive", "insensitive", "smart"] = "sensitive",
+        ignore_mode: Literal["respect", "none"] = "respect", context_lines: int = 0, *, tool_name: str,
     ) -> ToolMessage:
-        deadline = time.monotonic() + timeout_ms / 1000
+        deadline = time.monotonic() + 10
         try:
             gateway_id = require_current_gateway_id(tool_name)
-            request = search_request(tool_name, pattern, path, glob, limit, cursor, timeout_ms, scan_limit,
-                                     max_response_bytes, max_bytes, max_snippet_bytes)
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            result = resource_navigation.navigate_sync(request, local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline)
-            message = search_message(tool_name, result, output_mode, runtime, max_response_bytes)
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            return message
-        except (TimeoutError, httpx.TimeoutException):
-            return _path_error(tool_name, runtime, ResourceFileOperationError(
-                "output_limit_exceeded", "文件搜索超过本次总期限", reason="deadline"))
+            request = search_request(tool_name, runtime, pattern, path, glob, output_mode, limit, cursor,
+                                     is_regex, case_mode, ignore_mode, context_lines)
+            result = resource_navigation.navigate_sync(request, local_gateway_id=gateway_id,
+                artifact_reader=artifact_reader, deadline=deadline)
+            return search_message(tool_name, result, runtime)
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
             return _path_error(tool_name, runtime, error)
 
     async def async_search(
-        pattern: str, runtime: ToolRuntime[None, FilesystemState], path: str | None = None,
+        runtime: ToolRuntime[None, FilesystemState], pattern: str | None = None, path: str | None = None,
         glob: str | None = None, output_mode: GrepOutputMode = "files_with_matches",
-        limit: int = 100, cursor: str | None = None, timeout_ms: int = 10000, scan_limit: int = 10000,
-        max_response_bytes: int = 1048576, max_bytes: int = 10485760, max_snippet_bytes: int = 2048,
-        *, tool_name: str,
+        limit: int = 100, cursor: str | None = None, is_regex: bool = False,
+        case_mode: Literal["sensitive", "insensitive", "smart"] = "sensitive",
+        ignore_mode: Literal["respect", "none"] = "respect", context_lines: int = 0, *, tool_name: str,
     ) -> ToolMessage:
-        deadline = time.monotonic() + timeout_ms / 1000
+        deadline = time.monotonic() + 10
         try:
             gateway_id = require_current_gateway_id(tool_name)
-            async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                request = await asyncio.to_thread(search_request, tool_name, pattern, path, glob, limit, cursor, timeout_ms,
-                    scan_limit, max_response_bytes, max_bytes, max_snippet_bytes)
-                result = await resource_navigation.navigate(request, local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline)
-                message = search_message(tool_name, result, output_mode, runtime, max_response_bytes)
-                if time.monotonic() >= deadline:
-                    raise TimeoutError
-                return message
-        except (TimeoutError, httpx.TimeoutException):
-            return _path_error(tool_name, runtime, ResourceFileOperationError(
-                "output_limit_exceeded", "文件搜索超过本次总期限", reason="deadline"))
+            request = await asyncio.to_thread(search_request, tool_name, runtime, pattern, path, glob, output_mode,
+                limit, cursor, is_regex, case_mode, ignore_mode, context_lines)
+            result = await resource_navigation.navigate(request, local_gateway_id=gateway_id,
+                artifact_reader=artifact_reader, deadline=deadline)
+            return search_message(tool_name, result, runtime)
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
             return _path_error(tool_name, runtime, error)
 
     running = {
-        "ls": {"zh-cn": "正在查看目录", "en": "Listing files"},
         "read_file": {"zh-cn": "正在读取文件", "en": "Reading files"},
         "write_file": {"zh-cn": "正在写入文件", "en": "Writing files"},
         "edit_file": {"zh-cn": "正在编辑代码", "en": "Editing code"},
@@ -588,13 +452,13 @@ def configure_workspace_filesystem_tools(
         "grep": {"zh-cn": "正在搜索内容", "en": "Searching content"},
     }
     replacements = {
-        "ls": (sync_ls, async_ls, WorkspaceLsSchema),
         "read_file": (sync_read_file, async_read_file, WorkspaceReadFileSchema),
         "write_file": (sync_write_file, async_write_file, WorkspaceWriteFileSchema),
         "edit_file": (sync_edit_file, async_edit_file, WorkspaceEditFileSchema),
         "glob": (update_wrapper(partial(sync_search, tool_name="glob"), sync_search), update_wrapper(partial(async_search, tool_name="glob"), async_search), WorkspaceGlobSchema),
         "grep": (update_wrapper(partial(sync_search, tool_name="grep"), sync_search), update_wrapper(partial(async_search, tool_name="grep"), async_search), WorkspaceGrepSchema),
     }
+    middleware.tools = [tool for tool in middleware.tools if tool.name != "ls"]
     for index, tool in enumerate(middleware.tools):
         replacement = replacements.get(tool.name)
         if replacement is None:
@@ -615,7 +479,6 @@ __all__ = [
     "WorkspaceEditFileSchema",
     "WorkspaceGlobSchema",
     "WorkspaceGrepSchema",
-    "WorkspaceLsSchema",
     "WorkspaceReadFileSchema",
     "WorkspaceWriteFileSchema",
     "configure_workspace_filesystem_tools",

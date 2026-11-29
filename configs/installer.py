@@ -12,6 +12,9 @@ from typing import Literal
 import commentjson
 import jsonschema
 
+from app.core.atomic_fs import fsync_directory
+from configs import WORKSPACE_CONFIG_VERSION
+
 ConfigProfile = Literal["default", "development"]
 CONFIG_DOMAINS = ("gateway", "workspace")
 
@@ -39,6 +42,7 @@ def atomic_write(path: Path, content: bytes, mode: int) -> None:
             os.fsync(stream.fileno())
         temporary_path.chmod(mode)
         os.replace(temporary_path, path)
+        fsync_directory(path.parent)
     finally:
         if temporary_path.exists():
             temporary_path.unlink()
@@ -86,7 +90,7 @@ def install_workspace_configuration(*, workspace_root: Path) -> Path:
         raise NotADirectoryError(f"显式初始化工作区不是目录: {root}")
     target = root / ".boxteam/workspace.jsonc"
     if not target.exists():
-        document = {"config_version": 4, "extends": "user:workspace_local", "settings": {}}
+        document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local", "settings": {}}
         atomic_write(target, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode(), 0o600)
     return target
 

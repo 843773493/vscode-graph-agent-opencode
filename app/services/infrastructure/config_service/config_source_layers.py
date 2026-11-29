@@ -49,6 +49,7 @@ from app.services.infrastructure.config_service.config_service_common import (
     _INLINE_SOURCE_KEY,
     release_inline_config_uri_for_file,
 )
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance import ConfigGraph
 from configs.inheritance.values import ConfigValue, json_pointer, thaw
 from configs.runtime import (
@@ -153,7 +154,7 @@ class ConfigSourceLayersMixin:
         known = self._source_locations()
         overrides = self._runtime_config_overrides if runtime_override is None else runtime_override
         return ConfigGraph(
-            domain="workspace", version=4,
+            domain="workspace", version=WORKSPACE_CONFIG_VERSION,
             owner_id=self._source_owner_workspace_id or (load_or_create_workspace_id(self._workspace_root)
                 if self._workspace_root is not None else user_scope_id()),
             entry=entry, aliases={"builtin:workspace": self._inline_config_path,
@@ -224,7 +225,7 @@ class ConfigSourceLayersMixin:
                 verify_stable_config_file(file)
                 previous_generation = record.source_generation if record is not None else 0
                 record = self._workspace_state_store.sync_config_source(
-                    config_key=key, uri=uri, config_version=4, presence="present", payload=document,
+                    config_key=key, uri=uri, config_version=WORKSPACE_CONFIG_VERSION, presence="present", payload=document,
                     layer_digest=file.digest, expected_layer_revision=record.layer_revision if record else None,
                     expected_layer_digest=record.layer_digest if record else None,
                     journal_origin=None if self._shared_source_key(key) is not None else "file-watcher",
@@ -244,7 +245,7 @@ class ConfigSourceLayersMixin:
             if source_payloads is not None:
                 source_payloads[self._RUNTIME_OVERRIDE_CONFIG_KEY] = {"settings": {"workspace": {"ui": dict(self._runtime_config_overrides)}}}
         settings = cast(dict[str, object], thaw(scope.settings))
-        config = {**settings["workspace"], "network": settings["network"], "config_version": 4}
+        config = {**settings["workspace"], "network": settings["network"], "config_version": WORKSPACE_CONFIG_VERSION}
         if not operation_only:
             self._validate_agent_tool_policies(config)
         return config, tuple(ordered), tuple(details), self._resolve_schema_path(source_configs=source_configs), graph

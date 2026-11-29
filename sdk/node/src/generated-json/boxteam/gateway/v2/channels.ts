@@ -337,6 +337,8 @@ export interface ChannelOutboundSegment {
   delivery_id: string;
   segment_index: number;
   text: string;
+  /** 同一真实来源的发送序号；供 QQ 等接口关联 msg_id/msg_seq，不表示回复额度。 */
+  source_sequence?: number | undefined;
 }
 
 /** 每次调用只发送一个已经在 Gateway 近期记录中取得资格的 segment。 */
@@ -2473,7 +2475,7 @@ export const ChannelRuntimeEventDTO: MessageFns<ChannelRuntimeEventDTO> = {
 };
 
 function createBaseChannelOutboundSegment(): ChannelOutboundSegment {
-  return { delivery_id: "", segment_index: 0, text: "" };
+  return { delivery_id: "", segment_index: 0, text: "", source_sequence: undefined };
 }
 
 export const ChannelOutboundSegment: MessageFns<ChannelOutboundSegment> = {
@@ -2482,6 +2484,7 @@ export const ChannelOutboundSegment: MessageFns<ChannelOutboundSegment> = {
       delivery_id: isSet(object.delivery_id) ? globalThis.String(object.delivery_id) : "",
       segment_index: isSet(object.segment_index) ? globalThis.Number(object.segment_index) : 0,
       text: isSet(object.text) ? globalThis.String(object.text) : "",
+      source_sequence: isSet(object.source_sequence) ? globalThis.Number(object.source_sequence) : undefined,
     };
   },
 
@@ -2496,6 +2499,9 @@ export const ChannelOutboundSegment: MessageFns<ChannelOutboundSegment> = {
     if (message.text !== "") {
       obj.text = message.text;
     }
+    if (message.source_sequence !== undefined) {
+      obj.source_sequence = Math.round(message.source_sequence);
+    }
     return obj;
   },
 
@@ -2507,6 +2513,7 @@ export const ChannelOutboundSegment: MessageFns<ChannelOutboundSegment> = {
     message.delivery_id = object.delivery_id ?? "";
     message.segment_index = object.segment_index ?? 0;
     message.text = object.text ?? "";
+    message.source_sequence = object.source_sequence ?? undefined;
     return message;
   },
 };

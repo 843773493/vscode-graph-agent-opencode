@@ -1,3 +1,4 @@
+import { listModelPlans } from "../../api/workspace";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from "../../../../shared/core/i18n/index.js";
 import React, {
@@ -20,10 +21,10 @@ import type {
   ToolSelectionChange,
   ToolTestRun,
 } from "../../types/toolTesting";
-import type { Agent, ModelReference } from "../../types/backend";
+import type { ConfiguredModel, ModelReference } from "../../types/backend";
 import { sameModel } from "../../utils/modelReference";
-import ComposerToolTree, { type ToolGroup } from "./ComposerToolTree";
-import AnchoredOverlay from "../overlays/AnchoredOverlay";
+import AgentToolTree, { type ToolGroup } from "./AgentToolTree";
+import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import {
   applyToolSelectionChanges,
   restoreToolSelectionAfterSaveFailure,
@@ -47,47 +48,43 @@ function latestRunsByTool(runs: ToolTestRun[]): Map<string, ToolTestRun> {
   return result;
 }
 
-export default function ComposerToolControl({
+export default function AgentToolSettings({
   apiPort,
   agentId,
-  workspaceId,
-  onStatus,
-  inline = false,
-  models,
-  active = true,
+  target,
+  reveal = false,
 }: {
   apiPort: number;
   agentId: string;
-  workspaceId: string | null;
-  onStatus: (text: string) => void;
-  inline?: boolean;
-  models: Agent["models"];
-  active?: boolean;
+  target: GatewayWorkspaceRequestTarget;
+  reveal?: boolean;
 }): React.ReactNode {
-  const [open, setOpen] = useState(inline);
-  const observationActive = open && active;
+  const [observationActive, setOpen] = useState(reveal);
   const [tools, setTools] = useState<ToolCatalogItem[]>([]);
   const [runs, setRuns] = useState<Map<string, ToolTestRun>>(new Map());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [hasCatalog, setHasCatalog] = useState(false);
+  const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
   const [savingToolIds, setSavingToolIds] = useState<Set<string>>(new Set());
   const [testingTools, setTestingTools] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [testDialog, setTestDialog] = useState<ToolCatalogItem | null>(null);
+  const [availableModels, setAvailableModels] = useState<ConfiguredModel[]>();
+  const testDialogElement = useRef<HTMLDialogElement>(null);
+  const summaryElement = useRef<HTMLElement>(null);
   const [selectedModels, setSelectedModels] = useState<ModelReference[]>([]);
   const [repetitions, setRepetitions] = useState(0);
   const [testCostAcknowledged, setTestCostAcknowledged] = useState(false);
-  const controlRef = useRef<HTMLDivElement | null>(null);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(false);
   const runsRef = useRef(runs);
   runsRef.current = runs;
-  // 加载归属代次：agentId/workspaceId 变化会重新加载，旧请求晚到时必须被丢弃，
+  // 加载归属代次：agentId/target 变化会重新加载，旧请求晚到时必须被丢弃，
   // 否则界面会稳定显示上一个 Agent 的工具开关。
   const loadGenerationRef = useRef(0);
   // 轮询归属作用域：测试进度请求带着发起时的 owner，切换 Agent 或工作区后
   // 迟到结果不得写回，也不能再用新 owner 去轮询上一个 owner 的 run_id。
-  const pollScopeKey = `${apiPort}:${agentId}:${workspaceId ?? ""}`;
+  const pollScopeKey = JSON.stringify([apiPort, agentId, gatewayWorkspaceKey(target), target.gateway_connection_id]);
   const pollScopeKeyRef = useRef(pollScopeKey);
   pollScopeKeyRef.current = pollScopeKey;
   const observeRunsRef = useRef(observationActive);
@@ -105,14 +102,16 @@ export default function ComposerToolControl({
     const generation = ++loadGenerationRef.current;
     setLoading(true);
     setError(null);
+    setStatus("");
     try {
       const [catalog, history] = await Promise.all([
-        getToolCatalog(apiPort, agentId, workspaceId),
-        listToolTestRuns(apiPort, workspaceId),
+        getToolCatalog(apiPort, agentId, target),
+        listToolTestRuns(apiPort, target),
       ]);
       if (loadGenerationRef.current !== generation || pollScopeKeyRef.current !== requestScopeKey
         || !observeRunsRef.current || !mountedRef.current) return;
       setTools(catalog);
+      setHasCatalog(true);
       const latestRuns = latestRunsByTool(history);
       runsRef.current = latestRuns;
       setRuns(latestRuns);
@@ -120,32 +119,27 @@ export default function ComposerToolControl({
         .filter((run) => run.status === "queued" || run.status === "running")
         .map((run) => run.tool_name)));
     } catch (loadError) {
-      // 失败始终向上抛出，不静默吞掉；只有当前代次才写本地错误态。
       if (loadGenerationRef.current === generation && pollScopeKeyRef.current === requestScopeKey
         && observeRunsRef.current && mountedRef.current) {
         setError(errorMessage(loadError));
       }
-      throw loadError;
     } finally {
       if (loadGenerationRef.current === generation && pollScopeKeyRef.current === requestScopeKey
         && mountedRef.current) setLoading(false);
     }
-  }, [agentId, apiPort, pollScopeKey, workspaceId]);
+  }, [agentId, apiPort, pollScopeKey, target]);
 
   useEffect(() => {
-    if (!observationActive) {
-      return;
-    }
-    const requestScopeKey = pollScopeKey;
-    void load().catch(() => {
-      if (mountedRef.current && observeRunsRef.current && pollScopeKeyRef.current === requestScopeKey) {
-        onStatus(t("composer.tools.loadFailed"));
-      }
-    });
-  }, [load, onStatus, observationActive]);
+    if (observationActive) void load();
+  }, [load, observationActive]);
+  useEffect(() => {
+    if (!reveal) return;
+    summaryElement.current?.focus({ preventScroll: true });
+    summaryElement.current?.scrollIntoView({ block: "start" });
+  }, [reveal]);
 
   useEffect(() => {
-    if (testingTools.size === 0) {
+    if (!observationActive || testingTools.size === 0) {
       return;
     }
     const requestScopeKey = pollScopeKey;
@@ -155,7 +149,7 @@ export default function ComposerToolControl({
         if (!run) {
           continue;
         }
-        void getToolTestRun(apiPort, run.run_id, workspaceId)
+        void getToolTestRun(apiPort, run.run_id, target)
           .then((nextRun) => {
             if (!mountedRef.current || !observeRunsRef.current || pollScopeKeyRef.current !== requestScopeKey
               || runsRef.current.get(toolName)?.run_id !== run.run_id) return;
@@ -178,12 +172,14 @@ export default function ComposerToolControl({
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [apiPort, runs, testingTools, workspaceId, pollScopeKey]);
+  }, [apiPort, runs, testingTools, target, pollScopeKey, observationActive]);
 
   useEffect(() => {
     // owner 变化后旧的进行中测试不再属于当前上下文：清空以免用新 owner 复查旧 run。
     setTestingTools((current) => (current.size === 0 ? current : new Set()));
     setTools([]);
+    setHasCatalog(false);
+    setStatus("");
     const nextRuns = new Map<string, ToolTestRun>();
     runsRef.current = nextRuns;
     setRuns(nextRuns);
@@ -229,25 +225,26 @@ export default function ComposerToolControl({
     setSavingToolIds((current) => new Set([...current, ...changedIds]));
     setTools((current) => applyToolSelectionChanges(current, changes));
     setError(null);
+    setStatus("");
     try {
       const updatedTools = await updateToolSelection(
         apiPort,
         agentId,
         changes,
-        workspaceId,
+        target,
       );
       if (!isCurrentOwner()) return;
       const updatedById = new Map(
         updatedTools.map((tool) => [tool.tool_id, tool]),
       );
       setTools((current) => isCurrentOwner() ? current.map((tool) => updatedById.get(tool.tool_id) ?? tool) : current);
-      onStatus(successMessage);
+      setStatus(successMessage);
     } catch (saveError) {
-      if (!isCurrentOwner()) throw saveError;
+      if (!isCurrentOwner()) return;
       const message = errorMessage(saveError);
       setError(t("composer.tools.saveFailedDetail", message));
       try {
-        const refreshedTools = await getToolCatalog(apiPort, agentId, workspaceId);
+        const refreshedTools = await getToolCatalog(apiPort, agentId, target);
         if (isCurrentOwner()) setTools(restoreToolSelectionAfterSaveFailure(previousTools, refreshedTools));
       } catch (refreshError) {
         if (isCurrentOwner()) {
@@ -256,7 +253,6 @@ export default function ComposerToolControl({
           setError(t("composer.tools.saveAndRefreshFailed", message, refreshMessage));
         }
       }
-      throw saveError;
     } finally {
       if (isCurrentOwner()) {
         setSavingToolIds((current) => {
@@ -275,7 +271,6 @@ export default function ComposerToolControl({
     if (!tool || savingToolIds.has(toolId) || tool.execution_locked) {
       return;
     }
-    const requestScopeKey = pollScopeKey;
     void saveChanges(
       [{
         tool_id: toolId,
@@ -283,9 +278,7 @@ export default function ComposerToolControl({
         model_visible: tool.execution_enabled ? false : tool.model_visible,
       }],
       t("composer.tools.saved", tool.name),
-    ).catch(() => {
-      if (mountedRef.current && pollScopeKeyRef.current === requestScopeKey) onStatus(t("composer.tools.saveFailed"));
-    });
+    );
   };
 
   const toggleToolModelVisibility = (toolId: string) => {
@@ -293,7 +286,6 @@ export default function ComposerToolControl({
     if (!tool || savingToolIds.has(toolId) || tool.model_visibility_locked || !tool.execution_enabled) {
       return;
     }
-    const requestScopeKey = pollScopeKey;
     void saveChanges(
       [{
         tool_id: toolId,
@@ -301,9 +293,7 @@ export default function ComposerToolControl({
         model_visible: !tool.model_visible,
       }],
       t("composer.tools.visibilitySaved", tool.name),
-    ).catch(() => {
-      if (mountedRef.current && pollScopeKeyRef.current === requestScopeKey) onStatus(t("composer.tools.saveFailed"));
-    });
+    );
   };
 
   const toggleGroupCapability = (
@@ -329,13 +319,25 @@ export default function ComposerToolControl({
         ? (enableGroup ? tool.model_visible : false)
         : (tool.execution_enabled && enableGroup),
     }));
-    const requestScopeKey = pollScopeKey;
-    void saveChanges(changes, t("composer.tools.groupSaved", group.name)).catch(() => {
-      if (mountedRef.current && pollScopeKeyRef.current === requestScopeKey) onStatus(t("composer.tools.groupSaveFailed"));
-    });
+    void saveChanges(changes, t("composer.tools.groupSaved", group.name));
   };
 
+  useEffect(() => { testDialogElement.current?.showModal(); }, [testDialog]);
+
+  useEffect(() => {
+    if (!testDialog) return;
+    const controller = new AbortController();
+    void listModelPlans(apiPort, target, true, controller.signal).then(result => {
+      if (!controller.signal.aborted) setAvailableModels(result.configured_models ?? []);
+    }).catch(error => {
+      if (!controller.signal.aborted) setError(errorMessage(error));
+    });
+    return () => controller.abort();
+  }, [apiPort, target, testDialog]);
+
   const runTest = (tool: ToolCatalogItem) => {
+    setError(null);
+    setAvailableModels(undefined);
     setSelectedModels([]);
     setRepetitions(0);
     setTestCostAcknowledged(false);
@@ -347,9 +349,10 @@ export default function ComposerToolControl({
     if (!tool || selectedModels.length === 0 || repetitions < 1 || !testCostAcknowledged) return;
     const requestScopeKey = pollScopeKey;
     setError(null);
+    setStatus("");
     setTestingTools((current) => new Set(current).add(tool.tool_id));
     setTestDialog(null);
-    void startToolTest(apiPort, tool.tool_id, agentId, workspaceId, selectedModels, repetitions)
+    void startToolTest(apiPort, tool.tool_id, agentId, target, selectedModels, repetitions)
       .then((run) => {
         if (!mountedRef.current || !observeRunsRef.current || pollScopeKeyRef.current !== requestScopeKey) return;
         const nextRuns = new Map(runsRef.current).set(tool.tool_id, run);
@@ -362,7 +365,7 @@ export default function ComposerToolControl({
             return next;
           });
         }
-        onStatus(t("composer.tools.testStarted", tool.name));
+        setStatus(t("composer.tools.testStarted", tool.name));
       })
       .catch((testError: unknown) => {
         if (!mountedRef.current || !observeRunsRef.current || pollScopeKeyRef.current !== requestScopeKey) return;
@@ -378,49 +381,34 @@ export default function ComposerToolControl({
 
   const executionCount = tools.filter((tool) => tool.execution_enabled).length;
   const modelVisibleCount = tools.filter((tool) => tool.model_visible).length;
-  const availableModels = models.filter((model) => model.available && !model.configuration_error?.trim());
 
-  const menu = (
-        <section className={`composer-tool-menu${inline ? " composer-tool-menu-inline" : ""}`} aria-label={t("composer.tools.menu")}>
-          <header className="composer-tool-menu-header">
-            <div>
-              <strong>{t("composer.tools.title")}</strong>
-              <span>
-                {loading
-                  ? t("composer.tools.loading")
-                  : t("composer.tools.count", executionCount, tools.length, modelVisibleCount)}
-              </span>
-            </div>
-            <div className="composer-tool-menu-header-actions">
-              {!inline ? <button
-                type="button"
-                className="composer-tool-refresh"
-                title={t("composer.tools.refresh")}
-                aria-label={t("composer.tools.refresh")}
-                disabled={loading}
-                onClick={() => void load()}
-              >
-                <span className="codicon codicon-refresh" aria-hidden="true" />
-              </button> : null}
-              {!inline ? <button
-                type="button"
-                className="composer-tool-close"
-                title={t("composer.tools.close")}
-                aria-label={t("composer.tools.close")}
-                onClick={() => setOpen(false)}
-              >
-                <span className="codicon codicon-close" aria-hidden="true" />
-              </button> : null}
-            </div>
-          </header>
-          {error ? <div className="composer-tool-error failure-summary">{failureSummary(error)}</div> : null}
-          <ComposerToolTree
+  return (
+    <details className="configuration-definition-details configuration-agent-tools" data-agent-id={agentId}
+      open={observationActive} onToggle={event => {
+        setOpen(event.currentTarget.open);
+        if (!event.currentTarget.open) setTestDialog(null);
+      }}>
+      <summary ref={summaryElement}>
+        {t("configuration.agent.tools")}
+        {hasCatalog && <span className="composer-tool-count">{t("composer.tools.count", executionCount, tools.length, modelVisibleCount)}</span>}
+      </summary>
+      {observationActive && <section className="composer-tool-menu" aria-label={t("composer.tools.menu")}>
+          <div className="composer-tool-menu-header">
+            <small>{t("composer.tools.workspaceAgentImpact")}</small>
+            <button type="button" className="composer-tool-refresh"
+              title={t("composer.tools.refresh")} aria-label={t("composer.tools.refresh")} disabled={loading}
+              onClick={() => void load()}>
+              <span className="codicon codicon-refresh" aria-hidden="true" />
+            </button>
+          </div>
+          {status && <small role="status">{status}</small>}
+          {!testDialog && error ? <div className="composer-tool-error failure-summary" role="alert">{failureSummary(error)}</div> : null}
+          <AgentToolTree
             groups={groups}
             loading={loading}
             savingToolIds={savingToolIds}
             runs={runs}
             testingTools={testingTools}
-            canRunTests={availableModels.length > 0}
             collapsedGroups={collapsedGroups}
             onToggleCollapsed={(groupId) => setCollapsedGroups((current) => {
               const next = new Set(current);
@@ -433,12 +421,15 @@ export default function ComposerToolControl({
             onToggleToolModelVisibility={toggleToolModelVisibility}
             onRunTest={runTest}
           />
-          {testDialog ? <div className="composer-tool-test-confirm" role="dialog" aria-modal="true" aria-label={t("composer.tools.test")}
-            onClick={(event) => { if (event.target === event.currentTarget) setTestDialog(null); }}>
-            <section>
+          {testDialog ? <dialog ref={testDialogElement} className="composer-tool-test-confirm" aria-label={t("composer.tools.test")}
+            onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
+            onClose={() => setTestDialog(null)}>
               <strong>{t("composer.tools.testNamed", testDialog.name)}</strong>
               <p>{t("composer.tools.testCostNotice")}</p>
-              {availableModels.map((model) => <label key={JSON.stringify(model.model_ref)}>
+              {error ? <div className="composer-tool-error failure-summary" role="alert">{failureSummary(error)}</div>
+                : !availableModels ? <small role="status">{t("composer.tools.loading")}</small>
+                : availableModels.length === 0 ? <small role="status">{t("configuration.plan.noModels")}</small> : null}
+              {availableModels?.map((model) => <label key={JSON.stringify(model.model_ref)}>
                 <input type="checkbox" checked={selectedModels.some(ref => sameModel(ref, model.model_ref))}
                   onChange={(event) => setSelectedModels((current) => event.target.checked
                     ? [...current, model.model_ref] : current.filter(ref => !sameModel(ref, model.model_ref)))} />
@@ -448,24 +439,12 @@ export default function ComposerToolControl({
                 <input type="number" min={1} max={20} value={repetitions || ""} onChange={(event) => setRepetitions(Math.min(20, Number(event.target.value) || 0))} />
               </label>
               <label><input type="checkbox" checked={testCostAcknowledged} onChange={(event) => setTestCostAcknowledged(event.target.checked)} />{t("composer.tools.testCostAcknowledge")}</label>
-              <button type="button" onClick={() => setTestDialog(null)}>{t("composer.tools.close")}</button>
-              <button type="button" disabled={selectedModels.length === 0 || repetitions < 1 || !testCostAcknowledged} onClick={confirmTest}>{t("composer.tools.testConfirm")}</button>
-            </section>
-          </div> : null}
-        </section>
-  );
-  return (
-    <div className={inline ? "composer-tool-control composer-tool-control-inline" : "composer-tool-control"} ref={controlRef}>
-      {!inline ? <button
-        ref={buttonRef}
-        type="button"
-        className={`composer-icon-button composer-tool-button${open ? " active" : ""}`}
-        title={t("composer.tools.select")}
-        aria-label={t("composer.tools.select")}
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-      ><span className="codicon codicon-settings" aria-hidden="true" /></button> : null}
-      {inline ? menu : <AnchoredOverlay open={open} anchorRef={buttonRef} placement="top-end" onClose={() => setOpen(false)}>{menu}</AnchoredOverlay>}
-    </div>
+              <div className="composer-tool-test-actions">
+                <button type="button" onClick={() => setTestDialog(null)}>{t("dialogs.cancel")}</button>
+                <button type="button" disabled={selectedModels.length === 0 || repetitions < 1 || !testCostAcknowledged} onClick={confirmTest}>{t("composer.tools.testConfirm")}</button>
+              </div>
+          </dialog> : null}
+      </section>}
+    </details>
   );
 }

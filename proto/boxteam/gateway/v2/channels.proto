@@ -330,6 +330,8 @@ message ChannelOutboundSegment {
   string delivery_id = 1;
   uint32 segment_index = 2;
   string text = 3;
+  // 同一真实来源的发送序号；供 QQ 等接口关联 msg_id/msg_seq，不表示回复额度。
+  optional uint32 source_sequence = 4;
 }
 
 // 每次调用只发送一个已经在 Gateway 近期记录中取得资格的 segment。

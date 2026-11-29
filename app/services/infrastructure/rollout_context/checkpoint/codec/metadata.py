@@ -54,7 +54,7 @@ def canonical_message_anchor(message: BaseMessage | Mapping[str, object]) -> str
 # 普通消息的既有控制字段保留原合同；生成结果只接受闭合的结构标记。
 ANNOTATION_FIELDS = (
     "structured_prompt_kind", "structured_prompt_schema_version",
-    "boxteam_session_model",
+    "boxteam_model_plan_id",
     "goal_id", "goal_continuation", "goal_objective", "goal_budget_limited", "goal_objective_updated", "goal_control_revision",
     "team_id", "team_task_id", "coordinator_thread_id", "member_thread_id",
     "boxteam_generation_run_id", "boxteam_generator_id", "boxteam_generation_phase",

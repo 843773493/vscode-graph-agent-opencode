@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.api_helpers import (
     read_llm_request_logs,
     with_message_run_operation_id,
@@ -181,12 +182,9 @@ async def test_backup_4_chatgpt_oauth_hits_prompt_cache_with_stable_session(
     assert create_response.status_code == 200, create_response.text
     session_id = create_response.json()["data"]["session_id"]
 
-    provider_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"model": {"provider_id": "backup_4", "model_id": "default"}},
-    )
+    provider_response = await patch_main_thread_selection(client, session_id, model_plan_id="backup-4")
     assert provider_response.status_code == 200, provider_response.text
-    assert provider_response.json()["data"]["current_model"] == {"provider_id": "backup_4", "model_id": "default"}
+    assert provider_response.json()["data"]["model_plan_id"] == "backup-4"
 
     stable_material = "\n".join(
         f"ChatGPT OAuth 缓存固定资料-{index:04d}：这一行必须保持原样。"

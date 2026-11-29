@@ -10,6 +10,7 @@ from langchain_core.messages import (
     messages_from_dict,
 )
 
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
@@ -105,7 +106,7 @@ async def test_compaction_preserves_all_parallel_tool_group_members(
                 body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store),
             )
             budget = SummaryCallBudget(time.time() + 60)
-            result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+            result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
                 candidate, budget=budget,
             )
             assert result.coverage == candidate.refs

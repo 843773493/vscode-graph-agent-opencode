@@ -16,9 +16,10 @@ export class ChatItemMenu extends Disposable {
   private readonly runner = this._register(new ActionRunner());
   private opened = false;
 
-  readonly bindHover = (element: HTMLElement, rows: () => readonly ChatHoverRow[]): (() => void) => {
+  readonly bindHover = (element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: 'side'): (() => void) => {
     const binding = this.hover.setupDelayedHover(element, () => {
       const table = element.ownerDocument.createElement('table');
+      if (position === 'side') table.style.maxWidth = '240px';
       for (const { label, value } of rows()) {
         const row = table.insertRow();
         const heading = element.ownerDocument.createElement('th');
@@ -29,7 +30,7 @@ export class ChatItemMenu extends Disposable {
         cell.textContent = value; cell.style.whiteSpace = 'pre-line';
         cell.style.overflowWrap = 'anywhere';
       }
-      return { content: table, position: { hoverPosition: HoverPosition.ABOVE } };
+      return { content: table, position: { hoverPosition: position === 'side' ? HoverPosition.RIGHT : HoverPosition.ABOVE } };
     });
     return () => binding.dispose();
   };

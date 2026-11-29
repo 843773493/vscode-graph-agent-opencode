@@ -51,6 +51,7 @@ class BackgroundWorkMixin:
     def create_background_task(
         self, *, task_id: str, session_id: str, thread_id: str, agent_id: str,
         descriptor: BackgroundTaskDescriptor, checkpoint: dict[str, JsonValue], preimage_hash: str,
+        request_context: dict[str, str | None] | None = None,
     ) -> BackgroundTaskHandle:
         with self._write_transaction() as connection:
             existing = connection.execute(
@@ -70,6 +71,9 @@ class BackgroundWorkMixin:
             )
             if lease.state != "active" or lease.captured_lifecycle_generation != fence["generation"]:
                 raise RuntimeError("后台任务创建缺少当前 lifecycle lease")
+            metadata = dict(descriptor.payload)
+            if request_context is not None:
+                metadata["request_context"] = request_context
             connection.execute(
                 "INSERT INTO background_tasks "
                 "(task_id,session_id,thread_id,agent_id,descriptor_json,preimage_hash,"
@@ -78,7 +82,7 @@ class BackgroundWorkMixin:
                 (task_id, session_id, thread_id, agent_id,
                  descriptor.model_dump_json(), preimage_hash,
                  json.dumps(checkpoint, ensure_ascii=False), lease.lease_id,
-                 lease.created_at, json.dumps(descriptor.payload, ensure_ascii=False)),
+                 lease.created_at, json.dumps(metadata, ensure_ascii=False)),
             )
             return background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
@@ -155,7 +159,9 @@ class BackgroundWorkMixin:
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
 
-    def retry_background_task(self, task_id: str, *, expected_token: int, deadline: datetime) -> BackgroundTaskHandle:
+    def retry_background_task(
+        self, task_id: str, *, expected_token: int, deadline: datetime, request_context: dict[str, str | None],
+    ) -> BackgroundTaskHandle:
         """显式前台补尝试复用原 task；终态 lease 保持不可逆，只新建一次 retry lease。"""
         with self._write_transaction() as connection:
             row = connection.execute("SELECT * FROM background_tasks WHERE task_id=?", (task_id,)).fetchone()
@@ -176,9 +182,11 @@ class BackgroundWorkMixin:
             changed = connection.execute(
                 "UPDATE background_tasks SET status='pending',lease_id=?,ended_at=NULL,"
                 "fencing_token=fencing_token+1,runtime_generation=0,"
-                "metadata_json=json_set(json_remove(metadata_json,'$.status_note'),'$.deadline',?) "
+                "metadata_json=json_set(json_remove(metadata_json,'$.status_note'),'$.deadline',?,"
+                "'$.request_context',json(?)) "
                 "WHERE task_id=? AND status='failed' AND fencing_token=?",
-                (lease.lease_id, deadline.isoformat(), task_id, expected_token),
+                (lease.lease_id, deadline.isoformat(), json.dumps(request_context),
+                 task_id, expected_token),
             ).rowcount
             if changed != 1:
                 raise RuntimeError(f"后台补尝试 CAS 失败: {task_id}, token={expected_token}")

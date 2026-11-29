@@ -147,7 +147,7 @@ def accept_runtime_input():
             )
             build_message_service(sessions_dir, checkpointer=saver).accept_user_message(queued_message, execution_identity=binding, queue_input=ExecutionQueueInput(
                 execution_binding=binding, message_id=queued_message.message_id, agent_id="default",
-                model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
                 created_at=queued_message.created_at.isoformat(),
             ))
             saver.claim_execution_queue(

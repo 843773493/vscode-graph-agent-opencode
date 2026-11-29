@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from typing import cast
+from dataclasses import dataclass
 
 from app.core.session_catalog_resolver import (
     SessionCatalogNodeProjection,
@@ -13,8 +12,6 @@ from app.core.session_catalog_resolver import (
     SessionCatalogSessionProjection,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
-from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_navigation import (
     SessionCatalogBreadcrumbDTO,
     SessionCatalogExportDTO,
@@ -24,6 +21,7 @@ from app.schemas.internal_v2.session_navigation import (
     SessionCatalogVersionDTO,
 )
 from app.services.business.session_navigation.catalog_query import (
+    CATALOG_PROJECTION_REVISION,
     catalog_projection_revision,
     decode_catalog_cursor,
     encode_catalog_cursor,
@@ -44,7 +42,6 @@ class _SessionCatalogReadSnapshot:
     nodes: list[SessionCatalogNodeDTO]
     folded_search_terms: dict[str, CatalogSearchTerms]
     nodes_by_id: dict[str, SessionCatalogNodeDTO]
-    default_model_nodes: list[SessionCatalogSessionProjection]
 
 
 class SessionCatalogReadService:
@@ -65,12 +62,11 @@ class SessionCatalogReadService:
 
     def version(self) -> SessionCatalogVersionDTO:
         """版本确认只读两个已存在的标量，不投影、hash 或导出全目录。"""
-        with self._session_service.catalog_projection() as projection_revision:
-            return SessionCatalogVersionDTO(
-                workspace_id=self.workspace_id,
-                catalog_revision=self._path_resolver.revision,
-                projection_revision=projection_revision,
-            )
+        return SessionCatalogVersionDTO(
+            workspace_id=self.workspace_id,
+            catalog_revision=self._path_resolver.revision,
+            projection_revision=CATALOG_PROJECTION_REVISION,
+        )
 
     async def refresh(self, *, minimum_catalog_revision: int = 0) -> SessionCatalogPageDTO:
         return await self.list_children(
@@ -83,41 +79,37 @@ class SessionCatalogReadService:
         minimum_catalog_revision: int = 0,
     ) -> SessionCatalogPageDTO:
         def read() -> SessionCatalogPageDTO:
-            with self._session_service.catalog_projection() as projection_revision:
-                scope = self._path_resolver.catalog_store.read_catalog_children(
-                    parent_node_id, limit=limit, minimum_catalog_revision=minimum_catalog_revision,
-                    page_offset=lambda revision, total: decode_catalog_cursor(
-                        cursor, catalog_projection_revision(revision, projection_revision), revision,
-                        parent_node_id, collection_size=total,
-                    ),
-                )
-                models: dict[str, ModelReferenceDTO | None] = {}
-                nodes = [self._to_catalog_node(node, scope.node_ids_with_children, models)
-                         for node in self._path_resolver.project_catalog_range(scope)]
-                next_offset = scope.offset + len(nodes)
-                revision = catalog_projection_revision(scope.catalog_revision, projection_revision)
-                return SessionCatalogPageDTO(
-                    revision=revision, catalog_revision=scope.catalog_revision, parent_node_id=parent_node_id,
-                    items=nodes, total=scope.total,
-                    cursor=encode_catalog_cursor(next_offset, revision, scope.catalog_revision, parent_node_id)
-                        if next_offset < scope.total else None,
-                )
+            scope = self._path_resolver.catalog_store.read_catalog_children(
+                parent_node_id, limit=limit, minimum_catalog_revision=minimum_catalog_revision,
+                page_offset=lambda revision, total: decode_catalog_cursor(
+                    cursor, catalog_projection_revision(revision, CATALOG_PROJECTION_REVISION), revision,
+                    parent_node_id, collection_size=total,
+                ),
+            )
+            nodes = [self._to_catalog_node(node, scope.node_ids_with_children)
+                     for node in self._path_resolver.project_catalog_range(scope)]
+            next_offset = scope.offset + len(nodes)
+            revision = catalog_projection_revision(scope.catalog_revision, CATALOG_PROJECTION_REVISION)
+            return SessionCatalogPageDTO(
+                revision=revision, catalog_revision=scope.catalog_revision, parent_node_id=parent_node_id,
+                items=nodes, total=scope.total,
+                cursor=encode_catalog_cursor(next_offset, revision, scope.catalog_revision, parent_node_id)
+                    if next_offset < scope.total else None,
+            )
         return await run_sync_shielded(read)
 
     async def breadcrumb(self, node_id: str, *, minimum_catalog_revision: int = 0) -> SessionCatalogBreadcrumbDTO:
         def read() -> SessionCatalogBreadcrumbDTO:
-            with self._session_service.catalog_projection() as projection_revision:
-                scope = self._path_resolver.catalog_store.read_catalog_breadcrumb(
-                    node_id, minimum_catalog_revision=minimum_catalog_revision,
-                )
-                models: dict[str, ModelReferenceDTO | None] = {}
-                return SessionCatalogBreadcrumbDTO(
-                    revision=catalog_projection_revision(scope.catalog_revision, projection_revision),
-                    catalog_revision=scope.catalog_revision, node_id=node_id,
-                    items=[self._to_catalog_node(node, scope.node_ids_with_children, models)
-                           if node.node_id in scope.visible_node_ids else self._to_pending_catalog_node(node, scope.node_ids_with_children)
-                           for node in self._path_resolver.project_catalog_range(scope)],
-                )
+            scope = self._path_resolver.catalog_store.read_catalog_breadcrumb(
+                node_id, minimum_catalog_revision=minimum_catalog_revision,
+            )
+            return SessionCatalogBreadcrumbDTO(
+                revision=catalog_projection_revision(scope.catalog_revision, CATALOG_PROJECTION_REVISION),
+                catalog_revision=scope.catalog_revision, node_id=node_id,
+                items=[self._to_catalog_node(node, scope.node_ids_with_children)
+                       if node.node_id in scope.visible_node_ids else self._to_pending_catalog_node(node, scope.node_ids_with_children)
+                       for node in self._path_resolver.project_catalog_range(scope)],
+            )
         return await run_sync_shielded(read)
 
     async def search(
@@ -148,19 +140,17 @@ class SessionCatalogReadService:
                 items=snapshot.nodes, complete=True,
             )
         def read() -> SessionCatalogExportDTO:
-            with self._session_service.catalog_projection() as projection_revision:
-                check()
-                scope = self._path_resolver.catalog_store.read_catalog_nodes(
-                    node_ids, minimum_catalog_revision=minimum_catalog_revision,
-                )
-                models: dict[str, ModelReferenceDTO | None] = {}
-                return SessionCatalogExportDTO(
-                    revision=catalog_projection_revision(scope.catalog_revision, projection_revision),
-                    catalog_revision=scope.catalog_revision, node_ids=sorted(set(node_ids)), complete=False,
-                    items=[self._to_catalog_node(node, scope.node_ids_with_children, models)
-                           for node in self._path_resolver.project_catalog_range(scope)
-                           if node.node_id in scope.visible_node_ids],
-                )
+            check()
+            scope = self._path_resolver.catalog_store.read_catalog_nodes(
+                node_ids, minimum_catalog_revision=minimum_catalog_revision,
+            )
+            return SessionCatalogExportDTO(
+                revision=catalog_projection_revision(scope.catalog_revision, CATALOG_PROJECTION_REVISION),
+                catalog_revision=scope.catalog_revision, node_ids=sorted(set(node_ids)), complete=False,
+                items=[self._to_catalog_node(node, scope.node_ids_with_children)
+                       for node in self._path_resolver.project_catalog_range(scope)
+                       if node.node_id in scope.visible_node_ids],
+            )
         return await run_sync_shielded(read)
 
     async def _snapshot(
@@ -177,67 +167,43 @@ class SessionCatalogReadService:
         *,
         check: Callable[[], None] = lambda: None,
     ) -> _SessionCatalogReadSnapshot:
-        with self._session_service.catalog_projection() as projection_revision:
+        check()
+        current_revision = self._path_resolver.revision
+        revision = catalog_projection_revision(current_revision, CATALOG_PROJECTION_REVISION)
+        cached = self._cached_snapshot
+        if cached is not None and cached.revision == revision:
+            return cached
+        catalog_revision, catalog_nodes = self._path_resolver.catalog_snapshot(check=check)
+        visible_catalog_nodes = self._visible_catalog_nodes(catalog_nodes, check=check)
+        visible_parent_ids_with_children = {
+            node.parent_node_id
+            for node in visible_catalog_nodes
+            if node.parent_node_id is not None
+        }
+        nodes = []
+        for node in visible_catalog_nodes:
             check()
-            current_revision = self._path_resolver.revision
-            revision = catalog_projection_revision(current_revision, projection_revision)
-            cached = self._cached_snapshot
-            if cached is not None and cached.revision == revision:
-                return cached
-            if cached is not None and cached.catalog_revision == current_revision:
-                models: dict[str, ModelReferenceDTO | None] = {}
-                replacements: dict[str, SessionCatalogNodeDTO] = {}
-                for node in cached.default_model_nodes:
-                    check()
-                    if node.current_agent_id not in models:
-                        models[node.current_agent_id] = self._session_service.project_catalog_session(node).current_model
-                    cached_node = cached.nodes_by_id[node.node_id]
-                    session = cast(SessionDTO, cached_node.session)
-                    replacements[node.node_id] = cached_node.model_copy(update={
-                        "session": session.model_copy(update={"current_model": models[node.current_agent_id]}),
-                    })
-                snapshot = replace(
-                    cached, revision=revision,
-                    nodes=[replacements.get(node.node_id, node) for node in cached.nodes],
-                    nodes_by_id={**cached.nodes_by_id, **replacements},
-                )
-                self._cached_snapshot = snapshot
-                return snapshot
-
-            catalog_revision, catalog_nodes = self._path_resolver.catalog_snapshot(check=check)
-            visible_catalog_nodes = self._visible_catalog_nodes(catalog_nodes, check=check)
-            visible_parent_ids_with_children = {
-                node.parent_node_id
-                for node in visible_catalog_nodes
-                if node.parent_node_id is not None
-            }
-            nodes = []
-            default_model_by_agent: dict[str, ModelReferenceDTO | None] = {}
-            for node in visible_catalog_nodes:
-                check()
-                nodes.append(self._to_catalog_node(
-                    node, visible_parent_ids_with_children, default_model_by_agent,
-                ))
-            nodes_by_id = {node.node_id: node for node in nodes}
-            all_nodes_by_id = dict(nodes_by_id)
-            for catalog_node in catalog_nodes:
-                check()
-                if catalog_node.node_id not in nodes_by_id:
-                    all_nodes_by_id[catalog_node.node_id] = self._to_pending_catalog_node(catalog_node, visible_parent_ids_with_children)
-            self._validate_parent_graph(list(all_nodes_by_id.values()), all_nodes_by_id, check=check)
-            revision = catalog_projection_revision(catalog_revision, projection_revision)
-            snapshot = _SessionCatalogReadSnapshot(
-                catalog_revision=catalog_revision,
-                revision=revision,
-                nodes=nodes,
-                folded_search_terms=catalog_search_terms(nodes_by_id, check=check),
-                nodes_by_id=all_nodes_by_id,
-                default_model_nodes=[node for node in visible_catalog_nodes
-                                        if isinstance(node, SessionCatalogSessionProjection) and node.current_model_json is None],
-            )
+            nodes.append(self._to_catalog_node(
+                node, visible_parent_ids_with_children,
+            ))
+        nodes_by_id = {node.node_id: node for node in nodes}
+        all_nodes_by_id = dict(nodes_by_id)
+        for catalog_node in catalog_nodes:
             check()
-            self._cached_snapshot = snapshot
-            return snapshot
+            if catalog_node.node_id not in nodes_by_id:
+                all_nodes_by_id[catalog_node.node_id] = self._to_pending_catalog_node(catalog_node, visible_parent_ids_with_children)
+        self._validate_parent_graph(list(all_nodes_by_id.values()), all_nodes_by_id, check=check)
+        revision = catalog_projection_revision(catalog_revision, CATALOG_PROJECTION_REVISION)
+        snapshot = _SessionCatalogReadSnapshot(
+            catalog_revision=catalog_revision,
+            revision=revision,
+            nodes=nodes,
+            folded_search_terms=catalog_search_terms(nodes_by_id, check=check),
+            nodes_by_id=all_nodes_by_id,
+        )
+        check()
+        self._cached_snapshot = snapshot
+        return snapshot
 
     @staticmethod
     def _visible_catalog_nodes(
@@ -266,25 +232,9 @@ class SessionCatalogReadService:
         self,
         node: SessionCatalogNodeProjection,
         visible_parent_ids_with_children: set[str],
-        default_model_by_agent: dict[str, ModelReferenceDTO | None],
     ) -> SessionCatalogNodeDTO:
-        session_projection = (
-            node if isinstance(node, SessionCatalogSessionProjection) else None
-        )
-        session = None
-        if session_projection is not None:
-            if (
-                session_projection.current_model_json is None
-                and session_projection.current_agent_id in default_model_by_agent
-            ):
-                session_projection = replace(
-                    session_projection,
-                    current_model_json=(default_model_by_agent[session_projection.current_agent_id].canonical_json()
-                                        if default_model_by_agent[session_projection.current_agent_id] is not None else None),
-                )
-            session = self._session_service.project_catalog_session(session_projection)
-            if session_projection.current_model_json is None:
-                default_model_by_agent[session.current_agent_id] = session.current_model
+        session = (self._session_service.project_catalog_session(node)
+                   if isinstance(node, SessionCatalogSessionProjection) else None)
         return SessionCatalogNodeDTO(
             node_id=node.node_id,
             kind=node.kind,
@@ -296,13 +246,13 @@ class SessionCatalogReadService:
             node_revision=node.node_revision,
             state=node.state,
             created_at=(
-                session_projection.created_at
-                if session_projection is not None
+                session.created_at
+                if session is not None
                 else None
             ),
             updated_at=(
-                session_projection.updated_at
-                if session_projection is not None
+                session.updated_at
+                if session is not None
                 else None
             ),
             session=session,

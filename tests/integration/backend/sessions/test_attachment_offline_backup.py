@@ -62,6 +62,26 @@ def cli(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, "-m", MODULE, *args], capture_output=True, text=True, timeout=40, check=False)
 
 
+def test_schema3_migration_rejects_original_workspace_with_unsupported_history(legacy_schema3_inputs, tmp_path: Path) -> None:
+    workspace, receipt = legacy_schema3_inputs("queued")
+    index = workspace / receipt["index"]
+    paths = (
+        workspace / ".boxteam/navigation/session-catalog.sqlite",
+        workspace / ".boxteam/attachments/catalog.sqlite",
+        workspace / receipt["original"],
+        index,
+        index.with_name("rollout.jsonl"),
+    )
+    before = {path: file_digest(path) for path in paths}
+    output = tmp_path / "snapshot"
+    for mode in (("--preview",), ("--output", str(output))):
+        result = cli("prepare", "--workspace", str(workspace), *mode)
+        assert result.returncode != 0
+        assert "离线迁移不支持该库版本: owner=session_catalog" in result.stderr
+        assert {path: file_digest(path) for path in paths} == before
+        assert not output.exists()
+
+
 async def test_prepare_and_verify_via_cli_preserve_product_history_and_pending_input(backup_case: BackupCase) -> None:
     case = backup_case
     ledger_path = case.workspace / ".boxteam/resources.sqlite"
@@ -191,7 +211,7 @@ async def test_released_external_lease_requires_its_resource_record(backup_case:
 async def test_owner_creation_before_ledger_registration_blocks_offline_backup(
     legacy_case_factory, kind: str,
 ) -> None:
-    case = legacy_case_factory(kind)
+    case = await legacy_case_factory(kind)
     source = case.workspace / f".boxteam/{kind}-resources.json"
     original = source.read_bytes()
     (record,) = json.loads(original)["records"]

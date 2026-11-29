@@ -62,6 +62,22 @@ async def create_session(client: httpx.AsyncClient, title: str) -> str:
     return session_id
 
 
+async def patch_main_thread_selection(
+    client: httpx.AsyncClient, session_id: str, *, agent_id: str | None = None,
+    model_plan_id: str | None = None, headers: dict[str, str] | None = None,
+) -> httpx.Response:
+    main = await client.get(f"/api/v1/sessions/{session_id}/main-thread", headers=headers)
+    assert main.status_code == 200, main.text
+    thread_id = main.json()["data"]["thread_id"]
+    path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/selection"
+    current = await client.get(path, headers=headers)
+    assert current.status_code == 200, current.text
+    return await client.patch(path, headers=headers, json={
+        "expected_revision": current.json()["data"]["revision"],
+        "agent_id": agent_id, "model_plan_id": model_plan_id,
+    })
+
+
 async def read_job_trace(
     client: httpx.AsyncClient, session_id: str, job_id: str,
     *, headers: dict[str, str] | None = None,

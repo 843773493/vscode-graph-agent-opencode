@@ -190,11 +190,7 @@ def _prepare_workspace(context: TestRunContext, gateway_url: str) -> Path:
         custom = agent.get("tools", {}).get("custom")
         if isinstance(custom, list):
             custom.append({"tool_id": "send_channel_message"})
-        if "model" in agent:
-            agent["model"] = {
-                "primary": {"provider_id": "primary", "model_id": "default"},
-                "fallbacks": [],
-            }
+    settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     source["profiles"]["provider.primary"]["settings"]["model_options"]["api_key"] = (
         "${CHANNEL_MODEL_REPLAY_KEY}"
     )

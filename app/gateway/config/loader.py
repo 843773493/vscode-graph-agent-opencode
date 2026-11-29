@@ -30,7 +30,7 @@ from app.services.infrastructure.config.source_uri import (
 )
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
-    SecretReferenceRequiredError,
+    prepare_config_for_persistence,
 )
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
@@ -122,14 +122,6 @@ def load_gateway_config(
     persisted_source_baseline: dict[str, object] | None = None
     documents = None
     if startup and state_store is not None:
-        blocked = state_store.migrate_legacy_active_snapshot_secrets(
-            config_domain="gateway"
-        )
-        if blocked:
-            raise SecretReferenceRequiredError(
-                "旧 Gateway active snapshot 含无法恢复的秘密摘要，必须重新导入: "
-                + ", ".join(blocked)
-            )
         candidate_ref = os.environ.get("BOXTEAM_CONFIG_CANDIDATE_REF")
         persisted_payload: dict[str, object] | None = None
         if candidate_ref:
@@ -163,6 +155,7 @@ def load_gateway_config(
                 persisted_payload = active.payload
                 persisted_source_baseline = active.source_baseline
         if persisted_payload is not None:
+            prepare_config_for_persistence(persisted_payload)
             if persisted_source_baseline is None:
                 raise ConfigConflictError(
                     "Gateway active/pending snapshot 缺少来源基线"

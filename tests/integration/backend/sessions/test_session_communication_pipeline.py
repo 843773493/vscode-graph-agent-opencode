@@ -179,8 +179,8 @@ def _prepare_workspace(context: TestRunContext, model_port: int, gateway_port: i
         }, "supports_reasoning": {"reasoning_content": True}},
     }
     provider["models"]["default"]["model"] = "e2e-stub-model"
+    workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     for agent in workspace_settings["agents"].values():
-        agent["model"]["fallbacks"] = []
         agent.setdefault("execution", {})["require_delegated_report"] = False
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return workspace

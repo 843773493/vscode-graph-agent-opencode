@@ -14,12 +14,21 @@ import pytest
 from langchain_core.messages import messages_from_dict
 from langgraph.checkpoint.base import empty_checkpoint
 
-from app.agents.providers.wire_finalize import chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params
+from app.agents.model_capability_routing import ProviderModelCandidate
+from app.agents.model_retry_policy import ModelCooldown, ModelCooldowns
+from app.agents.providers.wire_finalize import (
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
+)
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.agents.summarization.state import SummaryGenerationError
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.path_utils import get_session_catalog_components
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.context_compaction import CompactionPolicy, ContextCapacityError
 from app.domain.itemized.compaction import (
@@ -32,7 +41,6 @@ from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.runtime.network_proxy import ProxyRoutes
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
@@ -115,30 +123,30 @@ async def compaction_runtime_case(generation_case, request):
     recipe = {"provider_id": "summary", "model_id": "summary", "model": "big-pickle", "endpoint": "https://opencode.ai/zen/v1",
               "api_key": "${COMPACTION_TEST_KEY}", "custom_llm_provider": "openai",
               "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
+    model_plan = {"model_plan_id": "summary", "model_plan_name": "摘要", "config_revision": "config-first",
+                  "models": [recipe]}
     preparations = []
 
-    async def prepare_model_recipe(frozen):
+    async def prepare_frozen_model_plan(frozen):
         preparations.append(dict(frozen))
-        assert frozen == recipe
-        return {**frozen, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
+        assert frozen == model_plan
+        return frozen, {}
 
-    selected_model = ModelReferenceDTO(provider_id="summary", model_id="summary")
+    def freeze_model_plan(agent_id, plan_id):
+        assert agent_id == "default" and plan_id == "summary"
+        return model_plan
 
-    def resolve_agent_model(agent_id, override):
-        assert agent_id == "default" and override == selected_model
-        return selected_model
-
-    def freeze_model_recipe(model):
-        assert model == selected_model
-        return recipe
+    def expand_llm_model(model):
+        return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
 
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
     config = SimpleNamespace(
-        prepare_model_recipe=prepare_model_recipe,
+        model_cooldowns=ModelCooldowns(),
+        prepare_frozen_model_plan=prepare_frozen_model_plan,
+        expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext,
         get_snapshot=lambda: recipe,
         use_snapshot=lambda snapshot: nullcontext(snapshot),
-        resolve_agent_model=resolve_agent_model,
-        freeze_model_recipe=freeze_model_recipe,
+        freeze_model_plan=freeze_model_plan,
         get_compaction_policy=CompactionPolicy,
     )
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)
@@ -149,7 +157,7 @@ async def compaction_runtime_case(generation_case, request):
     runtime = AgentSummarizationCompactor(config_service=config, saver=saver, registry=registry,
                                          sessions=SimpleNamespace(session_read_admission=store.admission))
     try:
-        yield runtime, registry, handler, recipe, preparations
+        yield runtime, registry, handler, model_plan, preparations
     finally:
         await registry.stop()
         await trace_sink.close()
@@ -166,8 +174,8 @@ async def test_runtime_registers_one_real_summary_task_without_holding_session_g
     owner = MutationIntentOwner(session, thread)
     deadline = datetime.now(UTC) + timedelta(seconds=60)
     async with asyncio.timeout(20):
-        handle = await runtime.request(owner, agent_id="default", model_recipe=recipe, deadline=deadline)
-        assert await runtime.request(owner, agent_id="another-agent", model_recipe=recipe, foreground=True) == registry.get_handle(session, handle.task_id)
+        handle = await runtime.request(owner, agent_id="default", model_plan=recipe, deadline=deadline)
+        assert await runtime.request(owner, agent_id="another-agent", model_plan=recipe, foreground=True) == registry.get_handle(session, handle.task_id)
         assert handle.task_id == registry.list_handles(session)[0].task_id
         frozen, result = await runtime.wait(handle)
         while registry.get_handle(session, handle.task_id).status in {"pending", "running"}:
@@ -182,7 +190,7 @@ async def test_runtime_registers_one_real_summary_task_without_holding_session_g
         wire_params=responses_wire_params(_model, kwargs={}) if result.dispatch_ref.target_format == "responses" else chat_wire_params(_model, stop=None, kwargs={}, stream=True),
     )["snapshot"].request_hash_preimage)
     assert runtime.ready(owner) == ReadyCompactionCandidate(frozen, result, False)
-    assert await runtime.request(owner, agent_id="default", model_recipe=recipe) == registry.get_handle(session, handle.task_id)
+    assert await runtime.request(owner, agent_id="default", model_plan=recipe) == registry.get_handle(session, handle.task_id)
     recovered = await handler.reconcile(registry.get_handle(session, handle.task_id))
     assert recovered.completed and recovered.result["candidate_id"] == frozen.candidate_id
     assert controller.transport.hit_counts == {0: 1}
@@ -197,7 +205,7 @@ async def test_required_summary_stays_readable_after_retention_until_original_gc
     runtime, registry, handler, recipe, _preparations = compaction_runtime_case
     owner = MutationIntentOwner(session, thread)
     async with asyncio.timeout(20):
-        handle = await runtime.request(owner, agent_id="default", model_recipe=recipe)
+        handle = await runtime.request(owner, agent_id="default", model_plan=recipe)
         frozen, result = await runtime.wait(handle)
         while registry.get_handle(session, handle.task_id).status in {"pending", "running"}:
             await asyncio.sleep(0.01)
@@ -256,7 +264,7 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
 
     monkeypatch.setattr(controller.transport, "handle_async_request", capture)
     async with asyncio.timeout(30):
-        handle = await runtime.request(owner, agent_id="default", item_ids=item_ids, model_recipe=recipe, target_constraint=target)
+        handle = await runtime.request(owner, agent_id="default", item_ids=item_ids, model_plan=recipe, target_constraint=target)
         frozen, result = await runtime.wait(handle)
         while registry.get_handle(session, handle.task_id).status in {"pending", "running"}:
             await asyncio.sleep(0.01)
@@ -280,7 +288,7 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
         payload="追加输入改变保留预算，但不能重新生成相同范围。", payload_kind="text",
     )
     reused = await runtime.request(
-        owner, agent_id="default", item_ids=item_ids, model_recipe=recipe,
+        owner, agent_id="default", item_ids=item_ids, model_plan=recipe,
         target_constraint={**target, "retained_input_tokens": 1000},
     )
     assert reused.task_id == handle.task_id
@@ -298,6 +306,8 @@ async def test_foreground_retries_original_failed_task_once_with_new_deadline_an
 ):
     saver, session, thread, connection, _model, controller, _activation, _freeze = generation_case
     runtime, registry, handler, recipe, _preparations = compaction_runtime_case
+    cooldown_now = time.monotonic()
+    handler._config.model_cooldowns = ModelCooldowns(lambda: cooldown_now)
     controller.ensure_installed()
     dispatch = controller.transport.handle_async_request
     requests = []
@@ -311,7 +321,7 @@ async def test_foreground_retries_original_failed_task_once_with_new_deadline_an
     monkeypatch.setattr(controller.transport, "handle_async_request", transient_failure)
     owner = MutationIntentOwner(session, thread)
     deadline = datetime.now(UTC) + timedelta(seconds=60)
-    handle = await runtime.request(owner, agent_id="default", model_recipe=recipe, deadline=deadline)
+    handle = await runtime.request(owner, agent_id="default", model_plan=recipe, deadline=deadline)
     await asyncio.gather(registry.get_task(session, handle.task_id), return_exceptions=True)
     failed = registry.get_handle(session, handle.task_id)
     assert failed.status == "failed" and len(requests) == 1
@@ -327,7 +337,8 @@ async def test_foreground_retries_original_failed_task_once_with_new_deadline_an
         monkeypatch.setattr("app.services.orchestration.background_work.compaction.datetime", ForegroundClock)
     assert connection.execute("SELECT status FROM retention_refs WHERE retention_id=?",
                               (f"compaction:{handle.task_id}",)).fetchone() == ("active",)
-    assert await runtime.request(owner, agent_id="default", model_recipe=recipe, foreground=True) == failed
+    assert await runtime.request(owner, agent_id="default", model_plan=recipe, foreground=True) == failed
+    cooldown_now += 20
     if retry_succeeds:
         frozen, result = await runtime.wait(failed, deadline=foreground_deadline)
         assert result.coverage == frozen.refs
@@ -344,7 +355,7 @@ async def test_foreground_retries_original_failed_task_once_with_new_deadline_an
     if not retry_succeeds:
         candidate_ids = connection.execute("SELECT candidate_id FROM context_compaction_candidates ORDER BY candidate_id").fetchall()
         for foreground in (False, True):
-            assert await runtime.request(owner, agent_id="default", model_recipe=recipe, foreground=foreground) == current
+            assert await runtime.request(owner, agent_id="default", model_plan=recipe, foreground=foreground) == current
         assert len(requests) == 2
         assert runtime.ready(owner) is None
         assert connection.execute("SELECT candidate_id FROM context_compaction_candidates ORDER BY candidate_id").fetchall() == candidate_ids
@@ -363,6 +374,34 @@ async def test_foreground_retries_original_failed_task_once_with_new_deadline_an
         "WHERE admission.commit_kind='execution_admission' AND json_extract(admission.metadata_json,'$.request_input.reference.task_id')=?",
         (handle.task_id,),
     ).fetchone() == (2,)
+
+
+@pytest.mark.parametrize(("status", "code", "headers"), [
+    (429, "insufficient_quota", {}),
+    (503, "server_error", {"Retry-After": "600"}),
+])
+async def test_foreground_compaction_preserves_failure_that_disallows_retry(
+    generation_case, compaction_runtime_case, monkeypatch, status, code, headers,
+):
+    _saver, session, thread, _connection, _model, controller, _activation, _freeze = generation_case
+    runtime, registry, _handler, recipe, _preparations = compaction_runtime_case
+    controller.ensure_installed()
+    requests = []
+
+    async def fail(request, **_kwargs):
+        requests.append(request)
+        return httpx.Response(status, request=request, headers=headers, json={
+            "error": {"message": "上游拒绝摘要请求", "type": code},
+        })
+
+    monkeypatch.setattr(controller.transport, "handle_async_request", fail)
+    handle = await runtime.request(MutationIntentOwner(session, thread), agent_id="default", model_plan=recipe)
+    await asyncio.gather(registry.get_task(session, handle.task_id), return_exceptions=True)
+    with pytest.raises(RuntimeError, match="上游拒绝摘要请求") as failure:
+        await runtime.wait(handle)
+    assert len(requests) == 1
+    if headers:
+        assert "秒后可重试" in str(failure.value)
 
 
 @pytest.mark.asyncio
@@ -394,6 +433,8 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
 
     saver, session, thread, connection, _model, controller, _activation, _freeze = generation_case
     runtime, registry, handler, recipe, _preparations = compaction_runtime_case
+    cooldown_now = time.monotonic()
+    handler._config.model_cooldowns = ModelCooldowns(lambda: cooldown_now)
     controller.ensure_installed()
     requests = []
 
@@ -402,9 +443,10 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
         return httpx.Response(503, json={"error": {"message": "摘要上游失败", "type": "server_error"}}, request=request)
 
     monkeypatch.setattr(controller.transport, "handle_async_request", upstream_failure)
-    handle = await runtime.request(MutationIntentOwner(session, thread), agent_id="default", model_recipe=recipe)
+    handle = await runtime.request(MutationIntentOwner(session, thread), agent_id="default", model_plan=recipe)
     await asyncio.gather(registry.get_task(session, handle.task_id), return_exceptions=True)
     if not retryable:
+        cooldown_now += 20
         with pytest.raises(RuntimeError, match="compaction-retry-unavailable"):
             await runtime.wait(handle)
     failed = registry.get_handle(session, handle.task_id)
@@ -499,7 +541,9 @@ async def test_explicit_manual_retry_schedules_real_work_without_resetting_ordin
     )
 
     saver, session, thread, connection, _model, controller, _activation, _freeze = generation_case
-    runtime, registry, _handler, recipe, _preparations = compaction_runtime_case
+    runtime, registry, handler, recipe, _preparations = compaction_runtime_case
+    cooldown_now = time.monotonic()
+    handler._config.model_cooldowns = ModelCooldowns(lambda: cooldown_now)
     owner = MutationIntentOwner(session, thread)
     checkpoint = empty_checkpoint()
     checkpoint["channel_values"] = {"messages": messages_from_dict([
@@ -524,18 +568,21 @@ async def test_explicit_manual_retry_schedules_real_work_without_resetting_ordin
         return await dispatch(request, **kwargs)
 
     monkeypatch.setattr(controller.transport, "handle_async_request", fail_then_succeed)
-    original = await runtime.request(owner, agent_id="default", model_recipe=recipe)
+    original = await runtime.request(owner, agent_id="default", model_plan=recipe)
     await asyncio.gather(registry.get_task(session, original.task_id), return_exceptions=True)
+    cooldown_now += 20
     if not retry_remaining:
         with pytest.raises(RuntimeError, match="compaction-retry-unavailable"):
             await runtime.wait(original)
+        cooldown_now += 40
     failed = registry.get_handle(session, original.task_id)
     assert failed.status == "failed" and len(requests) == failures
-    assert await runtime.request(owner, agent_id="default", model_recipe=recipe) == failed
+    assert await runtime.request(owner, agent_id="default", model_plan=recipe) == failed
 
     if entry == "http":
-        async def get_session(_session_id):
-            return SimpleNamespace(current_agent_id="default", current_model=ModelReferenceDTO(provider_id="summary", model_id="summary"))
+        async def thread_selection(session_id, thread_id):
+            assert (session_id, thread_id) == (session, thread)
+            return ThreadSelection("default", "summary")
 
         async def resolve_thread(_session_id, requested):
             assert requested == thread
@@ -548,8 +595,8 @@ async def test_explicit_manual_retry_schedules_real_work_without_resetting_ordin
             checkpoint_adapter=ManualCompactionCheckpointAdapter(checkpointer=saver),
             job_service=SimpleNamespace(run_thread_idle_operation=idle_operation),
             session_service=SimpleNamespace(session_write_admission=registry._store.admission,
-                                            get=get_session, resolve_thread=resolve_thread),
-            summarization_compactor=runtime,
+                                            thread_selection=thread_selection, resolve_thread=resolve_thread),
+            config_service=runtime._config, summarization_compactor=runtime,
         )
 
         async def invoke_manual():
@@ -557,13 +604,16 @@ async def test_explicit_manual_retry_schedules_real_work_without_resetting_ordin
             assert scheduled.status == "scheduled"
             return scheduled.task_id
     else:
-        middleware = CompactionToolsMiddleware(compactor=runtime, owner=owner, agent_id="default",
-            preferred_model=ModelReferenceDTO(provider_id="summary", model_id="summary"))
+        middleware = CompactionToolsMiddleware(compactor=runtime, owner=owner, agent_id="default")
         tool_runtime = ToolRuntime(state={}, context=None, config={}, stream_writer=lambda _: None,
                                    tool_call_id="manual-retry", store=None, tools=middleware.tools)
 
         async def invoke_manual():
-            command = await middleware.tools[0].coroutine(tool_runtime)
+            token = set_current_model_plan(recipe)
+            try:
+                command = await middleware.tools[0].coroutine(tool_runtime)
+            finally:
+                reset_current_model_plan(token)
             content = command.update["messages"][0].content
             return content.split("task_id=", 1)[1].split("。", 1)[0]
 
@@ -610,7 +660,7 @@ async def test_foreground_scope_deadline_cancels_wait_without_extending_inflight
 
     monkeypatch.setattr(controller.transport, "handle_async_request", wait_for_upstream)
     original_deadline = datetime.now(UTC) + timedelta(seconds=60)
-    handle = await runtime.request(MutationIntentOwner(session, thread), agent_id="default", model_recipe=recipe, deadline=original_deadline)
+    handle = await runtime.request(MutationIntentOwner(session, thread), agent_id="default", model_plan=recipe, deadline=original_deadline)
     async with asyncio.timeout(10):
         await entered.wait()
     scope = TurnExecutionScope("foreground-operation", deadline=time.monotonic() + 0.2)
@@ -653,7 +703,7 @@ async def test_abandoned_summary_releases_source_and_rejects_late_sdk_output(
     monkeypatch.setattr(transport, "handle_async_request", late_response)
     owner = MutationIntentOwner(session, thread)
     deadline = datetime.now(UTC) + timedelta(seconds=60)
-    handle = await runtime.request(owner, agent_id="default", model_recipe=recipe, deadline=deadline)
+    handle = await runtime.request(owner, agent_id="default", model_plan=recipe, deadline=deadline)
     try:
         async with asyncio.timeout(10):
             await entered.wait()
@@ -677,7 +727,7 @@ async def test_abandoned_summary_releases_source_and_rejects_late_sdk_output(
                                   (handle.task_id,)).fetchone() == ("task-failed" if expire else "task-cancelled", None)
         assert runtime.ready(owner) is None
         release.set()
-        replacement = await runtime.request(owner, agent_id="default", model_recipe=recipe)
+        replacement = await runtime.request(owner, agent_id="default", model_plan=recipe)
         if expire:
             assert replacement == registry.get_handle(session, handle.task_id)
             assert replacement.status == "failed" and controller.transport.hit_counts == {0: 1}
@@ -705,13 +755,16 @@ async def test_retry_reuses_completed_chunks_and_counts_the_original_provider_fa
         return await dispatch(request, **kwargs)
 
     monkeypatch.setattr(controller.transport, "handle_async_request", fail_second_chunk)
-    generator = CompactionGenerator(saver=saver, model=model, activation=activation)
+    cooldown_now = time.monotonic()
+    candidate_model = ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"}), ModelCooldown(lambda: cooldown_now))
+    generator = CompactionGenerator(saver=saver, candidates=(candidate_model,), activation=activation)
     deadline = time.time() + 60
     with pytest.raises(Exception) as failure:
         await generator.generate(candidate, budget=SummaryCallBudget(deadline))
     assert getattr(failure.value, "status_code", None) == 503
     calls, failures, retryable = saver._storage.compactions.call_usage(candidate)
     assert (calls, failures, retryable) == (2, 1, True)
+    cooldown_now += 20
     budget = SummaryCallBudget(deadline, calls_used=calls)
     result = await generator.generate(candidate, budget=budget, allow_external_retry=True)
     assert result.coverage == candidate.refs
@@ -726,7 +779,7 @@ async def test_real_three_chunk_generation_merges_all_sources_and_cold_ready_wit
     candidate = freeze()
     before = connection.execute("SELECT head_view_id,head_checkpoint_id FROM branches WHERE status='active'").fetchall()
     budget = SummaryCallBudget(time.time() + 60)
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(candidate, budget=budget)
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(candidate, budget=budget)
     assert result.coverage == candidate.refs
     assert budget.calls_used == 4
     assert controller.transport.hit_counts == {0: 4}
@@ -759,7 +812,7 @@ async def test_real_three_chunk_generation_merges_all_sources_and_cold_ready_wit
                               if entry.included and entry.ref.ref_type == "request_only" and entry.ref.semantic_kind == "extension"]
         assert len(selected_summaries) >= 3
     # ready 优先：重复确认任务不产生新模型请求。
-    assert await CompactionGenerator(saver=saver, model=model, activation=activation).generate(candidate, budget=budget) == result
+    assert await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(candidate, budget=budget) == result
     assert budget.calls_used == 4 and controller.transport.hit_counts == {0: 4}
 
 
@@ -770,7 +823,7 @@ async def test_ready_uses_actual_sealed_source_dependencies_and_rejects_changed_
     candidate = freeze(count=1, payload_size=400)
     candidates = saver._storage.compactions
     assert candidates.current_status(session, thread)["status"] == "preparing"
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
         candidate, budget=SummaryCallBudget(time.time() + 60),
     )
     assert result.source_versions == (("instruction:R01", "instructions:1"),)
@@ -798,7 +851,7 @@ async def test_candidate_application_atomically_binds_checkpoint_and_does_not_re
     saver, session, thread, connection, model, _controller, activation, freeze = generation_case
     candidate = freeze(count=1, payload_size=400)
     budget = SummaryCallBudget(time.time() + 60)
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(candidate, budget=budget)
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(candidate, budget=budget)
     admission = saver.execution_admission(session, thread_id=thread, execution_id=connection.execute(
         "SELECT execution_id FROM executions WHERE job_id='registry-job'",
     ).fetchone()[0])
@@ -884,7 +937,7 @@ async def test_successor_uses_frozen_summary_and_atomically_replaces_either_real
     saver, session, thread, connection, model, controller, activation, freeze = generation_case
     candidates = saver._storage.compactions
     first = freeze(count=1, payload_size=400)
-    generator = CompactionGenerator(saver=saver, model=model, activation=activation)
+    generator = CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation)
     first_result = await generator.generate(first, budget=SummaryCallBudget(time.time() + 60))
     appended = saver.accept_turn(
         session, thread_id=thread, accepted_ingress_id="successor-input", acceptance_idempotency_key="successor-accept",
@@ -977,7 +1030,7 @@ async def test_oversized_indivisible_source_is_rejected_without_sending_a_suffix
         model_config_hash=sha256_jcs({"model": "frozen"}),
     )
     with pytest.raises(ContextCapacityError):
-        await CompactionGenerator(saver=saver, model=model, activation=activation).generate(candidate, budget=SummaryCallBudget(time.time() + 60))
+        await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input", "image_input"})),), activation=activation).generate(candidate, budget=SummaryCallBudget(time.time() + 60))
     assert not controller.installed
     assert connection.execute("SELECT COUNT(*) FROM model_calls WHERE execution_id LIKE 'summary-execution:%'").fetchone() == (0,)
     assert saver._storage.compactions.read_result(session, thread, candidate.candidate_id) is None
@@ -990,6 +1043,6 @@ async def test_insufficient_shared_call_budget_rejects_whole_plan_before_first_r
     candidate = freeze()
     budget = SummaryCallBudget(time.time() + 60, calls_used=30)
     with pytest.raises(SummaryGenerationError, match="compaction-call-budget-exhausted"):
-        await CompactionGenerator(saver=saver, model=model, activation=activation).generate(candidate, budget=budget)
+        await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(candidate, budget=budget)
     assert budget.calls_used == 30 and not controller.installed
     assert saver._storage.compactions.read_result(session, thread, candidate.candidate_id) is None

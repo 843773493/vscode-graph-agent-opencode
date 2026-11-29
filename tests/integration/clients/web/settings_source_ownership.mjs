@@ -138,6 +138,34 @@ try {
   const [shared] = directory.sources.filter(item => item.layer === 'source');
   assert(shared?.source_key, JSON.stringify(directory));
   const sharedPath = `/api/v1/config/sources/${encodeURIComponent(shared.source_key)}`;
+  const agentLocation = (source_key, owner) => ({version: 2, source_key, name: owner === ownerB ? input.remoteName : '本地',
+    gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, gateway_connection_id: owner.connectionId});
+  const form = page => page.locator('.configuration-entities[data-definition-kind="agents"]:visible');
+  const quick = page => page.locator('.quick-input-widget:visible');
+  await command(pageB, 'boxteam.settings.agents', agentLocation('workspace_root_mutable_override', ownerB), 'shared-review');
+  await pageB.setViewportSize({width: 800, height: 900});
+  await expect(form(pageB).getByRole('heading',{name:'共享审查 Agent'})).toBeVisible();
+  await expect(pageB.locator('.settings-editor:visible .settings-context-label')).toContainText(input.gatewayB);
+  await pageB.screenshot({path: `${input.artifacts}/remote-agent-settings-narrow.png`});
+  const effectivePlan = form(pageB).getByRole('button', {name:'工作区有效默认方案', exact:true});
+  const effectiveBefore = await effectivePlan.innerText();
+  await effectivePlan.click();
+  await quick(pageB).getByText('工作区专属方案',{exact:true}).click();
+  await expect(effectivePlan).toHaveText(/工作区专属方案/);
+  await effectivePlan.click();
+  await quick(pageB).getByText('使用 Agent 默认',{exact:true}).click();
+  await expect(effectivePlan).toHaveText(effectiveBefore);
+  await expect.poll(async () => (await api(pageB, '/api/v1/agents', ownerB))
+    .find(agent => agent.agent_id === 'shared-review')?.workspace_default_model_plan_id).toBeNull();
+  const activeDefault = form(pageB).getByRole('button', {name:'工作区当前默认 Agent', exact:true});
+  const activeBefore = await activeDefault.innerText();
+  await activeDefault.click();
+  await quick(pageB).getByText('共享审查 Agent', {exact:true}).click();
+  await expect(activeDefault).toHaveText(/共享审查 Agent/);
+  await activeDefault.click();
+  await quick(pageB).getByText('清除工作区覆盖', {exact:true}).click();
+  await expect(activeDefault).toHaveText(activeBefore);
+  await pageB.setViewportSize({width: 1500, height: 950});
   await openSource(pageA, shared.source_key);
   await openSource(pageB, shared.source_key);
   const baselineA = await api(pageA, sharedPath, ownerA);
@@ -154,6 +182,9 @@ try {
   const rejection = pageB.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === sharedPath + '/preflight' && response.status() === 409);
   await command(pageB, 'workbench.action.files.save');
+  // 原生文件编辑器先发现磁盘更新。即使确认覆盖，来源写入仍必须通过原基线的服务端预检。
+  const nativeConflict = pageB.locator('.notification-list-item').filter({hasText:'自以下时间已修改的文件'});
+  await nativeConflict.getByRole('button', {name:'覆盖', exact:true}).click();
   const rejected = await rejection;
   const error = await rejected.json();
   assert.equal(error.request_id, rejected.headers()['x-request-id']);
@@ -169,6 +200,22 @@ try {
   result.conflict = { status: rejected.status(), request_id: error.request_id, source_key: shared.source_key,
     original_file_digest: baselineB.file_digest, current_file_digest: latest.file_digest,
     draft_preserved: true, draft_jsonc: draftB, committed_jsonc: latest.jsonc, rejected_intent: rejectedIntent };
+  result.phase = 'same-source-agent-plan-draft';
+  const sourceDraft = JSON.parse(baselineA.jsonc);
+  const primary = (await api(pageA, `/api/v1/workspaces/${ownerA.workspaceId}/model-plans`, ownerA)).plans.find(plan => plan.model_plan_id === 'default').primary;
+  sourceDraft.settings.workspace.llm = {model_plans:{'draft-plan':{name:'同源未保存方案',primary:{
+    provider_id:primary.provider_id, model_id:primary.model_id,
+  }}}};
+  await replace(pageA, JSON.stringify(sourceDraft, null, 2));
+  await command(pageA, 'boxteam.settings.agents', agentLocation(shared.source_key, ownerA), 'shared-review');
+  const sourcePlan = form(pageA).getByRole('button', {name:'默认模型方案', exact:true});
+  await sourcePlan.click();
+  await expect(quick(pageA).getByText('同源未保存方案',{exact:true})).toBeVisible();
+  await expect(quick(pageA).getByText('工作区专属方案',{exact:true})).toHaveCount(0);
+  await quick(pageA).getByText('同源未保存方案',{exact:true}).click();
+  await expect(sourcePlan).toHaveText(/同源未保存方案/);
+  assert.equal((await api(pageA, sharedPath, ownerA)).jsonc, draftA);
+  result.agentPlans = { remoteAgentAndPlanDefaultsCleared: true, sharedDraftVisible: true, workspaceOnlyExcluded: true };
   await Promise.all(receiptTasks);
   assert.deepEqual(result.responseErrors, []);
   result.phase = 'complete';

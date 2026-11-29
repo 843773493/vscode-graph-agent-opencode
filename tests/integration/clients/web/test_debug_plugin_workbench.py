@@ -106,9 +106,10 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
             "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True, "supports_reasoning": False},
                 "supports_reasoning": {"reasoning_content": False}}}},
     }
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "debug-ui", "model_id": "default"}, "fallbacks": [],
+    }}
     for agent in workspace_settings["agents"].values():
-        if "model" in agent:
-            agent["model"] = {"primary": {"provider_id": "debug-ui", "model_id": "default"}, "fallbacks": []}
         if "custom" in agent["tools"]:
             agent["tools"]["custom"] = [tool for tool in agent["tools"]["custom"]
                 if tool.get("name") in {"get_variables_values", "evaluate_expression"}]

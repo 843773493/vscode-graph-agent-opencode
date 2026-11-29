@@ -38,6 +38,7 @@ export async function refreshSessionMetadata(
       return previous;
     }
     const next = replaceSessionMetadata(previous, updatedSession, workspaceId);
+    if (next === previous) return previous;
     next.currentSessionWorkspaceId = workspaceId ?? next.currentSessionWorkspaceId;
     if (
       announceAutoTitle

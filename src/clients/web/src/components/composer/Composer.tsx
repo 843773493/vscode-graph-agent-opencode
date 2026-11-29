@@ -1,5 +1,5 @@
 import { t } from "../../../../shared/core/i18n/index.js";
-import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import { discardSessionAttachment, uploadSessionAttachment, MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
 import { useComposerState } from "../../hooks/app/appContext";
@@ -30,11 +30,12 @@ import {
 import ComposerActionButtons from "./ComposerActionButtons";
 import ComposerAgentControl from "./ComposerAgentControl";
 import ComposerModelControl from "./ComposerModelControl";
-import type { ModelPickerRequest } from "../../state/modelPicker";
+import {
+  ModelPlanDirectory, observePlanSelection, planSelectionStatus, withPlanSelection, type ModelPickerRequest,
+} from "../../state/modelPicker";
 import ComposerAttachmentTray from "./ComposerAttachmentTray";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
 import ComposerSlashCommandMenu from "./ComposerSlashCommandMenu";
-import ComposerToolControl from "./ComposerToolControl";
 import ComposerViewControl from "./ComposerViewControl";
 import SessionNameDialog from "../overlays/SessionNameDialog";
 import WarmActionDialog from "../overlays/WarmActionDialog";
@@ -74,7 +75,7 @@ function nextQueueDispatchPolicy(policy: QueueDispatchPolicy): QueueDispatchPoli
 
 function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, status }: { threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId">;
-  onManageConfiguration?: (kind: 'providers' | 'agents', id: string, modelId?: string) => void;
+  onManageConfiguration?: (kind: 'providers' | 'agents' | 'modelPlans', id: string, modelId?: string, revealAgentTools?: boolean) => void;
   onPickModel?: (request: ModelPickerRequest) => Promise<void> }) {
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const {
@@ -86,10 +87,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     updateGoal,
     clearGoal,
     switchAgent,
-    switchModel,
-    refreshAgents,
-    setWorkspaceDefaultAgent,
-    setWorkspaceDefaultModel,
+    switchModelPlan,
     switchContentView,
     createSession,
     renameSession,
@@ -128,8 +126,9 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId;
   const sessionKey = currentSessionId && currentWorkspaceId
     ? sessionScopeKey(currentWorkspaceId, currentSessionId) : currentSessionId;
-  const currentSessionCacheKey = threadId === undefined ? sessionKey
-    : JSON.stringify([currentWorkspaceId, currentSessionId, threadId]);
+  const selectedThreadId = threadId ?? state.currentSession?.thread_id;
+  const currentSessionCacheKey = selectedThreadId === undefined ? sessionKey
+    : JSON.stringify([currentWorkspaceId, currentSessionId, selectedThreadId]);
   const [input, setInput, draftController] = useComposerDraft(
     currentWorkspaceId,
     currentSessionId,
@@ -161,17 +160,28 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const hasContent = input.trim().length > 0
     || attachments.length > 0
     || selectedBrowserElements.length > 0;
-  const currentAgent =
-    state.currentSession?.current_agent_id
-    ?? state.agents.find((agent) => agent.workspace_default)?.agent_id
-    ?? "default";
+  const [draftAgent, setDraftAgent] = useState<{ workspace: string | null; agent: string }>();
+  const selection = state.threadSelection?.session_id === currentSessionId
+    && state.threadSelection?.thread_id === selectedThreadId ? state.threadSelection : null;
+  const currentAgent = currentSessionId ? selection?.agent_id
+    : draftAgent && draftAgent.workspace === currentWorkspaceId ? draftAgent.agent
+    : state.agents.find(agent => agent.workspace_default)?.agent_id;
   const currentAgentConfig = state.agents.find(
     (agent) => agent.agent_id === currentAgent,
   );
-  const currentModels = currentAgentConfig?.models ?? [];
-  const currentModel = state.currentSession
-    ? state.currentSession.current_model ?? null
-    : currentModels.find((model) => model.workspace_default)?.model_ref ?? null;
+  const currentPlanId = selection?.model_plan_id ?? null;
+  const agentDefaultPlanId = currentAgentConfig?.default_model_plan_id;
+  const directory = useMemo(() => currentWorkspaceId
+    ? ModelPlanDirectory.forWorkspace(state.apiPort ?? DEFAULT_BACKEND_PORT, currentWorkspaceId) : undefined,
+  [state.apiPort, currentWorkspaceId]);
+  const catalog = useSyncExternalStore(directory?.subscribe ?? (() => () => {}), directory?.getSnapshot ?? (() => undefined));
+  const plan = catalog?.value?.plans.find(item => item.model_plan_id === currentPlanId);
+  const planInvalid = Boolean(currentPlanId && catalog?.value && !plan);
+  const selectionKey = currentSessionId ? currentSessionCacheKey : null;
+  const planSelection = useSyncExternalStore(observePlanSelection, () => planSelectionStatus(selectionKey));
+  const agentInvalid = Boolean(state.agents.length && currentAgent && !currentAgentConfig);
+  const selectionBlocked = Boolean(planSelection) || planInvalid || !currentAgentConfig
+    || Boolean(currentSessionId && !selection);
   const defaultQueueDispatchPolicy =
     state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
   const currentView =
@@ -337,7 +347,8 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     let targetSession = state.currentSession;
     const targetWorkspaceId = currentWorkspaceId;
     if (!targetSession) {
-      targetSession = await createSession(objective.slice(0, 80));
+      targetSession = await createSession(objective.slice(0, 80), currentWorkspaceId ?? undefined, undefined,
+        { agent_id: currentAgent });
     }
     const targetThreadId = targetSession.thread_id;
     if (!targetThreadId) throw new Error("Goal 目标会话缺少 main Thread 身份");
@@ -464,6 +475,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     if (executionId === undefined && submitSlashInput(slashCommandIndex)) {
       return;
     }
+    if (executionId === undefined && (planSelectionStatus(selectionKey) || selectionBlocked)) return;
     if (attachments.some(attachment => attachment.uploadState)) {
       setAttachmentError(t("composer.attachments.waitForUpload"));
       return;
@@ -515,6 +527,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
       })),
       queueDispatchPolicy,
       executionId,
+      currentSessionId ? undefined : currentAgent,
     ).catch((error: unknown) => {
       if (inFlightSubmissionRef.current === submission) {
         inFlightSubmissionRef.current = null;
@@ -669,20 +682,16 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const handleAgentSelect = (agentId: string) => {
     setAgentMenuOpen(false);
     setAttachmentError("");
-    void switchAgent(agentId).catch((error: unknown) => {
+    if (!currentSessionId) {
+      setDraftAgent({ workspace: currentWorkspaceId, agent: agentId });
+      return;
+    }
+    if (!selectionKey) return;
+    void withPlanSelection(selectionKey, () => switchAgent(agentId)).catch((error: unknown) => {
       // 切换失败必须让用户看得见：写进 Composer 本地错误区，同时 AppProvider
       // 已把同一条失败写进 AppState.status，状态栏也会显示。
-      setAttachmentError(
+      if (currentScopeKeyRef.current === currentSessionCacheKey) setAttachmentError(
         t("composer.agentFailed", errorMessage(error)),
-      );
-    });
-  };
-
-  const handleWorkspaceDefaultAgent = (agentId: string) => {
-    setAttachmentError("");
-    void setWorkspaceDefaultAgent(agentId).catch((error: unknown) => {
-      setAttachmentError(
-        t("composer.agentDefaultFailed", errorMessage(error)),
       );
     });
   };
@@ -692,23 +701,20 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     setAttachmentError("");
     const open = async () => {
       if (!onPickModel) throw new Error(t("composer.model.pickerMissing"));
-      if (!currentWorkspaceId) throw new Error(t("composer.model.sourceGone"));
+      if (!directory || !selectionKey || !selection) throw new Error(t("composer.model.sourceGone"));
+      if (planSelectionStatus(selectionKey) === "pending") return;
+      if (planSelectionStatus(selectionKey) === "unconfirmed") {
+        await withPlanSelection(selectionKey, () => switchModelPlan());
+        return;
+      }
+      const select = (planId: string | null) => withPlanSelection(selectionKey, async () => {
+          if (currentScopeKeyRef.current !== scopeKey) throw new Error(t("composer.model.sourceGone"));
+          await switchModelPlan(planId);
+        }).catch(error => { throw new Error(t("composer.plan.switchFailed", errorMessage(error)), { cause: error }); });
       await onPickModel({
-        anchor,
-        loadModels: async () => (await refreshAgents(currentWorkspaceId)).find(agent => agent.agent_id === currentAgent)?.models ?? [],
-        currentModel,
-        onSelect: async model => {
-          try { await switchModel(model); }
-          catch (error) { throw new Error(t("composer.modelFailed", errorMessage(error)), { cause: error }); }
-        },
-        onSetWorkspaceDefault: async model => {
-          try { await setWorkspaceDefaultModel(currentAgent, model); }
-          catch (error) { throw new Error(t("composer.modelDefaultFailed", errorMessage(error)), { cause: error }); }
-        },
-        onManage: onManageConfiguration ? model => {
-          const selected = model ?? currentModel;
-          onManageConfiguration('providers', selected?.provider_id ?? '', selected?.model_id);
-        } : undefined,
+        anchor, directory, currentPlanId, agentId: selection.agent_id,
+        onSelect: select,
+        onManage: onManageConfiguration ? planId => onManageConfiguration('modelPlans', planId ?? currentPlanId ?? '') : undefined,
       });
     };
     return open().catch((error: unknown) => {
@@ -908,25 +914,25 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
                     controlRef={agentMenuRef}
                     agents={state.agents}
                     currentAgent={currentAgent}
+                    invalid={agentInvalid}
+                    pending={planSelection === "pending"}
                     open={agentMenuOpen}
                     onToggle={() => setAgentMenuOpen((open) => !open)}
                     onClose={() => setAgentMenuOpen(false)}
                     onSelect={handleAgentSelect}
-                    onSetWorkspaceDefault={handleWorkspaceDefaultAgent}
                     onKeyDown={handleAgentMenuKeyDown}
-                    onManage={onManageConfiguration ? () => { setAgentMenuOpen(false); onManageConfiguration('agents', currentAgent); } : undefined}
+                    onManage={onManageConfiguration ? () => { setAgentMenuOpen(false); onManageConfiguration('agents', currentAgent ?? ''); } : undefined}
+                    onManageTools={onManageConfiguration && currentAgent ? () => {
+                      setAgentMenuOpen(false);
+                      onManageConfiguration('agents', currentAgent, undefined, true);
+                    } : undefined}
                   />
-                  <ComposerModelControl models={currentModels} currentModel={currentModel} onOpen={handleModelPicker} />
-                  <ComposerToolControl
-                    apiPort={state.apiPort ?? DEFAULT_BACKEND_PORT}
-                    agentId={currentAgent}
-                    workspaceId={currentWorkspaceId}
-                    onStatus={setStatus}
-                    models={currentModels}
-                  />
+                  {currentSessionId && <ComposerModelControl name={plan?.name ?? currentPlanId ?? undefined}
+                    isAgentDefault={currentPlanId === agentDefaultPlanId} invalid={planInvalid}
+                    pending={!selection || planSelection === "pending"} unconfirmed={planSelection === "unconfirmed"} onOpen={handleModelPicker} />}
                   <ComposerActionButtons
                     hasContent={hasContent}
-                    sendBlocked={!slashCommandMode && attachments.some(attachment => Boolean(attachment.uploadState))}
+                    sendBlocked={!slashCommandMode && (selectionBlocked || attachments.some(attachment => Boolean(attachment.uploadState)))}
                     showInterrupt={showInterrupt}
                     stopPending={executionControls.pending}
                     pausing={executionControls.snapshot?.state === "pausing"}

@@ -10,7 +10,7 @@ from .attachment import AttachmentDirectoryURI, AttachmentFileURI
 from .common import JobStatus, PublicErrorDTO
 from .message import ExecutionSteerReceiptDTO
 from .message_stream import ToolExecutionOutcome, ToolExecutionStatus
-from .session import SessionDTO
+from .session import SessionDTO, ThreadSelectionDTO
 from .trace import TraceEventDTO
 from .turn_search import (
     ContextContentReference,
@@ -717,6 +717,7 @@ class TurnJobSummaryDTO(BaseModel):
 
 class SessionTurnBootstrapDTO(BaseModel):
     session: SessionDTO
+    thread_selection: ThreadSelectionDTO
     # 历史/实时事件实际读取的 thread 身份；普通入口恒为权威 main thread。
     thread_id: str = Field(min_length=1)
     latest_turn: TurnSummaryDTO | None = None

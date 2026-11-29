@@ -65,8 +65,6 @@ def public_session_data(session: SessionDTO) -> dict[str, object]:
         "session_id",
         "workspace_id",
         "title",
-        "current_agent_id",
-        "current_model",
         "parent_session_id",
         "kind",
         "created_at",

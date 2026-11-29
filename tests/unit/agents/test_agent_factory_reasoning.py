@@ -51,8 +51,10 @@ def config_service():
 async def live_reasoning_model(config_service):
     """真实 Provider 直连测试由构建入口显式标记用途，不伪造 Agent binding。"""
     runtime_config = config_service.get_agent_runtime_config("default")
-    reference = config_service.resolve_agent_model("default")
-    provider = await config_service.resolve_llm_model(reference)
+    provider_config = runtime_config["models"][0]
+    provider = await config_service.resolve_llm_model({
+        "provider_id": provider_config["provider_id"], "model_id": provider_config["model_id"],
+    })
     return build_model_from_provider(
         provider, runtime_config, invocation_purpose="tool_test",
     )

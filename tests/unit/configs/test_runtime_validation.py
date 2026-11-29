@@ -7,6 +7,7 @@ import jsonschema
 import pytest
 
 from app.services.infrastructure.config.source_uri import config_file_uri
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance import ConfigGraph
 from configs.installer import install_user_configuration
 from configs.runtime import (
@@ -38,7 +39,7 @@ def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object]) -> Conf
     names = {path: alias.replace(":", "_") for alias, path in aliases.items()}
     names[entry] = "workspace_root"
     return ConfigGraph(
-        domain="workspace", version=4, owner_id="workspace-test", entry=entry, aliases=aliases,
+        domain="workspace", version=WORKSPACE_CONFIG_VERSION, owner_id="workspace-test", entry=entry, aliases=aliases,
         settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": workspace_schema["$defs"]},
         options_schema={"$ref": "#/$defs/effectiveOptions", "$defs": workspace_schema["$defs"]},
         source_key=lambda path: names[path],
@@ -63,7 +64,7 @@ def test_workspace_document_and_flat_payload_require_their_explicit_validation_p
     workspace_schema: dict[str, object],
 ) -> None:
     document = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
-    payload = {**document["settings"]["workspace"], "network": document["settings"]["network"], "config_version": 4}
+    payload = {**document["settings"]["workspace"], "network": document["settings"]["network"], "config_version": WORKSPACE_CONFIG_VERSION}
     assert validate_config_document_payload(document, schema=workspace_schema) is document
     assert validate_config_payload(payload, schema=workspace_schema) is payload
     with pytest.raises(ValueError, match="配置验证失败"):
@@ -87,7 +88,7 @@ def test_connection_options_allow_metadata_to_be_filled_before_final_validation(
         jsonschema.validate(options, final)
 
 
-def test_workspace_v4_schema_replaces_parameter_objects_and_keeps_header_merge(workspace_schema: dict[str, object]) -> None:
+def test_workspace_schema_replaces_parameter_objects_and_keeps_header_merge(workspace_schema: dict[str, object]) -> None:
     schema = {"$ref": "#/$defs/effectiveSettings", "$defs": workspace_schema["$defs"]}
     merged = merge_json_objects(
         {"model_options": {"request_options": {"parameters": {"extra_body": {"parent": True, "keep": 1}},

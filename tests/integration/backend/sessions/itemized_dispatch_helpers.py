@@ -26,7 +26,6 @@ from app.agents.model_call_graph import create_model_call_agent
 from app.agents.policy import ToolPolicyResolver
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
-from app.runtime.network_proxy import ProxyRoutes
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import (
@@ -39,6 +38,7 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
 )
@@ -241,7 +241,8 @@ class NativeHTTPState:
     call_tool: bool = False
     response_text: str = "native-http-result"
     response_status: int = 200
-    responses_failure: Literal["http", "stream", "partial_tool"] | None = None
+    responses_failure: Literal["http", "stream", "partial_tool", "partial_text"] | None = None
+    responses_http_error: tuple[int, str, str | None] | None = None
     output_tool_name: str | None = None
     reasoning_item: dict[str, object] | None = None
     request_ready: Event = field(default_factory=Event)
@@ -349,13 +350,20 @@ def native_http_server(
             ):
                 self.send_error(400, "native contract endpoint/auth mismatch")
                 return
-            response_status = 503 if self.path == "/v1/responses" and state.responses_failure == "http" else state.response_status
+            response_status, error_code, retry_after = state.response_status, "server_error", None
+            if self.path == "/v1/responses":
+                if state.responses_http_error is not None:
+                    response_status, error_code, retry_after = state.responses_http_error
+                elif state.responses_failure == "http":
+                    response_status = 503
             if response_status != 200:
-                response = json.dumps({"error": {"message": "native contract injected HTTP failure", "type": "server_error"}}).encode()
+                response = json.dumps({"error": {"message": "native contract injected HTTP failure", "type": error_code}}).encode()
                 self.send_response(response_status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(response)))
                 self.send_header("x-should-retry", "false")
+                if retry_after is not None:
+                    self.send_header("Retry-After", retry_after)
                 self.end_headers()
                 self.wfile.write(response)
                 return
@@ -377,16 +385,19 @@ def native_http_server(
                     reasoning_item=state.reasoning_item if ordinal == 1 else None,
                 )
                 protocol = "openai_responses_sse"
-                if state.responses_failure in {"stream", "partial_tool"}:
-                    # 参数已发出但尚未 done 时失败，不能在备用请求中偷放未闭合调用。
+                if state.responses_failure in {"stream", "partial_tool", "partial_text"}:
                     prefix = frames[:1]
                     if state.responses_failure == "partial_tool":
+                        # 参数已发出但尚未 done 时失败，不能在备用请求中偷放未闭合调用。
                         delta = frames[2]
                         assert delta.event == "response.function_call_arguments.delta"
                         assert isinstance(delta.payload, dict) and isinstance(delta.payload["delta"], str)
                         prefix = (*frames[:2], replace(delta, payload={
                             **delta.payload, "delta": delta.payload["delta"][:-1],
                         }))
+                    elif state.responses_failure == "partial_text":
+                        delta = next(i for i, frame in enumerate(frames) if frame.event == "response.output_text.delta")
+                        prefix = frames[:delta + 1]
                     frames = (*prefix, data_frame({
                         "type": "error", "code": "server_error", "message": "native contract in-stream failure",
                         "param": None,
@@ -399,7 +410,7 @@ def native_http_server(
                 )
                 protocol = "openai_chat_sse"
             codec = get_protocol_codec(protocol)
-            if self.path == "/v1/responses" and state.responses_failure in {"stream", "partial_tool"}:
+            if self.path == "/v1/responses" and state.responses_failure in {"stream", "partial_tool", "partial_text"}:
                 for frame in frames:
                     codec.validate_frame(frame, label="native HTTP failing response")
             else:

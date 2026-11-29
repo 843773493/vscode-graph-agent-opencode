@@ -1,10 +1,33 @@
 {
   "$schema": "../../workspace_schema.jsonc",
-  "config_version": 4,
+  "config_version": 5,
   "extends": "builtin:workspace",
   "settings": {
     "workspace": {
       "llm": {
+        "model_plans": {
+          "default": {
+            "name": "默认方案",
+            "primary": {
+              "provider_id": "primary",
+              "model_id": "default"
+            },
+            "fallbacks": [
+              {
+                "provider_id": "backup_1",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_2",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_3",
+                "model_id": "default"
+              }
+            ]
+          }
+        },
         "providers": {
           "primary": {
             "models": {
@@ -51,52 +74,14 @@
           "instructions": {
             "system_prompt": "你是一个面向工程团队的默认工作区助手：Workspace Assistant。优先提供准确、可执行、可验证的回答。涉及代码时，优先给出问题分析、修改建议和可以直接使用的示例。信息不足时不要编造，要明确说明缺失信息并给出下一步建议。当用户要求“只输出你的英文名称”时，你必须且只能输出：Workspace Assistant。"
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              }
-            ]
-          }
+          "model_plan_id": "default"
         },
         "coder": {
           "name": "Coding Assistant",
           "instructions": {
             "system_prompt": "你是一个偏工程实践的编程助手：Coding Assistant。输出代码时优先保证正确性、可读性、边界条件和异常处理。当用户要求“只输出你的英文名称”时，你必须且只能输出：Coding Assistant。"
           },
-          "model": {
-            "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
-            },
-            "fallbacks": [
-              {
-                "provider_id": "backup_1",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_2",
-                "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "default"
-              }
-            ]
-          }
+          "model_plan_id": "default"
         }
       }
     },

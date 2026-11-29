@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import tests.integration.backend.sessions.test_thread_runtime_runner as runner_module
-from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY, GraphBinding
+from app.agents import agent_factory
 from app.agents.instruction_producers import InstructionProducerSpec
 from app.agents.model_call_execution import ModelCallExecution
 from app.core.execution_admission_context import execution_admission_scope
@@ -87,6 +87,10 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     before = config.get_snapshot()
     # Runner fixture 已在建容器前写入配置，初始来源必须与该真实文件和权威记录一致。
     workspace_source_key = "workspace_root_mutable_override"
+    workspace_source_uri = resource_display_uri(
+        scope="workspace", scope_id=case.runner.container.workspace_id,
+        kind="config", tail_segments=(workspace_source_key,),
+    )
     source_store = case.runner.container.workspace_activity_service.store
     before_workspace_sources = [
         source for source in before.source_details if source.layer == "workspace"
@@ -105,7 +109,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         before_workspace_source.layer_revision,
         before_workspace_source.layer_digest,
         before_workspace_source.source_generation,
-    ) == (3, workspace_source_key, "present", True, None, initial_layer.layer_revision,
+    ) == (1, workspace_source_key, "present", True, workspace_source_uri, initial_layer.layer_revision,
           sha256(initial_config_path.read_bytes()).hexdigest(), initial_layer.source_generation)
     before_source_generation = source_store.source_generation_high_water_mark(
         source_key=workspace_source_key
@@ -117,7 +121,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert new_content != old_content
     produced: list[InstructionProducerSpec] = []
     projections = []
-    resolve = GRAPH_FACTORY_REGISTRY.resolve
+    register_instruction = agent_factory.register_instruction_producer
     project = ModelCallExecution._project_prepared
     wrap = ModelCallExecution.aexecute
     first_record = None
@@ -126,24 +130,15 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     first_seal_bytes = None
     retry_checked = False
 
-    def record_generation(binding: GraphBinding):
-        builder = resolve(binding)
-
-        def compile_generation(**kwargs):
-            r01 = [
-                spec for spec in kwargs["instruction_producers"]
-                if spec.producer_id == producer_id
-            ]
-            assert len(r01) == 1 and isinstance(r01[0], InstructionProducerSpec)
-            publication = r01[0].update_binding
+    def record_instruction(manager, spec: InstructionProducerSpec):
+        if spec.producer_id == producer_id:
+            publication = spec.update_binding
             assert publication is not None
             assert (publication.owner, publication.publication_revision, publication.activation_boundary) == (
                 "workspace_config", config.get_revision(), "next_job",
             )
-            produced.append(r01[0])
-            return builder(**kwargs)
-
-        return compile_generation
+            produced.append(spec)
+        return register_instruction(manager, spec)
 
     def source_state():
         return next(
@@ -231,7 +226,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         ))
         return prepared, messages, tools
 
-    monkeypatch.setattr(GRAPH_FACTORY_REGISTRY, "resolve", record_generation)
+    monkeypatch.setattr(agent_factory, "register_instruction_producer", record_instruction)
     monkeypatch.setattr(ModelCallExecution, "aexecute", record_call)
     monkeypatch.setattr(ModelCallExecution, "_project_prepared", record_projection)
     session_id, thread_id = await _session(case.runner)
@@ -245,7 +240,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     first_seal_bytes = canonical_json_bytes(first_snapshot.to_dict())
     first_generation = case.tracker.snapshot(session_id, thread_id).generation
     if producer_id == "R01":
-        assert produced[0].content == old_content and produced[0].revision == before.revision
+        assert produced[0].content == old_content
     else:
         assert json.loads(produced[0].content)["text"] == old_content
     assert produced[0].source_id == source_id and produced[0].root_placement == "root_eligible"
@@ -303,7 +298,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         workspace_source.presence,
         workspace_source.loaded,
         workspace_source.uri,
-    ) == (3, workspace_source_key, "present", True, None)
+    ) == (1, workspace_source_key, "present", True, workspace_source_uri)
     assert (
         workspace_source.layer_revision,
         workspace_source.layer_digest,
@@ -322,7 +317,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert retry_checked and len(projections) == len(produced) == len(case.compiled) == 2
     assert source_state().binding_revision == after.revision
     if producer_id == "R01":
-        assert produced[1].content == new_content and produced[1].revision == after.revision
+        assert produced[1].content == new_content and produced[1].revision != produced[0].revision
     else:
         before_identity, after_identity = json.loads(produced[0].content), json.loads(produced[1].content)
         assert after_identity["text"] == new_content

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 
-from app.core.failures import failure_detail
+from app.core.failures import report_failure
 from app.core.identifier import create_prefixed_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.storage import atomic_write_json, read_json_object
@@ -41,6 +41,7 @@ from app.services.mapping.session_catalog_search import (
 )
 
 logger = logging.getLogger(__name__)
+_CATALOG_CACHE_SCHEMA_VERSION = 4
 
 @dataclass(frozen=True)
 class _CatalogSnapshot:
@@ -203,8 +204,8 @@ class GatewaySessionCatalogSearchService:
             return None
         sync = SessionCatalogSyncDTO(
             gateway_id=owner.gateway_id, workspace_id=owner.workspace_id, source="gateway_mirror",
-            stale=owner not in self._confirmed_at or owner in self._in_flight or target.key in self._workspace_errors,
-            authoritative_confirmed_at=self._confirmed_at.get(owner), error=self._workspace_errors.get(target.key),
+            stale=confirmed_at is None or target.key in self._workspace_errors,
+            authoritative_confirmed_at=confirmed_at, error=self._workspace_errors.get(target.key),
         )
         if path in (["session-catalog", "children"], ["session-catalog", "roots"]):
             parent = query.get("parent_node_id") if path[-1] == "children" else None
@@ -324,11 +325,15 @@ class GatewaySessionCatalogSearchService:
             try:
                 return await self._read_authoritative_version(target, request_id=request_id)
             except Exception as error:
-                self._workspace_errors[target.key] = failure_detail(
-                    error, stage="session_catalog_sync",
-                    label=(f"会话目录同步失败: workspace_id={target.workspace_id}, request_id={request_id}"
-                           + (f", status={error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else "")),
+                message = (
+                    f"会话目录同步失败: workspace_id={target.workspace_id}, request_id={request_id}, "
+                    f"stage=session_catalog_sync, error={type(error).__name__}"
                 )
+                if isinstance(error, httpx.HTTPStatusError):
+                    message += f", status={error.response.status_code}"
+                elif isinstance(error, OSError) and error.errno is not None:
+                    message += f", errno={error.errno}"
+                self._workspace_errors[target.key] = report_failure(error, detail=message)
                 if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {401, 403, 404}:
                     self._snapshots.pop(owner, None)
                     self._confirmed_at.pop(owner, None)
@@ -394,7 +399,7 @@ class GatewaySessionCatalogSearchService:
         if not path.exists():
             return None
         payload = read_json_object(path, default={})
-        if payload.get("schema_version") != 3:
+        if payload.get("schema_version") != _CATALOG_CACHE_SCHEMA_VERSION:
             raise RuntimeError(f"Gateway 会话目录缓存版本不兼容: owner={owner}")
         if GatewaySearchWorkspaceOwnerDTO.model_validate(payload["owner"]) != owner:
             raise RuntimeError(f"Gateway 会话目录缓存归属不匹配: owner={owner}")
@@ -417,7 +422,7 @@ class GatewaySessionCatalogSearchService:
 
     def _save_snapshot(self, snapshot: _CatalogSnapshot) -> None:
         atomic_write_json(self._cache_path(snapshot.owner), {
-            "schema_version": 3, "owner": snapshot.owner.model_dump(),
+            "schema_version": _CATALOG_CACHE_SCHEMA_VERSION, "owner": snapshot.owner.model_dump(),
             "catalog_revision": snapshot.catalog_revision, "revision": snapshot.revision,
             "updated_at": snapshot.updated_at.isoformat(),
             "items": [node.model_dump(mode="json") for node in snapshot.nodes_by_id.values()],
@@ -425,8 +430,8 @@ class GatewaySessionCatalogSearchService:
 
     def _cache_path(self, owner: GatewaySearchWorkspaceOwnerDTO) -> Path:
         digest = hashlib.sha256(f"{owner.gateway_id}\n{owner.workspace_id}".encode()).hexdigest()
-        # 旧 route-keyed v2 为可丢弃派生数据；新格式单独归目录，不双读或迁移业务数据。
-        return self._cache_dir / "owner-v3" / f"{digest}.json"
+        # 模型方案改变了 Session DTO。新镜像从工作区权威目录重建，旧文件保留。
+        return self._cache_dir / f"owner-v{_CATALOG_CACHE_SCHEMA_VERSION}" / f"{digest}.json"
 
     def _target_request(
         self,

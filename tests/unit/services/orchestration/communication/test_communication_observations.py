@@ -288,7 +288,8 @@ def harness(tmp_path: Path) -> AsyncIterator[_Harness]:
         node.mkdir(parents=True)
         with closing(SessionControlStore(node / CONTROL_DATABASE_NAME)) as store:
             store.initialize_main_thread(
-                thread, datetime(2026, 10, 7, tzinfo=UTC), TEST_THREAD_GRAPH_BINDING
+                thread, datetime(2026, 10, 7, tzinfo=UTC), TEST_THREAD_GRAPH_BINDING,
+                agent_id="default", model_plan_id="default",
             )
             store.initialize_fence("active", 1)
     saver, query, transport, clock = _Saver(), _Query(), _Transport(), _Clock()

@@ -65,7 +65,7 @@ class QueueCase:
         )
         frozen = ExecutionQueueInput(
             execution_binding=identity, message_id=message.message_id, agent_id="default",
-            model=None, queue_dispatch_policy=policy, gateway_id=None, request_id=None, created_at=now.isoformat(),
+            model_plan_id="default", queue_dispatch_policy=policy, gateway_id=None, request_id=None, created_at=now.isoformat(),
             background=background,
         )
         self.messages.accept_user_message(message, execution_identity=identity, queue_input=frozen)
@@ -85,7 +85,7 @@ class QueueCase:
         prepared = internal_message_factory.build(kind=kind, control=text)
         self.saver.admit_internal_execution(
             self.session_id, thread_id=self.thread_id, job_id=job_id, intent=intent,
-            queue_input=ExecutionQueueInput(intent, intent.message_id, "default", None, "after_execution", None, None, now,
+            queue_input=ExecutionQueueInput(intent, intent.message_id, "default", "default", "after_execution", None, None, now,
                                             background=background),
             message=HumanMessage(id=intent.message_id, content=prepared.content,
                 response_metadata={"message_id": intent.message_id, "created_at": now, "message_metadata": prepared.metadata}),
@@ -539,7 +539,7 @@ async def test_stop_keeps_user_input_but_cancels_accepted_internal_continuation(
         sections=(PromptSection("control_context", {"previous_execution_id": "exec_lost"}),))
     case.saver.admit_internal_execution(
         case.session_id, thread_id=case.thread_id, job_id=job_id, intent=intent,
-        queue_input=ExecutionQueueInput(intent, intent.message_id, "default", None, "after_execution", None, None, now),
+        queue_input=ExecutionQueueInput(intent, intent.message_id, "default", "default", "after_execution", None, None, now),
         message=HumanMessage(id=intent.message_id, content=prepared.content,
             response_metadata={"message_id": intent.message_id, "created_at": now, "message_metadata": prepared.metadata}),
     )

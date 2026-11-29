@@ -69,7 +69,7 @@ export function fileOptions(query: ICommonQueryProps<URI>, folder: IFolderQuery,
     if (exclude.folder && !identity.isEqual(exclude.folder, folder.folder)) throw new Error(t('quickAccess.query.nestedExcludeUnsupported'));
     return patterns(exclude.pattern);
   });
-  return { case_mode: 'sensitive', is_regex: false, whole_word: false, is_multiline: false, all_matches: false, context_lines: 0,
+  return { case_mode: 'sensitive', is_regex: false, whole_word: false, is_multiline: false, all_matches: false, context_lines: 0, content_output: 'content',
     include_globs: [...new Set([...globalIncludes, ...folderIncludes])].sort(), exclude_globs: [...new Set([...patterns(query.excludePattern), ...excludes])].sort(),
     ignore_mode: folder.disregardIgnoreFiles === undefined ? 'default' : folder.disregardIgnoreFiles ? 'none' : 'respect',
     excluded_resource_uris: [], excluded_subtree_uris: [...new Set(query.folderQueries

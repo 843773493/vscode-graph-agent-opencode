@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { modelMetadataDetails } from './modelMetadata.js';
 import { errorDiagnostic, errorSummary } from '../../utils/errorMessage.js';
@@ -21,6 +21,11 @@ export interface ModelProbeEditor {
   onAutoDiscover: (enabled: boolean) => void;
 }
 
+export interface ModelProbeContent {
+  addModel: ReactNode;
+  renderModels: (testAction: ReactNode) => ReactNode;
+}
+
 interface TestObservation {
   modelId: string;
   mode: 'configured' | 'stream' | 'complete';
@@ -38,13 +43,14 @@ function baselineKey(document: ConfigSourceDocumentDTO | LlmProbeObservationDTO)
 }
 
 /** 只保留本表单的临时观察；配置修改仍交回同一个来源文本模型。 */
-export function ModelConnectionProbe({ providerId, models, selectedModelId, document, editor, onImport, onApplyMode, canApplyMode, onOpenSource }: {
+export function ModelConnectionProbe({ providerId, models, selectedModelId, document, editor, onImport, onApplyMode, canApplyMode, onOpenSource, content }: {
   providerId: string; models: { id: string; model: string }[]; selectedModelId?: string;
   document: ConfigSourceDocumentDTO; editor: ModelProbeEditor;
   onImport: (models: LlmDiscoveredModelDTO[], version: number) => void;
   onApplyMode: (modelId: string, streaming: boolean) => void;
   canApplyMode: (modelId: string) => boolean;
   onOpenSource?: () => void;
+  content: ModelProbeContent;
 }) {
   const [observedDocument, setObservedDocument] = useState(document);
   const [knownSecrets, setKnownSecrets] = useState<GatewaySecretsDTO>();
@@ -203,43 +209,17 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     {' · '}{t('configuration.probe.editVersion', value.edit_version)} · {value.credential?.source}
     {value.credential?.revision == null ? '' : ` r${value.credential.revision}`}
     {value.mode === 'active' ? ` · active r${value.active_revision}` : ` · ${value.source_key}`}</small>;
+  const testAction = <button type="button" disabled={testing || !selectedModelId}
+    onClick={() => { if (selectedModelId) void runTests([selectedModelId], 'configured'); }}>{t('configuration.probe.test.configured')}</button>;
 
   return <section className="configuration-model-probe" aria-label={t('configuration.probe.title')}>
-    <div className="configuration-section-heading"><h3>{t('configuration.probe.title')}</h3>
+    <div className="configuration-section-heading"><h3>{t('configuration.entities.models')}</h3>
       <div className="configuration-probe-actions">
         <button type="button" disabled={discovering || Boolean(secret && secretScope === 'model')} onClick={() => void discover()}>{t('configuration.probe.discover')}</button>
-        <button type="button" disabled={testing || !selectedModelId} onClick={() => void runTests([selectedModelId!], 'configured')}>{t('configuration.probe.test.configured')}</button>
+        {content.addModel}
         {discovering || testing ? <button type="button" onClick={cancel}>{t(testing ? 'configuration.probe.stop' : 'configuration.probe.cancel')}</button> : null}
       </div>
     </div>
-    <details><summary>{t('configuration.probe.options')}</summary>
-    <label><input type="checkbox" checked={editor.autoDiscover} onChange={event => editor.onAutoDiscover(event.target.checked)} /> {t('configuration.probe.autoDiscover')}</label>
-    <label className="configuration-entity-field">{t('configuration.probe.inputMode')}
-      <select value={actualMode} disabled={discovering || testing} onChange={event => setMode(event.target.value as 'draft' | 'active')}>
-        <option value="draft">{t('configuration.probe.draft')}</option><option value="active">{t('configuration.probe.active')}</option>
-      </select>
-      <small>{t('configuration.probe.versionSummary', editor.version, observedDocument.active_revision ?? '—', document.source_key)}</small>
-    </label>
-    <button type="button" disabled={refreshing} onClick={() => void refreshVersions()}>{t('configuration.probe.refreshVersions')}</button>
-    <details><summary>{t('configuration.probe.temporaryKey')}</summary>
-      <p>{t('configuration.probe.temporaryKeyHint')}</p>
-      <label className="configuration-entity-field">{t('configuration.probe.keyScope')}
-        <select value={secretScope} disabled={actualMode === 'active' || testing || discovering} onChange={event => {
-          setSecretScope(event.target.value as 'provider' | 'model'); changeSecret('');
-        }}><option value="provider">{providerId}</option>
-          {selectedModelId ? <option value="model">{providerId} / {selectedModelId}</option> : null}</select>
-      </label>
-      <label className="configuration-entity-field">{t('configuration.probe.temporaryKey')}
-        <input type="password" autoComplete="off" value={secret} disabled={actualMode === 'active'} onChange={event => {
-          secretEdited.current = true; changeSecret(event.target.value);
-        }} onBlur={() => {
-          if (!secretEdited.current) return;
-          secretEdited.current = false;
-          if (editor.autoDiscover && secretScope === 'provider') void discover('draft');
-        }} />
-      </label>
-    </details>
-    </details>
     {catalog ? <details className="configuration-upstream-candidates" open><summary>{t('configuration.probe.browse')}</summary>
       <p role="status">{t(catalog.result.complete ? 'configuration.probe.completeCatalog' : 'configuration.probe.incompleteCatalog', catalog.result.models.length)}
         {stale(catalog.result.observation, catalog.version) ? ` · ${t('configuration.probe.stale')}` : ''}</p>
@@ -273,7 +253,34 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       </> : null}
       {missing.length ? <p>{t('configuration.probe.notReturned', missing.map(model => model.id).join(', '))}</p> : null}
     </details> : null}
-    <details className="configuration-probe-more"><summary>{t('configuration.probe.moreTests')}</summary>
+    {content.renderModels(testAction)}
+    <details className="configuration-probe-more"><summary>{t('configuration.probe.diagnostics')}</summary>
+    <label><input type="checkbox" checked={editor.autoDiscover} onChange={event => editor.onAutoDiscover(event.target.checked)} /> {t('configuration.probe.autoDiscover')}</label>
+    <label className="configuration-entity-field">{t('configuration.probe.inputMode')}
+      <select value={actualMode} disabled={discovering || testing} onChange={event => setMode(event.target.value as 'draft' | 'active')}>
+        <option value="draft">{t('configuration.probe.draft')}</option><option value="active">{t('configuration.probe.active')}</option>
+      </select>
+      <small>{t('configuration.probe.versionSummary', editor.version, observedDocument.active_revision ?? '—', document.source_key)}</small>
+    </label>
+    <button type="button" disabled={refreshing} onClick={() => void refreshVersions()}>{t('configuration.probe.refreshVersions')}</button>
+    <details><summary>{t('configuration.probe.temporaryKey')}</summary>
+      <p>{t('configuration.probe.temporaryKeyHint')}</p>
+      <label className="configuration-entity-field">{t('configuration.probe.keyScope')}
+        <select value={secretScope} disabled={actualMode === 'active' || testing || discovering} onChange={event => {
+          setSecretScope(event.target.value as 'provider' | 'model'); changeSecret('');
+        }}><option value="provider">{providerId}</option>
+          {selectedModelId ? <option value="model">{providerId} / {selectedModelId}</option> : null}</select>
+      </label>
+      <label className="configuration-entity-field">{t('configuration.probe.temporaryKey')}
+        <input type="password" autoComplete="off" value={secret} disabled={actualMode === 'active'} onChange={event => {
+          secretEdited.current = true; changeSecret(event.target.value);
+        }} onBlur={() => {
+          if (!secretEdited.current) return;
+          secretEdited.current = false;
+          if (editor.autoDiscover && secretScope === 'provider') void discover('draft');
+        }} />
+      </label>
+    </details>
     <p>{t('configuration.probe.testHint')}</p>
     <div className="configuration-probe-models">{models.map(model => <label key={model.id}>
       <input type="checkbox" checked={testSelection.has(model.id)} onChange={event => setTestSelection(previous => {

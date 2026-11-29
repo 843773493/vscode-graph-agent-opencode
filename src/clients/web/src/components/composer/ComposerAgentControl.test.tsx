@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ComposerAgentControl from "./ComposerAgentControl";
 
 describe("ComposerAgentControl", () => {
-  test("为每个 Agent 渲染独立的工作区默认按钮", () => {
+  test("菜单标记当前 Thread 的 Agent，而工作区默认配置通过设置打开", () => {
     const html = renderToStaticMarkup(
       <ComposerAgentControl
         controlRef={React.createRef<HTMLDivElement>()}
@@ -13,36 +13,35 @@ describe("ComposerAgentControl", () => {
             agent_id: "coder",
             name: "Coding Assistant",
             description: "实现代码",
-            model: "primary",
+            default_model_plan_id: "primary",
             tools: [],
             capabilities: [],
-            models: [],
             workspace_default: true,
           },
           {
             agent_id: "reviewer",
             name: "Code Reviewer",
             description: "审查代码",
-            model: "primary",
+            default_model_plan_id: "primary",
             tools: [],
             capabilities: [],
-            models: [],
             workspace_default: false,
           },
         ]}
         currentAgent="reviewer"
+        invalid={false}
+        pending={false}
         open
         onToggle={() => undefined}
         onClose={() => undefined}
         onSelect={() => undefined}
-        onSetWorkspaceDefault={() => undefined}
+        onManage={() => undefined}
         onKeyDown={() => undefined}
       />,
     );
 
-    expect(html).toContain("Coding Assistant 已是工作区默认 Agent");
-    expect(html).toContain("将 Code Reviewer 设为工作区默认 Agent");
-    expect(html).toContain('aria-pressed="true"');
-    expect(html).toContain('aria-checked="true"');
+    expect(html).toContain('aria-pressed="false" aria-description="实现代码"');
+    expect(html).toContain('aria-pressed="true" aria-description="审查代码"');
+    expect(html).toContain('class="composer-agent-menu-manage"');
   });
 });

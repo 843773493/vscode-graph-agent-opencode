@@ -3,7 +3,6 @@ import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shar
 import { validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
 import type {
   APIResponse,
-  ModelReference,
   ChildThreadList,
   ChildThreadSummary,
   CursorPage,
@@ -14,7 +13,8 @@ import type {
   SessionForkSourcePoint,
   SessionInformationSnapshot,
   SessionMainThread,
-  SessionUpdateRequest,
+  ThreadSelectionDTO,
+  ThreadSelectionUpdateRequest,
 } from "../../types/backend";
 import { parseChildThreadStatus } from "../../types/protocol";
 import {
@@ -27,6 +27,11 @@ import {
 } from "../http";
 
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
+
+import type { SessionCreateRequest, SessionCreatedDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+
+export type CreatedSession = Session & { initial_thread_selection: ThreadSelectionDTO };
+export type SessionCreationOptions = Pick<SessionCreateRequest, "agent_id" | "operation_id">;
 
 export const DEFAULT_SESSION_TITLE = "新会话";
 
@@ -179,14 +184,18 @@ export async function createSession(
   title: string = DEFAULT_SESSION_TITLE,
   workspaceId?: string | null,
   folderId?: string | null,
-): Promise<Session> {
-  return unwrapApiData(
-    await requestJson<APIResponse<Session>>(port, "/api/v1/sessions", {
+  options?: SessionCreationOptions,
+): Promise<CreatedSession> {
+  const created = unwrapApiData(
+    await requestJson<APIResponse<SessionCreatedDTO>>(port, "/api/v1/sessions", {
       method: "POST",
       headers: workspaceHeader(workspaceId),
-      body: JSON.stringify({ title, folder_id: folderId ?? null }),
+      body: JSON.stringify({ title, folder_id: folderId ?? null, ...options }),
     }),
   );
+  if (!created.thread_id || !created.initial_thread_selection) throw new Error("会话创建缺少主 Thread 选择回执");
+  parseThreadSelection(created.initial_thread_selection, created.session_id, created.thread_id);
+  return created as CreatedSession;
 }
 
 export async function forkSessionContext(
@@ -233,41 +242,42 @@ export async function getSessionForkSourcePoint(
   ));
 }
 
-export async function updateSession(
-  port: number,
-  sessionId: string,
-  payload: SessionUpdateRequest,
-  workspaceId?: string | null,
-): Promise<Session> {
-  return unwrapApiData(
-    await requestJson<APIResponse<Session>>(
-      port,
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
-      {
-        method: "PATCH",
-        headers: workspaceHeader(workspaceId),
-        body: JSON.stringify(payload),
-      },
-    ),
-  );
+function parseThreadSelection(value: unknown, sessionId: string, threadId: string): ThreadSelectionDTO {
+  const selection = value as Partial<ThreadSelectionDTO> | null;
+  if (!selection || selection.session_id !== sessionId || selection.thread_id !== threadId
+    || typeof selection.agent_id !== "string" || !selection.agent_id
+    || typeof selection.model_plan_id !== "string" || !selection.model_plan_id
+    || typeof selection.revision !== "number" || !Number.isSafeInteger(selection.revision) || selection.revision < 1) {
+    throw new RealtimeProtocolError("Thread 选择的版本或归属无效");
+  }
+  return selection as ThreadSelectionDTO;
 }
 
-export function updateSessionAgent(
-  port: number,
-  sessionId: string,
-  agentId: string,
-  workspaceId?: string | null,
-): Promise<Session> {
-  return updateSession(port, sessionId, { agent_id: agentId }, workspaceId);
+const threadSelectionPath = (sessionId: string, threadId: string) =>
+  `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/selection`;
+
+export async function getThreadSelection(port: number, workspaceId: string, sessionId: string, threadId: string) {
+  const data = unwrapApiData(await requestJson<APIResponse<ThreadSelectionDTO>>(port, threadSelectionPath(sessionId, threadId),
+    { headers: workspaceHeader(workspaceId) }));
+  return parseThreadSelection(data, sessionId, threadId);
 }
 
-export function updateSessionModel(
-  port: number,
-  sessionId: string,
-  model: ModelReference,
-  workspaceId?: string | null,
-): Promise<Session> {
-  return updateSession(port, sessionId, { model }, workspaceId);
+export async function updateThreadSelection(port: number, workspaceId: string, sessionId: string, threadId: string,
+  payload: ThreadSelectionUpdateRequest) {
+  const data = unwrapApiData(await requestJson<APIResponse<ThreadSelectionDTO>>(port, threadSelectionPath(sessionId, threadId),
+    { method: "PATCH", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload) }));
+  return parseThreadSelection(data, sessionId, threadId);
+}
+
+export function observeThreadSelection(port: number, workspaceId: string, sessionId: string, threadId: string,
+  signal: AbortSignal, apply: (selection: ThreadSelectionDTO) => void) {
+  return consumeRealtimeSubscription(port, () => ({
+    path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads/events?${new URLSearchParams({ thread_id: threadId })}`,
+    headers: workspaceHeader(workspaceId),
+  }), { signal, events: { thread_selection: defineRealtimeEvent(
+    data => parseThreadSelection(data, sessionId, threadId),
+    apply,
+  ) } });
 }
 
 export async function compactSessionContext(

@@ -39,7 +39,7 @@ async def factory_config(
 ) -> AsyncIterator[ConfigService]:
     source = factory_workspace / ".boxteam" / "workspace.jsonc"
     source.write_text(json.dumps({
-        "config_version": 4,
+        "config_version": 5,
         "extends": "builtin:workspace",
         "settings": {"workspace": {
             "context": {"compaction": {

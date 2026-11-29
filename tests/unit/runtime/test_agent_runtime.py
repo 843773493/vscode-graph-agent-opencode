@@ -68,15 +68,16 @@ def test_assemble_agent_injects_job_service() -> None:
 
 
 @pytest.mark.asyncio
-async def test_thread_lifetime_closes_all_candidate_model_pools() -> None:
+async def test_thread_lifetime_closes_all_candidate_model_pools(direct_proxy_routes) -> None:
     """真实模型工厂与 SDK 池归现有 scope，包含尚未被路由选中的回退模型。"""
     config_service = MagicMock()
-    config_service.get_revision.return_value = "config:lifetime"
+    config_service.expand_llm_model.side_effect = dict
     config_service.get_agent_runtime_config.return_value = {
-        "system_prompt": "test", "runtime_identity_description": "test",
+        "system_prompt": "test", "runtime_identity_description": "test", "config_revision": "config:lifetime",
         "models": [{
             "provider_id": "test", "model_id": name, "model": "test-model",
             "endpoint": "http://model.invalid/v1", "api_key": "test-key", "custom_llm_provider": "openai",
+            "proxy_routes": direct_proxy_routes,
             "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}},
         } for name in ("primary", "fallback")],
     }
@@ -95,10 +96,11 @@ async def test_thread_lifetime_closes_all_candidate_model_pools() -> None:
 
 async def test_candidate_binding_failure_keeps_created_model_in_scope(monkeypatch) -> None:
     config = MagicMock()
+    config.expand_llm_model.side_effect = dict
     config.get_agent_runtime_config.return_value = {
         "models": [{"provider_id": "test", "model_id": "primary"}],
     }
-    model = MagicMock(aclose=AsyncMock())
+    model = MagicMock(aclose=AsyncMock(), cooldown_identity="model:release-test")
     failure = ValueError("候选能力解析失败")
 
     def fail_candidate(**_kwargs):

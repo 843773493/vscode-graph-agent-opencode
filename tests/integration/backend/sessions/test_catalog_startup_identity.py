@@ -22,6 +22,7 @@ from app.core.session_catalog_store.queries import _register_session_list_functi
 from app.core.sqlite_state import SQLiteProcessOwnership
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.session import SessionCreateRequest
+from app.workspace_lifecycle import WorkspaceLifespan
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
     _build_owned_container,
@@ -59,6 +60,28 @@ def startup_container(
 def _catalog_dump(path: Path) -> str:
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
         return "\n".join(connection.iterdump())
+
+
+async def test_startup_rejects_legacy_pending_before_workspace_services_start(
+    startup_container: AppContainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = await startup_container.session_service.create(SessionCreateRequest(title="保留旧队列原件"))
+    node = startup_container.session_service.path_resolver.resolve_session_node(session.session_id)
+    pending = node / "pending_requests.json"
+    original = b'{"version":5,"request_count":0}\n[]\n'
+    pending.write_bytes(original)
+
+    async def start_workspace() -> None:
+        pytest.fail("拒绝旧队列之前不得启动 Workspace 服务")
+
+    monkeypatch.setattr(startup_container.workspace_service, "start", start_workspace)
+    lifespan = WorkspaceLifespan(startup_container)
+    try:
+        with pytest.raises(RuntimeError, match=f"pending-migration-required: session_id={session.session_id}"):
+            await lifespan.start()
+    finally:
+        await lifespan.close()
+    assert pending.read_bytes() == original
 
 
 @pytest.fixture
@@ -232,7 +255,7 @@ async def test_container_startup_rejects_storage_identity_drift_without_repair(
     if owner == "preparing":
         _, record = await service.prepare_context_fork(
             idempotency_key="startup-identity-prepared", title="未发布副本",
-            agent_id=source.current_agent_id, parent_session_id=None,
+            agent_id=source.initial_thread_selection.agent_id, parent_session_id=None,
             context_source_session_id=source.session_id,
         )
         session_id, created_at = record.session_id, datetime.fromisoformat(record.created_at)
@@ -288,7 +311,7 @@ async def test_container_startup_accepts_original_preparing_storage_identity(
     source = await container.session_service.create(SessionCreateRequest(title="保留原创建意图"))
     _, record = await container.session_service.prepare_context_fork(
         idempotency_key="healthy-prepared", title="仍待发布的副本",
-        agent_id=source.current_agent_id, parent_session_id=None,
+        agent_id=source.initial_thread_selection.agent_id, parent_session_id=None,
         context_source_session_id=source.session_id,
     )
     if renamed:

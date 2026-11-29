@@ -18,14 +18,14 @@ from app.services.infrastructure.config_service import ConfigService
 async def policy_configuration(tmp_path: Path) -> AsyncIterator[SimpleNamespace]:
     parent = tmp_path / "shared.jsonc"
     parent.write_text(json.dumps({
-        "config_version": 4, "extends": "builtin:workspace",
+        "config_version": 5, "extends": "builtin:workspace",
         "settings": {"workspace": {"context": {"compaction": {
             "prepare_fraction": 0.65, "apply_fraction": 0.9,
         }}}},
     }), encoding="utf-8")
     source = tmp_path / ".boxteam/workspace.jsonc"
     source.parent.mkdir()
-    document = {"config_version": 4, "extends": "../shared.jsonc", "settings": {
+    document = {"config_version": 5, "extends": "../shared.jsonc", "settings": {
         "workspace": {"context": {"compaction": {"apply_policy": "next_request"}},
                       "ui": {"auto_summarize": False}},
     }}

@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package boxteam.workspace.v2;
 
-import "boxteam/workspace/v2/public.proto";
 import "google/protobuf/timestamp.proto";
 
 // 来源缺省时由原 rollout owner 冻结最近已提交的闭合前缀；空工具列表不允许工具。
@@ -17,10 +16,12 @@ message DerivedExecutionSubmitRequest {
   string instruction = 4;
   optional DerivedExecutionSourceDTO source = 5;
   repeated string allowed_tool_ids = 6;
-  optional ModelReferenceDTO model = 7;
+  reserved 7;
+  reserved "model";
   double timeout_seconds = 8;
   int32 max_model_calls = 9;
   bool foreground = 10;
+  optional string model_plan_id = 11;
 }
 
 message DerivedExecutionScopeRequest {

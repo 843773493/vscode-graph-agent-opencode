@@ -126,11 +126,11 @@ def test_http_schema_requires_registered_root_in_real_openapi(http_openapi: Json
     ("ResourceNavigationNodeDTO", "operations", {"type": "object"}),
     ("ResourceNavigationMatchDTO", "line", {"type": "string"}),
     ("AgentDTO", "tools", {"type": "object"}),
-    ("AgentDTO", "models", {"type": "object"}),
-    ("AgentModelDTO", "available", {"type": "string"}),
-    ("AgentModelDTO", "configuration_error", {"type": "integer"}),
+    ("AgentDTO", "default_model_plan_id", {"type": "object"}),
+    ("ModelPlanDTO", "name", {"type": "integer"}),
+    ("ConfiguredModelDTO", "model_ref", {"type": "integer"}),
     ("WorkspaceDefaultAgentUpdateRequest", "agent_id", {"type": "integer"}),
-    ("WorkspaceDefaultModelUpdateRequest", "model", {"type": "integer"}),
+    ("WorkspaceDefaultModelPlanUpdateRequest", "model_plan_id", {"type": "integer"}),
 ])
 def test_http_schema_recursively_rejects_real_component_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -150,7 +150,7 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
         (prefix, "get", None),
         (prefix + "/{agent_id}", "get", None),
         (prefix + "/workspace-default", "put", "WorkspaceDefaultAgentUpdateRequest"),
-        (prefix + "/{agent_id}/workspace-default-model", "put", "WorkspaceDefaultModelUpdateRequest"),
+        (prefix + "/{agent_id}/workspace-default-model-plan", "put", "WorkspaceDefaultModelPlanUpdateRequest"),
     ):
         operation = http_openapi["paths"][path][method]
         if request_model is not None:
@@ -163,7 +163,7 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
         assert (data if path.endswith("/{agent_id}") else data["items"])["$ref"].endswith("/AgentDTO")
         pending.append(response)
     roots = _public_roots(http_openapi, pending)
-    assert roots == {"AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelUpdateRequest"}
+    assert roots == {"AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"Agent 入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
     assert http_openapi == original
@@ -349,7 +349,8 @@ def test_session_http_routes_check_create_update_list_detail_and_information_roo
 ) -> None:
     prefix = "/api/v1/workspaces/{workspace_id}/sessions"
     pending: list[JsonSchemaValue] = []
-    for path, methods in ((prefix, ("post", "get")), (prefix + "/{session_id}", ("get", "patch")),
+    for path, methods in ((prefix, ("post", "get")), (prefix + "/{session_id}", ("get",)),
+                          (prefix + "/{session_id}/threads/{thread_id}/selection", ("get", "patch")),
                           (prefix + "/{session_id}/information", ("get",))):
         for method in methods:
             operation = http_openapi["paths"][path][method]
@@ -358,14 +359,15 @@ def test_session_http_routes_check_create_update_list_detail_and_information_roo
                 pending.append(request["schema"])
             pending.append(operation["responses"]["200"]["content"]["application/json"]["schema"])
     roots = _public_roots(http_openapi, pending)
-    assert roots == {"SessionCreateRequest", "SessionUpdateRequest", "SessionDTO", "SessionInformationSnapshotDTO"}
+    assert roots == {"SessionCreateRequest", "SessionCreatedDTO", "SessionDTO",
+                     "SessionInformationSnapshotDTO", "ThreadSelectionDTO", "ThreadSelectionUpdateRequest"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"会话入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
 
 
 @pytest.mark.parametrize(("model", "field", "shape"), [
     ("SessionCreateRequest", "folder_id", {"type": "integer"}),
-    ("SessionUpdateRequest", "provider_id", {"type": "integer"}),
+    ("ThreadSelectionUpdateRequest", "agent_id", {"type": "integer"}),
     ("SessionDTO", "created_at", {"type": "integer"}),
     ("SessionGenerationOriginDTO", "generator_id", {"type": "integer"}),
     ("SessionInformationResourceSummaryDTO", "active", {"type": "object"}),
@@ -389,7 +391,7 @@ def test_session_structure_checks_keep_pydantic_uri_origin_and_length_rules(http
     session = {
         "session_id": create_prefixed_id("ses"), "workspace_id": "workspace", "resource_identity": "session:identity",
         "uri": "boxteam://workspace/workspace/resources/session/session", "scope": "workspace", "title": "会话",
-        "current_agent_id": "agent", "created_at": "2026-10-31T00:00:00Z", "updated_at": "2026-10-31T00:00:00Z",
+        "created_at": "2026-10-31T00:00:00Z", "updated_at": "2026-10-31T00:00:00Z",
     }
     assert SessionDTO.model_validate(session).uri == session["uri"]
     with pytest.raises(ValidationError, match="context_fork 会话缺少 context_source_session_id"):
@@ -742,7 +744,8 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "JobDTO", "JobDispatchSnapshotDTO", "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
     "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
     "SessionForkRequest", "SessionForkResultDTO", "ForkSourceCaptureDTO", "SessionForkOwnerReference",
-    "SessionCreateRequest", "SessionUpdateRequest", "SessionDTO", "SessionInformationSnapshotDTO",
+    "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
+    "ThreadSelectionDTO", "ThreadSelectionUpdateRequest",
     "SessionGenerationOriginDTO", "SessionInformationResourceDTO",
     "McpToolDTO", "ToolTestAttemptDTO",
     "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO", "SessionGeneratorImportRequest",
@@ -750,7 +753,7 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO", "TextMutationSnapshotDTO",
     "SessionContextReadRequest", "SessionContextResourceDTO", "SessionContextProvenanceRefDTO",
     "SessionContextSearchMatchDTO", "SessionSkillUntrackResultDTO",
-    "AgentDTO", "AgentModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelUpdateRequest",
+    "AgentDTO", "AgentModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
 ])
 def test_export_rejects_fresh_http_proto_drift_without_overwriting_snapshots(
     tmp_path: Path, http_descriptor_bundle: FileDescriptorSet, message_name: str,

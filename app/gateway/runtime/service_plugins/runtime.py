@@ -21,6 +21,8 @@ import psutil
 from boxteam_plugin_sdk.commands import (
     PluginCommandRegistration,
     PluginCommandRegistrationsDTO,
+    PluginRuntimeIdentity,
+    PluginServiceDescriptor,
     PluginShutdownDTO,
 )
 from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
@@ -581,9 +583,12 @@ class GatewayPluginRuntime:
         actual = (receipt.gateway_id, receipt.package_id, receipt.package_version, receipt.plugin_id, receipt.instance_scope,
                   receipt.workspace_id, receipt.instance_id, receipt.management_protocol_version,
                   receipt.extension_contract_version, receipt.status)
-        if actual != expected or [service.model_dump() for service in receipt.services] != [
-            service.model_dump() for service in plugin.contributes.services
-        ]:
+        expected_services = {
+            service.service_id: PluginServiceDescriptor.model_validate(service.model_dump()).model_dump()
+            for service in plugin.contributes.services
+        }
+        actual_services = {service.service_id: service.model_dump() for service in receipt.services}
+        if actual != expected or actual_services != expected_services:
             raise ValueError("插件 ready 身份、合同或服务清单与精确绑定不符")
         missing = {"status", "shutdown", "observation"} - set(receipt.capabilities)
         if missing:
@@ -625,11 +630,12 @@ class GatewayPluginRuntime:
         if slot.binding.workspace_id is not None:
             environment["WORKSPACE_ROOT"] = str(self.workspace_root(slot.binding.workspace_id))
             environment["BOXTEAM_WORKSPACE_ID"] = slot.binding.workspace_id
-        environment["BOXTEAM_PLUGIN_INSTANCE"] = json.dumps({
+        environment["BOXTEAM_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
             **slot.binding.model_dump(exclude={"enabled"}), "gateway_id": self.gateway_id,
             "instance_scope": slot.declaration.instance_scope,
             "instance_id": instance_id, "management_protocol_version": 1, "extension_contract_version": 1,
-            "services": [service.model_dump() for service in slot.declaration.contributes.services]})
+            "services": [service.model_dump() for service in slot.declaration.contributes.services]}).model_dump_json()
+        # v1 保留既有必需字段；SDK 只提取执行描述，展示与权限仍由宿主负责。
         environment["BOXTEAM_PLUGIN_COMMANDS"] = json.dumps([
             command.model_dump(mode="json") for command in slot.declaration.contributes.commands
         ])

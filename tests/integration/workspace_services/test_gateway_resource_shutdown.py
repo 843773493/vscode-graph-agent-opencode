@@ -109,7 +109,7 @@ def shutdown_environment(
         "api_mode": target_options["api_mode"],
     })
     primary["models"] = {"default": {"model": shutdown_cassette.metadata["model"], "config_ref": "context:provider/primary"}}
-    workspace_settings["agents"]["default"]["model"]["fallbacks"] = []
+    workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
     ] = f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(21)}"

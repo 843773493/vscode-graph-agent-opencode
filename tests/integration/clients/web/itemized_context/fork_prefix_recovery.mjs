@@ -125,9 +125,8 @@ try {
   const workspace = await api("/api/v1/workspace", workspaceOwner);
   const created = await api("/api/v1/sessions", workspaceOwner, { title: "较早工具回答的前缀分支", agent_id: "default" });
   assert.equal(created.workspace_id, workspaceOwner.workspaceId);
-  const updated = await api(`/api/v1/sessions/${created.session_id}`, workspaceOwner, { model: { provider_id: "primary", model_id: "default" } }, "PATCH");
-  assert.deepEqual(updated.current_model, { provider_id: "primary", model_id: "default" });
-  const main = await api(`/api/v1/sessions/${created.session_id}/main-thread`, workspaceOwner);
+  const main = created.initial_thread_selection;
+  assert.equal(main.model_plan_id, "default");
   const source = { ...workspaceOwner, sessionId: created.session_id, threadId: main.thread_id };
   assert.equal(workspace.workspace_id, source.workspaceId);
   facts.source = source;

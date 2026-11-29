@@ -355,6 +355,8 @@ export class MessageSubmissionRejectedError extends Error {
   }
 }
 
+export class ThreadSelectionChangedError extends Error {}
+
 const activeMessageSubmissions = new Map<string, number>();
 
 function steerPath(owner: MessageSubmissionOwner, executionId: string): string {
@@ -414,6 +416,13 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
         throw new MessageSubmissionUnknownError(request.operation_id, queryError);
       }
       if (result) accepted = result;
+      else if (error instanceof HttpRequestError && error.status === 409
+        && error.detail && typeof error.detail === "object" && "code" in error.detail
+        && error.detail.code === "thread_selection_changed") {
+        try { await releaseMessageSubmission(record); }
+        catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
+        throw new ThreadSelectionChangedError(error.message, { cause: error });
+      }
       else if (error instanceof HttpRequestError && [400, 422, ...(record.executionId ? [409] : [])].includes(error.status)) {
         // 消息入口在准入前拒绝且原身份查询未接收，才允许用户编辑为新操作。
         try { await rejectMessageSubmission(record, error.message); }
@@ -456,18 +465,20 @@ export async function sendUserMessage(
   port: number,
   sessionId: string,
   content: string,
-  agentId: string = DEFAULT_AGENT_ID,
+  agentId: string | undefined = undefined,
   attachments: AttachmentRef[] = [],
   workspaceId?: string | null,
   queueDispatchPolicy: QueueDispatchPolicy = "after_execution",
   threadId?: string,
   operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
+  selectionRevision?: number,
 ): Promise<MessageRunAccepted> {
   if (!workspaceId || !threadId) throw new Error("可靠消息提交缺少固定工作区或 Thread 身份");
   // 消息提交只冻结稳定引用；本机粘贴内容和可变文件先走同一原始字节上传入口。
   const frozenAttachments = await prepareSessionAttachments(port, sessionId, threadId, workspaceId, attachments);
   const payload: MessageRunRequest = {
     operation_id: operationId,
+    selection_revision: selectionRevision,
     message: { role: "user", content, attachments: frozenAttachments, metadata: {} },
     run: { mode: "single_agent", agent_id: agentId, response_mode: "stream", async: true,
       queue_dispatch_policy: queueDispatchPolicy },

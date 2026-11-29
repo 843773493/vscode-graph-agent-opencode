@@ -55,7 +55,7 @@ function sendRequest(accountId, conversationKind = "direct") {
       display_name: `chat-${accountId}`,
     },
     source_message_id: `source-${accountId}`,
-    segment: { delivery_id: `delivery-${accountId}`, segment_index: 0, text: "回复正文" },
+    segment: { delivery_id: `delivery-${accountId}`, segment_index: 0, text: "回复正文", source_sequence: 4 },
 
   };
 }
@@ -132,9 +132,16 @@ test("QQ 只接收私聊与官方群 @ 事件，并按聊天身份发送，不�
   assert.equal(await connection.send(sendRequest("qq")), "qq-receipt");
   assert.deepEqual(sent, {
     url: "https://api.sgroup.qq.com/v2/users/chat-qq/messages",
-    body: { content: "回复正文", msg_type: 0 },
+    body: { content: "回复正文", msg_type: 0, msg_id: "source-qq", msg_seq: 4 },
     authorization: "QQBot qq-access-token",
   });
+  const proactive = sendRequest("qq");
+  delete proactive.source_message_id;
+  await connection.send(proactive);
+  assert.deepEqual(sent.body, { content: "回复正文", msg_type: 0 });
+  const missingSequence = sendRequest("qq", "group");
+  delete missingSequence.segment.source_sequence;
+  await assert.rejects(connection.send(missingSequence), error => error.code === "source_sequence_required");
 
   connection.http.post = async () => { throw Object.assign(new Error("拒绝"), {
     response: { status: 403, data: { code: 10003, message: "没有主动发送权限" } },

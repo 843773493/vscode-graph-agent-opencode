@@ -189,8 +189,8 @@ def theme_preview_backend(request: pytest.FixtureRequest, integration_workspace_
     })
     settings = configuration["settings"]["workspace"]
     settings["llm"]["providers"]["primary"]["models"]["default"]["model"] = "theme-preview"
+    settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     for agent in settings["agents"].values():
-        agent["model"]["fallbacks"] = []
         agent["tools"]["custom"] = []
     settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
     configuration_path.write_text(json.dumps(configuration) + "\n")

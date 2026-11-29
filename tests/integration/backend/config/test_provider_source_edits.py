@@ -80,12 +80,13 @@ async def provider_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Asyn
     providers = {f"edit-{name}": {"config_ref": f"#/profiles/{name}",
         "models": {"main": {"model": f"{name}-model", "config_ref": f"context:provider/edit-{name}"}}}
         for name in options}
-    payload = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
-        "llm": {"providers": providers}, "default_agent": "default",
-               "agents": {"default": {"name": "Default", "instructions": {"system_prompt": "test"},
-                   "model": {"primary": PRIMARY, "fallbacks": [FALLBACK]}},
-                   **{name: {"model": {"primary": PRIMARY, "fallbacks": []}}
-                      for name in ("coder", "reviewer", "researcher")}}}},
+    payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
+        "llm": {"providers": providers, "model_plans": {
+            "edit-main": {"name": "编辑测试", "primary": PRIMARY, "fallbacks": [FALLBACK]},
+        }}, "default_agent": "default",
+        "agents": {"default": {"name": "Default", "instructions": {"system_prompt": "test"},
+            "model_plan_id": "edit-main"},
+            **{name: {"model_plan_id": "edit-main"} for name in ("coder", "reviewer", "researcher")}}}},
         "profiles": {name: {"extends": "context:workspace", "settings": {"model_options": value}}
             for name, value in options.items()}}
     install_user_configuration(config_root=tmp_path, profile="default", workspace_root=workspace)
@@ -196,22 +197,22 @@ async def test_agent_source_crud_and_remove_override_reveal_lower_definition(
     # deep_agent 是普通稳定 ID，不能被历史别名改绑到 default。
     payload["settings"]["workspace"]["agents"]["deep_agent"] = {
         "name": "来源 Agent", "instructions": {"system_prompt": "用户来源提示词"},
-        "model": {"primary": PRIMARY, "fallbacks": []},
+        "model_plan_id": "edit-main",
     }
     await case.save(payload, "agent-create")
     assert case.service.validate_agent_id("deep_agent") == "deep_agent"
     original = case.service.get_snapshot()
     runtime = case.service.get_agent_runtime_config("deep_agent")
     assert runtime["system_prompt"] == "用户来源提示词"
-    assert [(model["provider_id"], model["model_id"]) for model in runtime["models"]] == [("edit-primary", "main")]
+    assert [(model["provider_id"], model["model_id"]) for model in runtime["models"]] == [("edit-primary", "main"), ("edit-fallback", "main")]
 
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
-    override = {"config_version": 4, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
+    override = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
         "name": "本工作区显示名", "instructions": {"system_prompt": "本工作区提示词"},
     }}}}}
     saved = await case.save(override, "agent-override", url=workspace_url)
     assert saved["effective"]["agents"]["deep_agent"]["name"] == "本工作区显示名"
-    assert saved["effective"]["agents"]["deep_agent"]["model"]["primary"] == PRIMARY
+    assert saved["effective"]["agents"]["deep_agent"]["model_plan_id"] == "edit-main"
     assert parse_source_text(case.source.read_text())["settings"]["workspace"]["agents"]["deep_agent"]["name"] == "来源 Agent"
 
     # 删除仅作用于选定层，不写 tombstone，也不删除下层定义。
@@ -246,7 +247,7 @@ async def test_agent_remove_rejects_current_defaults_without_writing_source(
     payload = parse_source_text((await case.document())["jsonc"])
     payload["settings"]["workspace"]["agents"]["custom_agent"] = {
         "name": "默认值引用测试", "instructions": {"system_prompt": "独立定义"},
-        "model": {"primary": PRIMARY, "fallbacks": []},
+        "model_plan_id": "edit-main",
     }
     if reference == "config-default":
         payload["settings"]["workspace"]["default_agent"] = "custom_agent"
@@ -254,7 +255,7 @@ async def test_agent_remove_rejects_current_defaults_without_writing_source(
     if reference == "workspace-default":
         case.service.set_workspace_default_agent("custom_agent")
     elif reference == "workspace-model":
-        case.service.set_workspace_default_model("custom_agent", ModelReferenceDTO.model_validate(PRIMARY))
+        case.service.set_workspace_default_model_plan("custom_agent", "edit-main")
     document = await case.document()
     payload = parse_source_text(document["jsonc"])
     payload["settings"]["workspace"]["agents"].pop("custom_agent")
@@ -329,7 +330,7 @@ async def test_public_secret_reference_can_follow_endpoint_edit_and_source_copy(
     # 来源管理只保存公开引用；缺失的 vault 内容留给执行准备解析。
     copied_provider = {**deepcopy(provider), "config_ref": "#/profiles/copied"}
     copied_provider["models"]["main"]["config_ref"] = "context:provider/copied"
-    copied = {"config_version": 4, "extends": "user:workspace_local", "settings": {"workspace": {
+    copied = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"copied": copied_provider}}}},
         "profiles": {"copied": deepcopy(payload["profiles"]["primary"])}}
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
@@ -355,7 +356,7 @@ async def test_selected_model_preflight_reports_values_and_both_origins_without_
     await case.save(payload, "inspection-lower-source")
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
     document = await case.document(url=workspace_url)
-    draft = {"config_version": 4, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/draft-provider",
             "models": {"main": {"config_ref": "#/profiles/draft-model"}},
         }}}}}, "profiles": {
@@ -420,7 +421,7 @@ async def test_active_model_origins_survive_source_changes_and_service_restart(
     document = await case.document(url=workspace_url)
     original_revision = document["active_revision"]
     temperature = 0.75 if pending else 0.25
-    draft = {"config_version": 4, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/workspace-primary"}}}}},
         "profiles": {"workspace-primary": {"extends": "user:workspace#/profiles/primary", "settings": {
             "model_options": {"request_options": {"parameters": {"temperature": temperature}}},
@@ -494,10 +495,10 @@ async def test_source_preflight_and_save_reject_invalid_current_references_and_s
     elif change == "config-default":
         payload["settings"]["workspace"]["default_agent"] = "missing"
     else:
-        case.service.set_workspace_default_model("default", ModelReferenceDTO.model_validate(PRIMARY))
+        case.service.set_workspace_default_model_plan("default", "edit-main")
+        del payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]
         for agent in payload["settings"]["workspace"]["agents"].values():
-            agent["model"]["primary"] = FALLBACK
-        providers.pop("edit-primary")
+            agent["model_plan_id"] = "default"
     url = f'/api/v1/config/sources/{document["source_key"]}'
     original = case.source.read_bytes()
     snapshot = case.service.get_snapshot()
@@ -508,7 +509,7 @@ async def test_source_preflight_and_save_reject_invalid_current_references_and_s
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == "provider-edit"
         assert "explicit-test-key" not in response.text
         if change == "workspace-default":
-            assert "field=model_by_agent" in response.text
+            assert "field=model_plan_by_agent" in response.text
     assert case.source.read_bytes() == original and case.service.get_snapshot() is snapshot
     assert (await case.document(key="provider-rejected"))["edit"] is None
 
@@ -548,8 +549,9 @@ async def test_saved_candidate_rechecks_defaults_changed_after_source_replace(
     case = provider_case
     document = await case.document()
     payload = parse_source_text(document["jsonc"])
-    payload["settings"]["workspace"]["llm"]["providers"].pop("edit-fallback")
-    payload["settings"]["workspace"]["agents"]["default"]["model"]["fallbacks"] = []
+    del payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]
+    for agent in payload["settings"]["workspace"]["agents"].values():
+        agent["model_plan_id"] = "default"
     request = _request(document, payload, "provider-defaults-recover")
 
     async def fail_apply(*_args):
@@ -559,7 +561,7 @@ async def test_saved_candidate_rechecks_defaults_changed_after_source_replace(
         fault.setattr(case.service, "_candidate_applier", fail_apply)
         failed = await case.client.put(URL, json=request)
     assert failed.status_code == 500, failed.text
-    case.service.set_workspace_default_model("default", ModelReferenceDTO.model_validate(FALLBACK))
+    case.service.set_workspace_default_model_plan("default", "edit-main")
     snapshot = case.service.get_snapshot()
     if resume == "watcher":
         # 已拒绝来源等待显式操作；文件监听不能重放失败应用。
@@ -567,7 +569,7 @@ async def test_saved_candidate_rechecks_defaults_changed_after_source_replace(
         assert pending["edit"]["state"] == "rejected"
         assert await case.service.reload() is False
         assert (await case.document(key=request["idempotency_key"]))["edit"] == pending["edit"]
-    with pytest.raises(ValueError, match="field=model_by_agent"):
+    with pytest.raises(ValueError, match="field=model_plan_by_agent"):
         await case.service.retry_source_edit(source_key=SOURCE, gateway_id=GATEWAY, idempotency_key=request["idempotency_key"])
     assert case.service.get_snapshot() is snapshot
     document = await case.document(key=request["idempotency_key"])
@@ -581,8 +583,9 @@ async def test_pending_restart_source_rechecks_current_defaults_before_effect(
     case = provider_case
     document = await case.document()
     payload = parse_source_text(document["jsonc"])
-    payload["settings"]["workspace"]["llm"]["providers"].pop("edit-fallback")
-    payload["settings"]["workspace"]["agents"]["default"]["model"]["fallbacks"] = []
+    del payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]
+    for agent in payload["settings"]["workspace"]["agents"].values():
+        agent["model_plan_id"] = "default"
     request = _request(document, payload, "provider-pending-restart")
 
     async def require_restart(*_args):
@@ -596,7 +599,7 @@ async def test_pending_restart_source_rechecks_current_defaults_before_effect(
     store = case.service._workspace_state_store
     pending = store.get_pending_config_candidate(config_domain="workspace", idempotency_key=request["idempotency_key"])
     proof = case.service._pending_restart.build_pending_restart_health_proof(candidate_ref=pending.candidate_ref, pending=pending)
-    case.service.set_workspace_default_model("default", ModelReferenceDTO.model_validate(FALLBACK))
+    case.service.set_workspace_default_model_plan("default", "edit-main")
     snapshot = case.service.get_snapshot()
     if resume == "startup":
         mount = MountedWorkspace(document["workspace_id"], case.workspace.resolve(),
@@ -605,14 +608,14 @@ async def test_pending_restart_source_rechecks_current_defaults_before_effect(
         restarted = ConfigService(config_dir=Path.cwd() / "configs", config_path=case.source,
             workspace_root=case.workspace, workspace_state_store=store, startup_mount=mount)
         try:
-            with pytest.raises(ValueError, match="field=model_by_agent"):
+            with pytest.raises(ValueError, match="field=model_plan_by_agent"):
                 restarted.validate_workspace_config()
         finally:
             await restarted.close()
     else:
         response = await case.client.post(f"/api/v1/config/pending/{resume}", params={"candidate_ref": pending.candidate_ref},
                                          json=proof if resume == "resolve" else None)
-        assert response.status_code == 409 and "field=model_by_agent" in response.text, response.text
+        assert response.status_code == 409 and "field=model_plan_by_agent" in response.text, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == "provider-edit"
     assert case.service.get_snapshot() is snapshot
     assert store.get_pending_config_candidate(config_domain="workspace", idempotency_key=request["idempotency_key"]) == pending

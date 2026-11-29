@@ -12,12 +12,12 @@ from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.job_context import get_current_model_plan
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 
 if TYPE_CHECKING:
     from app.runtime.context_compaction import AgentSummarizationCompactor
-    from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 
 
 class CompactConversationInput(BaseModel):
@@ -48,9 +48,8 @@ class CompactionToolsMiddleware(AgentMiddleware):
     """两个工具共用一个无本地业务状态的运行端口。"""
 
     def __init__(self, *, compactor: AgentSummarizationCompactor | None,
-                 owner: MutationIntentOwner, agent_id: str, preferred_model: ModelReferenceDTO | None = None) -> None:
+                 owner: MutationIntentOwner, agent_id: str) -> None:
         self._compactor, self._owner, self._agent_id = compactor, owner, agent_id
-        self._preferred_model = preferred_model
         self.tools: list[BaseTool] = [
             COMPACT_CONVERSATION_TOOL.model_copy(update={"func": self._run_compact, "coroutine": self._arun_compact}),
             READ_COMPACTION_HISTORY_TOOL.model_copy(update={"func": self._read_history, "coroutine": self._aread_history}),
@@ -65,8 +64,11 @@ class CompactionToolsMiddleware(AgentMiddleware):
         return asyncio.run(self._arun_compact(runtime))
 
     async def _arun_compact(self, runtime: ToolRuntime) -> Command:
+        plan = get_current_model_plan()
+        if plan is None:
+            raise RuntimeError("压缩工具需要当前执行的冻结模型方案")
         handle = await self._require_compactor().request(
-            self._owner, agent_id=self._agent_id, preferred_model=self._preferred_model, manual=True,
+            self._owner, agent_id=self._agent_id, model_plan=plan, manual=True,
         )
         content = ("当前没有可安全压缩的历史，未创建摘要任务。" if handle is None else
                    f"历史摘要已安排，task_id={handle.task_id}。这只表示任务已受理，尚未切换当前上下文。")

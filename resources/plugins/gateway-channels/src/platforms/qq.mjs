@@ -310,13 +310,20 @@ export class QqAccountConnection {
       "account_not_connected", "QQ 账号当前未连接", false, "failed");
     const targetId = safeIdentifier(request.conversation?.conversation_id, "QQ 会话身份");
     const scope = request.conversation?.conversation_kind === "direct" ? "users" : "groups";
+    const sourceMessageId = request.source_message_id;
+    if (sourceMessageId) {
+      requireValue(Number.isSafeInteger(request.segment.source_sequence) && request.segment.source_sequence > 0,
+        "source_sequence_required", "QQ 来源回复缺少原来源发送序号", false, "failed");
+    }
     try {
       // SDK 继续管理账号和 token；sendText 没有单次取消入口，文本 POST 用公开 REST 合同。
       const token = await this.bot.api.getToken();
       abortError(signal);
       const response = await this.http.post(
         `https://api.sgroup.qq.com/v2/${scope}/${encodeURIComponent(targetId)}/messages`,
-        { content: request.segment.text, msg_type: 0 },
+        { content: request.segment.text, msg_type: 0,
+          ...(sourceMessageId ? { msg_id: safeIdentifier(sourceMessageId, "QQ 来源消息"),
+            msg_seq: request.segment.source_sequence } : {}) },
         { headers: { Authorization: `QQBot ${token}` },
           signal: signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal },
       );

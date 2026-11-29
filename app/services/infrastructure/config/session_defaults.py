@@ -5,33 +5,33 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
-
-WORKSPACE_SESSION_DEFAULTS_SCHEMA_VERSION = 2
+WORKSPACE_SESSION_DEFAULTS_SCHEMA_VERSION = 3
 
 
 class SessionDefaults:
-    """持久化并解析 Workspace 会话默认 Agent 和完整模型引用。"""
+    """持久化并解析 Workspace 会话默认 Agent 和模型方案 ID。"""
 
     def __init__(
         self,
         *,
         workspace_root: Path | None,
         validate_agent_id: Callable[[str | None], str],
-        resolve_agent_model: Callable[[str | None, ModelReferenceDTO | None], ModelReferenceDTO],
+        resolve_agent_model_plan_id: Callable[[str | None, str | None], str],
         default_agent_id_provider: Callable[[], str],
     ) -> None:
         self._workspace_root = workspace_root
         self._schema_version = WORKSPACE_SESSION_DEFAULTS_SCHEMA_VERSION
         self._validate_agent_id = validate_agent_id
-        self._resolve_agent_model = resolve_agent_model
+        self._resolve_agent_model_plan_id = resolve_agent_model_plan_id
         self._default_agent_id_provider = default_agent_id_provider
 
     def get_workspace_default_agent_id(self) -> str:
-        payload = self.read_workspace_session_defaults()
-        configured = payload.get("default_agent_id")
+        return self.get_workspace_default_agent_override() or self._default_agent_id_provider()
+
+    def get_workspace_default_agent_override(self) -> str | None:
+        configured = self.read_workspace_session_defaults().get("default_agent_id")
         if configured is None:
-            return self._default_agent_id_provider()
+            return None
         if not isinstance(configured, str) or not configured:
             raise TypeError("工作区默认 Agent 必须是非空字符串: artifact=session_defaults")
         try:
@@ -39,44 +39,42 @@ class SessionDefaults:
         except ValueError as error:
             raise ValueError("工作区默认 Agent 无效: artifact=session_defaults, field=default_agent_id") from error
 
-    def get_workspace_default_model(self, agent_id: str) -> ModelReferenceDTO:
-        resolved_agent_id = self._validate_agent_id(agent_id)
-        payload = self.read_workspace_session_defaults()
-        raw_models = payload.get("model_by_agent", {})
-        if not isinstance(raw_models, dict):
-            raise TypeError("工作区默认模型映射必须是对象: artifact=session_defaults")
-        configured = raw_models.get(resolved_agent_id)
-        if configured is None:
-            return self._resolve_agent_model(resolved_agent_id, None)
-        try:
-            return self._resolve_agent_model(resolved_agent_id, ModelReferenceDTO.model_validate(configured))
-        except ValueError as error:
-            raise ValueError("工作区默认模型无效: artifact=session_defaults, field=model_by_agent") from error
+    def model_plan_overrides(self, payload: dict[str, object] | None = None) -> dict[str, str]:
+        if payload is None:
+            payload = self.read_workspace_session_defaults()
+        plans = payload.get("model_plan_by_agent", {})
+        if not isinstance(plans, dict):
+            raise TypeError("工作区默认方案映射必须是对象: artifact=session_defaults, field=model_plan_by_agent")
+        if any(not isinstance(plan_id, str) or not plan_id for plan_id in plans.values()):
+            raise ValueError("工作区默认方案 ID 无效: artifact=session_defaults, field=model_plan_by_agent")
+        return plans
 
-    def set_workspace_default_agent(self, agent_id: str) -> None:
-        resolved_agent_id = self._validate_agent_id(agent_id)
+    def get_workspace_default_model_plan_id(self, agent_id: str) -> str:
+        plan_id = self.model_plan_overrides().get(self._validate_agent_id(agent_id))
+        if plan_id is None:
+            return self._resolve_agent_model_plan_id(agent_id, None)
+        try:
+            return self._resolve_agent_model_plan_id(agent_id, plan_id)
+        except ValueError as error:
+            raise ValueError("工作区默认方案 ID 无效: artifact=session_defaults, field=model_plan_by_agent") from error
+
+    def set_workspace_default_agent(self, agent_id: str | None) -> None:
         payload = self.read_workspace_session_defaults()
-        payload["default_agent_id"] = resolved_agent_id
+        if agent_id is None:
+            payload.pop("default_agent_id", None)
+        else:
+            payload["default_agent_id"] = self._validate_agent_id(agent_id)
         self.write_workspace_session_defaults(payload)
 
-    def set_workspace_default_model(
-        self,
-        agent_id: str,
-        model: ModelReferenceDTO,
-    ) -> None:
+    def set_workspace_default_model_plan(self, agent_id: str, model_plan_id: str | None) -> None:
         resolved_agent_id = self._validate_agent_id(agent_id)
-        resolved_model = self._resolve_agent_model(
-            resolved_agent_id,
-            model,
-        )
         payload = self.read_workspace_session_defaults()
-        raw_models = payload.get("model_by_agent", {})
-        if not isinstance(raw_models, dict):
-            raise TypeError("工作区默认模型映射必须是对象: artifact=session_defaults")
-        payload["model_by_agent"] = {
-            **raw_models,
-            resolved_agent_id: resolved_model.model_dump(mode="json"),
-        }
+        plans = self.model_plan_overrides(payload)
+        if model_plan_id is None:
+            plans.pop(resolved_agent_id, None)
+        else:
+            plans[resolved_agent_id] = self._resolve_agent_model_plan_id(resolved_agent_id, model_plan_id)
+        payload["model_plan_by_agent"] = plans
         self.write_workspace_session_defaults(payload)
 
     def resolve_new_session_agent_id(self, agent_id: str | None) -> str:
@@ -93,14 +91,14 @@ class SessionDefaults:
         if self._workspace_root is None:
             return {
                 "schema_version": self._schema_version,
-                "model_by_agent": {},
+                "model_plan_by_agent": {},
             }
         path = self.workspace_session_defaults_path()
         with self._access("read"):
             if not path.exists():
                 return {
                     "schema_version": self._schema_version,
-                    "model_by_agent": {},
+                    "model_plan_by_agent": {},
                 }
             payload = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):

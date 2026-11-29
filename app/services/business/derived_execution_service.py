@@ -14,6 +14,7 @@ from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.agents.instruction_producers import freeze_initial_derived_sources
+from app.core.job_context import get_current_agent_id, get_current_model_plan
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import get_current_gateway_id
 from app.domain.background_work import (
@@ -65,10 +66,22 @@ class DerivedExecutionService:
         task_id, plan_id = f"derived-{identity}", f"derived-plan-{identity}"
         async with self._store.admission(request.session_id):
             self._store.resolve_thread(request.session_id, request.thread_id)
-            session = await self._sessions.get(request.session_id)
             existing = self._registry.get_handle(request.session_id, task_id)
             if existing is not None:
-                await self._check_submission(existing, request.thread_id, submission_hash)
+                agent_id = existing.agent_id
+                current_plan_id = None
+                parent_plan = None
+            else:
+                parent_plan = get_current_model_plan()
+                if parent_plan is not None:
+                    agent_id = get_current_agent_id()
+                    if agent_id is None:
+                        raise RuntimeError("父执行的冻结模型方案缺少 Agent")
+                    current_plan_id = str(parent_plan["model_plan_id"])
+                else:
+                    selection = await self._sessions.thread_selection(request.session_id, request.thread_id)
+                    agent_id = selection.agent_id
+                    current_plan_id = selection.model_plan_id
 
         @asynccontextmanager
         async def freeze(existing: BackgroundTaskHandle | None) -> AsyncIterator[BackgroundTaskDescriptor]:
@@ -84,37 +97,38 @@ class DerivedExecutionService:
                     if gateway_id is None:
                         raise ValueError("derived-tool-context-unsupported: 文件工具需要真实 Gateway 身份")
                     policies, initial_tool_set = await run_sync_shielded(
-                        self._tool_settings().derived_tools, session.current_agent_id, tuple(request.allowed_tool_ids),
+                        self._tool_settings().derived_tools, agent_id, tuple(request.allowed_tool_ids),
                     )
                     denied = [name for name, policy in policies.items() if not policy.execution_enabled or policy.confirmation_required]
                     if denied:
                         raise ValueError(f"derived-tool-denied: 工具被禁用或需要审批: {', '.join(denied)}")
-                snapshot = self._config.get_snapshot()
-                with self._config.use_snapshot(snapshot):
-                    reference = self._config.resolve_agent_model(session.current_agent_id, request.model)
-                    recipe = self._config.freeze_model_recipe(reference)
-                    initial_sources = freeze_initial_derived_sources(
-                        agent_id=session.current_agent_id,
-                        runtime_config=self._config.get_agent_runtime_config(session.current_agent_id, preferred_model=request.model),
-                        config_revision=snapshot.revision,
-                        provider_candidates=((reference.provider_id, reference.model_id),),
-                    )
-                try:
-                    ref = await run_sync_shielded(
-                        self._saver.freeze_derived_input, request.session_id, request.thread_id,
-                        task_id=task_id, plan_id=plan_id, instruction=request.instruction,
-                        allowed_tool_ids=tuple(request.allowed_tool_ids),
-                        deadline=deadline,
-                        max_model_calls=request.max_model_calls, submission_hash=submission_hash,
-                        model_recipe=recipe, item_ids=None if request.source is None else request.source.item_ids,
-                        initial_sources=initial_sources,
-                        gateway_id=gateway_id,
-                        initial_tool_set=initial_tool_set,
-                    )
-                except ValueError as error:
-                    if str(error).startswith("derived-input-conflict:"):
-                        raise DerivedExecutionConflictError(str(error)) from error
-                    raise
+                if parent_plan is not None and request.model_plan_id is None:
+                    model_plan = parent_plan
+                else:
+                    model_plan_id = request.model_plan_id or current_plan_id
+                    if model_plan_id is None:
+                        raise RuntimeError("派生执行缺少冻结模型方案")
+                    model_plan = self._config.freeze_model_plan(agent_id, model_plan_id)
+                    if parent_plan is not None:
+                        model_plan = {**parent_plan, **{key: model_plan[key] for key in (
+                            "models", "model_plan_id", "model_plan_name", "config_revision",
+                        )}}
+                initial_sources = freeze_initial_derived_sources(
+                    agent_id=agent_id, runtime_config=model_plan,
+                    config_revision=model_plan["config_revision"],
+                    provider_candidates=tuple((model["provider_id"], model["model_id"]) for model in model_plan["models"]),
+                )
+                ref = await run_sync_shielded(
+                    self._saver.freeze_derived_input, request.session_id, request.thread_id,
+                    task_id=task_id, plan_id=plan_id, instruction=request.instruction,
+                    allowed_tool_ids=tuple(request.allowed_tool_ids),
+                    deadline=deadline,
+                    max_model_calls=request.max_model_calls, submission_hash=submission_hash,
+                    model_plan=model_plan, item_ids=None if request.source is None else request.source.item_ids,
+                    initial_sources=initial_sources,
+                    gateway_id=gateway_id,
+                    initial_tool_set=initial_tool_set,
+                )
                 frozen = await run_sync_shielded(self._saver.read_derived_input, request.session_id, request.thread_id, ref)
                 descriptor = BackgroundTaskDescriptor(kind=self._handler.kind, version=self._handler.version,
                     payload={"input_ref": cast(JsonValue, ref.to_dict()), "checkpoint_ns": frozen.checkpoint_ns,
@@ -131,7 +145,7 @@ class DerivedExecutionService:
 
         try:
             handle = await self._registry.spawn_derived(
-                session_id=request.session_id, thread_id=request.thread_id, agent_id=session.current_agent_id,
+                session_id=request.session_id, thread_id=request.thread_id, agent_id=agent_id,
                 task_id=task_id, descriptor=freeze, foreground=request.foreground,
             )
         except ValueError as error:
@@ -140,8 +154,7 @@ class DerivedExecutionService:
             raise
         if handle is None:
             raise DerivedExecutionBusyError("派生执行额度已满，本次请求未受理")
-        await self._check_submission(handle, request.thread_id, submission_hash)
-        return await self.get(request.session_id, request.thread_id, task_id)
+        return await self._snapshot(handle)
 
     async def _check_submission(self, handle: BackgroundTaskHandle, thread_id: str, submission_hash: str) -> None:
         self._check_scope(handle, thread_id)

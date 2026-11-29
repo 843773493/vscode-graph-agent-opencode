@@ -7,6 +7,7 @@ import time
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.base import CheckpointTuple, RunnableConfig
 
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
@@ -119,7 +120,7 @@ async def generate_compaction_candidate(
             if predecessor is None:
                 raise RuntimeError("test-compaction-predecessor-missing: 冻结候选未恢复已采用前序")
             derived_summaries = (predecessor,)
-        result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+        result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
             frozen,
             budget=SummaryCallBudget(time.time() + 60),
             derived_summaries=derived_summaries,

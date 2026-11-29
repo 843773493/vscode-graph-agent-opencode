@@ -13,8 +13,8 @@ from app.agents.policy import (
     ResolvedToolPolicy,
     ToolPolicyResolver,
     build_agent_tool_universe,
-    custom_tool_spec_names,
     parse_custom_tool_specs,
+    resolve_agent_custom_tool_specs,
     resolve_tool_policy,
     resolve_tool_selectors,
 )
@@ -204,10 +204,9 @@ class ConfigAgentToolsMixin:
         agent_id: str,
         tool_config: dict[str, Any],
     ) -> ResolvedToolPolicy:
-        custom_tool_names = custom_tool_spec_names(
-            tool_config["custom"],
-            context=f"agent {agent_id} 的 tools.custom",
-        )
+        custom_tool_names = frozenset(spec.name for spec in resolve_agent_custom_tool_specs(
+            tool_config["custom"], context=f"agent {agent_id} 的 tools.custom",
+        ))
         extension_names = custom_tool_names | self._resolved_mcp_tool_names(tool_config)
         development = config.get("development") or {}
         universe = build_agent_tool_universe(
@@ -232,10 +231,9 @@ class ConfigAgentToolsMixin:
             config,
             agent_id=resolved_agent_id,
         )
-        custom_tool_names = custom_tool_spec_names(
-            tool_config["custom"],
-            context=f"agent {resolved_agent_id} 的 tools.custom",
-        )
+        custom_tool_names = frozenset(spec.name for spec in resolve_agent_custom_tool_specs(
+            tool_config["custom"], context=f"agent {resolved_agent_id} 的 tools.custom",
+        ))
         extension_names = custom_tool_names | self._resolved_mcp_tool_names(tool_config)
         development = config.get("development") or {}
         universe = build_agent_tool_universe(
@@ -303,10 +301,9 @@ class ConfigAgentToolsMixin:
                 # 写回共享解析器产生的 strip/类型归一化结果，避免 schema、
                 # 工具目录和 factory 分别观察到不同的扩展工具声明。
                 raw_tools_config["custom"] = tool_config["custom"]
-            custom_tool_names = custom_tool_spec_names(
-                tool_config["custom"],
-                context=f"agent {agent_id} 的 tools.custom",
-            )
+            custom_tool_names = frozenset(spec.name for spec in resolve_agent_custom_tool_specs(
+                tool_config["custom"], context=f"agent {agent_id} 的 tools.custom",
+            ))
             extension_names = custom_tool_names | self._resolved_mcp_tool_names(
                 tool_config,
                 mcp_tool_names=mcp_tool_names,

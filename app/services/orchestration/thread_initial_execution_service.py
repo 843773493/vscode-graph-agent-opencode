@@ -16,6 +16,7 @@ from boxteam_plugin_sdk.request_context import (
 from app.abstractions.job_service import JobServiceProtocol
 from app.core.job_event_bus import EventType
 from app.core.key_lock_pool import KeyLockPool
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.execution_queue import ExecutionQueueInput
@@ -61,7 +62,7 @@ class ThreadInitialExecutionService:
     def binder(self) -> InitialExecutionBinder:
         return self._bind
 
-    def _binding(self, target: InitialExecutionBindingTarget) -> tuple[InternalExecutionIntent, FrozenThreadSeed]:
+    def _binding(self, target: InitialExecutionBindingTarget) -> tuple[InternalExecutionIntent, FrozenThreadSeed, ThreadSelection]:
         intent = target.intent
         if (target.execution_binding_id, target.job_id) != (intent.execution_binding_id, intent.job_id):
             raise RuntimeError("initial execution binder target 与冻结 identity 不一致")
@@ -75,18 +76,13 @@ class ThreadInitialExecutionService:
                 admission_idempotency_key=intent.admission_idempotency_key,
                 input_reference_json=json.dumps(frozen.reference, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
             )
-            return binding, frozen
+            return binding, frozen, ThreadSelection(record.initial_agent_id, record.initial_model_plan_id)
 
     def _bind(self, target: InitialExecutionBindingTarget) -> InitialExecutionBindOutcome:
-        binding, frozen = self._binding(target)
-        with self._factory.for_owner_session(target.intent.session_id) as thread_owner:
-            record = thread_owner.control_store.get_thread_creation_record(
-                target.intent.creation_idempotency_key,
-            )
+        binding, frozen, selection = self._binding(target)
         queue_input = ExecutionQueueInput(
             execution_binding=binding, message_id=binding.message_id,
-            agent_id=json.loads(record.task_seed)["agent_id"],
-            model=frozen.message.metadata.get("boxteam_session_model"),
+            agent_id=selection.agent_id, model_plan_id=selection.model_plan_id,
             queue_dispatch_policy="after_execution", gateway_id=frozen.gateway_id,
             request_id=frozen.request_id, created_at=target.intent.intent_created_at,
         )
@@ -118,10 +114,7 @@ class ThreadInitialExecutionService:
                 if outcome != "unknown":
                     await self._report(intent.session_id, intent.job_id)
                     continue
-                binding, frozen = self._binding(target)
-                with self._factory.for_owner_session(session_id) as thread_owner:
-                    record = thread_owner.control_store.get_thread_creation_record(intent.creation_idempotency_key)
-                frozen_agent_id = json.loads(record.task_seed)["agent_id"]
+                binding, frozen, selection = self._binding(target)
                 gateway_token = set_current_gateway_id(frozen.gateway_id)
                 request_token = set_current_request_id(frozen.request_id)
                 try:
@@ -129,7 +122,8 @@ class ThreadInitialExecutionService:
                         session_id, frozen.message.content, thread_id=intent.thread_id,
                         execution_binding=binding, reserved_job_id=intent.job_id,
                         message_id=binding.message_id, message_created_at=intent.intent_created_at,
-                        message_metadata=dict(frozen.message.metadata), agent_id=frozen_agent_id,
+                        message_metadata={**frozen.message.metadata, "boxteam_model_plan_id": selection.model_plan_id},
+                        agent_id=selection.agent_id,
                     )
                 finally:
                     reset_current_request_id(request_token)

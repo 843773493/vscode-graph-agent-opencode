@@ -78,7 +78,7 @@ def provider_compaction_config(e2e_workspace_config_path: str) -> None:
     # KILO 实际模型目录声明的输入容量；只用于本地预算，不增加请求输出上限。
     options = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
     options["api_mode"]["model_info"]["max_input_tokens"] = 1048576
-    settings["agents"]["default"]["model"] = {
+    settings["llm"]["model_plans"]["default"] = {
         "primary": {"provider_id": "backup_1", "model_id": "default"}, "fallbacks": [],
     }
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -168,9 +168,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     }), artifacts / "created-session.json")["data"]
     session_id, thread_id = session["session_id"], session["thread_id"]
     owner = MutationIntentOwner(session_id, thread_id)
-    _response(await client.patch(f"/api/v1/sessions/{session_id}", json={
-        "model": {"provider_id": "backup_1", "model_id": "default"},
-    }), artifacts / "selected-provider.json")
+    assert session["initial_thread_selection"]["model_plan_id"] == "default"
     marker = f"COMPACTION_COLD_{uuid4().hex}_OK"
     archive_markers = [f"COMPACTION_DETAIL_{uuid4().hex}" for _ in range(6)]
     prompts = []

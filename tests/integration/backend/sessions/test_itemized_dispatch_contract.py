@@ -39,7 +39,10 @@ from app.agents.model_capability_routing import (
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
-    chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params,
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
 )
 from app.agents.sealed_assembly_dispatch import (
     read_sealed_assembly_dispatch,
@@ -806,13 +809,13 @@ async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_p
 async def test_cross_protocol_fallback_keeps_frozen_context_through_tool_loop_and_restart(
     dispatch_saver, native_http_server, dispatch_bridge, mode, failure,
 ) -> None:
-    """真实候选失败→换协议→工具→再次换候选，不能被旧 profile 锁死。"""
+    """首选失败后切换协议，后续工具步骤沿冻结输入并跳过冷却候选。"""
     saver, session_id, turn_id, sessions = dispatch_saver
     state, endpoint = native_http_server
     state.responses_failure = failure
     state.call_tool = True
     options = {"model": "openai/gpt-4.1", "api_key": state.api_key, "api_base": endpoint,
-               "custom_llm_provider": "openai", "streaming": True, "max_retries": 0}
+               "custom_llm_provider": "openai", "streaming": True, "max_retries": 0, "proxy_routes": ProxyRoutes(())}
     primary = BoxteamOpenAIResponsesModel(**options)
     backup = BoxteamLiteLLMChatModel(**options)
     routing = CapabilityRoutingMiddleware([
@@ -833,12 +836,12 @@ async def test_cross_protocol_fallback_keeps_frozen_context_through_tool_loop_an
     assert len(tool_results) == 1
     assert tool_results[0].text == "inspected:README.md"
     assert [request["path"] for request in state.requests] == [
-        "/v1/responses", "/v1/chat/completions", "/v1/responses", "/v1/chat/completions",
+        "/v1/responses", "/v1/chat/completions", "/v1/chat/completions",
     ]
     snapshots = saver.list_context_assemblies(session_id, thread)
-    assert len(snapshots) == 4
+    assert len(snapshots) == 3
     assert snapshots[0].seal_binding.prefix.state.epoch.reason == EpochReason.INITIAL
-    assert [snapshot.seal_binding.prefix.state.epoch.ordinal for snapshot in snapshots] == [1, 2, 3, 4]
+    assert [snapshot.seal_binding.prefix.state.epoch.ordinal for snapshot in snapshots] == [1, 2, 2]
     for index, snapshot in enumerate(snapshots):
         assert snapshot.request_hash_preimage == normalize_wire_request(state.requests[index]["body"])
         assert snapshot.request_hash == context_request_hash(
@@ -851,9 +854,10 @@ async def test_cross_protocol_fallback_keeps_frozen_context_through_tool_loop_an
         if index:
             old = snapshots[index - 1]
             assert snapshot.seal_binding.previous_assembly_id == old.assembly_id
-            assert snapshot.seal_binding.prefix.state.epoch.reason == EpochReason.PROVIDER_CHANGED
-            assert snapshot.seal_binding.prefix.parent is None
-            assert snapshot.seal_binding.prefix.consumed_transition is None
+            if index == 1:
+                assert snapshot.seal_binding.prefix.state.epoch.reason == EpochReason.PROVIDER_CHANGED
+                assert snapshot.seal_binding.prefix.parent is None
+                assert snapshot.seal_binding.prefix.consumed_transition is None
             old_frames = old.seal_binding.prefix.state.frames
             new_frames = snapshot.seal_binding.prefix.state.frames[:len(old_frames)]
             assert [(frame.role, frame.payload_kind, frame.content) for frame in new_frames] == [
@@ -1490,7 +1494,7 @@ def nonagent_tool_probe_service(native_http_server, native_dispatch_workspace, m
             "supports_reasoning": {},
         },
     }}}
-    workspace_settings["agents"]["default"]["model"] = {
+    workspace_settings["llm"]["model_plans"]["default"] = {
         "primary": {"provider_id": "nonagent-probe", "model_id": "default"}, "fallbacks": [],
     }
     config_path.write_text(json.dumps(config), encoding="utf-8")

@@ -9,6 +9,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.schemas.internal_v2.session import SessionCompactResultDTO
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.config_service import ConfigService
 
 
 class ContextCompactionService:
@@ -20,11 +21,13 @@ class ContextCompactionService:
         checkpoint_adapter: ManualCompactionCheckpointAdapter,
         job_service: JobServiceProtocol,
         session_service: SessionService,
+        config_service: ConfigService,
         summarization_compactor: AgentSummarizationCompactor,
     ) -> None:
         self._checkpoint_adapter = checkpoint_adapter
         self._job_service = job_service
         self._session_service = session_service
+        self._config = config_service
         self._summarization_compactor = summarization_compactor
 
     async def request_compaction(
@@ -41,8 +44,6 @@ class ContextCompactionService:
 
     async def _request_when_idle(self, owner: MutationIntentOwner) -> SessionCompactResultDTO:
         session_id = owner.session_id
-        async with self._session_service.session_write_admission(session_id):
-            session = await self._session_service.get(session_id)
         snapshot = await self._checkpoint_adapter.load_snapshot(owner)
         if snapshot is None:
             return SessionCompactResultDTO(
@@ -74,8 +75,11 @@ class ContextCompactionService:
                 compacted_at=datetime.now(UTC),
             )
 
+        selection = await self._session_service.thread_selection(session_id, owner.thread_id)
         handle = await self._summarization_compactor.request(
-            owner, agent_id=session.current_agent_id, preferred_model=session.current_model, item_ids=ids, manual=True,
+            owner, agent_id=selection.agent_id,
+            model_plan=self._config.freeze_model_plan(selection.agent_id, selection.model_plan_id),
+            item_ids=ids, manual=True,
         )
         if handle is None:
             raise RuntimeError("compaction-capacity-busy: 后台摘要额度已满，本次手动请求未受理")

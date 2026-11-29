@@ -13,6 +13,7 @@ import type { GatewayRuntimeGroupRequest, GatewayWorkspace, Session } from "../.
 import type { SessionCatalogOutboxRuntime } from "../session/sessionCatalogOutboxRuntime";
 import { requireGatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import { useSessionForkDialog, type SessionForkDialogInput } from "./useSessionForkDialog";
+import type { SessionCreationOptions } from "../../api/session/sessions";
 
 export interface SessionNameDialogState {
   sessionId: string;
@@ -46,7 +47,9 @@ interface SessionCatalogActionsInput extends Pick<
     title?: string,
     workspaceId?: string | null,
     folderId?: string | null,
+    options?: SessionCreationOptions,
   ) => Promise<Session>;
+  chooseNewSessionAgent?: (workspaceId: string) => Promise<string | undefined>;
   openWorkspaceSession: (workspaceId: string, sessionId: string) => Promise<void>;
   removeGatewayWorkspace: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest, force?: boolean) => Promise<void>;
   deleteSession: (sessionId: string, workspaceId?: string | null) => Promise<void>;
@@ -78,6 +81,7 @@ export function useSessionCatalogActions({
 
   activateGatewayWorkspace,
   createSession,
+  chooseNewSessionAgent,
   openWorkspaceSession,
   removeGatewayWorkspace,
   deleteSession,
@@ -112,6 +116,27 @@ export function useSessionCatalogActions({
     invalidateSessionCatalog,
   });
 
+  const creationAttempt = useRef<{ identity: string; operationId: string }>();
+  const createInWorkspace = async (workspaceId: string, folderId?: string) => {
+    const intent = readSessionSelectionIntent();
+    const agentId = await chooseNewSessionAgent?.(workspaceId);
+    if (intent !== readSessionSelectionIntent() || chooseNewSessionAgent && !agentId) return;
+    if (workspaceId !== activeGatewayWorkspaceId) await activateGatewayWorkspace(workspaceId);
+    const identity = JSON.stringify([workspaceId, folderId, agentId]);
+    const attempt = creationAttempt.current?.identity === identity ? creationAttempt.current
+      : { identity, operationId: crypto.randomUUID() };
+    creationAttempt.current = attempt;
+    try {
+      await createSession(DEFAULT_SESSION_TITLE, workspaceId, folderId, { agent_id: agentId, operation_id: attempt.operationId });
+    } catch (error) {
+      if (creationAttempt.current === attempt && error instanceof HttpRequestError && [400, 404, 422].includes(error.status)) {
+        creationAttempt.current = undefined;
+      }
+      throw error;
+    }
+    if (creationAttempt.current === attempt) creationAttempt.current = undefined;
+    invalidateSessionCatalog(workspaceId);
+  };
   const createSessionInCatalog = async (workspaceId?: string | null) => {
     nameDialogAction.current?.complete();
     nameDialogAction.current = undefined;
@@ -128,11 +153,7 @@ export function useSessionCatalogActions({
       throw error;
     }
     try {
-      if (targetWorkspaceId !== activeGatewayWorkspaceId) {
-        await activateGatewayWorkspace(targetWorkspaceId);
-      }
-      await createSession(DEFAULT_SESSION_TITLE, targetWorkspaceId);
-      invalidateSessionCatalog(targetWorkspaceId);
+      await createInWorkspace(targetWorkspaceId);
     } catch (error) {
       setStatus(t('navigation.sessions.createError', errorMessage(error)));
       throw error;
@@ -142,11 +163,7 @@ export function useSessionCatalogActions({
     workspaceId: string,
     folderId: string,
   ) => {
-    if (workspaceId !== activeGatewayWorkspaceId) {
-      await activateGatewayWorkspace(workspaceId);
-    }
-    await createSession(DEFAULT_SESSION_TITLE, workspaceId, folderId);
-    invalidateSessionCatalog(workspaceId);
+    await createInWorkspace(workspaceId, folderId);
   };
   const createSessionFolder = async (
     workspaceId: string,

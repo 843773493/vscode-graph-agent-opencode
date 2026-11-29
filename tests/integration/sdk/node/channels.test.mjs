@@ -4,7 +4,7 @@ import net from "node:net";
 import { once } from "node:events";
 import { test } from "node:test";
 
-import { PluginChannelError } from "@boxteam/plugin-sdk/channels";
+import { PluginChannelError, createPluginChannels } from "@boxteam/plugin-sdk/channels";
 import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
 import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
 
@@ -31,6 +31,33 @@ async function readLine(reader, pending = "") {
   }
 }
 
+test("通道启动只消费运行描述，未知可选字段不影响注册", () => {
+  const previous = process.env.BOXTEAM_PLUGIN_CHANNELS;
+  const declaration = {id: "fixture.mock", service_id: "channels", contract_version: 1,
+    registration_methods: ["credentials"], capabilities: ["direct_text"]};
+  const identity = {instance_scope: "gateway", workspace_id: null, instance_id: "instance-test",
+    package_id: "proof.channel-sdk", package_version: "1.0.0", plugin_id: "fixture",
+    services: [{service_id: "channels", service_type: "channel", protocol: "http"}]};
+  const handlers = {"fixture.mock": {textLimits: {max_segment_characters: 128},
+    registrationFlow: async () => ({}), reconcileAccounts: async () => [], send: async () => "sent"}};
+  try {
+    process.env.BOXTEAM_PLUGIN_CHANNELS = JSON.stringify([{...declaration, future_optional: {icon: "channel"}}]);
+    const channels = createPluginChannels(identity, handlers, {}, {error() {}});
+    const registration = channels.registrations.providers[0];
+    assert.equal(registration.provider_id, declaration.id);
+    assert.equal(registration.service_id, declaration.service_id);
+    assert.equal("future_optional" in registration, false);
+    for (const declarations of [[{...declaration, contract_version: 2}], [declaration, declaration],
+      [{...declaration, service_id: "missing"}], [{...declaration, contract_version: "bad"}]]) {
+      process.env.BOXTEAM_PLUGIN_CHANNELS = JSON.stringify(declarations);
+      assert.throws(() => createPluginChannels(identity, handlers, {}, {error() {}}));
+    }
+  } finally {
+    if (previous === undefined) delete process.env.BOXTEAM_PLUGIN_CHANNELS;
+    else process.env.BOXTEAM_PLUGIN_CHANNELS = previous;
+  }
+});
+
 test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown 结算", async t => {
   const port = await reservePort();
   const token = "channel-sdk-token";
@@ -56,6 +83,7 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
     contract_version: 1,
     registration_methods: ["credentials"],
     capabilities: ["direct_text"],
+    future_optional: {icon: "channel"},
   }]);
   process.env.BOXTEAM_PLUGIN_PARAMETERS = "{}";
   process.env.BOXTEAM_RUNTIME_OBSERVATION = JSON.stringify({

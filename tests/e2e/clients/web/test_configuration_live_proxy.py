@@ -119,8 +119,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     business.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = base_url
     business.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{"package_id": "boxteam.developer-tools",
         "package_version": "0.1.1", "plugin_id": "terminal", "enabled": True}]
-    for agent in business["agents"].values():
-        agent["model"]["fallbacks"] = []
+    business["llm"]["model_plans"]["default"]["fallbacks"] = []
     document["settings"]["network"] = {"proxy": {"mode": "environment"}}
     source.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     copy_prepared_developer_tools_package(prepared_developer_tools_package, home)

@@ -155,7 +155,7 @@ import { SettingsContextHeader } from ${JSON.stringify(resolve(root, 'src/settin
 import { ConfigurationEntityView, type DefinitionEditorOptions } from ${JSON.stringify(resolve(root, 'src/settings/entities.js'))};
 import { SettingsCategoryNavigation } from ${JSON.stringify(resolve(root, 'src/settings/navigation.js'))};
 import { SettingsManagementView } from ${JSON.stringify(resolve(root, 'src/settings/management.js'))};
-import { settingsCategory, type SettingsCategory } from ${JSON.stringify(resolve(root, 'src/settings/categories.js'))};
+import { agentSharedGroups, settingsCategory, type AgentSharedGroup, type SettingsCategory } from ${JSON.stringify(resolve(root, 'src/settings/categories.js'))};
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { CancellationError } from '../../../../base/common/errors.js';
@@ -182,7 +182,7 @@ export class SettingsEditor2 extends EditorPane {`);
     this.tocTree.updateOptions({ expandOnlyOnTwistieClick: true });
     this.settingsNavigation = this._register(this.instantiationService.createInstance(SettingsCategoryNavigation,
       DOM.append(this.headerContainer.querySelector<HTMLElement>('.settings-header-controls')!, DOM.$('div')), () => this.flushSettingsUpdates(),
-      () => this.showCategory(this.settingsNavigation.selected),
+      () => this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup }),
       (location, document, token, category) => this.switchSettingsSource(location, document, token, category)));
     this.settingsSourceHeader = DOM.append(this.headerContainer.querySelector<HTMLElement>('.settings-header-controls')!, DOM.$('div'));
     this.updateSettingsSourceHeader();
@@ -214,14 +214,16 @@ export class SettingsEditor2 extends EditorPane {`);
   }
 
 \tprivate refreshTree(): void {`);
-    contents = replaceOnce(contents, '\t\treturn this.viewState;\n\t}\n\n\toverride setOptions', `\t\treturn { ...this.viewState, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, ...(this.entityKind ? this.entityView?.selection : {}) };
+    contents = replaceOnce(contents, '\t\treturn this.viewState;\n\t}\n\n\toverride setOptions', `\t\treturn { ...this.viewState, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, ...(this.entityKind ? this.entityView?.selection : {}) };
 \t}\n\n\toverride setOptions`);
     contents = replaceOnce(contents, '\tprivate _setOptions(options: ISettingsEditorOptions): void {', `\tprivate _setOptions(options: ISettingsEditorOptions): void {
     const definition = options as ISettingsEditorOptions & DefinitionEditorOptions;
     const restored = (options.viewState ?? (options.query === undefined && this.input
       ? this.editorMemento.loadEditorState(this.group, this.input) : undefined)) as DefinitionEditorOptions | undefined;
-    const category = definition.settingsCategory ?? definition.definitionKind ?? (options.query === undefined ? restored?.settingsCategory : undefined);
-    if (category) this.showCategory(category, definition.definitionId ?? (!definition.settingsCategory && !definition.definitionKind ? restored?.definitionId : undefined), definition);
+    const restoredCategory = settingsCategory('boxteam.settings.category.' + restored?.settingsCategory)?.id;
+    const category = definition.settingsCategory ?? definition.definitionKind ?? (options.query === undefined ? restoredCategory : undefined);
+    if (category) this.showCategory(category, definition.definitionId ?? (!definition.settingsCategory && !definition.definitionKind ? restored?.definitionId : undefined),
+      definition.settingsCategory || definition.definitionKind ? definition : { ...definition, settingsGroup: restored?.settingsGroup });
     else if (definition.definitionKind) this.showDefinitions(definition.definitionKind, definition.definitionId, true, definition.definitionModelId);
     else if (options.query !== undefined) this.showDefinitions();
     else if (restored?.definitionKind) this.showDefinitions(restored.definitionKind, restored.definitionId, true, restored.definitionModelId);`);
@@ -229,7 +231,7 @@ export class SettingsEditor2 extends EditorPane {`);
     contents = replaceOnce(contents, '\t\tsuper.clearInput();', `    if (this.input && this.targetSettingsContext.target) {
       this.editorMemento.saveEditorState(this.group, this.input, {
         searchQuery: this.searchWidget.getValue().trim(), target: this.settingsTargetsWidget.settingsTarget as SettingsTarget,
-        settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, ...(this.entityKind ? this.entityView?.selection : {}),
+        settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, ...(this.entityKind ? this.entityView?.selection : {}),
       });
     }
     this.managementView.hide();
@@ -239,7 +241,7 @@ export class SettingsEditor2 extends EditorPane {`);
     }
 \t\tsuper.clearInput();`);
     contents = replaceOnce(contents, 'interface ISettingsEditor2State {', 'interface ISettingsEditor2State extends DefinitionEditorOptions { settingsLocation?: TargetSettingsLocation;');
-    contents = replaceOnce(contents, '{ searchQuery, target });', '{ searchQuery, target, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, ...(this.entityKind ? this.entityView?.selection : {}) });');
+    contents = replaceOnce(contents, '{ searchQuery, target });', '{ searchQuery, target, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, ...(this.entityKind ? this.entityView?.selection : {}) });');
     contents = replaceOnce(contents, '\t\tsuper.focus();\n\n\t\tif (this._currentFocusContext', '\t\tsuper.focus();\n    if (this.managementView.active) { this.managementView.focus(); return; }\n    if (this.entityKind) { this.entityView?.focus(); return; }\n\n\t\tif (this._currentFocusContext');
     contents = replaceOnce(contents, '\tprivate layoutSplitView(dimension: DOM.Dimension): void {', `  private updateSettingsSourceHeader(): void {
     const expanded = this.settingsSourceHeader.querySelector('details')?.open ?? false;
@@ -262,7 +264,8 @@ export class SettingsEditor2 extends EditorPane {`);
     this.cancelSettingsSearch();
     await input.selectSource(this.instantiationService, location, document, token);
     if (token.isCancellationRequested || this.input !== input) throw new CancellationError();
-    this.settingsNavigation.setCategory(category);
+    const settingsGroup = this.settingsNavigation.selected === category ? this.settingsNavigation.selectedGroup : undefined;
+    this.settingsNavigation.setCategory(category, settingsGroup);
     this.searchResultModel = null;
     this.settingsTreeModel.clear();
     this.tocFocusedElement = null;
@@ -271,36 +274,43 @@ export class SettingsEditor2 extends EditorPane {`);
     this.settingsTargetsWidget.settingsTarget = this.viewState.settingsTarget;
     this.updateSettingsSourceHeader();
     const target = this.viewState.settingsTarget;
-    const options: ISettingsEditorOptions & DefinitionEditorOptions = { ...(URI.isUri(target) ? { folderUri: target } : { target }), settingsCategory: this.settingsNavigation.selected };
+    const options: ISettingsEditorOptions & DefinitionEditorOptions = { ...(URI.isUri(target) ? { folderUri: target } : { target }), settingsCategory: this.settingsNavigation.selected, settingsGroup };
     await this.setInput(input, options, {}, token);
   }
 
   private showCategory(category: SettingsCategory, id?: string, options: DefinitionEditorOptions = {}): void {
-    const selection = this.entityKind === category ? this.entityView?.selection : undefined;
+    const previous = this.entityView?.selection;
+    const selection = previous?.definitionKind === category ? previous : undefined;
     id ??= selection?.definitionId;
     const modelId = options.definitionModelId ?? (id === selection?.definitionId ? selection?.definitionModelId : undefined);
-    this.settingsNavigation.setCategory(category);
+    const settingsGroup = category === 'agents' ? options.settingsGroup : undefined;
+    this.settingsNavigation.setCategory(category, settingsGroup);
     this.refreshTOCTree();
-    this.viewState.categoryFilter = this.settingsNavigation.filter;
-    const node = this.settingsNavigation.selectedNode;
+    const group = settingsGroup && this.settingsNavigation.currentGroup(settingsGroup);
+    this.viewState.categoryFilter = group || this.settingsNavigation.filter;
+    const root = this.settingsNavigation.selectedNode;
+    const node = this.settingsNavigation.selectedGroupNode ?? root;
     if (this.currentSettingsModel && this.tocTree.hasElement(node)) {
+      if (node !== root) this.tocTree.expand(root);
+      this.tocFocusedElement = node;
       this.tocTree.setSelection([node]);
       this.tocTree.setFocus([node]);
     }
-    this.showDefinitions(category === 'providers' || category === 'agents' ? category : undefined, id, false, modelId);
+    this.showDefinitions(!settingsGroup && (category === 'providers' || category === 'agents' || category === 'modelPlans') ? category : undefined, id, false, modelId, options.revealAgentTools);
     this.managementView.show(category, this.targetSettingsContext.target, options, !!this.searchWidget.getValue().trim());
     if (this.currentSettingsModel) this.renderTree(undefined, true);
+    if (settingsGroup) this.settingsTree.scrollTop = 0;
   }
 
-  private showDefinitions(kind?: DefinitionEditorOptions['definitionKind'], id?: string, hideManagement = true, modelId?: string): void {
+  private showDefinitions(kind?: DefinitionEditorOptions['definitionKind'], id?: string, hideManagement = true, modelId?: string, revealAgentTools = false): void {
     if (hideManagement) this.managementView.hide();
     const source = this.targetSettingsContext.target;
     this.entityKind = source?.location.workspace_id ? kind : undefined;
     this.settingsTree.getHTMLElement().style.display = this.entityKind ? 'none' : '';
     this.entityContainer.style.display = this.entityKind ? 'block' : 'none';
     if (source && this.entityKind) {
-      this.entityView ??= this.modelDisposables.add(this.instantiationService.createInstance(ConfigurationEntityView, this.entityContainer, source, this.group.id));
-      this.entityView.show(this.entityKind, id, modelId, this.searchWidget.getValue().trim());
+      this.entityView ??= this.modelDisposables.add(this.instantiationService.createInstance(ConfigurationEntityView, this.entityContainer, source, this.group.id, group => this.showCategory('agents', undefined, { settingsGroup: group })));
+      this.entityView.show(this.entityKind, id, modelId, this.searchWidget.getValue().trim(), revealAgentTools);
     } else this.entityView?.setVisible(false);
     if (this.dimension) this.layoutSplitView(this.dimension);
   }
@@ -312,12 +322,19 @@ export class SettingsEditor2 extends EditorPane {`);
       if (category) {
         this.tocFocusedElement = element;
         this.tocTree.setSelection(element ? [element] : []);
-        if (category.id === this.settingsNavigation.selected && element === this.settingsNavigation.selectedNode) return;
+        if (category.id === this.settingsNavigation.selected && element === this.settingsNavigation.selectedNode) {
+          if (this.settingsNavigation.selectedGroup) this.showCategory(category.id);
+          return;
+        }
         void this.settingsNavigation.openCategory(category.id).then(() => {
           if (this.settingsNavigation.selected !== category.id) return;
           if (element && !settingsCategory(element.id)) {
             const group = this.settingsNavigation.currentGroup(element.id);
             if (group) {
+              if (category.id === 'agents' && (agentSharedGroups as readonly string[]).includes(group.id)) {
+                this.showCategory('agents', undefined, { settingsGroup: group.id as AgentSharedGroup });
+                return;
+              }
               this.tocFocusedElement = element;
               this.tocTree.setFocus([element]); this.tocTree.setSelection([element]);
               this.showDefinitions(); this.viewState.categoryFilter = group;
@@ -330,7 +347,9 @@ export class SettingsEditor2 extends EditorPane {`);
       this.showDefinitions();
 \t\t\tthis.tocFocusedElement = element;`);
     contents = replaceOnce(contents, 'this.tocTree.setChildren(null, createTOCIterator(this.tocTreeModel, this.tocTree));',
-      'this.tocTree.setChildren(null, this.settingsNavigation.decorate(this.tocTreeModel.settingsTreeRoot, group => createTOCIterator(group, this.tocTree)));');
+      `this.tocTree.setChildren(null, this.settingsNavigation.decorate(this.tocTreeModel.settingsTreeRoot, group => createTOCIterator(group, this.tocTree)));
+      const selectedGroup = this.settingsNavigation.selectedGroup;
+      if (selectedGroup) this.viewState.categoryFilter = this.settingsNavigation.currentGroup(selectedGroup) ?? this.settingsNavigation.filter;`);
     contents = replaceOnce(contents, '\tprivate refreshTOCTree(): void {\n\t\tif (this.isVisible()) {', '\tprivate refreshTOCTree(): void {\n\t\tif (this.isVisible() && this.currentSettingsModel) {');
     contents = replaceOnce(contents, 'const firstCategory = rootChildren[0];', 'const firstCategory = this.settingsNavigation.selectedNode;');
     contents = replaceOnce(contents, "this.splitView.el.style.visibility = count === 0 ? 'hidden' : 'visible';", "this.splitView.el.style.visibility = 'visible';");
@@ -359,12 +378,12 @@ export class SettingsEditor2 extends EditorPane {`);
     contents = replaceOnce(contents, 'this.searchInputDelayer.trigger(() => this.onSearchInputChanged(true));', `this.searchInputDelayer.trigger(() => this.onSearchInputChanged(true)).catch(error => {
         if (!isCancellationError(error)) this.logService.error(error);
       });`);
-    contents = replaceOnce(contents, "await this.triggerSearch(query.replace(/\\u203A/g, ' '), expandResults);", `if (this.targetSettingsContext.target?.location.workspace_id && (this.settingsNavigation.selected === 'providers' || this.settingsNavigation.selected === 'agents')) {
+    contents = replaceOnce(contents, "await this.triggerSearch(query.replace(/\\u203A/g, ' '), expandResults);", `if (this.targetSettingsContext.target?.location.workspace_id && (this.settingsNavigation.selected === 'providers' || (this.settingsNavigation.selected === 'agents' && !this.settingsNavigation.selectedGroup))) {
       this.showDefinitions(this.settingsNavigation.selected, this.entityView?.selection.definitionId, true, this.entityView?.selection.definitionModelId);
       return;
     }
     await this.triggerSearch(query.replace(/\\u203A/g, ' '), expandResults);
-    if (!this.searchWidget.getValue().trim() && this.settingsNavigation.selected !== 'client') this.showCategory(this.settingsNavigation.selected);`);
+    if (!this.searchWidget.getValue().trim() && this.settingsNavigation.selected !== 'client') this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup });`);
     contents = replaceOnce(contents, '\tprivate async triggerSearch(query: string, expandResults: boolean): Promise<void> {', `\tprivate async triggerSearch(query: string, expandResults: boolean): Promise<void> {
     this.cancelSettingsSearch();
     const search = this.searchInProgress = new CancellationTokenSource();
@@ -431,6 +450,7 @@ export class SettingsEditor2 extends EditorPane {`);
     const source = this.targetSettingsContext.target;
     if (source) this.modelDisposables.add(source.onDidChange(reload => {
       this.settingsContextHeader?.update();
+      this.managementView.updateConfiguration(source);
       if (reload) this.cancelSettingsSearch();
       (reload ? this.refreshInstalledExtensionsList() : Promise.resolve())
         .then(() => this.onConfigUpdate(undefined, reload, reload)).catch(error => this.logService.error(error));

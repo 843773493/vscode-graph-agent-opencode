@@ -8,20 +8,20 @@ import {
   restoreGatewayTestEnvironment,
   type GatewayFetchRequest,
 } from "../../tests/fixtures/session/gatewayEnvironment";
-import { installComposerTestGlobals } from "./composerTestFixtures";
-import ComposerToolControl from "./ComposerToolControl";
-import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { installComposerTestGlobals } from "../composer/composerTestFixtures";
+import AgentToolSettings from "./AgentToolSettings";
+import { type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 
 const OWNERS = [
   { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" },
   { gatewayId: "gateway_00000000000040008000000000000002", workspaceId: "00000000-0000-4000-8000-000000000001" },
 ];
-const WORKSPACE_KEYS = OWNERS.map(gatewayWorkspaceKey);
+const TARGETS = OWNERS.map(owner => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId }));
 
 /**
  * 工具面板的 owner 归属契约。
  *
- * ComposerToolControl 的加载与轮询都带着发起时的 owner（agentId / workspaceId）。
+ * AgentToolSettings 的加载与轮询都带着发起时的 owner（agentId / workspaceId）。
  * 这两个 prop 会在浮层保持打开时被外部改写（Gateway 状态刷新、另一窗口激活
  * 工作区等）。旧实现没有归属守卫：先发起的旧请求返回更晚时会覆盖新 owner 的
  * 状态，界面于是稳定显示另一个 Agent 的工具开关、或把旧工作区的测试进度写进
@@ -73,6 +73,18 @@ function restoreComposerTestEnvironment(): void {
   intervalCallbacks.clear();
 }
 
+function modelPlanResponse(request: GatewayFetchRequest) {
+  if (!request.path.endsWith("/model-plans")) return undefined;
+  return apiSuccessResponse({
+    workspace_id: OWNERS[0].workspaceId,
+    plans: [],
+    configured_models: [{
+      model_ref: { provider_id: "test-provider", model_id: "default" },
+      model: "test-model", custom_llm_provider: "openai", available: true,
+    }],
+  });
+}
+
 interface Deferred {
   resolve: (value: Response) => void;
 }
@@ -100,7 +112,7 @@ function installToolCatalogFetch(catalogs: Record<string, Deferred>): void {
         models: [{ model_ref: { provider_id: "test-provider", model_id: "default" }, model: "test-model", custom_llm_provider: "openai", available: true }],
       })));
     }
-    return undefined;
+    return modelPlanResponse(request);
   }, { token: "tool-reload-token" });
 }
 
@@ -165,23 +177,20 @@ async function flush(): Promise<void> {
 
 async function renderAndOpen(props: {
   agentId: string;
-  workspaceId: string;
-}, options: { onStatus?: (text: string) => void; active?: boolean } = {}): Promise<ReactTestRenderer> {
+  target: GatewayWorkspaceRequestTarget;
+}): Promise<ReactTestRenderer> {
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(
-      <ComposerToolControl
+      <AgentToolSettings
         apiPort={49_501}
         agentId={props.agentId}
-        workspaceId={props.workspaceId}
-        onStatus={options.onStatus ?? (() => undefined)}
-        models={[{ model_ref: { provider_id: "test-provider", model_id: "default" }, model: "test-model", custom_llm_provider: "openai", available: true }]}
-        active={options.active ?? true}
+        target={props.target}
       />,
     );
   });
   await act(async () => {
-    findButton(renderer, "composer-tool-button").props.onClick();
+    renderer.root.findByType("details").props.onToggle({ currentTarget: { open: true } });
   });
   await flush();
   return renderer;
@@ -210,16 +219,14 @@ describe("工具目录加载的 owner 归属", () => {
     };
     installToolCatalogFetch(catalogs);
 
-    const renderer = await renderAndOpen({ agentId: "agent_a", workspaceId: WORKSPACE_KEYS[0] });
+    const renderer = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
     // agent_a 的目录请求此刻仍在途；外部把 Agent 切到 agent_b 并触发重新加载。
     await act(async () => {
       renderer.update(
-        <ComposerToolControl
+        <AgentToolSettings
           apiPort={49_501}
           agentId="agent_b"
-          workspaceId={WORKSPACE_KEYS[0]}
-          onStatus={() => undefined}
-          models={[{ model_ref: { provider_id: "test-provider", model_id: "default" }, model: "test-model", custom_llm_provider: "openai", available: true }]}
+          target={TARGETS[0]}
         />,
       );
     });
@@ -289,10 +296,10 @@ describe("工具测试进度轮询的 owner 归属", () => {
           runPoll.resolve = resolve;
         });
       }
-      return undefined;
+      return modelPlanResponse(request);
     }, { token: "tool-poll-token" });
 
-    const renderer = await renderAndOpen({ agentId: "agent_a", workspaceId: WORKSPACE_KEYS[0] });
+    const renderer = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
     await act(async () => {
       catalogs.agent_a.resolve(apiSuccessResponse(toolCatalogPayload("alpha_tool")));
     });
@@ -322,12 +329,10 @@ describe("工具测试进度轮询的 owner 归属", () => {
     // 切到另一 Gateway 的同 UUID 工作区；旧轮询请求此刻仍在途。
     await act(async () => {
       renderer.update(
-        <ComposerToolControl
+        <AgentToolSettings
           apiPort={49_501}
           agentId="agent_a"
-          workspaceId={WORKSPACE_KEYS[1]}
-          onStatus={() => undefined}
-          models={[]}
+          target={TARGETS[1]}
         />,
       );
     });
@@ -372,7 +377,6 @@ describe("工具测试进度轮询的 owner 归属", () => {
     let resolveStart!: (value: Response) => void;
     let startRequest: GatewayFetchRequest | undefined;
     let renderer!: ReactTestRenderer;
-    const statuses: string[] = [];
     installGatewayFetch((request) => {
       const headers = new Headers(request.init?.headers);
       if (request.path === "/api/v1/tools") return apiSuccessResponse(toolCatalogPayload("shared_tool"));
@@ -383,12 +387,10 @@ describe("工具测试进度轮询的 owner 归属", () => {
         startRequest = request;
         return new Promise<Response>((resolve) => { resolveStart = resolve; });
       }
-      return undefined;
+      return modelPlanResponse(request);
     }, { token: "tool-start-owner-token" });
 
-    renderer = await renderAndOpen({ agentId: "agent_a", workspaceId: WORKSPACE_KEYS[0] }, {
-      onStatus: (text) => statuses.push(text),
-    });
+    renderer = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
     await confirmToolTest(renderer);
     expect(startRequest).toBeDefined();
     const originalHeaders = new Headers(startRequest?.init?.headers);
@@ -398,12 +400,10 @@ describe("工具测试进度轮询的 owner 归属", () => {
 
     await act(async () => {
       renderer.update(
-        <ComposerToolControl
+        <AgentToolSettings
           apiPort={49_501}
           agentId="agent_b"
-          workspaceId={WORKSPACE_KEYS[1]}
-          onStatus={(text) => statuses.push(text)}
-          models={[{ model_ref: { provider_id: "test-provider", model_id: "default" }, model: "test-model", custom_llm_provider: "openai", available: true }]}
+          target={TARGETS[1]}
         />,
       );
     });
@@ -415,7 +415,7 @@ describe("工具测试进度轮询的 owner 归属", () => {
     const html = JSON.stringify(renderer.toJSON());
     expect(html).not.toContain("等待测试");
     expect(html).not.toContain("进度 0%");
-    expect(statuses.some((status) => status.includes("已启动"))).toBe(false);
+    expect(html).not.toContain("已启动");
     act(() => renderer.unmount());
   });
 
@@ -435,17 +435,17 @@ describe("工具测试进度轮询的 owner 归属", () => {
         pollRequests += 1;
         return apiSuccessResponse(toolTestRunPayload("tooltest_same_agent", "completed", 100));
       }
-      return undefined;
+      return modelPlanResponse(request);
     }, { token: "tool-resume-owner-token" });
 
-    const firstPage = await renderAndOpen({ agentId: "agent_a", workspaceId: WORKSPACE_KEYS[0] });
+    const firstPage = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
     expect(intervalCallbacks.size).toBeGreaterThan(0);
-    await act(async () => { findButton(firstPage, "composer-tool-close").props.onClick(); });
+    await act(async () => { firstPage.root.findByType("details").props.onToggle({ currentTarget: { open: false } }); });
     await flush();
     expect(intervalCallbacks.size).toBe(0);
     act(() => firstPage.unmount());
 
-    const newPage = await renderAndOpen({ agentId: "agent_a", workspaceId: WORKSPACE_KEYS[0] });
+    const newPage = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
     expect(intervalCallbacks.size).toBeGreaterThan(0);
     await act(async () => { tickIntervals(); });
     await flush();

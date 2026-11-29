@@ -44,6 +44,7 @@ from app.abstractions.workspace_resources import ResourceKind
 from app.abstractions.workspace_resources import (
     ResourceSnapshot as RuntimeResourceSnapshot,
 )
+from app.agents.model_capability_routing import ProviderModelCandidate
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.container import AppContainer, WorkspaceContainerRegistry
 from app.core import session_subtree_delete
@@ -368,7 +369,7 @@ async def _apply_real_fork_compaction(context: ForkIntegrationContext, *, admiss
         registry=ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store),
     )
-    result = await CompactionGenerator(saver=saver, model=model, activation=activation).generate(
+    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
         candidate, budget=SummaryCallBudget(time.time() + 60),
     )
     with saver._storage.storage.read_connection(candidate.session_id, candidate.thread_id) as connection:
@@ -1266,7 +1267,7 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         initial_execution_id="execution-turn-1",
         queue_input=ExecutionQueueInput(
             execution_binding=UserExecutionIdentity("job-turn-1", "turn-1", "admission-turn-1"),
-            message_id="u1", agent_id="default", model=None, queue_dispatch_policy="after_execution",
+            message_id="u1", agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution",
             gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
             created_at=datetime.now(UTC).isoformat(),
         ),
@@ -1334,7 +1335,7 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         initial_execution_id="execution-turn-2",
         queue_input=ExecutionQueueInput(
             execution_binding=UserExecutionIdentity("job-turn-2", "turn-2", "admission-turn-2"),
-            message_id="u2", agent_id="default", model=None, queue_dispatch_policy="after_execution",
+            message_id="u2", agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution",
             gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
             created_at=datetime.now(UTC).isoformat(),
         ),
@@ -1604,7 +1605,7 @@ async def test_child_message_ingest_keeps_exact_attachment_owner_through_source_
     identity = container.job_service.reserve_user_execution_identity()
     container.message_service.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
         execution_binding=identity, message_id=message.message_id, agent_id="default",
-        model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+        model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
         created_at=message.created_at.isoformat(),
     ))
     admission = container.message_service.execution_admission_for_job(
@@ -1660,7 +1661,7 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
         identity = production_fork_container.job_service.reserve_user_execution_identity()
         messages.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
             execution_binding=identity, message_id=message.message_id, agent_id="default",
-            model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+            model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=message.created_at.isoformat(),
         ))
         job_id = identity.job_id
@@ -1679,7 +1680,7 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
             attachments=message.attachments, message_metadata=message.metadata,
             message_created_at=message.created_at.isoformat(),
         )
-        messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
+        messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
         frozen = context.saver.accepted_internal_message(
             source.session_id, thread_id=source_thread, job_id=job_id, message_id=message.message_id, intent=intent,
         )[1]
@@ -1743,7 +1744,7 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
                 MessageCreateRequest(content="读取继承附件"), thread_id=result.thread_id)
             target_identity = production_fork_container.job_service.reserve_user_execution_identity()
             target_messages.accept_user_message(target_message, execution_identity=target_identity, queue_input=ExecutionQueueInput(
-                execution_binding=target_identity, message_id=target_message.message_id, agent_id="default", model=None,
+                execution_binding=target_identity, message_id=target_message.message_id, agent_id="default", model_plan_id="default",
                 queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=target_message.created_at.isoformat(),
             ))
             new_turn = {"turn_id": target_identity.turn_id}
@@ -1822,7 +1823,7 @@ async def test_fork_settlement_retries_retained_upload_pin_without_restart(
     identity = container.job_service.reserve_user_execution_identity()
     container.message_service.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
         execution_binding=identity, message_id=message.message_id, agent_id="default",
-        model=None, queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+        model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
         created_at=message.created_at.isoformat(),
     ))
     admission = container.message_service.execution_admission_for_job(source.session_id, thread_id=source_thread, job_id=identity.job_id)

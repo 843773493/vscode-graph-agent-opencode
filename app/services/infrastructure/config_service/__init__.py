@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from app.agents.model_retry_policy import ModelCooldowns
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import (
     get_user_workspace_config_path,
@@ -206,13 +207,13 @@ class ConfigService(ConfigSourceLayersMixin,
         )
         self._llm_resolution = LlmResolution(
             graph_provider=lambda: self._require_snapshot().graph,
-            default_agent_id_provider=self.get_default_agent_id,
             schema_provider=self._load_schema,
         )
+        self.model_cooldowns = ModelCooldowns()
         self._session_defaults = SessionDefaults(
             workspace_root=self._workspace_root,
             validate_agent_id=self.validate_agent_id,
-            resolve_agent_model=self.resolve_agent_model,
+            resolve_agent_model_plan_id=self.resolve_agent_model_plan_id,
             default_agent_id_provider=self.get_default_agent_id,
         )
 

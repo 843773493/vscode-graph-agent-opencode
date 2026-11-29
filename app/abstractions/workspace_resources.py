@@ -20,6 +20,10 @@ class ResourceAssociationMissing(ValueError):
     """调用的精确 Thread 已不再关联该资源；原操作未派发。"""
 
 
+class ResourceRequestNotDispatched(ValueError):
+    """原传输在发出外部请求前明确拒绝了本次操作。"""
+
+
 class ResourceRequestError(RuntimeError):
     """保留原请求错误；创建回执是尚待领域 owner 核验的传输数据。"""
 

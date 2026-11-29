@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
 from app.abstractions.resource_search import GatewayResourceSearchProtocol
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
@@ -37,6 +38,13 @@ class SessionForkTransportProtocol(Protocol):
 
 class WorkspaceSessionContextAccessError(RuntimeError):
     """模型可通过修正目标标识或提醒用户来处理的跨工作区访问错误。"""
+
+
+class ForkTargetAgentUnavailableError(ClientStateConflictError):
+    """目标 owner 在写入创建意图前拒绝了 Agent 选择。"""
+
+    owner = "fork_target"
+    code = "fork_target_agent_unavailable"
 
 
 class SessionContextSearchPatternError(ValueError):

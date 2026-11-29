@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from time import monotonic
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, StructuredTool, ToolException, tool
 
+from app.abstractions.custom_tool_context import CustomToolConfigProtocol
+from app.abstractions.terminal.resources import (
+    TerminalPluginDisabled,
+    TerminalRequestError,
+)
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools.terminal_command import _build_terminal_input
 from app.agents.tools.terminal_contract import (
@@ -30,13 +35,29 @@ from app.core.turn_execution_scope import get_current_turn_execution_scope
 from app.services.business.terminal_resources.operations import TerminalOperations
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 
+if TYPE_CHECKING:
+    from app.agents.custom_tools import CustomToolFactoryContext
+
+_TERMINAL_SERVICE_ERRORS = (TerminalPluginDisabled, TerminalRequestError, ConnectionError, TimeoutError)
+_TERMINAL_DISABLED_HINT = "当前工作区未启用终端插件。需要终端时，请先让用户在该工作区启用插件。"
+
+
+def apply_terminal_tool_ui(tools: Iterable[BaseTool], config: CustomToolConfigProtocol) -> None:
+    """从当前工作区插件绑定读取终端工具的展示声明。"""
+    for definition in tools:
+        if not isinstance(definition, StructuredTool) or definition.coroutine is None or definition.coroutine.__module__ != __name__:
+            continue
+        ui = config.get_plugin_tool_ui(definition.name, plugin_id="terminal", service_id="http")
+        if ui is not None:
+            definition.metadata = {**(definition.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
+
 
 @asynccontextmanager
 async def _terminal_operation(
-    owner: TerminalResourceOwner, session_id: str | None, context: ToolInvocationContext,
+    owner: TerminalResourceOwner, context: ToolInvocationContext, *, session_id: str | None = None,
 ) -> AsyncIterator[TerminalOperations]:
     binding = context.thread_binding
-    if binding is None or binding.session_id != session_id:
+    if binding is None or (session_id is not None and binding.session_id != session_id):
         raise RuntimeError("Terminal 工具缺少匹配会话的真实 ThreadRuntimeBinding")
     admission = require_current_execution_admission(langgraph_thread_id=binding.thread_id)
     if (admission.session_id, admission.thread_id) != (binding.session_id, binding.thread_id):
@@ -45,12 +66,18 @@ async def _terminal_operation(
     if scope is None or scope.is_closed:
         raise RuntimeError("Terminal 工具缺少活动 execution scope")
     scope.raise_if_cancelled()
-    async with owner.operation(
-        session_id=binding.session_id, thread_id=binding.thread_id,
-        holder_id=scope.turn_stream_id, operation_id=context.require_tool_call_id(),
-        created_by_turn_id=admission.turn_id,
-    ) as operations:
-        yield operations
+    try:
+        async with owner.operation(
+            session_id=binding.session_id, thread_id=binding.thread_id,
+            holder_id=scope.turn_stream_id, operation_id=context.require_tool_call_id(),
+            created_by_turn_id=admission.turn_id,
+        ) as operations:
+            yield operations
+    except _TERMINAL_SERVICE_ERRORS as error:
+        detail = _TERMINAL_DISABLED_HINT if isinstance(error, TerminalPluginDisabled) else str(error)
+        raise ToolException(
+            f"{detail} 如果操作可能已提交，结果尚未确认。请先核实原终端状态和执行结果，再决定是否重发。"
+        ) from error
 
 
 async def _read_pending_output(
@@ -100,7 +127,7 @@ def create_exec_command_tool(
         例如从 workspace 根运行时使用 ``godot_export/game.html``，不要重复写成
         ``project/godot_export/game.html``。
         """
-        async with _terminal_operation(terminal_owner, session_id, invocation_context) as terminal_client:
+        async with _terminal_operation(terminal_owner, invocation_context, session_id=session_id) as terminal_client:
             if not cmd.strip():
                 raise ValueError("cmd 不能为空")
             if shell is not None and not shell.strip():
@@ -110,12 +137,19 @@ def create_exec_command_tool(
             validate_max_output_tokens(max_output_tokens)
             resolved_yield_time_ms = effective_yield_time_ms(yield_time_ms)
             started_at = monotonic()
-            terminal = await terminal_client.create_terminal(
-                retention_scope=retention_scope,
-                title=f"{agent_id} terminal",
-                agent_id=agent_id,
-                cwd=workdir.strip() if workdir is not None else None,
-            )
+            try:
+                terminal = await terminal_client.create_terminal(
+                    retention_scope=retention_scope,
+                    title=f"{agent_id} terminal",
+                    agent_id=agent_id,
+                    cwd=workdir.strip() if workdir is not None else None,
+                )
+            except TerminalPluginDisabled as error:
+                raise ToolException(f"命令尚未提交。{_TERMINAL_DISABLED_HINT}") from error
+            except (TerminalRequestError, ConnectionError, TimeoutError) as error:
+                raise ToolException(
+                    f"未能取得可用终端，命令尚未提交。请检查当前工作区的终端插件运行状态。{error}"
+                ) from error
             terminal_id = str(terminal["terminal_id"])
             run_id = create_uuid_hex()
             start_marker = f"__BOXTEAM_CMD_START_{run_id}__"
@@ -140,12 +174,15 @@ def create_exec_command_tool(
                     f"__boxteam_rc=$?; "
                     f"printf '\\n{done_marker}:%s\\n' \"$__boxteam_rc\"\r"
                 )
-            await terminal_client.write_terminal(
-                terminal_id=terminal_id,
-                data=command_input,
-                source="agent",
-                command=cmd,
-            )
+            try:
+                await terminal_client.write_terminal(
+                    terminal_id=terminal_id,
+                    data=command_input,
+                    source="agent",
+                    command=cmd,
+                )
+            except TerminalPluginDisabled as error:
+                raise ToolException(f"命令尚未提交。{_TERMINAL_DISABLED_HINT}") from error
             deadline = asyncio.get_running_loop().time() + resolved_yield_time_ms / 1000
             output_chunks: list[str] = []
             completion_scan_tail = ""
@@ -211,6 +248,7 @@ def create_exec_command_tool(
             result["cwd_relative"] = terminal["cwd_relative"]
             return result
 
+    exec_command.handle_tool_error = True
     return exec_command
 
 
@@ -232,7 +270,7 @@ def create_write_stdin_tool(
         max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
         """向 exec_command 返回的 session_id 写入字符；空字符用于轮询后台命令。"""
-        async with _terminal_operation(terminal_owner, owner_session_id, invocation_context) as terminal_client:
+        async with _terminal_operation(terminal_owner, invocation_context, session_id=owner_session_id) as terminal_client:
             validate_max_output_tokens(max_output_tokens)
             resolved_yield_time_ms = effective_yield_time_ms(
                 yield_time_ms,
@@ -301,23 +339,19 @@ def create_write_stdin_tool(
                 await terminal_client.complete_terminal(session_id)
             return result
 
+    write_stdin.handle_tool_error = True
     return write_stdin
 
 
-def create_list_terminal_sessions_tool(
-    session_id: str | None,
-    *,
-    terminal_owner: TerminalResourceOwner,
-    invocation_context: ToolInvocationContext,
-) -> BaseTool:
-    """创建当前 Agent Session 的终端执行列表工具。"""
+def create_list_terminal_sessions_tool(context: CustomToolFactoryContext) -> BaseTool:
+    """创建当前 Thread 的终端执行列表工具。"""
 
     @tool("list_terminal_sessions")
     async def list_terminal_sessions(
         include_completed: bool = False,
     ) -> dict[str, Any]:
-        """列出当前 Agent Session 拥有的终端执行；默认只返回活动执行。"""
-        async with _terminal_operation(terminal_owner, session_id, invocation_context) as terminal_client:
+        """列出与当前 Thread 关联的终端执行；默认只返回活动执行。"""
+        async with _terminal_operation(context.terminal_resource_owner, context.invocation_context) as terminal_client:
             terminals = await terminal_client.list_resources()
             active_statuses = {"created", "running"}
             visible = [
@@ -345,23 +379,17 @@ def create_list_terminal_sessions_tool(
                 ]
             }
 
+    list_terminal_sessions.handle_tool_error = True
     return list_terminal_sessions
 
 
-def create_kill_terminal_tool(
-    session_id: str | None,
-    *,
-    terminal_owner: TerminalResourceOwner,
-    invocation_context: ToolInvocationContext,
-) -> BaseTool:
-    """创建终止当前 Agent Session 所属终端执行的工具。"""
-
-    owner_session_id = session_id
+def create_kill_terminal_tool(context: CustomToolFactoryContext) -> BaseTool:
+    """创建终止当前 Thread 可操作的终端执行的工具。"""
 
     @tool("kill_terminal")
     async def kill_terminal(session_id: str) -> dict[str, Any]:
         """终止 exec_command 返回的 session_id 及其完整进程树。"""
-        async with _terminal_operation(terminal_owner, owner_session_id, invocation_context) as terminal_client:
+        async with _terminal_operation(context.terminal_resource_owner, context.invocation_context) as terminal_client:
             terminal = await terminal_client.get_resource(session_id)
             pending_output, _ = await _read_pending_output(
                 terminal_client=terminal_client,
@@ -392,4 +420,5 @@ def create_kill_terminal_tool(
                 "output": output,
             }
 
+    kill_terminal.handle_tool_error = True
     return kill_terminal

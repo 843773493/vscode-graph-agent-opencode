@@ -106,11 +106,11 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             "supports_reasoning": {"reasoning_content": False},
         },
     }
-    for agent in workspace_settings["agents"].values():
-        if "model" in agent:
-            agent["model"] = {'primary': {'provider_id': 'primary', 'model_id': 'default'}, 'fallbacks': []}
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
+    }}
     source["$schema"] = "./workspace_schema.jsonc"
-    source["config_version"] = 4
+    source["config_version"] = 5
     dummy_config = json.dumps(source, ensure_ascii=False, indent=2) + "\n"
     config_path.write_text(dummy_config, encoding="utf-8")
     Path(integration_workspace_config_path).write_text(dummy_config, encoding="utf-8")

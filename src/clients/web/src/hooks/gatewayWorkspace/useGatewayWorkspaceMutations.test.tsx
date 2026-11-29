@@ -77,7 +77,6 @@ function session(sessionId: string): Session {
     scope: "workspace",
     title: "测试会话",
     title_source: "user",
-    current_agent_id: "default",
     parent_session_id: null,
     created_at: "2026-09-01T00:00:00Z",
     updated_at: "2026-09-01T00:00:00Z",

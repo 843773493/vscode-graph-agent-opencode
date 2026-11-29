@@ -26,6 +26,9 @@ import { workspaceActionCommands } from '../search/workspaceActions.js';
 import { workspaceOwnerFromKey, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { notifyPluginCommandGatewayReconnected } from '../extensions/pluginCommands.js';
 import { watchChannelSnapshot } from '../../../web/src/api/gateway/channels.js';
+import { ConfigurationProxyFields } from '../../../web/src/components/settings/ConfigurationProxyFields.js';
+import { definitionObject, definitionValue } from '../../../web/src/components/settings/ConfigurationEntities.js';
+import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import type { SessionNavigation } from '../sessionNavigation.js';
 import type { SourceSettings } from './editor.js';
 import { settingsCategories, type SettingsCategory, type SettingsCategoryOptions } from './categories.js';
@@ -33,9 +36,10 @@ import { t } from '../../../shared/core/i18n/index.js';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', theme: 'client', channels: 'plugins' } as const;
+const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', theme: 'client', channels: 'plugins', network: 'network' } as const;
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
-  runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', theme: 'gateway.theme.backgroundImage', channels: 'channels.title' } as const;
+  runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', theme: 'gateway.theme.backgroundImage',
+  channels: 'channels.title', network: 'settings.category.network' } as const;
 
 /** 管理内容与配置树共用同一 Settings Pane；原生工具栏只切换内容，不再创建控制中心。 */
 export class SettingsManagementView extends Disposable {
@@ -46,7 +50,7 @@ export class SettingsManagementView extends Disposable {
   private readonly ready: Promise<void>;
   private category: SettingsCategory = 'client';
   private source?: SourceSettings;
-  private page?: GatewaySettingsPage;
+  private page?: GatewaySettingsPage | 'network';
   private request: SettingsCategoryOptions = {};
   private dialog?: 'ssh' | 'external-device';
   private revision = 0;
@@ -101,13 +105,17 @@ export class SettingsManagementView extends Disposable {
     } else this.dialog = undefined;
     this.category = category; this.source = source; this.request = request;
     const localConnections = category === 'connections' && source?.location.gateway_id === workspaceContext.getSnapshot().gatewayId;
-    this.page = searching ? undefined : request.managementPage ?? (preservePage ? previousPage : localConnections ? 'connections' : undefined);
+    this.page = searching ? undefined : category === 'network' ? (source ? 'network' : undefined)
+      : request.managementPage ?? (preservePage ? previousPage : localConnections ? 'connections' : undefined);
     if (this.page && pageCategory[this.page] !== category) this.page = undefined;
     if (this.page === 'channels' && source?.location.workspace_id) this.page = undefined;
     this.updateActions(); this.render();
   }
   hide(): void { this.page = undefined; this.dialog = undefined; this.surface.render(null); this.element.style.display = 'none'; this.visible(false); this.updateActions(); }
   setVisible(visible: boolean): void { this.paneVisible = visible; this.updateActions(); this.render(); }
+  updateConfiguration(source: SourceSettings): void {
+    if (this.page === 'network' && this.paneVisible && this.source === source) this.renderNetwork(source);
+  }
   focus(): void { if (!this.surface.focus('button, input, select, summary')) this.toolbar.focus(); }
   private run(action: () => Promise<unknown> | void): void {
     this.ready.then(() => { this.lifetime.check(); return action(); }).catch(error => {
@@ -120,6 +128,18 @@ export class SettingsManagementView extends Disposable {
     this.actions.clear();
     const action = (id: string, label: string, icon: string, run: () => Promise<unknown> | void) =>
       this.actions.add(new Action(id, label, ThemeIcon.asClassName(ThemeIcon.fromId(icon)), true, () => this.run(run)));
+    if (this.page === 'network' && this.source) {
+      const source = this.source;
+      const save = action('settings.network.save', t('configuration.entities.save'), 'save', async () => { await source.model.save(); });
+      save.enabled = source.document.writable;
+      this.toolbar.setActions([save], [
+        action('settings.network.source', t('configuration.entities.openJsonc'), 'json', () =>
+          this.commands.executeCommand('boxteam.settings.openSource', { location: source.location })),
+        action('settings.network.secrets', t('settings.secrets.manage'), 'key', () =>
+          this.commands.executeCommand('boxteam.settings.secrets', source.location)),
+      ]);
+      return;
+    }
     const openPage = (page: GatewaySettingsPage) => {
       // 入口连接和设备授权由当前入口 Gateway 持有，不能冒充远端的管理目录。
       if (['connections', 'credentials'].includes(page) && this.source?.location.gateway_id !== this.lifetime.entryGatewayId) {
@@ -189,6 +209,7 @@ export class SettingsManagementView extends Disposable {
     this.body.style.display = this.page ? '' : 'none';
     this.visible(!!this.page);
     if (!this.page || !this.paneVisible) { this.surface.render(null); return; }
+    if (this.page === 'network') { this.renderNetwork(this.source!); return; }
     const location = this.source?.location;
     const snapshot = workspaceContext.getSnapshot();
     const workspaces = this.page === 'runtime' ? snapshot.workspaces.filter(workspace => workspace.gateway_id === location?.gateway_id) : snapshot.workspaces;
@@ -233,5 +254,25 @@ export class SettingsManagementView extends Disposable {
         return this.configuration.updateValue(APPEARANCE_SETTING, { ...current, overrides: { ...current.overrides, background: value } }, {}, ConfigurationTarget.USER);
       }} />
     </WarmConfirmProvider>);
+  }
+
+  private renderNetwork(source: SourceSettings): void {
+    try {
+      const draft = source.readDraft(), path = ['network', 'proxy'];
+      const local = definitionValue(draft, ['settings', ...path]);
+      const inherited = definitionValue(source.document.source_inherited, path);
+      this.surface.render(<div className="settings-network-content">
+        <ConfigurationProxyFields key={source.resource.toString()}
+          local={local === undefined ? undefined : definitionObject(local)}
+          inherited={inherited === undefined ? undefined : definitionObject(inherited)}
+          disabled={!source.document.writable} allowInherit={typeof draft.extends === 'string'}
+          onChange={value => {
+            try { this.lifetime.check(); source.editPath(path, value); }
+            catch (error) { this.notifications.error(errorSummary(error)); }
+          }} />
+      </div>);
+    } catch (error) {
+      this.surface.render(<div className="settings-network-content"><p role="alert">{errorSummary(error)}</p></div>);
+    }
   }
 }

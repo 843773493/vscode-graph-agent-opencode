@@ -125,6 +125,62 @@ async def test_status_reads_use_exit_notification_without_polling_process(
         process.is_alive.side_effect = None
 
 
+async def test_ready_checks_runtime_services_independent_of_display_and_order(blocked_plugin):
+    owner, _, binding = blocked_plugin
+    slot = owner.slots[owner.key(binding)]
+    declaration = slot.declaration.model_dump()
+    services = [
+        {"service_id": "echo", "service_type": "terminal", "protocol": "http"},
+        {"service_id": "socket", "service_type": "terminal", "protocol": "websocket"},
+    ]
+    declaration["contributes"]["services"] = [{**service, "ui": {"tools": {
+        "inspect": {"activity": {"running": {"en": "Inspecting"}}},
+    }}} for service in services]
+    slot.declaration = ServicePluginManifest.model_validate(declaration)
+    payload = {**slot.receipt.model_dump(), "services": list(reversed(services)),
+        "capabilities": ["status", "shutdown", "observation"]}
+    receipt = PluginInstanceStatus.model_validate(payload)
+    owner._check_receipt(slot, receipt, receipt.instance_id)
+    for change in (
+        {"gateway_id": "other"}, {"instance_id": "other"}, {"package_version": "9.0.0"},
+        {"services": services[:1]}, {"services": [*services, {**services[0], "service_id": "extra"}]},
+        {"services": [services[0], {**services[1], "protocol": "http"}]},
+        {"capabilities": ["status", "shutdown"]},
+    ):
+        with pytest.raises(ValueError, match="身份、合同或服务清单|必需管理能力"):
+            owner._check_receipt(slot, PluginInstanceStatus.model_validate({**payload, **change}), receipt.instance_id)
+
+
+async def test_command_registrations_allow_extensions_and_order_but_check_routes(blocked_plugin):
+    owner, _, binding = blocked_plugin
+    slot = owner.slots[owner.key(binding)]
+    declaration = slot.declaration.model_dump()
+    declaration["requires"].append({"extension_point": "commands", "version": 1})
+    declaration["contributes"]["commands"] = [{"id": key, "title": key, "handler": key,
+        "arguments_schema": {}, "result_schema": {}} for key in ("first", "second")]
+    slot.declaration = ServicePluginManifest.model_validate(declaration)
+    commands = [{"command_id": key, "handler": key, "registration_id": key,
+        "future_optional": {"hint": key}} for key in ("second", "first")]
+    payload = {"instance_id": slot.receipt.instance_id, "commands": commands, "future_optional": True}
+    original_client = owner.client
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))) as client:
+        owner.client = client
+        try:
+            actual = await owner._command_registrations(slot, slot.receipt.instance_id, "http://plugin", "private")
+            assert set(actual) == {"first", "second"}
+            assert actual["first"].registration_id == "first"
+            for change in (
+                {"instance_id": "other"}, {"commands": commands[:1]}, {"commands": commands * 2},
+                {"commands": [{**command, "registration_id": "duplicate"} for command in commands]},
+                {"commands": [{**command, "handler": "wrong"} for command in commands]},
+            ):
+                payload = {"instance_id": slot.receipt.instance_id, "commands": commands, **change}
+                with pytest.raises(ValueError, match="实际注册与精确清单或实例不符"):
+                    await owner._command_registrations(slot, slot.receipt.instance_id, "http://plugin", "private")
+        finally:
+            owner.client = original_client
+
+
 @pytest.mark.parametrize("workspace_id", [None, "workspace-owner"])
 @pytest.mark.parametrize("operation", ["disable", "new-disabled", "switch-disabled"])
 async def test_disabled_candidate_checks_compatibility_except_when_closing_original_binding(

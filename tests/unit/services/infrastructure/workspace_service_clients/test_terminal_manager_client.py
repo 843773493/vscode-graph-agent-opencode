@@ -147,6 +147,7 @@ async def test_revision_and_one_use_grant_consume_internal_owner_transport(
     ("read", "/private/terminal", "envelope.data"),
     ("read", {"terminal": "/private/terminal"}, "envelope.terminal"),
     ("grant", "/private/terminal", "grant.data"),
+    ("grant", {"grant_token": "temporary-grant-secret"}, "grant.service"),
     ("get", _terminal_record("/private/terminal"), "terminal"),
 ])
 async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_client(
@@ -154,8 +155,10 @@ async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_c
     caplog: pytest.LogCaptureFixture, operation: str, data: object, stage: str, resource_http,
 ) -> None:
     response = {"data": data}
-    resource_http(lambda request: httpx.Response(200, json=response, headers={
-        "X-BoxTeam-Plugin-Instance-Id": "original", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test"}))
+    headers = {} if stage == "grant.service" else {
+        "X-BoxTeam-Plugin-Instance-Id": "original", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
+    }
+    resource_http(lambda request: httpx.Response(200, json=response, headers=headers))
     with caplog.at_level(logging.ERROR), pytest.raises(TypeError) as caught:
         if operation == "list":
             await terminal_manager_client.list_resources()
@@ -166,8 +169,12 @@ async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_c
         else:
             await terminal_manager_client.get_resource(TERMINAL_ID)
     assert str(caught.value) == f"终端管理器响应协议错误: stage={stage}；请查看工作区终端服务日志"
-    diagnostic = data if stage == "terminal" else response
-    assert any(isinstance(record.args, tuple) and record.args[-1] == diagnostic for record in caplog.records)
+    diagnostic, = [record for record in caplog.records if "终端传输响应协议错误" in record.getMessage()]
+    if operation == "grant":
+        assert diagnostic.args[-1] is None
+        assert "temporary-grant-secret" not in caplog.text
+    else:
+        assert isinstance(diagnostic.args, tuple) and diagnostic.args[-1] == (data if stage == "terminal" else response)
     if stage == "terminal":
         assert isinstance(caught.value.__cause__, TypeError)
         assert str(caught.value.__cause__) == "Terminal 状态不在协议范围内: /private/terminal"

@@ -20,8 +20,6 @@ from app.agents.tools.goal import create_goal_tools
 from app.agents.tools.python_execution import create_python_execution_tool
 from app.agents.tools.terminal import (
     create_exec_command_tool,
-    create_kill_terminal_tool,
-    create_list_terminal_sessions_tool,
     create_write_stdin_tool,
 )
 from app.agents.tools.testing import create_test_tool
@@ -55,6 +53,7 @@ def build_default_tools(
     include_test_tools: bool = False,
     include_team_tools: bool = False,
     filesystem_permissions: list[FilesystemPermission] | None = None,
+    agents: dict[str, dict[str, object]] | None = None,
 ) -> list[BaseTool]:
     """装配固定默认工具；策略过滤由调用方负责。"""
     if session_subagent_service is None:
@@ -91,16 +90,6 @@ def build_default_tools(
             terminal_owner=terminal_resource_owner,
             invocation_context=invocation_context,
         ),
-        create_list_terminal_sessions_tool(
-            session_id=session_id,
-            terminal_owner=terminal_resource_owner,
-            invocation_context=invocation_context,
-        ),
-        create_kill_terminal_tool(
-            session_id=session_id,
-            terminal_owner=terminal_resource_owner,
-            invocation_context=invocation_context,
-        ),
         *build_agent_collaboration_tools(
             session_id=session_id,
             agent_id=agent_id,
@@ -109,6 +98,7 @@ def build_default_tools(
             invocation_context=invocation_context,
             session_communication_service=session_communication_service,
             include_team_tools=include_team_tools,
+            agents=agents,
         ),
     ]
     if goal_service is not None:

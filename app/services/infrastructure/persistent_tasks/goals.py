@@ -304,19 +304,34 @@ class TaskGoals:
         if goal.thread_id != self._goal_thread(goal.session_id, creation):
             raise ValueError("Goal 迁移归属与权威 main Thread 不一致")
         with self._transaction() as connection:
-            key = f"goal.json:{goal.session_id}"
-            imported = connection.execute("SELECT source_hash,task_id FROM persistent_task_imports WHERE workspace_id=? AND source_key=?",
-                                          (self.workspace_id, key)).fetchone()
-            if imported is not None:
-                if tuple(imported) != (source_hash, goal.goal_id):
-                    raise RuntimeError("Goal 旧文件与已导入指纹冲突")
+            current, imported = self.check_goal_import(connection, self.workspace_id, goal, source_hash)
+            if imported:
                 return
-            current = self._goal(connection, self.workspace_id, goal.session_id, goal.thread_id)
-            if current is not None and current != goal:
-                raise RuntimeError("Goal 旧文件与统一任务 owner 冲突")
             if current is None:
                 self._write_goal(connection, goal)
-            connection.execute("INSERT INTO persistent_task_imports VALUES (?,?,?,?)", (self.workspace_id, key, source_hash, goal.goal_id))
+            connection.execute("INSERT INTO persistent_task_imports VALUES (?,?,?,?)",
+                               (self.workspace_id, f"goal.json:{goal.session_id}", source_hash, goal.goal_id))
+
+    @classmethod
+    def check_goal_import(
+        cls, connection: sqlite3.Connection, workspace_id: str, goal: SessionGoalStateDTO, source_hash: str,
+    ) -> tuple[SessionGoalStateDTO | None, bool]:
+        imported = connection.execute(
+            "SELECT source_hash,task_id FROM persistent_task_imports WHERE workspace_id=? AND source_key=?",
+            (workspace_id, f"goal.json:{goal.session_id}"),
+        ).fetchone()
+        if imported is not None:
+            if tuple(imported) != (source_hash, goal.goal_id):
+                raise RuntimeError("Goal 旧文件与已导入指纹冲突")
+            return None, True
+        current = cls._goal(connection, workspace_id, goal.session_id, goal.thread_id)
+        if current is not None and current != goal:
+            raise RuntimeError("Goal 旧文件与统一任务 owner 冲突")
+        if current is None and connection.execute(
+            "SELECT 1 FROM persistent_tasks WHERE task_id=?", (goal.goal_id,),
+        ).fetchone():
+            raise RuntimeError("Goal 旧文件的任务身份已被使用")
+        return current, False
 
     def goal_abort_fork(self, record: SessionCreationRecord) -> None:
         # capture 失败可能发生在物理节点建立前；撤销只认原 journal，不能依赖目录存在。

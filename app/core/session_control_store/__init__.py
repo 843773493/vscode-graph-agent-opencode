@@ -126,7 +126,7 @@ def _store_failure(path: object, stage: str, reason: str, error: BaseException |
 
 
 # 同一 Session 的不同控制库句柄共享提交信号；观察不创建数据库或周期读取。
-_commit_observers: dict[Path, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+_commit_observers: dict[tuple[Path, str | None], set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 _commit_observers_lock = threading.RLock()
 
 
@@ -153,7 +153,7 @@ class SessionControlStore(
     不迁移、不回填；当前 GraphBinding 仍由 thread_catalog 唯一持有。
     """
 
-    SCHEMA_VERSION = 21
+    SCHEMA_VERSION = 23
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):
@@ -226,18 +226,18 @@ class SessionControlStore(
         self._collaboration_publication = callback
         self._publication_lock = publication_lock
 
-    def _notify_committed(self) -> None:
+    def _notify_committed(self, *, thread_id: str | None = None) -> None:
         with _commit_observers_lock:
-            for loop, changed in _commit_observers.get(self.database_path, ()):
+            for loop, changed in _commit_observers.get((self.database_path, thread_id), ()):
                 loop.call_soon_threadsafe(changed.set)
 
     @classmethod
-    async def changes(cls, database_path: Path) -> AsyncIterator[None]:
-        path = database_path.resolve()
+    async def changes(cls, database_path: Path, *, thread_id: str | None = None) -> AsyncIterator[None]:
+        key = database_path.resolve(), thread_id
         loop, changed = asyncio.get_running_loop(), asyncio.Event()
         listener = loop, changed
         with _commit_observers_lock:
-            _commit_observers.setdefault(path, set()).add(listener)
+            _commit_observers.setdefault(key, set()).add(listener)
         try:
             yield None
             while True:
@@ -246,10 +246,10 @@ class SessionControlStore(
                 yield None
         finally:
             with _commit_observers_lock:
-                listeners = _commit_observers[path]
+                listeners = _commit_observers[key]
                 listeners.remove(listener)
                 if not listeners:
-                    del _commit_observers[path]
+                    del _commit_observers[key]
 
     def _begin_immediate(self) -> None:
         """开启写事务（BEGIN IMMEDIATE），锁冲突转明确领域错误。
@@ -284,7 +284,7 @@ class SessionControlStore(
             raise RuntimeError(_store_failure(self.database_path, "BEGIN IMMEDIATE", reason, error)) from error
 
     @contextmanager
-    def _write_transaction(self) -> Iterator[sqlite3.Connection]:
+    def _write_transaction(self, *, notify: bool = True) -> Iterator[sqlite3.Connection]:
         """单个写事务：BEGIN IMMEDIATE 内先验证后写入。
 
         正常退出（含事务体内 ``return``）一律 COMMIT，任何异常（包括
@@ -301,7 +301,8 @@ class SessionControlStore(
             try:
                 yield self._connection
                 self._connection.execute("COMMIT")
-                self._notify_committed()
+                if notify:
+                    self._notify_committed()
             except BaseException as error:
                 self._collaboration_notifications.clear()
                 try:

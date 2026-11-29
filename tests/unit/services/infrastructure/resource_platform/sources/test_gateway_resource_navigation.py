@@ -259,7 +259,8 @@ async def test_unrecognized_http_failure_keeps_status_and_diagnostics_without_pu
     assert error.response.status_code == status and error.response.json()["detail"] == detail
     assert public_failure_message(error) == str(error)
     assert uri in str(error) and f"status={status}" in str(error)
-    assert "navigation-http-sentinel" not in str(error) and "source-gateway.test" not in str(error)
+    assert "navigation-http-sentinel" not in str(error)
+    assert "source-gateway.test" in str(error)
     assert isinstance(error.__cause__, httpx.HTTPStatusError) and error.__cause__.response is error.response
     assert "navigation-http-sentinel" in caplog.text
     assert len(received) == 1 and (workspace / "file.txt").read_text() == "SOURCE DECOY"
@@ -278,4 +279,4 @@ def test_http_failure_adaptation_preserves_original_exception_and_is_not_logged_
     assert original.__notes__[0] == "原始附注" and "navigation-http-sentinel" in original.__notes__[1]
     assert navigation_http_error(failure, uri=uri, request_id="req-projection") is failure
     record, = caplog.records
-    assert record.exc_info is not None and record.exc_info[1] is original
+    assert type(original).__name__ in record.getMessage() and str(original) in record.getMessage()

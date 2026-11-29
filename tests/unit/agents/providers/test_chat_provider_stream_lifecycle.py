@@ -5,11 +5,9 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessageChunk, HumanMessage
-from langchain_litellm import ChatLiteLLM
 
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 from app.core.failures import is_provider_failure
-from app.runtime.network_proxy import ProxyRoutes
 from app.core.model_delta_context import (
     reset_current_model_delta_sink,
     set_current_model_delta_sink,
@@ -20,6 +18,7 @@ from app.core.turn_execution_scope import (
     reset_current_turn_execution_scope,
     set_current_turn_execution_scope,
 )
+from app.runtime.network_proxy import ProxyRoutes
 
 DIRECT_PROXY_ROUTES = ProxyRoutes(())
 
@@ -329,11 +328,10 @@ async def test_chat_provider_call_marks_and_preserves_original_exception(
     error = UpstreamError("upstream unavailable")
     error.__cause__ = cause
 
-    async def fail_upstream(self, **_kwargs):
-        del self
+    async def fail_upstream(**_kwargs):
         raise error
 
-    monkeypatch.setattr(ChatLiteLLM, "acompletion_with_retry", fail_upstream)
+    monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", fail_upstream)
     model = BoxteamLiteLLMChatModel(
         model="test-model",
         api_key="test-key",

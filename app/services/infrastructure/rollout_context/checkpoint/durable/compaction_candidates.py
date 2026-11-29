@@ -459,7 +459,7 @@ class RolloutCompactionCandidates:
             row = connection.execute(
                 "SELECT execution.outcome,call.assembly_id,call.model_call_id,execution.execution_id "
                 "FROM storage_commits admission JOIN executions execution ON execution.execution_id=admission.subject_id "
-                "LEFT JOIN model_calls call ON call.execution_id=execution.execution_id "
+                "LEFT JOIN model_calls call ON call.model_call_id=execution.last_model_call_id AND call.outcome='completed' "
                 "WHERE admission.commit_kind='execution_admission' AND admission.status='committed' "
                 "AND json_extract(admission.metadata_json,'$.request_input.reference.task_id')=? "
                 "AND json_extract(admission.metadata_json,'$.request_input.reference.plan_id')=?",
@@ -468,18 +468,21 @@ class RolloutCompactionCandidates:
             if not row:
                 return None
             if len(row) != 1:
-                raise ValueError("source-mismatch: 单次摘要请求对应多个模型调用")
+                raise ValueError("source-mismatch: 同一摘要请求对应多个已受理执行")
             outcome, assembly, model_call, execution = row[0]
             if outcome != "completed":
                 return outcome, None
+            if assembly is None or model_call is None:
+                raise ValueError("source-mismatch: 摘要执行缺少已接纳的模型调用")
             snapshot = self._context.assemblies.get_context_assembly(
                 frozen.session_id, frozen.thread_id, assembly_id=assembly, checkpoint_ns=frozen.checkpoint_ns,
             )
             dispatch = SealedContextDispatchRef.from_snapshot(snapshot, checkpoint_ns=frozen.checkpoint_ns,
-                                                             attempt_key=plan_id, callback_model_call_id=model_call)
+                                                             attempt_key=snapshot.plan_id, callback_model_call_id=model_call)
             ids = tuple(value[0] for value in connection.execute(
                 "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output' AND status='completed' "
-                "ORDER BY item_sequence", (execution,),
+                "AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? "
+                "ORDER BY item_sequence", (execution, model_call),
             ))
             items = self._storage.read_items(frozen.session_id, frozen.thread_id, item_ids=ids,
                                              checkpoint_ns=frozen.checkpoint_ns, connection=connection)
@@ -800,19 +803,18 @@ class RolloutCompactionCandidates:
                 "SELECT execution.execution_origin,execution.turn_id,execution.outcome,call.outcome "
                 "FROM executions execution JOIN model_calls call USING(execution_id) "
                 "WHERE execution.session_id=? AND execution.thread_id=? AND execution.execution_id=? "
-                "AND call.model_call_id=? AND call.assembly_id=?",
+                "AND call.model_call_id=? AND call.assembly_id=? AND execution.last_model_call_id=call.model_call_id",
                 (frozen.session_id, frozen.thread_id, dispatch_ref.execution_id,
                  dispatch_ref.sealed_model_call_id, dispatch_ref.assembly_id),
             ).fetchone()
             if completed != ("internal", None, "completed", "completed"):
                 raise ValueError("compaction-result-unconfirmed: 派生执行尚未确认完成")
             admission = connection.execute(
-                "SELECT json_extract(metadata_json,'$.request_input.reference.plan_id'),"
-                "json_extract(metadata_json,'$.request_input.reference.task_id') FROM storage_commits "
+                "SELECT json_extract(metadata_json,'$.request_input.reference.task_id') FROM storage_commits "
                 "WHERE subject_id=? AND commit_kind='execution_admission' AND status='committed'",
                 (dispatch_ref.execution_id,),
             ).fetchone()
-            if admission != (snapshot.plan_id, frozen.task_id):
+            if admission != (frozen.task_id,):
                 raise ValueError("source-mismatch: 派生请求不属于当前候选和任务")
             outputs = connection.execute(
                 "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output' "

@@ -22,7 +22,7 @@ from tests.integration.clients.web.persistent_tasks.test_management import (
     product_case as product_case,  # noqa: PLC0414
 )
 from tests.integration.clients.web.persistent_tasks.test_management import (
-    recovery_case as recovery_case,  # noqa: PLC0414
+    product_workspace as product_workspace,  # noqa: PLC0414
 )
 from tests.support.api_helpers import create_session
 from tests.support.goal_control import goal_control_payload

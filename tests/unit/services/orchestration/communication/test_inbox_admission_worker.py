@@ -78,7 +78,8 @@ def harness(tmp_path: Path) -> Iterator[StoreHarness]:
     session_store = SessionControlStore(tmp_path / "session-control.sqlite")
     try:
         session_store.initialize_main_thread(
-            f"thr_{create_uuid_hex()}", DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            f"thr_{create_uuid_hex()}", DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         session_store.initialize_fence("active", 1)
         yield StoreHarness(

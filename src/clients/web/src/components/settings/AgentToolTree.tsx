@@ -38,13 +38,12 @@ function ariaPressed(
   return state === "mixed" ? "mixed" : state === "on";
 }
 
-export default function ComposerToolTree({
+export default function AgentToolTree({
   groups,
   loading,
   savingToolIds,
   runs,
   testingTools,
-  canRunTests,
   collapsedGroups,
   onToggleCollapsed,
   onToggleGroupCapability,
@@ -57,7 +56,6 @@ export default function ComposerToolTree({
   savingToolIds: Set<string>;
   runs: Map<string, ToolTestRun>;
   testingTools: Set<string>;
-  canRunTests: boolean;
   collapsedGroups: Set<string>;
   onToggleCollapsed: (groupId: string) => void;
   onToggleGroupCapability: (
@@ -201,7 +199,7 @@ export default function ComposerToolTree({
                         <button
                           type="button"
                           className="composer-tool-test-button"
-                          disabled={!tool.test_supported || running || !canRunTests}
+                          disabled={!tool.test_supported || running}
                           title={
                             tool.test_supported
                               ? t("composer.tools.testNamed", tool.name)

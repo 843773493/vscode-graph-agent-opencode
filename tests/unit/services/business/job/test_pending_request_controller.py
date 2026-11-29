@@ -133,7 +133,7 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
             message_id=message_id, session_id=session_id, thread_id=thread_id, role=MessageRole.user,
             content=content, created_at=now, updated_at=now,
         ), execution_identity=binding, queue_input=ExecutionQueueInput(
-            execution_binding=binding, message_id=message_id, agent_id="default", model=None,
+            execution_binding=binding, message_id=message_id, agent_id="default", model_plan_id="default",
             queue_dispatch_policy=queue_dispatch_policy, gateway_id=None, request_id=None, created_at=now.isoformat(),
         ))
         return await service.start_job(
@@ -423,7 +423,7 @@ async def test_pending_request_uses_safe_display_content(job_service_factory,
     assert internal.content == "生成分支已结束，主会话正在处理返回结果。"
     assert "generated_session_result" not in internal.content
     assert "secret_route" not in internal.message_metadata
-    assert "boxteam_session_model" not in internal.message_metadata
+    assert "boxteam_model_plan_id" not in internal.message_metadata
 
 
 @pytest.mark.asyncio
@@ -549,7 +549,7 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
                 message_id=message_id, session_id=session_id, thread_id=thread,
                 role=MessageRole.user, content=message_id, created_at=now, updated_at=now,
             ), execution_identity=binding, queue_input=ExecutionQueueInput(
-                execution_binding=binding, message_id=message_id, agent_id="default", model=None,
+                execution_binding=binding, message_id=message_id, agent_id="default", model_plan_id="default",
                 queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat(),
             ))
             jobs[message_id] = await service.start_job(

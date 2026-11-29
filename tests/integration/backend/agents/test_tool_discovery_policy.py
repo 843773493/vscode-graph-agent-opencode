@@ -24,7 +24,7 @@ from tests.integration.backend.agents.test_mcp_connection_control import (
     product_case as product_case,  # noqa: PLC0414 - 同一 Gateway／Backend 装具
 )
 from tests.integration.backend.agents.test_mcp_connection_control import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 本文件正式工作区
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式工作区
 )
 from tests.integration.backend.agents.test_mcp_connection_wait import authorize
 from tests.support.api_helpers import create_session, with_message_run_operation_id

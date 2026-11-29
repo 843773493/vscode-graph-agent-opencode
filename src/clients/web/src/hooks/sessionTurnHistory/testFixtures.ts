@@ -38,7 +38,6 @@ export function session(): Session {
     uri: `boxteam://workspace/${WORKSPACE_ID}/resources/session/${SESSION_ID}`,
     scope: "workspace",
     title: "渐进 Turn 历史",
-    current_agent_id: "default",
     created_at: "2026-07-28T00:00:00Z",
     updated_at: "2026-07-28T00:00:00Z",
   };

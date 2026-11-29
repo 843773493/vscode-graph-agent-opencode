@@ -28,6 +28,16 @@ class PluginServiceContribution(_message.Message):
     ui: _tool_ui_pb2.PluginServiceUi
     def __init__(self, service_id: _Optional[str] = ..., service_type: _Optional[str] = ..., protocol: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.PluginServiceUi, _Mapping]] = ...) -> None: ...
 
+class PluginServiceDescriptor(_message.Message):
+    __slots__ = ("service_id", "service_type", "protocol")
+    SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_TYPE_FIELD_NUMBER: _ClassVar[int]
+    PROTOCOL_FIELD_NUMBER: _ClassVar[int]
+    service_id: str
+    service_type: str
+    protocol: str
+    def __init__(self, service_id: _Optional[str] = ..., service_type: _Optional[str] = ..., protocol: _Optional[str] = ...) -> None: ...
+
 class PluginToolBinding(_message.Message):
     __slots__ = ("tool_id", "contract_version", "schema_hash", "service_id")
     TOOL_ID_FIELD_NUMBER: _ClassVar[int]
@@ -69,6 +79,18 @@ class PluginCommandContribution(_message.Message):
     required_capabilities: _containers.RepeatedScalarFieldContainer[str]
     enablement: str
     def __init__(self, id: _Optional[str] = ..., title: _Optional[str] = ..., category: _Optional[str] = ..., handler: _Optional[str] = ..., arguments_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., enablement: _Optional[str] = ...) -> None: ...
+
+class PluginCommandDescriptor(_message.Message):
+    __slots__ = ("id", "handler", "arguments_schema", "result_schema")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    HANDLER_FIELD_NUMBER: _ClassVar[int]
+    ARGUMENTS_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    RESULT_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    handler: str
+    arguments_schema: _struct_pb2.Struct
+    result_schema: _struct_pb2.Struct
+    def __init__(self, id: _Optional[str] = ..., handler: _Optional[str] = ..., arguments_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
 
 class PluginMenuContribution(_message.Message):
     __slots__ = ("id", "location", "command_id", "group", "order", "when")
@@ -135,6 +157,20 @@ class PluginChannelContribution(_message.Message):
     registration_methods: _containers.RepeatedScalarFieldContainer[str]
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class PluginChannelDescriptor(_message.Message):
+    __slots__ = ("id", "service_id", "contract_version", "registration_methods", "capabilities")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
+    CONTRACT_VERSION_FIELD_NUMBER: _ClassVar[int]
+    REGISTRATION_METHODS_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    service_id: str
+    contract_version: int
+    registration_methods: _containers.RepeatedScalarFieldContainer[str]
+    capabilities: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, id: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class PluginThemeBackground(_message.Message):
     __slots__ = ("image", "position", "size", "overlay")
@@ -312,6 +348,30 @@ class PluginBinding(_message.Message):
     workspace_id: str
     enabled: bool
     def __init__(self, package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., package_version: _Optional[str] = ..., workspace_id: _Optional[str] = ..., enabled: _Optional[bool] = ...) -> None: ...
+
+class PluginRuntimeIdentity(_message.Message):
+    __slots__ = ("package_id", "package_version", "plugin_id", "instance_scope", "workspace_id", "instance_id", "management_protocol_version", "extension_contract_version", "services", "gateway_id")
+    PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_SCOPE_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    MANAGEMENT_PROTOCOL_VERSION_FIELD_NUMBER: _ClassVar[int]
+    EXTENSION_CONTRACT_VERSION_FIELD_NUMBER: _ClassVar[int]
+    SERVICES_FIELD_NUMBER: _ClassVar[int]
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    package_id: str
+    package_version: str
+    plugin_id: str
+    instance_scope: str
+    workspace_id: str
+    instance_id: str
+    management_protocol_version: int
+    extension_contract_version: int
+    services: _containers.RepeatedCompositeFieldContainer[PluginServiceDescriptor]
+    gateway_id: str
+    def __init__(self, package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., plugin_id: _Optional[str] = ..., instance_scope: _Optional[str] = ..., workspace_id: _Optional[str] = ..., instance_id: _Optional[str] = ..., management_protocol_version: _Optional[int] = ..., extension_contract_version: _Optional[int] = ..., services: _Optional[_Iterable[_Union[PluginServiceDescriptor, _Mapping]]] = ..., gateway_id: _Optional[str] = ...) -> None: ...
 
 class PluginInstanceStatus(_message.Message):
     __slots__ = ("package_id", "package_version", "plugin_id", "instance_scope", "workspace_id", "instance_id", "management_protocol_version", "extension_contract_version", "status", "process_id", "log_sink", "capabilities", "services", "gateway_id")

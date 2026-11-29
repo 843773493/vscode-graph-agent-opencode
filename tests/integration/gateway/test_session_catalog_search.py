@@ -147,14 +147,14 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
                 assert event["page"]["catalog"]["items"][0]["relative_path"].startswith("目录报告 ")
             assert (await client.get("/api/gateway/session-catalog/search", params={"query": "SCN"})).status_code == 404
             # 后台同步仍是原控制面职责；查询本身不负责填充镜像。
-            cache = network.home / "state/gateway/indexes/session-catalogs/owner-v3"
+            cache = network.home / "state/gateway/indexes/session-catalogs/owner-v4"
             for _ in range(100):
                 cached = [json.loads(path.read_text()) for path in cache.glob("*.json")]
                 if {item["owner"]["workspace_id"] for item in cached} == set(expected):
                     break
                 await asyncio.sleep(0.1)
             assert {item["owner"]["workspace_id"] for item in cached} == set(expected)
-            assert all(item["schema_version"] == 3 and item["catalog_revision"] >= 1 for item in cached)
+            assert all(item["schema_version"] == 4 and item["catalog_revision"] >= 1 for item in cached)
             # 普通浏览经真实 Gateway 使用原镜像；写后范围只向目标请求所需页。
             owner = owners[0]
             headers = {"X-BoxTeam-Workspace-Id": owner["workspace_id"], "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"]}

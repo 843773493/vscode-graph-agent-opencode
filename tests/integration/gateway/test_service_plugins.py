@@ -46,6 +46,7 @@ from app.core.trace_middleware import TraceMiddleware
 from boxteam_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='lifecycle-probe')
 identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
+assert all(set(service) == {'service_id', 'service_type', 'protocol'} for service in identity['services'])
 mode = sys.argv[1] if len(sys.argv) > 1 else ''
 async def shutdown(): server.should_exit = True
 app = FastAPI()
@@ -83,6 +84,9 @@ const readJson = async request => { let body=''; for await(const chunk of reques
 const management = createPluginRuntimeManagement({ service:'lifecycle-probe', logger, readJson,
   shutdown: () => new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve())) });
 const identity = management.identity;
+if (identity.services.some(service => Object.keys(service).sort().join(',') !== 'protocol,service_id,service_type')) {
+  throw new Error('运行服务描述不得包含展示声明');
+}
 const server = http.createServer(async(req,res) => {
   try {
     if(await management.handleRequest(req,res,new URL(req.url,'http://localhost').pathname)) return;
@@ -200,7 +204,8 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
                  "requires": [{"extension_point": "services", "version": 1},
                     {"extension_point": "configuration", "version": 1},
                     {"extension_point": "skills", "version": 1}],
-                 "contributes": {"services": [{"service_id": "echo", "service_type": "terminal", "protocol": "http"}],
+                 "contributes": {"services": [{"service_id": "echo", "service_type": "terminal", "protocol": "http",
+                    "ui": {"tools": {"inspect": {"activity": {"running": {"en": "Inspecting"}}}}}}],
                     "skills": [{"id": "instructions", "path": f"skills/{runtime}"}],
                     "configuration": {"type": "object", "additionalProperties": False,
                         "properties": {"credentialValue": {"type": "string", "minLength": 8, "writeOnly": True}}}},

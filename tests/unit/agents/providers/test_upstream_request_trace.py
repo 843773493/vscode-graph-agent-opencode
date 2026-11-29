@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-from app.runtime.network_proxy import ProxyRoutes
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
@@ -14,7 +13,6 @@ from types import SimpleNamespace
 import litellm
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_litellm import ChatLiteLLM
 from litellm.types.llms.openai import ResponsesAPIResponse
 from openai.types.responses.response import IncompleteDetails
 
@@ -31,6 +29,8 @@ from app.agents.upstream_request_trace import (
 )
 from app.core.failures import is_provider_failure
 from app.runtime.model_stream import ModelStreamTransportController
+from app.runtime.network_proxy import ProxyRoutes
+from app.runtime.provider_errors import classify_provider_failure
 from app.testing.model_stream import (
     load_model_stream_config,
 )
@@ -182,8 +182,12 @@ def failed_provider(
             return self
 
         def __next__(self):
-            if failure_stage in {"response.failed", "error"}:
-                return SimpleNamespace(type=failure_stage)
+            if failure_stage == "response.failed":
+                body = {"response": {"error": {"code": "invalid_prompt", "message": "invalid prompt"}}}
+                return SimpleNamespace(type=failure_stage, model_dump=lambda: body)
+            if failure_stage == "error":
+                body = {"code": "server_is_overloaded", "message": "try later", "headers": {"Retry-After": "60"}}
+                return SimpleNamespace(type=failure_stage, model_dump=lambda: body)
             raise error
 
         def __aiter__(self):
@@ -215,14 +219,14 @@ def failed_provider(
             proxy_routes=ProxyRoutes(()),
         )
     else:
-        def chat_open(_self: ChatLiteLLM, **kwargs: object) -> FailedStream:
+        def chat_open(**kwargs: object) -> FailedStream:
             return open_stream(**kwargs)
 
-        async def chat_async_open(_self: ChatLiteLLM, **kwargs: object) -> FailedStream:
+        async def chat_async_open(**kwargs: object) -> FailedStream:
             return open_stream(**kwargs)
 
-        monkeypatch.setattr(ChatLiteLLM, "completion_with_retry", chat_open)
-        monkeypatch.setattr(ChatLiteLLM, "acompletion_with_retry", chat_async_open)
+        monkeypatch.setattr("app.runtime.litellm_runtime.litellm.completion", chat_open)
+        monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", chat_async_open)
         model = BoxteamLiteLLMChatModel(
             model="test-model", api_key="test-key", api_base="https://example.com/v1",
             custom_llm_provider="openai", invocation_purpose="tool_test", max_retries=0,
@@ -275,7 +279,7 @@ async def test_upstream_attempt_keeps_original_error_after_outer_failure(
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_responses_failure_event_settles_attempt_before_outer_failure(
     failed_provider: tuple[BoxteamLiteLLMChatModel | BoxteamOpenAIResponsesModel, RuntimeError],
-    is_async: bool,
+    is_async: bool, failure_stage: str,
     assert_provider_failure_facts: Callable[[str, BaseException], None],
 ) -> None:
     model, _error = failed_provider
@@ -291,6 +295,13 @@ async def test_responses_failure_event_settles_attempt_before_outer_failure(
     finally:
         attempts = end_upstream_capture(token)
     assert is_provider_failure(raised.value)
+    fact = classify_provider_failure(raised.value)
+    if failure_stage == "response.failed":
+        assert fact.kind == "permanent"
+        assert fact.retry_at is None
+    else:
+        assert fact.kind == "transient"
+        assert fact.retry_at is not None
     assert len(attempts) == 1
     assert_provider_failure_facts(attempts[0]["error"], raised.value)
     assert attempts[0]["response"] is None
@@ -303,15 +314,15 @@ async def test_nonstream_chat_generation_records_request_and_response_in_existin
 ) -> None:
     requests: list[dict[str, object]] = []
 
-    def complete(_self: ChatLiteLLM, **kwargs: object) -> dict:
+    def complete(**kwargs: object) -> dict:
         requests.append(kwargs)
         return {"choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]}
 
-    async def acomplete(_self: ChatLiteLLM, **kwargs: object) -> dict:
-        return complete(_self, **kwargs)
+    async def acomplete(**kwargs: object) -> dict:
+        return complete(**kwargs)
 
-    monkeypatch.setattr(ChatLiteLLM, "completion_with_retry", complete)
-    monkeypatch.setattr(ChatLiteLLM, "acompletion_with_retry", acomplete)
+    monkeypatch.setattr("app.runtime.litellm_runtime.litellm.completion", complete)
+    monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", acomplete)
     model = BoxteamLiteLLMChatModel(
         model="test-model", api_key="test-key", custom_llm_provider="openai",
         invocation_purpose="tool_test", streaming=False,
@@ -383,14 +394,14 @@ async def test_empty_chat_retry_settles_each_attempt_before_next_request(
         def close(self) -> None:
             pass
 
-    def open_stream(_self: ChatLiteLLM, **_kwargs: object) -> EmptyStream:
+    def open_stream(**_kwargs: object) -> EmptyStream:
         return EmptyStream()
 
-    async def open_async_stream(_self: ChatLiteLLM, **_kwargs: object) -> EmptyStream:
+    async def open_async_stream(**_kwargs: object) -> EmptyStream:
         return EmptyStream()
 
-    monkeypatch.setattr(ChatLiteLLM, "completion_with_retry", open_stream)
-    monkeypatch.setattr(ChatLiteLLM, "acompletion_with_retry", open_async_stream)
+    monkeypatch.setattr("app.runtime.litellm_runtime.litellm.completion", open_stream)
+    monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", open_async_stream)
     model = BoxteamLiteLLMChatModel(
         model="test-model", api_key="test-key", custom_llm_provider="openai",
         invocation_purpose="tool_test", max_retries=1,
@@ -461,8 +472,8 @@ def event_stream_model_factory(monkeypatch: pytest.MonkeyPatch, protocol: str):
             monkeypatch.setattr("app.agents.providers.openai_responses.litellm.responses", open_stream)
             monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", open_async_stream)
         else:
-            monkeypatch.setattr(ChatLiteLLM, "completion_with_retry", lambda _self, **kwargs: open_stream(**kwargs))
-            monkeypatch.setattr(ChatLiteLLM, "acompletion_with_retry", lambda _self, **kwargs: open_async_stream(**kwargs))
+            monkeypatch.setattr("app.runtime.litellm_runtime.litellm.completion", open_stream)
+            monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", open_async_stream)
         model = model_class(
             model="test-model", api_key="test-key", api_base="https://example.com/v1",
             custom_llm_provider="openai", invocation_purpose="tool_test", max_retries=1,

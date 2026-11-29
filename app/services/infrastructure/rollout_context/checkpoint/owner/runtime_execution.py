@@ -171,6 +171,12 @@ class RuntimeExecutionOwnerMixin:
     ) -> ExecutionQueueRecord:
         return self._storage.executions.execution_queue_record(session_id, thread_id, job_id, snapshot=snapshot)
 
+    def execution_model_plan(
+        self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
+        binding: Mapping[str, object] | None = None,
+    ) -> dict[str, object] | None:
+        return self._storage.executions.execution_model_plan(admission, checkpoint_ns=checkpoint_ns, binding=binding)
+
     def claim_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
                               claim_owner: str, previous_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueRecord:
         return self._storage.executions.claim_execution_queue(
@@ -455,7 +461,7 @@ class RuntimeExecutionOwnerMixin:
         )
         queue_input = ExecutionQueueInput(
             execution_binding=intent, message_id=intent.message_id, agent_id=wakeup.agent_id,
-            model=message.response_metadata.get("boxteam_session_model"),
+            model_plan_id=message.response_metadata["boxteam_model_plan_id"],
             queue_dispatch_policy=wakeup.queue_dispatch_policy, gateway_id=wakeup.gateway_id,
             request_id=wakeup.request_id, created_at=wakeup.message_created_at,
             background=background,

@@ -35,7 +35,6 @@ class _Sessions:
             uri=session_resource_uri(workspace_id, "ses_information"),
             scope="workspace",
             title=title,
-            current_agent_id="default",
             created_at=now,
             updated_at=now,
         )

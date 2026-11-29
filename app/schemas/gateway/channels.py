@@ -417,6 +417,7 @@ class ChannelOutboundSegment(_ChannelValue):
     delivery_id: str = Field(min_length=1)
     segment_index: int = Field(ge=0)
     text: str = Field(min_length=1)
+    source_sequence: int | None = Field(default=None, ge=1)
 
 
 class ChannelSendRequest(_ChannelValue):

@@ -21,7 +21,7 @@ from tests.integration.backend.agents.test_mcp_connection_control import (
     product_case as product_case,  # noqa: PLC0414 - 复用 Gateway／Backend／回放入口
 )
 from tests.integration.backend.agents.test_mcp_connection_control import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 本文件正式隔离工作区
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
@@ -82,12 +82,12 @@ async def test_direct_tool_edit_preserves_original_call_and_completes_product_ex
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("direct-approval") as original,
-        product_case(secure, original, confirmation_required=["ls"]) as (client, replay, case),
+        product_case(secure, original, confirmation_required=["glob"]) as (client, replay, case),
     ):
         (case.mount.workspace_root / "approval-proof.txt").write_text("direct-edited-file-proof", encoding="utf-8")
         session = await create_session(client, "编辑直接工具")
         thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
-        planned, calls = approval_plan(replay, session, thread, direct_calls=[_tool_call(call_index=1, name="ls", arguments={"path": "."})])
+        planned, calls = approval_plan(replay, session, thread, direct_calls=[_tool_call(call_index=1, name="glob", arguments={"path": "."})])
         accepted = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "列出目录，等待我的确认。"}, "run": {"mode": "single_agent", "agent_id": "default"},
         }))
@@ -105,7 +105,7 @@ async def test_direct_tool_edit_preserves_original_call_and_completes_product_ex
         records = [json.loads((replay.artifacts / f"{identity}.json").read_text()) for identity in planned]
         assert len(records) == 2
         emitting, = [message for message in records[-1]["request"]["messages"] if message.get("tool_calls")]
-        assert emitting["tool_calls"][0]["function"]["name"] == "ls"
+        assert emitting["tool_calls"][0]["function"]["name"] == "glob"
         assert json.loads(emitting["tool_calls"][0]["function"]["arguments"]) == {"path": "."}
         paired, = [message for message in records[-1]["request"]["messages"] if message.get("role") == "tool"]
         assert paired["tool_call_id"] == calls[0]["id"]

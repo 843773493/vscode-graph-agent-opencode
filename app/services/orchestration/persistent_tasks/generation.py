@@ -147,6 +147,8 @@ async def _advance(runtime: PersistentTaskRuntime, configuration: PersistentTask
             await observe_phase(run.run_id, "task.generation.prepared_before_accept", details={"task_id": run.task_id})
             receipt = await runtime._orchestrator.dispatch_existing_message(
                 session.session_id, state.prepared_message, execution_binding=state.execution_identity, background=True,
+                selection=None if definition.session_strategy.mode == "continue_existing"
+                else await runtime._sessions.initial_main_thread_selection(session.session_id),
             )
             if receipt.job_id != state.execution_identity.job_id or receipt.message_id != state.message_id:
                 raise RuntimeError("会话动作准入改变了冻结消息或 Job 身份")

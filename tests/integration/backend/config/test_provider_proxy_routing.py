@@ -361,7 +361,7 @@ async def test_two_workspace_models_use_separate_proxy_sockets_concurrently(
             profile = configuration["profiles"][provider["config_ref"].removeprefix("#/profiles/")]
             profile["settings"]["model_options"].update(endpoint="http://upstream.invalid/v1", api_key="")
             profile["settings"]["network"] = {"proxy": {"mode": "explicit", "url": f"http://127.0.0.1:{proxy.server_port}"}}
-            business["agents"]["default"]["model"]["fallbacks"] = []
+            business["llm"]["model_plans"]["default"]["fallbacks"] = []
             source.write_text(json.dumps(configuration, ensure_ascii=False), encoding="utf-8")
             service = ConfigService(config_dir=Path.cwd() / "configs", workspace_root=workspace)
             cleanup.push_async_callback(service.close)

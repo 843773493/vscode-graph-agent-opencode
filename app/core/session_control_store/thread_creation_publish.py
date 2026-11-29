@@ -316,11 +316,14 @@ class ThreadCreationPublishMixin:
             connection.execute(
                 "INSERT INTO thread_catalog (thread_id, kind, created_at, "
                 "graph_id, graph_revision, graph_schema_hash, "
-                "capability_profile_hash) VALUES (?, 'child', ?, ?, ?, ?, ?)",
+                "capability_profile_hash, agent_id, model_plan_id) "
+                "VALUES (?, 'child', ?, ?, ?, ?, ?, ?, ?)",
                 (
                     child_thread_id,
                     child_created_at_text,
                     *graph_binding.as_tuple(),
+                    row["initial_agent_id"],
+                    row["initial_model_plan_id"],
                 ),
             )
             connection.execute(

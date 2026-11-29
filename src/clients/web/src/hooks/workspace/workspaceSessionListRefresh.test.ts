@@ -26,7 +26,6 @@ const session = {
   uri: "boxteam://workspace/ws-test/resources/session/ses_catalog_only",
   scope: "workspace",
   title: "只在目录索引中的会话",
-  current_agent_id: "test-agent",
   created_at: "2026-08-31T00:00:00Z",
   updated_at: "2026-08-31T00:00:01Z",
 };

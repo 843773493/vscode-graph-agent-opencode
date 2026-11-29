@@ -58,7 +58,7 @@ from tests.integration.backend.config.test_llm_discovery import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     _managed_gateway_skill_source,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_helpers import create_session, patch_main_thread_selection, with_message_run_operation_id
 from tests.support.http_server import running_http_server
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -369,7 +369,7 @@ async def test_canonical_history_replays_private_blocks_only_to_same_model_over_
     reasoning = {"reasoning_items": {"summary": True, "encrypted_content": True}} if protocol == "responses" else {
         "thinking_blocks": {"thinking": True, "redacted_thinking": True},
     }
-    config = {"config_version": 4, "extends": "builtin:workspace", "settings": {"workspace": {
+    config = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
         "llm": {"providers": {"service": {"config_ref": "#/profiles/service", "models": {
             model_id: {"model": "test-model", "config_ref": "context:provider/service"}
             for model_id in ("main", "fallback")
@@ -452,9 +452,10 @@ async def nonstream_job_backend(
     }
     provider["models"] = {model_id: {"model": "test-model", "config_ref": "context:provider/primary"}
         for model_id in ("default", "alternate")}
-    for agent in config["settings"]["workspace"]["agents"].values():
-        agent["model"] = {"primary": {"provider_id": "primary", "model_id": "default"},
-                          "fallbacks": [{"provider_id": "primary", "model_id": "alternate"}]}
+    plans = config["settings"]["workspace"]["llm"]["model_plans"]
+    plans["default"]["fallbacks"] = [{"provider_id": "primary", "model_id": "alternate"}]
+    plans["alternate"] = {"name": "备用优先", "primary": {"provider_id": "primary", "model_id": "alternate"},
+                          "fallbacks": [{"provider_id": "primary", "model_id": "default"}]}
     config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     workspace_id = load_or_create_workspace_id(workspace)
     monkeypatch.setenv("NONSTREAM_JOB_KEY", "fixture-job-key")
@@ -503,11 +504,9 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
     jobs: list[dict[str, object]] = []
     for index in range(3):
         if index == 2:
-            selected = await client.patch(f"/api/v1/sessions/{session}", json={
-                "model": {"provider_id": "primary", "model_id": "alternate"},
-            })
+            selected = await patch_main_thread_selection(client, session, model_plan_id="alternate")
             assert selected.status_code == 200, selected.text
-            assert selected.json()["data"]["current_model"] == {"provider_id": "primary", "model_id": "alternate"}
+            assert selected.json()["data"]["model_plan_id"] == "alternate"
         sent = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": f"第 {index + 1} 次检查 README.md，保留工具结果和模型来源。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
@@ -637,9 +636,7 @@ async def test_product_jobs_freeze_credentials_and_rotate_only_new_execution(
 
         old_session = await create_session(client, "轮换前已在途")
         new_session = await create_session(client, "轮换后新执行")
-        selected = await client.patch(f"/api/v1/sessions/{new_session}", json={
-            "model": {"provider_id": "primary", "model_id": "alternate"},
-        })
+        selected = await patch_main_thread_selection(client, new_session, model_plan_id="alternate")
         assert selected.status_code == 200, selected.text
         entered, release = nonstream_response_gate
         release.clear()

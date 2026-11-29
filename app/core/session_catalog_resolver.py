@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
@@ -49,6 +49,7 @@ from app.core.session_catalog_store.contracts import (
 from app.core.session_catalog_store.queries import CatalogReadRange
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
@@ -106,8 +107,6 @@ class SessionCatalogSessionProjection:
     workspace_id: str
     main_thread_id: str
     session_kind: SessionKind
-    current_agent_id: str
-    current_model_json: str | None
     context_source_session_id: str | None
     generation_origin: SessionGenerationOriginDTO | None
     parent_session_id: str | None = None
@@ -256,7 +255,7 @@ class SessionCatalogPathResolver:
             )
         self._store.resolve_session_locator(node.storage_relative_locator)
         created_at = datetime.fromisoformat(node.created_at)
-        if node.updated_at is None or not node.current_agent_id or node.main_thread_id is None:
+        if node.updated_at is None or node.main_thread_id is None:
             raise RuntimeError(f"session 节点缺少权威业务字段: node_id={node.node_id}")
         if node.session_kind not in ("normal", "context_fork"):
             raise RuntimeError(f"session 节点业务 kind 非法: node_id={node.node_id}, kind={node.session_kind!r}")
@@ -277,8 +276,6 @@ class SessionCatalogPathResolver:
             workspace_id=node.workspace_id,
             main_thread_id=node.main_thread_id,
             session_kind=node.session_kind,
-            current_agent_id=node.current_agent_id,
-            current_model_json=node.current_model_json,
             context_source_session_id=node.context_source_session_id,
             generation_origin=generation_origin,
             parent_session_id=parent_session_id,
@@ -431,7 +428,10 @@ class SessionCatalogPathResolver:
     def resolve_session_node(self, session_id: str) -> Path:
         """按稳定会话 ID 返回日期桶中的绝对会话目录（含存在性校验）。"""
         self._ensure_consistency_verified()
-        node = self._store.get_node(session_id)
+        return self._session_directory(self._store.get_node(session_id))
+
+    def _session_directory(self, node: SessionCatalogNode) -> Path:
+        session_id = node.node_id
         if node.kind != "session":
             raise RuntimeError(f"节点不是会话: node_id={session_id}")
         if node.storage_relative_locator is None:
@@ -537,6 +537,11 @@ class SessionCatalogPathResolver:
         """按受检 SessionThread 解析线程资源目录。"""
         return self.resolve_thread_nodes(session_id, [thread_id])[thread_id]
 
+    def thread_selection(self, session_id: str, thread_id: str) -> ThreadSelection:
+        validate_thread_id(thread_id)
+        with self._open_published_threads(session_id, [thread_id]) as (control, _):
+            return control.get_thread_selection(thread_id)
+
     def resolve_thread_nodes(self, session_id: str, thread_ids: Sequence[str]) -> dict[str, Path]:
         """同批定位只打开一次父控制库；逐线程仍校验发布事实、冻结 locator 和目录。"""
         nodes = self._resolved_thread_nodes.get()
@@ -549,23 +554,34 @@ class SessionCatalogPathResolver:
         pending = [thread_id for thread_id in thread_ids if thread_id not in resolved]
         if not pending:
             return resolved
-        session_dir = self.resolve_session_node(session_id)
+        with self._open_published_threads(session_id, pending) as (_, paths):
+            resolved.update(paths)
+            if nodes is not None:
+                nodes.update(((session_id, thread_id), path) for thread_id, path in paths.items())
+        return resolved
+
+    @contextmanager
+    def _open_published_threads(
+        self, session_id: str, thread_ids: list[str],
+    ) -> Iterator[tuple[SessionControlStore, dict[str, Path]]]:
+        self._ensure_consistency_verified()
         node = self._store.get_node(session_id)
+        session_dir = self._session_directory(node)
         control_path = session_dir / CONTROL_DATABASE_NAME
         if not control_path.is_file() or control_path.is_symlink():
             raise RuntimeError(
                 "Session control 数据库缺失或不是普通文件，拒绝解析 "
                 f"thread（fail closed）: session_id={session_id}, "
-                f"thread_id={pending[0]}"
+                f"thread_id={thread_ids[0]}"
             )
-        control_store = SessionControlStore(control_path, read_only=True)
-        try:
-            for thread_id in pending:
+        with closing(SessionControlStore(control_path, read_only=True)) as control:
+            paths = {}
+            for thread_id in thread_ids:
                 if thread_id == node.main_thread_id:
-                    control_store.verify_matches_catalog_main_thread(thread_id)
+                    control.verify_matches_catalog_main_thread(thread_id)
                     locator = f"threads/{thread_id}"
                 else:
-                    locator = control_store.get_published_child_thread_locator(thread_id)
+                    locator = control.get_published_child_thread_locator(thread_id)
                 thread_path = session_dir / locator
                 if (session_dir / "threads").is_symlink() or not thread_path.is_dir() or thread_path.is_symlink():
                     raise RuntimeError(
@@ -573,12 +589,8 @@ class SessionCatalogPathResolver:
                         f"拒绝解析（fail closed）: session_id={session_id}, "
                         f"thread_id={thread_id}"
                     )
-                resolved[thread_id] = thread_path
-                if nodes is not None:
-                    nodes[(session_id, thread_id)] = thread_path
-        finally:
-            control_store.close()
-        return resolved
+                paths[thread_id] = thread_path
+            yield control, paths
 
     def resolve_session_node_for_runtime(self, session_id: str) -> Path:
         """运行时解析会话目录，统一走 SQLite catalog 路径校验。"""

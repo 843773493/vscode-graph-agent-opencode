@@ -98,7 +98,7 @@ class EmptyExecutionQueueService:
             execution_binding=binding,
             message_id=payload.message_id,
             agent_id=payload.agent_id,
-            model=None,
+            model_plan_id="default",
             queue_dispatch_policy="after_execution",
             gateway_id=None,
             request_id=None,

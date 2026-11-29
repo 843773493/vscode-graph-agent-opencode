@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.background_work import BackgroundTaskStatus
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+from app.schemas.internal_v2.agent import ModelPlanId
 
 
 class DerivedExecutionSourceDTO(BaseModel):
@@ -34,7 +34,7 @@ class DerivedExecutionSubmitRequest(BaseModel):
     instruction: str = Field(min_length=1)
     source: DerivedExecutionSourceDTO | None = None
     allowed_tool_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(default_factory=list, max_length=128)
-    model: ModelReferenceDTO | None = None
+    model_plan_id: ModelPlanId | None = None
     timeout_seconds: float = Field(gt=0, le=300, allow_inf_nan=False)
     max_model_calls: int = Field(ge=1, le=32, strict=True)
     foreground: bool = False

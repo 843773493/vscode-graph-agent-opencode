@@ -40,7 +40,7 @@ from tests.integration.backend.sessions.test_session_communication_pipeline impo
 from tests.integration.backend.sessions.test_session_communication_pipeline import (
     communication_case as communication_case,  # noqa: PLC0414 - 复用真实进程与唯一模型协议装具
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_helpers import create_session, patch_main_thread_selection, with_message_run_operation_id
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
@@ -54,7 +54,10 @@ def _prepare_child_workspace(context: TestRunContext, model_port: int, gateway_p
     profile["settings"]["model_options"]["api_mode"]["model_info"]["max_input_tokens"] = 1_000_000
     settings["llm"]["providers"]["backup_1"]["config_ref"] = "#/profiles/provider.primary"
     settings["llm"]["providers"]["backup_1"]["models"]["default"]["model"] = "e2e-stub-model"
-    settings["agents"]["default"]["model"]["fallbacks"] = [{"provider_id": "backup_1", "model_id": "default"}]
+    settings["llm"]["model_plans"]["backup-first"] = {
+        "name": "备用优先", "primary": {"provider_id": "backup_1", "model_id": "default"},
+        "fallbacks": [{"provider_id": "primary", "model_id": "default"}],
+    }
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return workspace
 
@@ -100,10 +103,9 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     })
     assert selected.status_code == 200, selected.text
     session = await create_session(case.client, "child 摘要工具与 main 隔离")
-    selected_model = {"provider_id": "backup_1", "model_id": "default"}
-    selected = await case.client.patch(f"/api/v1/sessions/{session}", json={"model": selected_model})
+    selected = await patch_main_thread_selection(case.client, session, model_plan_id="backup-first")
     assert selected.status_code == 200, selected.text
-    assert selected.json()["data"]["current_model"] == selected_model
+    assert selected.json()["data"]["model_plan_id"] == "backup-first"
     main_response = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
     assert main_response.status_code == 200, main_response.text
     main = main_response.json()["data"]["thread_id"]
@@ -165,9 +167,9 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
         with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as saver:
             frozen_input = saver._storage.compactions.read_task_input(session, child, detail_ref_from_key(input_key))
             assert frozen_input.frozen == saver._storage.compactions.read(session, child, candidate_id)
-            recipe = frozen_input.model_recipe
+            recipe = frozen_input.model_plan["models"][0]
             assert (recipe["provider_id"], recipe["model_id"], recipe["model"]) == ("backup_1", "default", "e2e-stub-model")
-            assert frozen_input.frozen.model_config_hash == sha256_jcs(recipe)
+            assert frozen_input.frozen.model_config_hash == sha256_jcs(frozen_input.model_plan["models"])
             ready_result = saver._storage.compactions.read_result(session, child, candidate_id)
             assert ready_result is not None and ready_result.text == summary
             assert ready_result.coverage == frozen_input.frozen.refs

@@ -20,7 +20,7 @@ import type { ComposerDraftController } from '../../../web/src/hooks/composer/us
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import { ComposerContext } from '../../../web/src/hooks/app/appContext.js';
 import { useThreadSessionRuntime, type ThreadSessionSeed } from '../../../web/src/hooks/session/useThreadSessionRuntime.js';
-import { getSession, listAgents } from '../../../web/src/api.js';
+import { getSession } from '../../../web/src/api.js';
 import { getSessionTurnBootstrap } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { browserGatewayId, getBrowserUiSettings } from '../../../web/src/hooks/settings/browserUiSettings.js';
 import type { GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
@@ -89,6 +89,12 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     await editors.openEditor(new ThreadInput({ ...owner, sessionId: session.session_id, threadId: session.thread_id, title: session.title }), { pinned: true, sourceGroup: groupId });
   }, [owner, editors, groupId]);
   const runtime = useThreadSessionRuntime({ owner, seed, active, onSessionCreated, onError });
+  const { acceptSession } = runtime;
+  useEffect(() => {
+    const subscription = input.onDidRefreshSession(acceptSession);
+    if (input.latestSession) acceptSession(input.latestSession);
+    return () => subscription.dispose();
+  }, [input, acceptSession]);
   const { timeline, history, actions, state, content } = runtime;
   const requestNavigation = useRequestLogNavigation(0, owner.workspaceKey, owner.sessionId, requestLogNavigation);
   const traceLocation = useTraceNavigation(0, owner.workspaceKey, owner.sessionId, owner.threadId, traceNavigation);
@@ -190,9 +196,9 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
           },
           questionOwner: { port: 0, workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onClear: actions.clearPendingRequests,
-            onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} onManageConfiguration={(kind, id, modelId) => {
-        void commands.executeCommand(kind === 'providers' ? 'boxteam.settings.modelsProviders' : 'boxteam.settings.agents',
-          { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, id, modelId)
+            onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} onManageConfiguration={(kind, id, modelId, revealAgentTools) => {
+        void commands.executeCommand(kind === 'providers' ? 'boxteam.settings.modelsProviders' : `boxteam.settings.${kind}`,
+          { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, id, modelId, revealAgentTools)
           .catch(error => onError(error instanceof Error ? error.message : String(error)));
       }} />
     </div>{input.resourcesVisible ? <button type="button" className="layout-sash" aria-label={t('thread.host.resizeResources')}
@@ -255,13 +261,13 @@ function ChatView({ input, initialSession, initialWorkspaces, active, editors, g
       });
       const seed = Promise.all([
         // 目录点击的权威 Session 只用于首次初始化；URI、恢复和重试仍真实读取。
-        attempt === 0 && initialSession ? initialSession : getSession(0, owner.sessionId, owner.workspaceKey), listAgents(0, owner.workspaceKey),
+        attempt === 0 && initialSession ? initialSession : getSession(0, owner.sessionId, owner.workspaceKey),
         // 首次复用所属 Pane 刚校验的真实目录；显式重试仍重读登记。
         attempt === 0 ? initialWorkspaces : gateway.workspaces(false, controller.signal).then(result => result.items), getBrowserUiSettings(0), browserGatewayId(0),
-      ]).then(async ([session, agents, workspaces, settings, browserViewScope]) => {
+      ]).then(async ([session, workspaces, settings, browserViewScope]) => {
         if (session.session_id !== owner.sessionId || session.workspace_id !== owner.workspaceId) throw new Error(t('thread.host.initializeOwnerMismatch'));
         const history = await cacheLoad;
-        if (!disposed) setSeed({ session, bootstrap, agents, workspaces, settings, browserViewScope, history });
+        if (!disposed) setSeed({ session, bootstrap, workspaces, settings, browserViewScope, history });
       });
       // 首读可能先于挂载失败；原历史 owner 消费同一拒绝并保留只读缓存及重试出口。
       await Promise.all([seed, bootstrap.catch(() => undefined)]);

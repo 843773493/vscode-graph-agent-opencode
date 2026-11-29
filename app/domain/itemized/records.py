@@ -86,7 +86,7 @@ _DISPLAY_PROVENANCE_FIELDS = frozenset(
     }
 )
 GENERATED_RESULT_ANNOTATION_FIELDS = frozenset({
-    "structured_prompt_kind", "structured_prompt_schema_version", "boxteam_session_model",
+    "structured_prompt_kind", "structured_prompt_schema_version", "boxteam_model_plan_id",
 })
 
 def validate_generated_result_extensions(extensions: Mapping[str, object]) -> None:

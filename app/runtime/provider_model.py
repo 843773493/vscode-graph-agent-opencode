@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -134,6 +136,13 @@ def build_model_from_provider(
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
         )
+    proxy = provider.get("proxy_routes")
+    auth_proxy = provider.get("auth_proxy_routes")
+    model.cooldown_identity = sha256(json.dumps((
+        provider["provider_id"], provider["model_id"], provider["model"], provider.get("endpoint"),
+        provider["custom_llm_provider"], api_mode.protocol, provider.get("api_key"), authentication,
+        proxy.revision if proxy is not None else None, auth_proxy.revision if auth_proxy is not None else None,
+    )).encode()).hexdigest()
     source_gateway = gateway_id or get_current_gateway_id()
     if source_gateway and authentication and provider.get("endpoint"):
         endpoint = httpx.URL(provider["endpoint"])

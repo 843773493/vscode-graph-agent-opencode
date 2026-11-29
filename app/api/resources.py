@@ -81,6 +81,7 @@ from app.services.infrastructure.resource_platform.sources.configured_skill_sour
 )
 from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
     navigation_http_error,
+    reserve_navigation_envelope,
 )
 from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
     GatewaySkillSources,
@@ -205,7 +206,8 @@ async def navigate_resource(
     with _navigation_errors():
         try:
             deadline = navigation_deadline(body, deadline_at=request.headers.get(NAVIGATION_DEADLINE_HEADER))
-            result = await owner.navigate(body, local_gateway_id=require_current_gateway_id("资源导航"), deadline=deadline)
+            result = await owner.navigate(reserve_navigation_envelope(body, request_id),
+                local_gateway_id=require_current_gateway_id("资源导航"), deadline=deadline)
             envelope = APIResponse(data=result, request_id=request_id)
             if len(envelope.model_dump_json().encode("utf-8")) > body.max_response_bytes:
                 raise ResourceFileOperationError(

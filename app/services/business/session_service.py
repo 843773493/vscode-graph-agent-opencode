@@ -1,22 +1,24 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import (
     AsyncExitStack,
     aclosing,
     asynccontextmanager,
     closing,
-    contextmanager,
 )
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import ClassVar
 
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.session_context import ForkTargetAgentUnavailableError
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.core.exceptions import NotFoundError
 from app.core.failures import failure_detail
 from app.core.identifier import create_uuid_hex
+from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
 from app.core.session_catalog_resolver import (
     SessionCatalogNodeProjection,
@@ -30,6 +32,10 @@ from app.core.session_catalog_store.contracts import (
 )
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadGraphBindingRecord
+from app.core.session_control_store.contracts import (
+    ThreadSelection,
+    ThreadSelectionChangedError,
+)
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
     ThreadNameRow,
@@ -46,15 +52,16 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.common import CursorPage
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.session import (
     ChildThreadListDTO,
     ChildThreadSummaryDTO,
     SessionControlResultDTO,
+    SessionCreatedDTO,
     SessionCreateRequest,
     SessionDTO,
     SessionListResultDTO,
-    SessionUpdateRequest,
+    ThreadSelectionDTO,
+    ThreadSelectionUpdateRequest,
     TitleSource,
 )
 from app.schemas.internal_v2.trace import TraceEventDTO
@@ -94,6 +101,7 @@ class SessionService:
         self._session_lifecycle_gate = SessionLifecycleGate(path_resolver.sessions_root)
         self._path_resolver.initialize()
         self._job_service: JobServiceProtocol | None = None
+        self._creation_operations = KeyLockPool()
         self._change_listeners: list[Callable[[str, str], None]] = []
 
     @property
@@ -103,20 +111,6 @@ class SessionService:
     @property
     def workspace_id(self) -> str:
         return self._workspace_id
-
-    @property
-    def catalog_projection_revision(self) -> str:
-        """目录默认 Provider 投影沿用配置 owner 已发布的版本。"""
-        return self._config_service.get_revision()
-
-    def catalog_projection_changes(self):
-        return self._config_service.config_changes()
-
-    @contextmanager
-    def catalog_projection(self) -> Iterator[str]:
-        """版本与默认 Provider 投影共用配置 owner 的现有发布屏障。"""
-        with self._config_service.publication_lock:
-            yield self.catalog_projection_revision
 
     def register_change_listener(self, listener: Callable[[str, str], None]) -> None:
         self._change_listeners.append(listener)
@@ -149,10 +143,7 @@ class SessionService:
     @staticmethod
     def _assert_session_node_active(node: SessionCatalogNodeProjection) -> None:
         if node.kind != "session":
-            raise RuntimeError(
-                "Session 准入要求 catalog session 节点: "
-                f"session_id={node.node_id!r}, kind={node.kind!r}"
-            )
+            raise NotFoundError(f"Session {node.node_id} not found")
         if node.state != "active":
             raise SessionDeletionPendingError(
                 "session_deletion_pending: catalog owner 正在删除，"
@@ -382,19 +373,12 @@ class SessionService:
             parent_session_id=node.parent_session_id,
             thread_id=node.main_thread_id,
             kind=node.session_kind,
-            current_agent_id=node.current_agent_id,
-            current_model=(ModelReferenceDTO.model_validate_json(node.current_model_json)
-                           if node.current_model_json is not None else None),
             context_source_session_id=node.context_source_session_id,
             generation_origin=node.generation_origin,
             created_at=node.created_at,
             updated_at=node.updated_at,
         )
         self._assert_workspace_binding(session)
-        if session.current_model is None:
-            session.current_model = (
-                self._config_service.resolve_agent_model(session.current_agent_id)
-            )
         return session
 
     async def resolve_thread(self, session_id: str, thread_id: str) -> str:
@@ -415,6 +399,87 @@ class SessionService:
             return self._path_resolver.main_thread_id(session_id)
         except KeyError as error:
             raise NotFoundError(f"Session {session_id} not found") from error
+
+    async def thread_selection(self, session_id: str, thread_id: str) -> ThreadSelectionDTO:
+        selection = await run_sync_shielded(self._path_resolver.thread_selection, session_id, thread_id)
+        return self._selection_dto(session_id, thread_id, selection)
+
+    async def initial_main_thread_selection(self, session_id: str) -> ThreadSelection:
+        record = await run_sync_shielded(
+            self._path_resolver.catalog_store.get_published_creation_for_session, session_id,
+        )
+        return self._creation_selection(record)
+
+    @staticmethod
+    def _creation_selection(record: SessionCreationRecord) -> ThreadSelection:
+        metadata = json.loads(record.session_metadata_json)
+        return ThreadSelection(metadata["current_agent_id"], metadata["current_model_plan_id"])
+
+    @staticmethod
+    def _selection_dto(session_id: str, thread_id: str, selection: ThreadSelection) -> ThreadSelectionDTO:
+        return ThreadSelectionDTO(
+            session_id=session_id, thread_id=thread_id, agent_id=selection.agent_id,
+            model_plan_id=selection.model_plan_id, revision=selection.revision,
+        )
+
+    async def resolve_thread_input_selection(
+        self, session_id: str, thread_id: str, *, expected_revision: int | None = None,
+        agent_id: str | None = None, expected_agent_id: str | None = None,
+    ) -> ThreadSelection:
+        """执行首次受理读取一致的两个 ID；普通输入准入在提交前持有 Thread 锁。"""
+        current = await run_sync_shielded(self._path_resolver.thread_selection, session_id, thread_id)
+        if expected_revision is not None and expected_revision != current.revision:
+            raise ThreadSelectionChangedError(
+                f"Thread 的 Agent 或模型方案已变更: expected_revision={expected_revision}, revision={current.revision}"
+            )
+        if expected_agent_id is not None and current.agent_id != expected_agent_id:
+            raise ThreadSelectionChangedError("唤醒来源的 Agent 已变化")
+        config = self._config_service
+        with config.publication_lock:
+            return ThreadSelection(
+                config.validate_agent_id(current.agent_id if agent_id is None else agent_id),
+                config.validate_model_plan_id(current.model_plan_id),
+                current.revision,
+            )
+
+    async def update_thread_selection(
+        self, session_id: str, thread_id: str, payload: ThreadSelectionUpdateRequest,
+    ) -> ThreadSelectionDTO:
+        def write() -> ThreadSelectionDTO:
+            resolver = self._path_resolver
+            resolver.resolve_thread_node(session_id, thread_id)
+            path = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+            config = self._config_service
+            with config.publication_lock, closing(SessionControlStore(path)) as control:
+                current = control.get_thread_selection(thread_id)
+                if current.revision != payload.expected_revision:
+                    raise ThreadSelectionChangedError(
+                        f"Thread 的 Agent 或模型方案已变更: expected_revision={payload.expected_revision}, "
+                        f"revision={current.revision}"
+                    )
+                agent_id = current.agent_id if payload.agent_id is None else config.validate_agent_id(payload.agent_id)
+                model_plan_id = current.model_plan_id
+                if payload.use_agent_default:
+                    model_plan_id = config.get_workspace_default_model_plan_id(agent_id)
+                elif payload.model_plan_id is not None:
+                    model_plan_id = config.validate_model_plan_id(payload.model_plan_id)
+                selection = control.update_thread_selection(
+                    thread_id, payload.expected_revision, agent_id=agent_id, model_plan_id=model_plan_id,
+                )
+                return self._selection_dto(session_id, thread_id, selection)
+
+        if self._job_service is None:
+            raise RuntimeError("SessionService 未绑定 JobService")
+        async with self._job_service.thread_input_admission(session_id, thread_id):
+            return await run_sync_shielded(write)
+
+    async def thread_selection_changes(
+        self, session_id: str, thread_id: str,
+    ) -> AsyncIterator[ThreadSelectionDTO]:
+        path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+        async with aclosing(SessionControlStore.changes(path, thread_id=thread_id)) as changes:
+            async for _ in changes:
+                yield await self.thread_selection(session_id, thread_id)
 
     async def list(
         self,
@@ -556,12 +621,19 @@ class SessionService:
             rows, has_more = read_thread_name_page(control.connection, after_thread_id=after_thread_id, limit=limit)
         return revision, rows, has_more
 
-    async def create(self, session: SessionCreateRequest) -> SessionDTO:
+    async def create(self, session: SessionCreateRequest) -> SessionCreatedDTO:
+        operation_id = session.operation_id
+        key = f"interactive:{sha256_jcs(operation_id).rsplit(':', 1)[1]}" if operation_id is not None else None
         return await self._create(
             title=session.title,
             title_source=self._infer_created_title_source(session.title),
             agent_id=session.agent_id,
             parent_node_id=session.folder_id,
+            idempotency_key=key,
+            request_intent=(
+                session.model_dump(mode="json", exclude={"operation_id"})
+                if key is not None else None
+            ),
         )
 
     async def prepare_context_fork(
@@ -671,43 +743,48 @@ class SessionService:
         generation_origin: SessionGenerationOriginDTO | None = None,
         parent_node_id: str | None = None,
         idempotency_key: str | None = None,
-    ) -> SessionDTO:
-        if idempotency_key is not None:
+        request_intent: dict[str, object] | None = None,
+    ) -> SessionCreatedDTO:
+        idempotency_key = idempotency_key or f"session-{create_uuid_hex()}"
+        async with self._creation_operations.lock_for(idempotency_key):
             try:
-                existing = self._path_resolver.catalog_store.get_creation_record(idempotency_key)
+                existing = await run_sync_shielded(self._path_resolver.catalog_store.get_creation_record, idempotency_key)
             except KeyError:
                 existing = None
             if existing is not None:
-                if (existing.display_name != (title or "新会话") or existing.parent_node_id != parent_node_id
+                frozen_request = json.loads(existing.request_intent_json) if existing.request_intent_json is not None else None
+                if (frozen_request != request_intent or existing.display_name != (title or "新会话")
+                        or existing.parent_node_id != (parent_node_id or parent_session_id)
+                        or (agent_id is not None and self._creation_selection(existing).agent_id != agent_id)
                         or json.loads(existing.session_metadata_json)["generation_origin"] != (
                             generation_origin.model_dump(mode="json") if generation_origin is not None else None)):
-                    raise ValueError("同一会话生成创建身份对应不同请求")
-                result = await self._creation_service.publish_prepared(existing)
-                return await self.get(result.session_id)
-        else:
-            idempotency_key = f"session-{create_uuid_hex()}"
-        record = await self._prepare_creation(
-            idempotency_key=idempotency_key,
-            title=title,
-            title_source=title_source,
-            agent_id=agent_id,
-            parent_session_id=parent_session_id,
-            generation_origin=generation_origin,
-            parent_node_id=parent_node_id,
-        )
-        try:
-            result = await self._creation_service.publish_prepared(record)
-        except RuntimeError as error:
-            current = self._path_resolver.catalog_store.get_creation_record(idempotency_key)
-            if current.state != "published":
-                await self._creation_service.abort_prepared(record, failure_detail(
-                    error, stage=f"session-create-publish:{self._workspace_id}:{record.session_id}",
-                    label="会话创建发布失败",
-                ))
-            raise
-        session = await self.get(result.session_id)
-        self._notify_changed("create", result.session_id)
-        return session
+                    raise ClientStateConflictError("同一会话创建操作对应不同请求")
+                record = existing
+            else:
+                record = await self._prepare_creation(
+                    idempotency_key=idempotency_key, title=title, title_source=title_source,
+                    agent_id=agent_id, parent_session_id=parent_session_id, generation_origin=generation_origin,
+                    parent_node_id=parent_node_id, request_intent=request_intent,
+                )
+            try:
+                result = await self._creation_service.publish_prepared(record)
+            except RuntimeError as error:
+                current = self._path_resolver.catalog_store.get_creation_record(idempotency_key)
+                if current.state == "preparing":
+                    await self._creation_service.abort_prepared(record, failure_detail(
+                        error, stage=f"session-create-publish:{self._workspace_id}:{record.session_id}",
+                        label="会话创建发布失败",
+                    ))
+                raise
+            session = await self.get(result.session_id)
+            if record.state != "published":
+                self._notify_changed("create", result.session_id)
+            return SessionCreatedDTO(
+                **session.model_dump(),
+                initial_thread_selection=self._selection_dto(
+                    result.session_id, record.main_thread_id, self._creation_selection(record),
+                ),
+            )
 
     async def _prepare_creation(
         self,
@@ -728,10 +805,16 @@ class SessionService:
         if self._config_service is None:
             raise RuntimeError("SessionService 未绑定 ConfigService")
         config_service = self._config_service
-        resolved_agent_id = config_service.resolve_new_session_agent_id(agent_id)
-        resolved_model = config_service.resolve_new_session_model(
-            resolved_agent_id
-        )
+        with config_service.publication_lock:
+            try:
+                resolved_agent_id = config_service.resolve_new_session_agent_id(agent_id)
+                model_plan_id = config_service.get_workspace_default_model_plan_id(resolved_agent_id)
+            except ValueError as error:
+                if kind == "context_fork":
+                    raise ForkTargetAgentUnavailableError(
+                        f"目标工作区无法使用 Agent {agent_id}，请选择已生效的 Agent。"
+                    ) from error
+                raise
         await self._validate_parent_session(
             session_id=idempotency_key,
             workspace_id=self._workspace_id,
@@ -776,7 +859,7 @@ class SessionService:
                     else None
                 ),
                 "current_agent_id": resolved_agent_id,
-                "current_model_json": resolved_model.canonical_json(),
+                "current_model_plan_id": model_plan_id,
                 "context_source_session_id": context_source_session_id,
             },
         )
@@ -810,8 +893,6 @@ class SessionService:
             scope="workspace",
             title=record.display_name,
             title_source=record.title_source,
-            current_agent_id=metadata["current_agent_id"],
-            current_model=ModelReferenceDTO.model_validate_json(metadata["current_model_json"]),
             parent_session_id=self._path_resolver.nearest_session_ancestor(
                 record.parent_node_id
             ),
@@ -823,39 +904,6 @@ class SessionService:
             thread_id=record.main_thread_id,
         )
         return session_data
-
-    async def update(
-        self, session_id: str, session: SessionUpdateRequest
-    ) -> SessionDTO:
-        """在 catalog 原事务内更新 Agent/ModelReference，返回完整权威投影。"""
-        async with self.session_write_admission(session_id):
-            existing = await self.get(session_id)
-
-            if session.agent_id is not None:
-                if self._config_service is None:
-                    raise RuntimeError("SessionService 未绑定 ConfigService")
-                self._config_service.validate_agent_id(session.agent_id)
-
-            update_data = session.model_dump(exclude_unset=True)
-            target_agent_id = update_data.get("agent_id", existing.current_agent_id)
-            selected_model_json = self._path_resolver.get_node(session_id).current_model_json
-            if "agent_id" in update_data or "model" in update_data:
-                selected_model_json = (
-                    self._config_service.resolve_agent_model(
-                        target_agent_id,
-                        session.model,
-                    )
-                ).canonical_json()
-            self._path_resolver.catalog_store.update_session_configuration(
-                session_id,
-                current_agent_id=target_agent_id,
-                current_model_json=selected_model_json,
-                updated_at=datetime.now(UTC),
-            )
-            updated = await self.get(session_id)
-
-        self._notify_changed("update", session_id)
-        return updated
 
     async def _validate_parent_session(
         self,

@@ -17,6 +17,7 @@ from app.core.config_sources import config_revision
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
 from configs.installer import install_user_configuration
 from configs.maintenance.runtime_logging_commit import commit_runtime_logging_migration
@@ -115,13 +116,14 @@ def test_custom_legacy_appearance_requires_choice_without_writing(
     assert {file: file.read_bytes() for file in migration_home.rglob("*") if file.is_file()} == before
 
 
-def test_startup_preflight_rejects_invalid_target_before_stop_or_backup(
-    migration_home: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("action", ["initialize", "migrate-runtime-config"])
+def test_preflight_rejects_invalid_target_before_stop_or_backup(
+    migration_home: Path, monkeypatch: pytest.MonkeyPatch, action: str,
 ) -> None:
     path = migration_home / "config/gateway.jsonc"
     _write(path, {"config_version": 4, "unknown_business_option": True})
     before = {file: file.read_bytes() for file in migration_home.rglob("*") if file.is_file()}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--preview"])
+    monkeypatch.setattr("sys.argv", ["boxteam", action, "--preview"])
     with pytest.raises(ValueError, match="配置验证失败: stage=config.*additionalProperties"):
         main()
     assert {file: file.read_bytes() for file in migration_home.rglob("*") if file.is_file()} == before
@@ -158,7 +160,7 @@ def test_cli_preview_empty_home_does_not_install_or_create_databases(
     report = json.loads(capsys.readouterr().out)
     assert report["action"] == "migrate-runtime-config"
     assert report["validation_stage"] == "logging_preflight"
-    assert report["target_config_versions"] == {"gateway": 6, "workspace": 4}
+    assert report["target_config_versions"] == {"gateway": 6, "workspace": WORKSPACE_CONFIG_VERSION}
     assert report["settings"] is None
     assert report["conflicts"] == report["unsettled"] == []
     assert all(source["presence"] == "absent" for source in report["sources"])
@@ -172,7 +174,7 @@ def test_all_explicit_layers_are_read_without_scanning_other_workspaces(
     paths = [migration_home / "config/workspace.jsonc", migration_home / "config/workspace_local.jsonc",
              first / ".boxteam/workspace.jsonc"]
     for path in paths:
-        _write(path, {"config_version": 4, "settings": {}})
+        _write(path, {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
     _write(second / ".boxteam/workspace.jsonc", {"logger": {"level": "invalid"}})
     originals = {path: path.read_bytes() for path in paths}
 
@@ -254,7 +256,7 @@ def test_partial_legacy_settings_use_shared_contract_defaults(migration_home: Pa
     {"logger": None}, {"logger": {"level": "verbose"}}, {"logger": {"level": 1}},
     {"logger": {"pretty": "false"}}, {"logger": {"pretty": 0}},
     {"logger": {"unknown": True}}, {"logging": {"runtime": {"level": "info"}}},
-    {"config_version": 5}, {"config_version": 0}, {"config_version": True}, {"config_version": None},
+    {"config_version": 4}, {"config_version": 6}, {"config_version": 0}, {"config_version": True}, {"config_version": None},
 ])
 def test_invalid_workspace_logging_is_rejected_even_with_explicit_choices(
     migration_home: Path, payload: dict[str, object],
@@ -311,7 +313,7 @@ def test_unsupported_workspace_database_facts_are_preserved_without_baseline(
 def test_workspace_active_format_version_cannot_be_hidden_by_a_current_payload(
     migration_home: Path, migration_workspaces: tuple[Path, Path], workspace_store: WorkspaceStateStore,
 ) -> None:
-    workspace_store.ensure_active_config_snapshot(config_domain="workspace", payload={"config_version": 4},
+    workspace_store.ensure_active_config_snapshot(config_domain="workspace", payload={"config_version": WORKSPACE_CONFIG_VERSION},
         source_baseline={}, source_generation=0, layer_revisions={}, layer_digests={},
         effective_digest="old-format", secret_bindings={}, schema_version=3)
     before = _database_dump(workspace_store.path)
@@ -326,7 +328,7 @@ def test_unsettled_candidates_claims_and_journals_are_reported_without_mutation(
 ) -> None:
     candidate = workspace_store.create_pending_config_candidate(
         config_domain="workspace", candidate_id="candidate", idempotency_key="preview-candidate",
-        payload={"config_version": 4}, source_baseline={}, candidate_digest="candidate-digest",
+        payload={"config_version": WORKSPACE_CONFIG_VERSION}, source_baseline={}, candidate_digest="candidate-digest",
         effective_digest="effective-digest", target_generation=None, fencing_token=None, state="candidate_validated",
     )
     workspace_store.acquire_config_apply_claim(
@@ -352,12 +354,12 @@ def test_unsettled_candidates_claims_and_journals_are_reported_without_mutation(
 def test_readonly_preview_observes_committed_wal_without_checkpointing(
     migration_home: Path, migration_workspaces: tuple[Path, Path], workspace_store: WorkspaceStateStore,
 ) -> None:
-    _active(workspace_store, "workspace", {"config_version": 4})
+    _active(workspace_store, "workspace", {"config_version": WORKSPACE_CONFIG_VERSION})
     with closing(workspace_store.connection()) as writer:
         writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         original = workspace_store.path.read_bytes()
         writer.execute("UPDATE config_active_snapshot SET payload_json = ?, effective_digest = ?",
-                       (json.dumps({"config_version": 4}), "wal-effective-digest"))
+                       (json.dumps({"config_version": WORKSPACE_CONFIG_VERSION}), "wal-effective-digest"))
         writer.commit()
         assert workspace_store.path.read_bytes() == original
         wal_path = Path(f"{workspace_store.path}-wal")
@@ -406,8 +408,8 @@ def test_cli_accepts_multiple_explicit_workspaces_and_choices(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     first, second = migration_workspaces
-    _write(first / ".boxteam/workspace.jsonc", {"config_version": 4, "settings": {}})
-    _write(second / ".boxteam/workspace.jsonc", {"config_version": 4, "settings": {}})
+    _write(first / ".boxteam/workspace.jsonc", {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
+    _write(second / ".boxteam/workspace.jsonc", {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
     _cli(monkeypatch, "--preview", "--workspace", str(first), "--migration-workspace", str(second),
          "--level", "warning", "--pretty", "false")
     report = json.loads(capsys.readouterr().out)
@@ -421,7 +423,7 @@ def test_sqlite_source_version_is_validated_even_without_payload_version(
     migration_home: Path, migration_workspaces: tuple[Path, Path], workspace_store: WorkspaceStateStore,
 ) -> None:
     workspace_store.sync_config_source(
-        config_key="workspace_mutable_override", uri=None, config_version=5,
+        config_key="workspace_mutable_override", uri=None, config_version=WORKSPACE_CONFIG_VERSION + 1,
         presence="present", payload={"logger": {"level": "info"}}, layer_digest="future-version",
     )
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
@@ -432,7 +434,7 @@ def test_sqlite_source_version_is_validated_even_without_payload_version(
 def test_completed_journals_remain_history_and_active_recovery_is_reported(
     migration_home: Path, migration_workspaces: tuple[Path, Path], workspace_store: WorkspaceStateStore, state: str,
 ) -> None:
-    _active(workspace_store, "workspace", {"config_version": 4})
+    _active(workspace_store, "workspace", {"config_version": WORKSPACE_CONFIG_VERSION})
     workspace_store.start_config_apply_journal(
         config_domain="workspace", apply_id="historical", candidate_id="old", attempt_id="attempt",
         owner="preview-test", base_active_revision=None, pending_revision=None,
@@ -507,7 +509,7 @@ def test_live_owner_blocks_migration_before_publishing_any_configuration(
 ) -> None:
     first = migration_workspaces[0]
     path = first / ".boxteam/workspace.jsonc"
-    _write(path, {"config_version": 4, "settings": {}})
+    _write(path, {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
     before = path.read_bytes()
     with pytest.raises(RuntimeError, match="已被另一个进程占用"):
         commit_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first,))

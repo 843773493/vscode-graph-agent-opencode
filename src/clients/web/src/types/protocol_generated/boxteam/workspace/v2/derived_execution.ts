@@ -5,7 +5,6 @@
 // source: boxteam/workspace/v2/derived_execution.proto
 
 /* eslint-disable */
-import { ModelReferenceDTO } from "./public.js";
 
 export const protobufPackage = "boxteam.workspace.v2";
 
@@ -21,10 +20,10 @@ export interface DerivedExecutionSubmitRequest {
   instruction: string;
   source?: DerivedExecutionSourceDTO | undefined;
   allowed_tool_ids: string[];
-  model?: ModelReferenceDTO | undefined;
   timeout_seconds: number;
   max_model_calls: number;
   foreground: boolean;
+  model_plan_id?: string | undefined;
 }
 
 export interface DerivedExecutionScopeRequest {
@@ -108,10 +107,10 @@ function createBaseDerivedExecutionSubmitRequest(): DerivedExecutionSubmitReques
     instruction: "",
     source: undefined,
     allowed_tool_ids: [],
-    model: undefined,
     timeout_seconds: 0,
     max_model_calls: 0,
     foreground: false,
+    model_plan_id: undefined,
   };
 }
 
@@ -126,10 +125,10 @@ export const DerivedExecutionSubmitRequest: MessageFns<DerivedExecutionSubmitReq
       allowed_tool_ids: globalThis.Array.isArray(object?.allowed_tool_ids)
         ? object.allowed_tool_ids.map((e: any) => globalThis.String(e))
         : [],
-      model: isSet(object.model) ? ModelReferenceDTO.fromJSON(object.model) : undefined,
       timeout_seconds: isSet(object.timeout_seconds) ? globalThis.Number(object.timeout_seconds) : 0,
       max_model_calls: isSet(object.max_model_calls) ? globalThis.Number(object.max_model_calls) : 0,
       foreground: isSet(object.foreground) ? globalThis.Boolean(object.foreground) : false,
+      model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : undefined,
     };
   },
 
@@ -153,9 +152,6 @@ export const DerivedExecutionSubmitRequest: MessageFns<DerivedExecutionSubmitReq
     if (message.allowed_tool_ids?.length) {
       obj.allowed_tool_ids = message.allowed_tool_ids;
     }
-    if (message.model !== undefined) {
-      obj.model = ModelReferenceDTO.toJSON(message.model);
-    }
     if (message.timeout_seconds !== 0) {
       obj.timeout_seconds = message.timeout_seconds;
     }
@@ -164,6 +160,9 @@ export const DerivedExecutionSubmitRequest: MessageFns<DerivedExecutionSubmitReq
     }
     if (message.foreground !== false) {
       obj.foreground = message.foreground;
+    }
+    if (message.model_plan_id !== undefined) {
+      obj.model_plan_id = message.model_plan_id;
     }
     return obj;
   },
@@ -183,12 +182,10 @@ export const DerivedExecutionSubmitRequest: MessageFns<DerivedExecutionSubmitReq
       ? DerivedExecutionSourceDTO.fromPartial(object.source)
       : undefined;
     message.allowed_tool_ids = object.allowed_tool_ids?.map((e) => e) || [];
-    message.model = (object.model !== undefined && object.model !== null)
-      ? ModelReferenceDTO.fromPartial(object.model)
-      : undefined;
     message.timeout_seconds = object.timeout_seconds ?? 0;
     message.max_model_calls = object.max_model_calls ?? 0;
     message.foreground = object.foreground ?? false;
+    message.model_plan_id = object.model_plan_id ?? undefined;
     return message;
   },
 };

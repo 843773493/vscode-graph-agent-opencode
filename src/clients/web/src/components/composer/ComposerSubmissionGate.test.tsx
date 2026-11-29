@@ -11,45 +11,41 @@ import WarmConfirmProvider from "../shell/WarmConfirmProvider";
 import type { AppState } from "../../types/frontend";
 import type { Agent } from "../../types/backend";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { sessionScopeKey } from "../../state/session/sessionScope";
 import Composer from "./Composer";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 
-const WORKSPACE_ID = "workspace";
+const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
+const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });
 const SESSION_ID = "session";
-const SCOPE_KEY = "workspace::session";
+const THREAD_ID = "thr_00000000700070008000000000000001";
+const SCOPE_KEY = sessionScopeKey(WORKSPACE_KEY, SESSION_ID);
 
 const agent = (agentId: string): Agent => ({
   agent_id: agentId,
   name: agentId,
-  model: "primary",
+  default_model_plan_id: "default",
   tools: [],
   capabilities: [],
-  models: [
-    {
-      model_ref: { provider_id: "provider_a", model_id: "default" },
-      model: "model-a",
-      custom_llm_provider: "openai",
-      available: true,
-      workspace_default: false,
-      configuration_error: null,
-    },
-  ],
   workspace_default: false,
 }) as unknown as Agent;
 
 function appState(): AppState {
   return {
     apiPort: 8014,
-    activeGatewayWorkspaceId: WORKSPACE_ID,
+    activeGatewayWorkspaceId: WORKSPACE_KEY,
     currentSession: {
       session_id: SESSION_ID,
+      thread_id: THREAD_ID,
       workspace_id: WORKSPACE_ID,
       title: "发送闸门",
-      current_agent_id: "default",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     },
-    currentSessionWorkspaceId: WORKSPACE_ID,
+    threadSelection: { session_id: SESSION_ID, thread_id: THREAD_ID, revision: 1,
+      agent_id: "default", model_plan_id: "default" },
+    currentSessionWorkspaceId: WORKSPACE_KEY,
     contentView: "default",
     uiSettings: {
       layout: {},
@@ -82,10 +78,10 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
     updateGoal: async () => undefined,
     clearGoal: async () => undefined,
     switchAgent: async () => undefined,
-    switchModel: async () => undefined,
+    switchModelPlan: async () => undefined,
     refreshAgents: async () => [],
     setWorkspaceDefaultAgent: async () => undefined,
-    setWorkspaceDefaultModel: async () => undefined,
+    setWorkspaceDefaultModelPlan: async () => undefined,
     switchContentView: () => undefined,
     createSession: async () => undefined,
     renameSession: async () => undefined,

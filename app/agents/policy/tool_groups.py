@@ -36,6 +36,8 @@ DEBUGGING_TOOL_GROUP = ToolGroupDefinition(
     group_name="扩展工具 · Source Debugging",
     kind="debugging",
 )
+TERMINAL_EXTENSION_TOOL_IDS = ("list_terminal_sessions", "kill_terminal")
+TERMINAL_TOOL_NAMES = frozenset(("exec_command", "write_stdin", *TERMINAL_EXTENSION_TOOL_IDS))
 
 DEBUGGING_TOOL_NAMES = frozenset(
     {

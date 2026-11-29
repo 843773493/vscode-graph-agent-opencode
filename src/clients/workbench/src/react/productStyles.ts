@@ -10,7 +10,7 @@ import workspace from '../../../web/src/styles/workspace/workspace.css?text';
 import sessions from '../../../web/src/styles/session/agentSessionsPanel.css?text';
 import explorer from '../../../web/src/styles/workspace/sessionResourceExplorer.css?text';
 import layout from '../../../web/src/styles/foundation/workbenchLayout.css?text';
-import tools from '../../../web/src/styles/session/toolControl.css?text';
+import composerPickers from '../../../web/src/styles/session/composerPickers.css?text';
 import threadStatus from '../../../web/src/styles/session/threadStatus.css?text';
 import chat from '../../../web/src/styles/session/chatMessages.css?text';
 import diagnostics from '../../../web/src/styles/workspace/gatewayDiagnostics.css?text';
@@ -24,4 +24,4 @@ import surfaces from '../../../web/src/styles/foundation/themeSurfaces.css?text'
 
 /** 原 Web 的完整产品样式，统一限制在各个 React ShadowRoot 内。 */
 export const productStyles = [product, panel, agentState, eventQueue, requestLog, resources, tasks, childThread,
-  workspace, sessions, explorer, layout, tools, threadStatus, chat, diagnostics, connections, channels, gateway, debug, surfaces, composerOrnament, contextInspection];
+  workspace, sessions, explorer, layout, composerPickers, threadStatus, chat, diagnostics, connections, channels, gateway, debug, surfaces, composerOrnament, contextInspection];

@@ -10,6 +10,11 @@ from contextvars import Context
 from datetime import UTC, datetime
 from typing import Literal, cast
 
+from boxteam_plugin_sdk.request_context import (
+    get_current_request_id,
+    set_current_request_id,
+)
+
 from app.abstractions.background_task_registry import (
     BackgroundTaskDescriptorFactory,
     BackgroundTaskHandler,
@@ -24,6 +29,7 @@ from app.core.thread_residency_contracts import (
     BackgroundResidencyPort,
     ResidencyBlocker,
 )
+from app.core.trace_middleware import get_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
     BackgroundTaskDescriptor,
@@ -34,6 +40,10 @@ from app.domain.background_work import (
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
+
+
+def _request_context() -> dict[str, str | None]:
+    return {"request_id": get_current_request_id(), "gateway_id": get_current_gateway_id()}
 
 
 class BackgroundTaskRegistry:
@@ -103,6 +113,7 @@ class BackgroundTaskRegistry:
                 handle = control.create_background_task(
                     task_id=task_id, session_id=session_id, thread_id=thread_id, agent_id=agent_id,
                     descriptor=descriptor, checkpoint=checkpoint, preimage_hash=preimage_hash,
+                    request_context=_request_context() if handler.effect == "derived_request" else None,
                 )
             if self._active_session_ids is not None and handle.status in ACTIVE_BACKGROUND_TASK_STATUSES:
                 self._active_session_ids.add(session_id)
@@ -225,7 +236,8 @@ class BackgroundTaskRegistry:
                         validate(handle)
                         self._settle_lease(handle)
                         with self._store.control(session_id) as control:
-                            handle = control.retry_background_task(task_id, expected_token=handle.fencing_token, deadline=deadline)
+                            handle = control.retry_background_task(task_id, expected_token=handle.fencing_token,
+                                deadline=deadline, request_context=_request_context())
                         if self._active_session_ids is not None:
                             self._active_session_ids.add(session_id)
                 self._launch(handle)
@@ -347,8 +359,13 @@ class BackgroundTaskRegistry:
         existing = self._running_tasks.get(key)
         if existing is not None and not existing.done():
             return
-        # 持久任务独立于原 Job；配置快照、delta sink 和执行身份不能随创建者泄入。
-        task = asyncio.create_task(self._run(handle), name=f"{handle.task_name}:{handle.task_id}", context=Context())
+        # 后台任务只继承受理时的请求路由与追踪身份，原 Job 的运行上下文仍隔离。
+        context = Context()
+        if self._handler(handle.descriptor).effect == "derived_request":
+            request = cast(dict[str, str | None], handle.metadata.get("request_context", {}))
+            context.run(set_current_request_id, request.get("request_id"))
+            context.run(set_current_gateway_id, request.get("gateway_id"))
+        task = asyncio.create_task(self._run(handle), name=f"{handle.task_name}:{handle.task_id}", context=context)
         self._running_tasks[key] = task
         task.add_done_callback(lambda completed: self._observe_completion(key, completed))
 

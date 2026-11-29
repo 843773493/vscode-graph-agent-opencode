@@ -20,6 +20,7 @@ from app.services.infrastructure.config.state import (
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs import WORKSPACE_CONFIG_VERSION
 
 
 class PendingRestartCoordinator:
@@ -253,7 +254,7 @@ class PendingRestartCoordinator:
                     pending.payload, pending.source_baseline,
                     resolve_environment=True,
                 ),
-                schema_version=1,
+                schema_version=WORKSPACE_CONFIG_VERSION,
                 promoted_generation=pending.target_generation,
                 promoted_apply_id=claim.apply_id,
                 expected_active_revision=active.active_revision,

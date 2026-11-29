@@ -180,15 +180,6 @@ class BrowserManagerClient:
             ):
                 raise
             raise ResourceTransportGrantRejected(message, snapshot=browser_record) from error
-        if (
-            grant.get("resource_id") != browser_id
-            or type(grant.get("owner_revision")) is not int
-            or grant["owner_revision"] != owner_revision
-            or any(not isinstance(grant.get(key), str) or not grant[key] for key in ("grant_token", "expires_at"))
-        ):
-            raise self._protocol_error("grant.receipt", grant)
-        if len(service) != 1:
-            raise self._protocol_error("grant.service", grant)
         return {**grant, "service": service[0].model_dump(mode="json")}
 
     def _normalize_browser_record(self, data: dict[str, object]) -> dict[str, object]:
@@ -212,9 +203,9 @@ class BrowserManagerClient:
         response = await self._json_request(method, path, payload, actor=actor, service=service)
         data = response.get("data")
         if not isinstance(data, dict):
-            raise self._protocol_error("record.data", response)
+            raise self._protocol_error("record.data", response if service is None else None)
         if service is not None and len(service) != 1:
-            raise self._protocol_error("grant.service", response)
+            raise self._protocol_error("grant.service", None)
         return data
 
     @staticmethod
@@ -315,16 +306,16 @@ class BrowserManagerClient:
         try:
             result = json.loads(response_body.decode("utf-8"))
         except ValueError as exc:
-            raise self._protocol_error("json", response_body, cause=exc) from exc
+            raise self._protocol_error("json", response_body if service is None else None, cause=exc) from exc
         if not isinstance(result, dict):
-            raise self._protocol_error("response", result)
+            raise self._protocol_error("response", result if service is None else None)
         if service is not None:
             instance_id = response.headers.get("X-BoxTeam-Plugin-Instance-Id")
             gateway_id = response.headers.get("X-BoxTeam-Plugin-Gateway-Id")
             if instance_id and gateway_id:
                 target_gateway = response.headers.get("X-BoxTeam-Target-Gateway-Id")
                 if target_gateway and target_gateway != gateway_id:
-                    raise self._protocol_error("grant.gateway", response_body)
+                    raise self._protocol_error("grant.gateway", None)
                 service.append(PluginServiceReference(gateway_id=gateway_id, package_id=binding.package_id,
                     package_version=binding.package_version, plugin_id=binding.plugin_id,
                     instance_id=instance_id, service_id="socket", workspace_id=self._workspace_id))

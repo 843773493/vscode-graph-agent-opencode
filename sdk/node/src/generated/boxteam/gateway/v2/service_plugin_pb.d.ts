@@ -68,6 +68,34 @@ export declare type PluginServiceContribution = Message<"boxteam.gateway.v2.Plug
 export declare const PluginServiceContributionSchema: GenMessage<PluginServiceContribution>;
 
 /**
+ * 运行握手只携带服务路由；展示声明由宿主从包中读取。
+ *
+ * @generated from message boxteam.gateway.v2.PluginServiceDescriptor
+ */
+export declare type PluginServiceDescriptor = Message<"boxteam.gateway.v2.PluginServiceDescriptor"> & {
+  /**
+   * @generated from field: string service_id = 1;
+   */
+  serviceId: string;
+
+  /**
+   * @generated from field: string service_type = 2;
+   */
+  serviceType: string;
+
+  /**
+   * @generated from field: string protocol = 3;
+   */
+  protocol: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginServiceDescriptor.
+ * Use `create(PluginServiceDescriptorSchema)` to create a new message.
+ */
+export declare const PluginServiceDescriptorSchema: GenMessage<PluginServiceDescriptor>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginToolBinding
  */
 export declare type PluginToolBinding = Message<"boxteam.gateway.v2.PluginToolBinding"> & {
@@ -174,6 +202,39 @@ export declare type PluginCommandContribution = Message<"boxteam.gateway.v2.Plug
  * Use `create(PluginCommandContributionSchema)` to create a new message.
  */
 export declare const PluginCommandContributionSchema: GenMessage<PluginCommandContribution>;
+
+/**
+ * 命令执行只消费路由和输入输出合同，展示与权限声明由宿主负责。
+ *
+ * @generated from message boxteam.gateway.v2.PluginCommandDescriptor
+ */
+export declare type PluginCommandDescriptor = Message<"boxteam.gateway.v2.PluginCommandDescriptor"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string handler = 2;
+   */
+  handler: string;
+
+  /**
+   * @generated from field: google.protobuf.Struct arguments_schema = 3;
+   */
+  argumentsSchema?: JsonObject | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Struct result_schema = 4;
+   */
+  resultSchema?: JsonObject | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginCommandDescriptor.
+ * Use `create(PluginCommandDescriptorSchema)` to create a new message.
+ */
+export declare const PluginCommandDescriptorSchema: GenMessage<PluginCommandDescriptor>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginMenuContribution
@@ -343,6 +404,44 @@ export declare type PluginChannelContribution = Message<"boxteam.gateway.v2.Plug
  * Use `create(PluginChannelContributionSchema)` to create a new message.
  */
 export declare const PluginChannelContributionSchema: GenMessage<PluginChannelContribution>;
+
+/**
+ * 通道启动合同不消费展示名称，仍保留服务路由与能力版本。
+ *
+ * @generated from message boxteam.gateway.v2.PluginChannelDescriptor
+ */
+export declare type PluginChannelDescriptor = Message<"boxteam.gateway.v2.PluginChannelDescriptor"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string service_id = 2;
+   */
+  serviceId: string;
+
+  /**
+   * @generated from field: int32 contract_version = 3;
+   */
+  contractVersion: number;
+
+  /**
+   * @generated from field: repeated string registration_methods = 4;
+   */
+  registrationMethods: string[];
+
+  /**
+   * @generated from field: repeated string capabilities = 5;
+   */
+  capabilities: string[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginChannelDescriptor.
+ * Use `create(PluginChannelDescriptorSchema)` to create a new message.
+ */
+export declare const PluginChannelDescriptorSchema: GenMessage<PluginChannelDescriptor>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginThemeBackground
@@ -747,6 +846,69 @@ export declare type PluginBinding = Message<"boxteam.gateway.v2.PluginBinding"> 
 export declare const PluginBindingSchema: GenMessage<PluginBinding>;
 
 /**
+ * 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。
+ *
+ * @generated from message boxteam.gateway.v2.PluginRuntimeIdentity
+ */
+export declare type PluginRuntimeIdentity = Message<"boxteam.gateway.v2.PluginRuntimeIdentity"> & {
+  /**
+   * @generated from field: string package_id = 1;
+   */
+  packageId: string;
+
+  /**
+   * @generated from field: string package_version = 2;
+   */
+  packageVersion: string;
+
+  /**
+   * @generated from field: string plugin_id = 3;
+   */
+  pluginId: string;
+
+  /**
+   * @generated from field: string instance_scope = 4;
+   */
+  instanceScope: string;
+
+  /**
+   * @generated from field: optional string workspace_id = 5;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string instance_id = 6;
+   */
+  instanceId: string;
+
+  /**
+   * @generated from field: int32 management_protocol_version = 7;
+   */
+  managementProtocolVersion: number;
+
+  /**
+   * @generated from field: int32 extension_contract_version = 8;
+   */
+  extensionContractVersion: number;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginServiceDescriptor services = 9;
+   */
+  services: PluginServiceDescriptor[];
+
+  /**
+   * @generated from field: string gateway_id = 10;
+   */
+  gatewayId: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginRuntimeIdentity.
+ * Use `create(PluginRuntimeIdentitySchema)` to create a new message.
+ */
+export declare const PluginRuntimeIdentitySchema: GenMessage<PluginRuntimeIdentity>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginInstanceStatus
  */
 export declare type PluginInstanceStatus = Message<"boxteam.gateway.v2.PluginInstanceStatus"> & {
@@ -811,6 +973,8 @@ export declare type PluginInstanceStatus = Message<"boxteam.gateway.v2.PluginIns
   capabilities: string[];
 
   /**
+   * 保留既有 wire 类型；运行回执只发布路由字段，省略可选 ui。
+   *
    * @generated from field: repeated boxteam.gateway.v2.PluginServiceContribution services = 13;
    */
   services: PluginServiceContribution[];
@@ -918,6 +1082,8 @@ export declare type PluginInstanceView = Message<"boxteam.gateway.v2.PluginInsta
   capabilities: string[];
 
   /**
+   * 保留既有 wire 类型；运行视图只发布路由字段，省略可选 ui。
+   *
    * @generated from field: repeated boxteam.gateway.v2.PluginServiceContribution services = 13;
    */
   services: PluginServiceContribution[];

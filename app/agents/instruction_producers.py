@@ -75,8 +75,8 @@ class InstructionUpdateBinding:
 class InstructionProducerSpec:
     """一个初始 instruction producer 的静态声明。
 
-    ``revision`` 是该 producer 内容的权威 revision（Agent 配置 revision、
-    ToolSet policy revision 或 runtime identity snapshot revision），由 producer
+    ``revision`` 是该 producer 内容的权威 revision（Agent 说明正文、
+    ToolSet policy 或 runtime identity snapshot 的版本），由 producer
     显式传入，CSM 不重新推导。``content`` 是 producer 当前完整正文，首次组装
     时才由 owner 编译进 root；本模块不负责拼接或落盘。
     """
@@ -144,7 +144,7 @@ def assert_producer_registrable(spec: InstructionProducerSpec) -> None:
         else "skill_catalog" if spec.producer_id == "R05" else "software_release"
     )
     if binding.owner != expected_owner or (
-        spec.producer_id != "R02" and binding.publication_revision != spec.revision
+        expected_owner != "workspace_config" and binding.publication_revision != spec.revision
     ):
         raise InstructionProducerError(
             "instruction-update-binding-conflict",
@@ -194,7 +194,7 @@ def build_toolset_policy_keys(
         keys.append("todo_list")
     if "compact_conversation" in names:
         keys.append("compact_conversation")
-    if names & {"ls", "read_file", "write_file", "edit_file", "glob", "grep"}:
+    if names & {"read_file", "write_file", "edit_file", "glob", "grep"}:
         keys.append("filesystem_rules")
     return tuple(keys)
 
@@ -277,7 +277,8 @@ def runtime_instruction_producers(
         InstructionProducerSpec(
             producer_id="R01", source_id="instruction:agent-instructions",
             source_kind="agent_instructions", name="Agent 基础说明",
-            root_placement="root_eligible", content=content, revision=config_revision,
+            root_placement="root_eligible", content=content,
+            revision=sha256_jcs({"agent_id": agent_id, "content": content}),
             update_binding=config_binding,
         ),
         InstructionProducerSpec(

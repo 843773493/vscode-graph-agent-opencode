@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -15,7 +15,6 @@ from app.domain.context_compaction import CompactionPolicy
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.context_compaction import AgentSummarizationCompactor
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.orchestration.background_work.compaction import CompactionTaskHandler
 
 
@@ -26,14 +25,15 @@ def compaction_runtime_case():
                                  reusable_prefix=Mock(return_value=None), existing_proposal=Mock(return_value=None))
     registry = SimpleNamespace(recover_derived_thread=AsyncMock(), list_handles=Mock(return_value=[]),
         spawn_derived=AsyncMock(return_value=None), promote_derived=AsyncMock(), cancel=AsyncMock())
-    compactor = AgentSummarizationCompactor(config_service=None, registry=registry, sessions=None,
+    compactor = AgentSummarizationCompactor(config_service=SimpleNamespace(get_compaction_policy=Mock(return_value=CompactionPolicy())),
+        registry=registry, sessions=None,
         saver=SimpleNamespace(_storage=SimpleNamespace(compactions=candidates)))
     return owner, compactor, registry, candidates
 
 
 async def test_no_historical_input_creates_no_task_or_candidate(compaction_runtime_case):
     owner, compactor, registry, candidates = compaction_runtime_case
-    assert await compactor.request(owner, agent_id="coder", item_ids=()) is None
+    assert await compactor.request(owner, agent_id="coder", item_ids=(), model_plan={}) is None
     registry.spawn_derived.assert_not_awaited()
     candidates.freeze.assert_not_called()
 
@@ -41,35 +41,21 @@ async def test_no_historical_input_creates_no_task_or_candidate(compaction_runti
 async def test_capacity_rejection_remains_explicit_and_never_freezes_candidate(compaction_runtime_case):
     owner, compactor, registry, candidates = compaction_runtime_case
     with pytest.raises(RuntimeError, match="compaction-capacity-exhausted"):
-        await compactor.request(owner, agent_id="coder", item_ids=("historical-item",), model_recipe={"model": "first"})
+        await compactor.request(owner, agent_id="coder", item_ids=("historical-item",), model_plan={"models": [{"model": "first"}]})
     registry.spawn_derived.assert_awaited_once()
     candidates.freeze.assert_not_called()
 
 
-@pytest.mark.parametrize("selected", [None, ModelReferenceDTO(provider_id="selected", model_id="model")])
-async def test_manual_request_freezes_session_selected_model_before_acceptance(compaction_runtime_case, selected):
-    from app.domain.context_compaction import CompactionPolicy
-
+async def test_request_uses_ordered_frozen_candidates_for_reuse(compaction_runtime_case):
     owner, compactor, registry, candidates = compaction_runtime_case
-    reference = selected or ModelReferenceDTO(provider_id="default", model_id="model")
-    recipe = {"provider_id": reference.provider_id, "model_id": reference.model_id}
-    snapshot = object()
-    config = SimpleNamespace(
-        get_snapshot=Mock(return_value=snapshot), use_snapshot=Mock(side_effect=nullcontext),
-        resolve_agent_model=Mock(return_value=reference), freeze_model_recipe=Mock(return_value=recipe),
-        get_compaction_policy=Mock(return_value=CompactionPolicy(target_fraction=0.45)),
-    )
-    compactor._config = config
+    models = [{"provider_id": "primary", "model_id": "model"}, {"provider_id": "backup", "model_id": "model"}]
     with pytest.raises(RuntimeError, match="compaction-capacity-exhausted"):
-        await compactor.request(owner, agent_id="coder", preferred_model=selected, item_ids=("historical-item",), manual=True)
+        await compactor.request(owner, agent_id="coder", model_plan={"models": models},
+                                item_ids=("historical-item",), manual=True)
 
-    config.use_snapshot.assert_called_once_with(snapshot)
-    config.resolve_agent_model.assert_called_once_with("coder", selected)
-    config.freeze_model_recipe.assert_called_once_with(reference)
     candidates.existing_proposal.assert_called_once()
-    assert candidates.existing_proposal.call_args.kwargs["model_config_hash"] == sha256_jcs(recipe)
+    assert candidates.existing_proposal.call_args.kwargs["model_config_hash"] == sha256_jcs(models)
     assert candidates.existing_proposal.call_args.kwargs["target_constraint_hash"] is None
-    config.get_compaction_policy.assert_called_once()
     registry.spawn_derived.assert_awaited_once()
     candidates.freeze.assert_not_called()
 
@@ -81,7 +67,7 @@ async def test_active_request_reuses_original_task_and_only_foreground_promotes(
         descriptor=SimpleNamespace(kind=CompactionTaskHandler.kind), status="running")
     registry.list_handles.return_value = [active]
     registry.promote_derived.return_value = active
-    assert await compactor.request(owner, agent_id="coder", foreground=foreground) is active
+    assert await compactor.request(owner, agent_id="coder", model_plan={}, foreground=foreground) is active
     registry.spawn_derived.assert_not_awaited()
     candidates.freeze.assert_not_called()
     if foreground:
@@ -159,7 +145,7 @@ async def test_observation_batching_changes_only_approximation_rounding(compacti
         compactor.effective_policy(owner, "generation", policy)
         compactor.seed_observation(owner, ContextBudget(capacity=ModelCapacity(max_input_tokens=100000),
             estimate=InputTokenEstimate(known_tokens=100, source="test-complete-wire")), 0, "generation",
-            agent_id="default", model_recipe={}, wire_profile=profile)
+            agent_id="default", model_plan={}, wire_profile=profile)
         try:
             for batch in (records,) if grouped else ((item,) for item in records):
                 previous = compactor._preparation_scopes[owner].observation_task
@@ -208,7 +194,7 @@ async def test_observation_worker_cannot_write_after_scope_transition(compaction
     baseline = ContextBudget(capacity=ModelCapacity(max_input_tokens=200),
                              estimate=InputTokenEstimate(known_tokens=10, source="test-complete-wire"))
     profile = ChatWireProfile(provider_id="test", model="test", custom_llm_provider="openai")
-    compactor.seed_observation(owner, baseline, 0, "old", agent_id="default", model_recipe={}, wire_profile=profile)
+    compactor.seed_observation(owner, baseline, 0, "old", agent_id="default", model_plan={}, wire_profile=profile)
     items = LangChainMessageCodec().items_for_message(AIMessage(content="超出准备阈值的稳定回复。" * 100, id="reply"),
         item_sequence=1, message_id="reply", turn_id="turn", execution_id="execution", timestamp="2026-11-24T00:00:00Z")
     entered, release = Event(), Event()
@@ -226,7 +212,7 @@ async def test_observation_worker_cannot_write_after_scope_transition(compaction
         task = compactor._preparation_scopes[owner].observation_task
         if transition == "generation":
             compactor.effective_policy(owner, "new", policy)
-            compactor.seed_observation(owner, baseline, 0, "new", agent_id="default", model_recipe={}, wire_profile=profile)
+            compactor.seed_observation(owner, baseline, 0, "new", agent_id="default", model_plan={}, wire_profile=profile)
         else:
             close_task = asyncio.create_task(scope.close())
             await asyncio.sleep(0)

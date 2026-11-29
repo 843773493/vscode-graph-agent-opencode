@@ -42,11 +42,9 @@ class LlmResolution:
 
     def __init__(
         self, *, graph_provider: Callable[[], ConfigGraph],
-        default_agent_id_provider: Callable[[], str],
         schema_provider: Callable[[], Mapping[str, Any]],
     ) -> None:
         self._graph_provider = graph_provider
-        self._default_agent_id_provider = default_agent_id_provider
         self._schema_provider = schema_provider
         self._resolved_validator: Draft202012Validator | None = None
         self._secrets: ContextVar[dict[str, ResolvedSecret] | None] = ContextVar(
@@ -70,26 +68,39 @@ class LlmResolution:
 
     def resolve_default_model(self, graph: ConfigGraph) -> str:
         config = self._workspace(graph)
-        default_agent_id = self._default_agent_id_provider()
+        default_agent_id = config["default_agent"]
         agents = config["agents"]
         if not isinstance(agents, Mapping) or default_agent_id not in agents:
             raise ValueError(f"default_agent 引用了不存在的 Agent: {default_agent_id}")
         agent = agents[default_agent_id]
-        if not isinstance(agent, Mapping) or not isinstance(agent.get("model"), Mapping):
-            raise TypeError(f"agent {default_agent_id} 的 model 配置必须是对象")
-        primary = ModelReferenceDTO.model_validate(dict(agent["model"]["primary"]))
-        return self.resolve_model_reference(graph, primary)["model"]
+        primary = self.plan_references(config, agent["model_plan_id"])[0]
+        return self.model_definition(graph, primary)["model"]
+
+    @staticmethod
+    def plan_references(workspace: Mapping[str, Any], plan_id: str) -> tuple[ModelReferenceDTO, ...]:
+        plans = workspace["llm"]["model_plans"]
+        if plan_id not in plans:
+            raise ValueError(f"模型方案不存在: model_plan_id={plan_id}")
+        plan = plans[plan_id]
+        refs = tuple(ModelReferenceDTO.model_validate(dict(value)) for value in
+                     (plan["primary"], *plan.get("fallbacks", ())))
+        if len(set(refs)) != len(refs):
+            raise ValueError(f"模型方案包含重复候选: model_plan_id={plan_id}")
+        return refs
+
+    def model_definition(self, graph: ConfigGraph, reference: ModelReferenceDTO) -> Mapping[str, Any]:
+        provider = self._provider_definition(graph, reference.provider_id)
+        models = provider["models"]
+        if not isinstance(models, Mapping) or reference.model_id not in models:
+            raise ValueError(f"ModelReference 引用了不存在的 Model: provider_id={reference.provider_id}, model_id={reference.model_id}")
+        return models[reference.model_id]
 
     def resolve_model_reference(
         self, graph: ConfigGraph, reference: ModelReferenceDTO | Mapping[str, object],
         *, expand_credentials: bool = True,
     ) -> dict[str, Any]:
         model_ref = reference if isinstance(reference, ModelReferenceDTO) else ModelReferenceDTO.model_validate(dict(reference))
-        provider = self._provider_definition(graph, model_ref.provider_id)
-        models = provider["models"]
-        if not isinstance(models, Mapping) or model_ref.model_id not in models:
-            raise ValueError(f"ModelReference 引用了不存在的 Model: provider_id={model_ref.provider_id}, model_id={model_ref.model_id}")
-        definition = models[model_ref.model_id]
+        definition = self.model_definition(graph, model_ref)
         if not isinstance(definition, Mapping) or not isinstance(definition.get("model"), str) or not definition["model"]:
             raise ValueError(f"Model 缺少有效服务端名称: provider_id={model_ref.provider_id}, model_id={model_ref.model_id}")
         node = graph.resolve_model(model_ref.provider_id, model_ref.model_id)

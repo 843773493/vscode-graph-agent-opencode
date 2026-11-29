@@ -20,9 +20,10 @@ from app.core.config_sources import parse_stable_config_file, read_stable_config
 from app.gateway.config.connection_ids import _CONNECTION_ID_RECORD_VERSION
 from app.services.infrastructure.config.recovery import plan_stopped_config_recovery
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
+from configs import WORKSPACE_CONFIG_VERSION
 
 ConfigDomain = Literal["gateway", "workspace"]
-TARGET_CONFIG_VERSIONS = {"gateway": 6, "workspace": 4}
+TARGET_CONFIG_VERSIONS = {"gateway": 6, "workspace": WORKSPACE_CONFIG_VERSION}
 _SOURCE_KEYS: dict[ConfigDomain, tuple[str, ...]] = {
     "gateway": ("gateway_mutable_override", "gateway_local_mutable_override"),
     "workspace": (
@@ -376,16 +377,6 @@ def preview_runtime_logging_migration(
                    if planned_files is not None and path in planned_files else parse_stable_config_file(snapshot))
         key = "workspace_root_mutable_override" if domain == "workspace" and path.parent.name == ".boxteam" else path.name
         inputs.append(LoggingMigrationInput(domain, path, "file", key, payload, snapshot.digest))
-    if any(item.domain == "workspace" and item.config_version == 3 for item in inputs):
-        # v3 没有必需的 local 节点；转换时显式建立新父边，不在 loader 中补文件。
-        for index, item in enumerate(inputs):
-            if item.domain == "workspace" and item.kind == "file" and item.payload is None \
-                    and item.key in {"workspace.jsonc", "workspace_local.jsonc"}:
-                parent = "builtin:workspace" if item.key == "workspace.jsonc" else "user:workspace"
-                inputs[index] = LoggingMigrationInput(
-                    item.domain, item.path, item.kind, item.key,
-                    {"config_version": 4, "extends": parent, "settings": {}}, item.digest,
-                )
     if any(item.domain == "gateway" and item.config_version == 5 for item in inputs):
         for index, item in enumerate(inputs):
             if item.domain == "gateway" and item.kind == "file" and item.payload is None and item.key == "gateway_local.jsonc":
@@ -402,13 +393,11 @@ def preview_runtime_logging_migration(
     observed: dict[str, list[tuple[str, str | bool]]] = {"level": [], "pretty": []}
     for item in inputs:
         if item.domain == "workspace" and (item.payload is not None or item.kind == "source_layer") \
-                and (item.config_version not in {3, TARGET_CONFIG_VERSIONS["workspace"]}
-                     or item.payload is not None and item.payload.get("config_version") != item.config_version
-                     or item.config_version == 3 and item.payload is not None and (
-                         "logger" in item.payload or "logging" in item.payload
-                         or isinstance(item.payload.get("llm"), dict) and set(item.payload["llm"]) != {"providers"}
-                     )):
-            raise ValueError("Workspace 旧配置缺少已验收升级基线，保留原件并阻断升级")
+                and (item.config_version != WORKSPACE_CONFIG_VERSION
+                     or item.payload is not None and item.payload.get("config_version") != item.config_version):
+            raise ValueError(
+                f"Workspace v{item.config_version} → v{WORKSPACE_CONFIG_VERSION} 缺少已验收升级基线，保留原件: {item.identity}"
+            )
         if item.domain == "gateway" and item.kind in {"file", "source_layer"} and item.payload is not None \
                 and item.config_version == 6 and not isinstance(item.payload.get("settings"), dict):
             raise ValueError(f"Gateway v6 来源缺少 settings 信封，保留原件: {item.identity}")

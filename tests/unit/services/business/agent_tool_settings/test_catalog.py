@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import json
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import replace
-from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -19,21 +17,24 @@ from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
 )
 from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
-from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogPublication
 from app.services.infrastructure.mcp.tool_definitions import definition_from_tool
+from configs import WORKSPACE_CONFIG_VERSION
 
 
 @pytest.fixture
-def catalog_case(tmp_path: Path, empty_workspace_scope):
-    config_path = tmp_path / "workspace.jsonc"
-    config_path.write_text(json.dumps({"agents": {"default": {"tools": {"custom": [
+def catalog_case(workspace_config_snapshots, empty_workspace_scope):
+    custom = [
         {"tool_id": "test_tool_2", "description": "配置中的说明"},
         {"tool_id": "read_context"},
         *({"name": name, "factory": "app.agents.tools.debugging:create_debugging_tool",
            "options": {"tool_name": name}} for name in sorted(DEBUGGING_TOOL_NAMES)),
-    ]}}}}), encoding="utf-8")
-    config = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
+    ]
+    config = workspace_config_snapshots.service_for_document({
+        "config_version": WORKSPACE_CONFIG_VERSION,
+        "extends": "builtin:workspace",
+        "settings": {"workspace": {"agents": {"default": {"tools": {"custom": custom}}}}},
+    }, "workspace.jsonc")
     config.get_snapshot()
     publication = McpCatalogPublication(
         binding_ref=create_extension_catalog_resolver_from_tools([])(),

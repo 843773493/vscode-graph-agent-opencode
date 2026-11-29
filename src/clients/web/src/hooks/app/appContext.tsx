@@ -8,9 +8,7 @@ import type {
   GatewayRuntimeRestartResult,
   GatewayRuntimeGroupRequest,
   AttachmentRef,
-  Agent,
   MessageReplayRequest,
-  ModelReference,
   QueueDispatchPolicy,
   SessionResourceAction,
   SessionResourceKind,
@@ -31,6 +29,7 @@ import type {
 } from "../../types/frontend";
 import type { SessionViewStatePayload } from "../session/useSessionViewState";
 import type { ComposerStateSnapshot } from "../../state/composerState";
+import type { SessionCreationOptions } from "../../api/session/sessions";
 import type {
   SessionCatalogOutboxRuntime,
   SessionCatalogOutboxSnapshot,
@@ -47,6 +46,7 @@ export interface AppContextType {
     attachments?: AttachmentRef[],
     queueDispatchPolicy?: QueueDispatchPolicy,
     executionId?: string,
+    newSessionAgentId?: string,
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   clearPendingRequests: () => Promise<void>;
@@ -93,13 +93,7 @@ export interface AppContextType {
     expectedControlRevision?: number,
   ) => Promise<void>;
   switchAgent: (agentId: string) => Promise<void>;
-  switchModel: (model: ModelReference) => Promise<void>;
-  refreshAgents: (workspaceId: string) => Promise<Agent[]>;
-  setWorkspaceDefaultAgent: (agentId: string) => Promise<void>;
-  setWorkspaceDefaultModel: (
-    agentId: string,
-    model: ModelReference,
-  ) => Promise<void>;
+  switchModelPlan: (modelPlanId?: string | null) => Promise<void>;
   selectSession: (sessionId: string) => void;
   selectWorkspaceSession: (
     workspaceId: string,
@@ -112,6 +106,7 @@ export interface AppContextType {
     title?: string,
     workspaceId?: string | null,
     folderId?: string | null,
+    options?: SessionCreationOptions,
   ) => Promise<Session>;
   forkSessionContext: (
     workspaceId: string,
@@ -219,10 +214,7 @@ type ComposerContextActions = Pick<
   | "updateGoal"
   | "clearGoal"
   | "switchAgent"
-  | "switchModel"
-  | "refreshAgents"
-  | "setWorkspaceDefaultAgent"
-  | "setWorkspaceDefaultModel"
+  | "switchModelPlan"
   | "switchContentView"
   | "createSession"
   | "renameSession"

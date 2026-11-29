@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from boxteam.gateway.v2 import (
     channels_pb2,
@@ -23,11 +23,14 @@ from boxteam.workspace.v2 import (
 from boxteam_plugin_sdk.commands import (
     PluginCommandCancelDTO,
     PluginCommandContribution,
+    PluginCommandDescriptor,
     PluginCommandEventDTO,
     PluginCommandRegistration,
     PluginCommandRegistrationsDTO,
     PluginInstanceStatus,
+    PluginRuntimeIdentity,
     PluginServiceContribution,
+    PluginServiceDescriptor,
     PluginShutdownDTO,
 )
 from google.protobuf.descriptor import Descriptor
@@ -108,7 +111,7 @@ MESSAGE_STREAM_HTTP_JSON_DESCRIPTORS: dict[str, str] = {
 HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
-        "AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelUpdateRequest",
+        "AgentDTO", "ModelPlansDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
         "PendingRequestReorderRequest", "UserQuestionDTO", "UserQuestionSummaryDTO", "UserQuestionPageDTO",
         "ResourceNavigationRequest", "ResourceNavigationResultDTO",
         "ThreadItemInspectionRequest", "ThreadItemInspectionDTO",
@@ -135,7 +138,8 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "ExecutionSteerRequest", "ExecutionSteerReceiptDTO",
         "SessionForkRequest", "SessionForkSourcePointDTO", "SessionForkResultDTO",
         "SessionForkTransferRequest", "SessionForkTransferResultDTO",
-        "SessionCreateRequest", "SessionUpdateRequest", "SessionDTO", "SessionInformationSnapshotDTO",
+        "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
+        "ThreadSelectionDTO", "ThreadSelectionUpdateRequest",
         "SessionThreadSearchResultsDTO",
         "SessionCatalogPageDTO", "SessionCatalogBreadcrumbDTO",
         "SessionCatalogSearchResultsDTO", "SessionCatalogExportDTO",
@@ -283,8 +287,22 @@ def protobuf_message_name_for_model(model_name: str) -> str | None:
     return descriptor.full_name if descriptor is not None else None
 
 
+def _runtime_service_projection(schema: JsonSchemaValue, message: Descriptor) -> JsonSchemaValue | None:
+    """运行描述省略 wire 中的可选展示字段，路由仍按原字段逐项核对。"""
+    if (message.full_name != "boxteam.gateway.v2.PluginServiceContribution"
+            or schema.get("title") != PluginServiceDescriptor.__name__):
+        return schema
+    ui = message.fields_by_name.get("ui")
+    if ui is None or not ui.has_presence:
+        raise ValueError("运行服务投影要求 wire 的 ui 为可选字段")
+    assert_public_schema(schema, message,
+        root_fields={name: field for name, field in message.fields_by_name.items() if name != "ui"})
+    return None
+
+
 def _assert_http_schemas(
     document: JsonSchemaValue, descriptors: Mapping[str, str], pool: DescriptorPool | None,
+    *, message_adapter: Callable[[JsonSchemaValue, Descriptor], JsonSchemaValue | None] | None = None,
 ) -> None:
     """两类服务共用同一结构检查，嵌套字段仍由 descriptor 递归推导。"""
     components = document["components"]
@@ -296,20 +314,21 @@ def _assert_http_schemas(
     descriptor_pool = pool if pool is not None else Default()
     for name, message_name in descriptors.items():
         descriptor = descriptor_pool.FindMessageTypeByName(message_name)
-        assert_public_schema({**schemas[name], "components": components}, descriptor)
+        assert_public_schema({**schemas[name], "components": components}, descriptor, message_adapter=message_adapter)
 
 
 def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool | None = None) -> None:
     """核对 Gateway 控制面公开结构，保留原生目录输入及 URI 业务校验。"""
-    _assert_http_schemas(document, GATEWAY_HTTP_JSON_DESCRIPTORS, pool)
+    _assert_http_schemas(document, GATEWAY_HTTP_JSON_DESCRIPTORS, pool, message_adapter=_runtime_service_projection)
     descriptor_pool = pool if pool is not None else Default()
     for name in channels_pb2.DESCRIPTOR.message_types_by_name:
         model = getattr(channel_schemas, name)
         message = descriptor_pool.FindMessageTypeByName(f"boxteam.gateway.v2.{name}")
-        assert_public_schema(model.model_json_schema(), message)
+        assert_public_schema(model.model_json_schema(), message, message_adapter=_runtime_service_projection)
     for model in (
-        PluginExtensionRequirement, PluginServiceContribution, PluginToolBinding, PluginSkillContribution,
-        PluginCommandContribution, PluginMenuContribution, PluginKeybindingContribution,
+        PluginExtensionRequirement, PluginServiceContribution, PluginServiceDescriptor, PluginRuntimeIdentity,
+        PluginToolBinding, PluginSkillContribution,
+        PluginCommandContribution, PluginCommandDescriptor, PluginMenuContribution, PluginKeybindingContribution,
         PluginDebuggerContribution, PluginChannelContribution, PluginContributions,
         ServicePluginManifest, PluginPackageManifest, PluginBinding, PluginInstanceStatus, PluginTarget,
         InstallPluginRequest, PluginVersionRequest, RestartPluginRequest,
@@ -326,7 +345,7 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
         PluginContributionTarget, PluginCommandPublication, PluginCommandSnapshotDTO,
     ):
         message = descriptor_pool.FindMessageTypeByName(f"boxteam.gateway.v2.{model.__name__}")
-        assert_public_schema(model.model_json_schema(), message)
+        assert_public_schema(model.model_json_schema(), message, message_adapter=_runtime_service_projection)
     name = "GatewayRuntimeGroupRequest"
     components = document["components"]
     schemas = components["schemas"]

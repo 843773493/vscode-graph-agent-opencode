@@ -1,6 +1,7 @@
 import { EditorInput } from '../upstream/src/vs/workbench/common/editor/editorInput.js';
 import { t } from '../../shared/core/i18n/index.js';
 import { URI } from '../upstream/src/vs/base/common/uri.js';
+import { Emitter } from '../upstream/src/vs/base/common/event.js';
 import { IEditorSerializer, IUntypedEditorInput, isResourceEditorInput, Verbosity } from '../upstream/src/vs/workbench/common/editor.js';
 import { IInstantiationService } from '../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { gateway, type ThreadOwner } from './agentApi.js';
@@ -8,7 +9,7 @@ import { onGatewayTokenInvalidated } from '../../web/src/api/http.js';
 import { workspaceContext } from './workspaceContext.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from '../../web/src/api/workspaceIdentity.js';
 import type { IResourceEditorInput } from '../upstream/src/vs/platform/editor/common/editor.js';
-import type { GatewayWorkspace, WebUiLayoutSettings } from '../../web/src/types/backend.js';
+import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../web/src/types/backend.js';
 import type { TurnAttachmentDTO } from '../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 
 export type ThreadResourceTab = 'files' | 'changes' | 'tasks' | 'connections' | 'threads' | 'debug';
@@ -55,6 +56,9 @@ export class ThreadInput extends EditorInput {
   filePreviewLayout: WebUiLayoutSettings = {};
   fileTreeExpandedPaths: string[] = [];
   private resolving?: Promise<ResolvedThreadOwner>;
+  private readonly sessionUpdates = this._register(new Emitter<Session>());
+  readonly onDidRefreshSession = this.sessionUpdates.event;
+  private refreshedSession?: Session;
   constructor(readonly owner: ThreadOwner) {
     super();
     this.resource = URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
@@ -93,6 +97,13 @@ export class ThreadInput extends EditorInput {
   override get editorId(): string { return ThreadInput.ID; }
   override getName(): string { return this.owner.title; }
   setTitle(title: string): void { if (this.owner.title !== title) { this.owner.title = title; this._onDidChangeLabel.fire(); } }
+  get latestSession(): Session | undefined { return this.refreshedSession; }
+  refreshSession(session: Session): void {
+    if (this.refreshedSession && this.refreshedSession.updated_at >= session.updated_at) return;
+    this.refreshedSession = session;
+    if (this.owner.threadId === session.thread_id) this.setTitle(session.title);
+    this.sessionUpdates.fire(session);
+  }
   override getDescription(_verbosity?: Verbosity): string | undefined {
     return workspaceContext.getSnapshot().workspaces.find(workspace =>
       gatewayWorkspaceKey(workspace) === gatewayWorkspaceKey(this.owner))?.name;

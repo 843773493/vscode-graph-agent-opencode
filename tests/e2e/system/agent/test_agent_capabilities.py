@@ -20,7 +20,9 @@ async def test_agent_name_matches_system_prompt_after_switch(client: httpx.Async
     assert create_response.status_code == 200
     session_data = create_response.json()["data"]
     session_id = session_data["session_id"]
-    assert session_data["current_agent_id"] == "default"
+    initial = session_data["initial_thread_selection"]
+    assert initial["agent_id"] == "default"
+    selection_path = f"/api/v1/sessions/{session_id}/threads/{initial['thread_id']}/selection"
 
     default_job_resp = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
@@ -39,15 +41,15 @@ async def test_agent_name_matches_system_prompt_after_switch(client: httpx.Async
     assert any(message.get("role") == "assistant" for message in messages), "默认 agent 未返回 assistant 消息"
 
     switch_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"agent_id": "coder"},
+        selection_path,
+        json={"agent_id": "coder", "expected_revision": initial["revision"]},
     )
     assert switch_response.status_code == 200
-    assert switch_response.json()["data"]["current_agent_id"] == "coder"
+    assert switch_response.json()["data"]["agent_id"] == "coder"
 
-    session_resp = await client.get(f"/api/v1/sessions/{session_id}")
+    session_resp = await client.get(selection_path)
     assert session_resp.status_code == 200
-    assert session_resp.json()["data"]["current_agent_id"] == "coder"
+    assert session_resp.json()["data"]["agent_id"] == "coder"
 
     coder_job_resp = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
@@ -76,7 +78,7 @@ async def test_denied_tools_are_hidden_from_model(client: httpx.AsyncClient):
     assert create_response.status_code == 200
     session_data = create_response.json()["data"]
     session_id = session_data["session_id"]
-    assert session_data["current_agent_id"] == "coder"
+    assert session_data["initial_thread_selection"]["agent_id"] == "coder"
 
     prompt = (
         "请判断你是否拥有 send_message_to_session 和 edit_file 这两个工具。"

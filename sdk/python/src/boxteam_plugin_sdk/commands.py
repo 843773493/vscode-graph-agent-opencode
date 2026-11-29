@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -41,29 +40,37 @@ from boxteam_plugin_sdk.observation import plugin_observation_router
 from boxteam_plugin_sdk.tool_ui import PluginServiceUi
 
 
-class PluginCommandContribution(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+class PluginCommandDescriptor(BaseModel):
+    """运行时不消费展示声明，允许同协议的可选扩展。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    title: str = Field(min_length=1)
-    category: str | None = None
     handler: str = Field(min_length=1, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
     arguments_schema: dict[str, JsonValue]
     result_schema: dict[str, JsonValue]
+
+
+class PluginCommandContribution(PluginCommandDescriptor):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    title: str = Field(min_length=1)
+    category: str | None = None
     required_capabilities: list[str] = Field(default_factory=list)
     enablement: str | None = None
 
 
-class PluginServiceContribution(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+class PluginServiceDescriptor(BaseModel):
+    """同一协议主版本允许增加可选字段；运行路由只消费已知字段。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     service_type: Literal["mcp", "terminal", "browser", "debug", "channel"]
     protocol: Literal["streamable-http", "http", "websocket", "dap"]
-    ui: PluginServiceUi | None = None
 
     @model_validator(mode="after")
-    def protocol_matches_service(self) -> PluginServiceContribution:
+    def protocol_matches_service(self) -> PluginServiceDescriptor:
         allowed = {
             "mcp": {"streamable-http"},
             "terminal": {"http", "websocket"},
@@ -76,8 +83,16 @@ class PluginServiceContribution(BaseModel):
         return self
 
 
+class PluginServiceContribution(PluginServiceDescriptor):
+    """包声明保留严格检查，展示信息不进入运行握手。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    ui: PluginServiceUi | None = None
+
+
 class PluginCommandRegistration(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     command_id: str = Field(min_length=1)
     handler: str = Field(min_length=1)
@@ -85,14 +100,14 @@ class PluginCommandRegistration(BaseModel):
 
 
 class PluginCommandRegistrationsDTO(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     instance_id: str = Field(min_length=1)
     commands: list[PluginCommandRegistration]
 
 
-class PluginInstanceView(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+class PluginRuntimeIdentity(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     gateway_id: str = Field(min_length=1)
     package_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -103,16 +118,26 @@ class PluginInstanceView(BaseModel):
     instance_id: str = Field(min_length=1)
     management_protocol_version: Literal[1]
     extension_contract_version: Literal[1]
-    status: Literal["stopped", "starting", "ready", "stopping", "failed"]
-    process_id: int = Field(gt=0)
-    capabilities: list[str] = Field(default_factory=list)
-    services: list[PluginServiceContribution] = Field(default_factory=list)
+    services: list[PluginServiceDescriptor] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def status_matches_scope(self) -> PluginInstanceView:
+    def identity_matches_scope(self) -> PluginRuntimeIdentity:
         if (self.instance_scope == "workspace") != (self.workspace_id is not None):
             raise ValueError("workspace 插件回执必须且只能绑定 workspace_id")
         return self
+
+    @model_validator(mode="after")
+    def services_are_unique(self) -> PluginRuntimeIdentity:
+        ids = [service.service_id for service in self.services]
+        if len(ids) != len(set(ids)):
+            raise ValueError("运行服务标识不得重复")
+        return self
+
+
+class PluginInstanceView(PluginRuntimeIdentity):
+    status: Literal["stopped", "starting", "ready", "stopping", "failed"]
+    process_id: int = Field(gt=0)
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class PluginCommandCancelRequest(BaseModel):
@@ -146,7 +171,7 @@ class PluginCommandCallRequest(PluginCommandCancelRequest):
 
 
 class PluginCommandCancelDTO(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     instance_id: str
     call_id: str
@@ -154,7 +179,7 @@ class PluginCommandCancelDTO(BaseModel):
 
 
 class PluginCommandEventDTO(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     instance_id: str = Field(min_length=1)
     registration_id: str = Field(min_length=1)
@@ -181,7 +206,7 @@ class PluginCommandEventDTO(BaseModel):
 
 
 class PluginShutdownDTO(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     instance_id: str = Field(min_length=1)
     process_id: int = Field(gt=0)
@@ -212,12 +237,14 @@ def plugin_command_router(
 ) -> APIRouter:
     handlers = dict(handlers)
     parameters = TypeAdapter(dict[str, JsonValue]).validate_json(os.environ.get("BOXTEAM_PLUGIN_PARAMETERS", "{}"))
+    runtime_identity = PluginRuntimeIdentity.model_validate_json(os.environ["BOXTEAM_PLUGIN_INSTANCE"])
     identity = PluginInstanceStatus.model_validate({
-        **json.loads(os.environ["BOXTEAM_PLUGIN_INSTANCE"]),
+        **runtime_identity.model_dump(),
         "status": "ready", "process_id": os.getpid(), "capabilities": ["status", "shutdown", "commands", "observation"],
     })
-    declarations = [PluginCommandContribution.model_validate(item)
-                    for item in json.loads(os.environ["BOXTEAM_PLUGIN_COMMANDS"])]
+    declarations = TypeAdapter(list[PluginCommandDescriptor]).validate_json(os.environ["BOXTEAM_PLUGIN_COMMANDS"])
+    if len({command.id for command in declarations}) != len(declarations):
+        raise ValueError("运行命令标识不得重复")
     if set(handlers) != {command.handler for command in declarations}:
         raise ValueError("实际命令 handler 与插件清单不一致")
     commands = {command.id: command for command in declarations}
@@ -364,8 +391,9 @@ def plugin_command_router(
 
 __all__ = [
     "PluginCommandCallRequest", "PluginCommandCancelDTO", "PluginCommandCancelRequest",
-    "PluginCommandContext", "PluginCommandContribution", "PluginCommandEventDTO",
+    "PluginCommandContext", "PluginCommandContribution", "PluginCommandDescriptor", "PluginCommandEventDTO",
     "PluginCommandRegistration", "PluginCommandRegistrationsDTO",
-    "PluginInstanceStatus", "PluginInstanceView", "PluginServiceContribution", "PluginShutdownDTO",
+    "PluginInstanceStatus", "PluginInstanceView", "PluginRuntimeIdentity", "PluginServiceContribution",
+    "PluginServiceDescriptor", "PluginShutdownDTO",
     "plugin_command_router",
 ]

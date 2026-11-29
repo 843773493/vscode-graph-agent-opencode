@@ -14,7 +14,8 @@ from typing import cast
 import psutil
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
-from app.core.sqlite_state import sqlite_file_uri
+from app.core.config_migration_guard import require_settled_migration_journal
+from app.core.sqlite_state import Migration, SQLiteStateDatabase, sqlite_file_uri
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import _GATEWAY_MIGRATIONS
 from app.services.infrastructure.external_resource_leases.database import (
@@ -28,10 +29,7 @@ from configs.maintenance.runtime_logging_commit import (
 from configs.maintenance.runtime_logging_migration import (
     preview_runtime_logging_migration,
 )
-from configs.maintenance.session_history import (
-    migrate_session_history,
-    preview_session_history,
-)
+from configs.maintenance.session_history import require_current_session_catalog
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
 )
@@ -68,23 +66,12 @@ def _registry(root: Path) -> dict[str, object] | None:
     return stored
 
 
-def _sqlite_upgrade(path: Path, target: int) -> dict[str, object] | None:
-    """只读原 owner 的有序账本，不初始化库或执行迁移。"""
-    if not path.exists():
-        return None
-    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
-        connection.execute("BEGIN")
-        if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone():
-            raise ValueError(f"SQLite 迁移来源未知，缺少有序账本；保留原件: {path}")
-        applied = tuple(row[0] for row in connection.execute("SELECT version FROM schema_migrations ORDER BY version"))
-    if any(type(version) is not int or version < 1 for version in applied):
-        raise ValueError(f"SQLite 迁移账本版本未知；保留原件: path={path}, applied={applied}")
-    current = applied[-1] if applied else 0
-    if current > target:
-        raise ValueError(f"SQLite 迁移账本版本未知；保留原件: path={path}, current={current}, supported={target}")
-    if applied != tuple(range(1, current + 1)):
-        raise ValueError(f"SQLite 迁移账本缺号；保留原件: path={path}, applied={applied}")
-    return {"path": str(path), "current_schema_version": current, "target_schema_version": target} if current < target else None
+def _sqlite_upgrade(path: Path, migrations: tuple[Migration, ...]) -> dict[str, object] | None:
+    try:
+        current = SQLiteStateDatabase.preview_upgrade(path, migrations)
+    except RuntimeError as error:
+        raise ValueError(f"SQLite 升级预检失败，保留原件: {path}: {error}") from error
+    return {"path": str(path), "current_schema_version": current, "target_schema_version": len(migrations)} if current is not None else None
 
 
 def prepare_startup_migrations(
@@ -95,6 +82,9 @@ def prepare_startup_migrations(
 ) -> dict[str, object]:
     """受支持来源自动升级；冲突、未知版本和写锁失败保留原件并阻断启动。"""
     reports: dict[str, object] = {}
+    model_journal = boxteam_home / "config/.model-plans-migration.json"
+    if _journal_state(model_journal) not in {None, "completed"}:
+        require_settled_migration_journal(model_journal)
     logging_state = _journal_state(boxteam_home / "config/.runtime-logging-migration.json")
     identity_state = _journal_state(gateway_root / ".workspace-identity-migration.json")
     if preview and (logging_state not in {None, "completed"} or identity_state not in {None, "completed"}):
@@ -122,25 +112,17 @@ def prepare_startup_migrations(
         roots.extend(Path(item["root_path"]) for item in cast(list[dict[str, str]], targets)
                      if item.get("connection_kind") == "local")
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
-    history_roots: list[Path] = []
-    history_reports: list[dict[str, object]] = []
     for root in roots:
-        state = _journal_state(root / ".boxteam/.session-history-migration.json")
-        if state not in {None, "completed"}:
-            if preview:
-                history_roots.append(root)
-                continue
-            resumed = migrate_session_history(root)
-            assert resumed is not None
-            history_reports.append(resumed)
-            if resumed["state"] == "restored":
-                raise RuntimeError("已完成会话历史回退，保留原恢复方向，本次不启动新版本")
-        if preview_session_history(root) is not None:
-            history_roots.append(root)
+        for name in (".session-thread-selection-migration.json", ".session-queue-dispatch-migration.json",
+                     ".session-history-migration.json"):
+            journal = root / ".boxteam" / name
+            if _journal_state(journal) not in {None, "completed"}:
+                require_settled_migration_journal(journal)
+        require_current_session_catalog(root)
     empty_resource_roots = [root for root in roots if retire_empty_legacy_ledger(root, preview=True)]
     databases = (
-        (gateway_root / "gateway.sqlite", len(_GATEWAY_MIGRATIONS)),
-        *((root / ".boxteam/state/workspace.sqlite", len(_WORKSPACE_MIGRATIONS)) for root in roots),
+        (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS),
+        *((root / ".boxteam/state/workspace.sqlite", _WORKSPACE_MIGRATIONS) for root in roots),
     )
     sql_upgrades = [upgrade for path, target in databases if (upgrade := _sqlite_upgrade(path, target)) is not None]
     if sql_upgrades:
@@ -215,15 +197,5 @@ def prepare_startup_migrations(
         reports["empty_resource_ledgers"] = {
             "state": "migration_required" if preview else "completed",
             "workspaces": [str(root) for root in empty_resource_roots],
-        }
-    if not preview:
-        for root in history_roots:
-            migrated = migrate_session_history(root)
-            assert migrated is not None
-            history_reports.append(migrated)
-    if history_roots or history_reports:
-        reports["session_history"] = {
-            "state": "migration_required" if preview else "completed",
-            "workspaces": [str(root) for root in history_roots], "migrations": history_reports,
         }
     return reports

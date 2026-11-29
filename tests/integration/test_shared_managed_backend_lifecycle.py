@@ -151,8 +151,7 @@ async def shared_backend_case(request: pytest.FixtureRequest) -> AsyncIterator[S
             },
         }
         provider["models"]["default"]["model"] = "e2e-stub-model"
-        for agent in workspace_settings["agents"].values():
-            agent["model"]["fallbacks"] = []
+        workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
     boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
     with model_stream_replay(

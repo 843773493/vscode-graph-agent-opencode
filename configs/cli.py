@@ -149,13 +149,14 @@ def _prepare_startup_configuration(
             if source_gateway_root != legacy_gateway_root:
                 _lock_databases([gateway_root / "gateway.sqlite"], stack)
             if default_home:
-                # Windows 不能搬仍有文件句柄的目录；先由原 owner 核实旧 writer 已退出。
                 if legacy_gateway_root.exists():
-                    with ExitStack() as source_access:
-                        _lock_databases([legacy_gateway_root / "gateway.sqlite"], source_access)
+                    if os.name == "nt":
+                        # Windows 原子改名会拒绝仍持有目录内文件句柄的 writer。
+                        with ExitStack() as source_access:
+                            _lock_databases([legacy_gateway_root / "gateway.sqlite"], source_access)
+                    else:
+                        _lock_databases([legacy_gateway_root / "gateway.sqlite"], stack)
                 _prepare_storage(home=home, boxteam_home=boxteam_home)
-            if source_gateway_root == legacy_gateway_root:
-                _lock_databases([gateway_root / "gateway.sqlite"], stack)
             migrated_user = migrate_legacy_user_configuration(
                 config_root=config_root, gateway_schema_path=gateway_schema,
                 workspace_schema_path=workspace_schema,
@@ -324,13 +325,13 @@ def main() -> None:
     if args.recovery_output is not None and args.action != "migrate-workspace-identity":
         parser.error("--recovery-output 只用于 migrate-workspace-identity")
     if args.action != "migrate-runtime-config" and (
-        args.preview and args.action != "initialize"
+        args.preview and args.action not in {"initialize", "migrate"}
         or args.restore and args.action != "migrate-workspace-identity"
         or args.level is not None
         or args.pretty is not None
         or args.migration_workspace
     ):
-        parser.error("--preview 用于 initialize/migrate-runtime-config；--restore 用于原迁移；其它选择参数只用于 migrate-runtime-config")
+        parser.error("--preview 用于 initialize/migrate/migrate-runtime-config；--restore 用于原迁移；其它选择参数只用于 migrate-runtime-config")
     home = args.home.expanduser().resolve()
     boxteam_home = resolve_boxteam_home(home)
     config_root = boxteam_home / "config"
@@ -354,7 +355,7 @@ def main() -> None:
         )
         return
     startup = {}
-    if args.action in {"initialize", "install-source-development"}:
+    if args.action in {"initialize", "install-source-development", "migrate"}:
         startup = _prepare_startup_configuration(
             home=home,
             boxteam_home=boxteam_home,
@@ -416,6 +417,7 @@ def main() -> None:
     if args.action == "migrate-runtime-config":
         from configs.maintenance.runtime_logging_commit import (
             commit_runtime_logging_migration,
+            validate_runtime_logging_plan,
         )
         from configs.maintenance.runtime_logging_migration import (
             preview_runtime_logging_migration,
@@ -435,37 +437,15 @@ def main() -> None:
                 if os.environ.get("BOXTEAM_GATEWAY_ROOT") else None
             ),
         }
-        report = (preview_runtime_logging_migration(**options).report() if args.preview
-                  else commit_runtime_logging_migration(**options, restore=args.restore))
+        if args.preview:
+            plan = preview_runtime_logging_migration(**options)
+            if not plan.conflicts and not any(item["kind"] != "runtime" for item in plan.blockers):
+                validate_runtime_logging_plan(plan, project_root=project_root)
+            report = plan.report()
+        else:
+            report = commit_runtime_logging_migration(**options, restore=args.restore)
         print(json.dumps({"action": args.action, "preview": args.preview, **report}, ensure_ascii=False))
         return
-    if args.action == "migrate":
-        _prepare_storage(home=home, boxteam_home=boxteam_home)
-    gateway_schema_source, workspace_schema_source = _layout_schema_sources(
-        project_root
-    )
-
-    if args.action == "migrate":
-        from configs.maintenance.layout import (
-            migrate_legacy_user_configuration,
-            migrate_legacy_workspace_configuration,
-        )
-
-        migrated_user_layout = migrate_legacy_user_configuration(
-            config_root=config_root,
-            gateway_schema_path=gateway_schema_source,
-            workspace_schema_path=workspace_schema_source,
-        )
-    else:
-        migrated_user_layout = False
-
-    migrated_workspace_layout = False
-    if args.workspace is not None and args.action == "migrate":
-        migrated_workspace_layout = migrate_legacy_workspace_configuration(
-            workspace_root=args.workspace,
-            workspace_schema_path=workspace_schema_source,
-        )
-
     if args.action == "install-source-development":
         local_only = _environment_flag(DEV_LOCAL_ONLY_ENV)
         development_root = cast(Path, project_root)
@@ -544,17 +524,6 @@ def main() -> None:
             project_root=project_root,
             workspace_root=args.workspace,
         )
-        from configs.maintenance.runtime_logging_commit import (
-            commit_runtime_logging_migration,
-        )
-
-        commit_runtime_logging_migration(
-            boxteam_home=boxteam_home,
-            workspaces=(args.workspace,) if args.workspace is not None else (),
-            project_root=project_root,
-            gateway_sqlite_path=(Path(os.environ["BOXTEAM_GATEWAY_ROOT"]) / "gateway.sqlite"
-                                 if os.environ.get("BOXTEAM_GATEWAY_ROOT") else None),
-        )
 
     details = _validate_installed_configuration(
         config_root=config_root,
@@ -569,8 +538,7 @@ def main() -> None:
             {
                 "action": args.action,
                 "valid": True,
-                "migrated_user_layout": migrated_user_layout,
-                "migrated_workspace_layout": migrated_workspace_layout,
+                **startup,
                 **details,
             },
             ensure_ascii=False,

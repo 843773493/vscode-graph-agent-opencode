@@ -31,18 +31,12 @@ from app.agents.tools.tool_discovery import create_search_tools_tool
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from tests.support.communication.probe import CommunicationProbe
 
 
 @pytest.fixture
 def policy_workspace(tmp_path: Path) -> Iterator[Path]:
     with workspace_context(load_or_create_workspace_id(tmp_path), tmp_path):
         yield tmp_path
-
-
-@pytest.fixture
-def communication_probe() -> CommunicationProbe:
-    return CommunicationProbe()
 
 
 def test_default_policy_enables_entire_universe() -> None:

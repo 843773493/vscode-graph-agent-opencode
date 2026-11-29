@@ -31,9 +31,6 @@ from app.services.infrastructure.attachment_blob_catalog.locator import (
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
 )
-from app.services.infrastructure.attachment_blob_catalog.migrations.v4_sqlite_to_v5_sqlite import (
-    upgrade_directory_schema_4,
-)
 from app.services.infrastructure.attachment_blob_catalog.records import (
     AttachmentDirectoryRecord,
     AttachmentFileVersion,
@@ -123,13 +120,12 @@ class AttachmentBlobCatalog(IngestMixin, ForkAttachmentClaimsMixin):
             if version == 0:
                 initialize_directory_schema(connection, workspace_id=self.workspace_id)
             else:
-                if version == 4:
-                    upgrade_directory_schema_4(connection, workspace_id=self.workspace_id)
-                    version = self.SCHEMA_VERSION
                 if version != self.SCHEMA_VERSION:
                     raise RuntimeError(
                         f"附件目录只支持 schema {self.SCHEMA_VERSION}，当前 version={version}；"
-                        "旧 schema 3 须停止工作区后经显式离线迁移，原数据不变"
+                        "旧 schema 3/4 原件保留。停写后运行 "
+                        "uv run python -m app.services.infrastructure.attachment_blob_catalog.migration --help "
+                        "查看对应的离线维护命令"
                     )
                 require_directory_schema(connection)
             metadata = connection.execute("SELECT workspace_id FROM attachment_directory_metadata WHERE singleton_id=1").fetchone()

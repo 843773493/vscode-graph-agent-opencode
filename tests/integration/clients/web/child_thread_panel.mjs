@@ -290,12 +290,9 @@ try {
     "Content-Type": "application/json",
     "X-BoxTeam-Workspace-Id": expectedWorkspaceId,
   };
-  const updated = await api(page, `/api/v1/sessions/${result.sessionId}`, {
-    method: "PATCH",
-    headers: workspaceHeaders,
-    body: JSON.stringify({ model: { provider_id: "primary", model_id: "default" } }),
-  });
-  assert.deepEqual(updated?.data?.current_model, { provider_id: "primary", model_id: "default" }, "Session 没有切换到指定模型");
+  const { data: main } = await api(page, `/api/v1/sessions/${result.sessionId}/main-thread`, { headers: workspaceHeaders });
+  const { data: selected } = await api(page, `/api/v1/sessions/${result.sessionId}/threads/${main.thread_id}/selection`, { headers: workspaceHeaders });
+  assert.equal(selected.model_plan_id, "default");
 
   await page.locator('.pane-header').filter({ has: page.locator('h3.title').filter({ hasText: /^会话$/ }) }).click({ button: 'right' });
 

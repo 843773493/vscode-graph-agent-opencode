@@ -21,10 +21,10 @@ from tests.integration.backend.agents.test_mcp_tool_approval import (
     product_case as product_case,  # noqa: PLC0414 - 原 Gateway／Backend 装具
 )
 from tests.integration.backend.agents.test_mcp_tool_approval import (
-    read_approvals as read_approvals,  # noqa: PLC0414 - 读取产品审批入口
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
 )
 from tests.integration.backend.agents.test_mcp_tool_approval import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 本文件正式隔离工作区
+    read_approvals as read_approvals,  # noqa: PLC0414 - 读取产品审批入口
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done

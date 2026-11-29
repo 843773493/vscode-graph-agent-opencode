@@ -14,7 +14,7 @@ import { ITargetSettingsContext } from './scope.js';
 import { captureSettingsLocation } from './editor.js';
 import type { TargetSettingsLocation } from './scope.js';
 import { settingsSourceScope, type SourceDocument } from './sourceOwner.js';
-import { settingsCategories, type SettingsCategory, type SettingsScope } from './categories.js';
+import { agentSharedGroups, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
 import { createManagementTargetLifecycle, listManagementTargets, managementGateway, managementWorkspace,
   selectManagementTarget, managementTargetDisplayName, type ManagementTarget } from '../managementTarget.js';
 import { workspaceContext } from '../workspaceContext.js';
@@ -37,6 +37,7 @@ export class SettingsCategoryNavigation extends Disposable {
   private readonly ready: Promise<ReturnType<typeof createManagementTargetLifecycle>>;
   private targets: ManagementTarget[] = [];
   private category: SettingsCategory;
+  private group?: AgentSharedGroup;
   private readonly opening = this._register(new MutableDisposable<CancellationTokenSource>());
   private businessLocation: TargetSettingsLocation | undefined;
   constructor(element: HTMLElement,
@@ -64,12 +65,22 @@ export class SettingsCategoryNavigation extends Disposable {
       return selector;
     };
     this.categorySelector = select(t('settings.category.select'));
-    this.categorySelector.setOptions(settingsCategories.map(item => ({ text: t(item.label) })), settingsCategories.findIndex(item => item.id === this.category));
     this.targetSelector = select(t('workbench.settings.pickTarget'));
     this.targetSelector.setOptions([{ text: t('settings.category.loadingTarget') }]);
     this.scopeSelector = select(t('settings.category.scope'));
     this.workspaceSelector = select(t('settings.category.workspace'));
-    this._register(this.categorySelector.onDidSelect(({ index }) => this.run(() => this.openCategory(settingsCategories[index].id))));
+    this._register(this.categorySelector.onDidSelect(({ index }) => this.run(async () => {
+      const category = settingsCategories[index];
+      if (category) {
+        if (category.id === this.category && this.group) {
+          this.setCategory(category.id);
+          this.changed();
+        } else await this.openCategory(category.id);
+      } else {
+        this.setCategory('agents', agentSharedGroups[index - settingsCategories.length]);
+        this.changed();
+      }
+    })));
     this._register(this.targetSelector.onDidSelect(({ index }) => this.run(() => this.open(this.category, this.targets[index], this.currentScope()))));
     this._register(this.scopeSelector.onDidSelect(({ index }) => this.run(() => this.open(this.category, this.currentTarget(), this.availableScopes[index]))));
     this._register(this.workspaceSelector.onDidSelect(({ index }) => this.run(() => this.open(this.category, this.currentTarget(), 'workspace', this.workspaces[index].workspace_id))));
@@ -85,7 +96,11 @@ export class SettingsCategoryNavigation extends Disposable {
     this.update();
   }
   get selected(): SettingsCategory { return this.category; }
+  get selectedGroup(): AgentSharedGroup | undefined { return this.group; }
   get selectedNode(): SettingsTreeGroupElement { return this.nodes[settingsCategories.findIndex(item => item.id === this.category)]; }
+  get selectedGroupNode(): SettingsTreeGroupElement | undefined {
+    return this.group && this.tocGroups.get(`boxteam.settings.navigation.${this.category}.${this.group}`);
+  }
   private get definition() { return settingsCategories.find(item => item.id === this.category)!; }
   private get workspaces() { return workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === this.currentTarget().gateway_id); }
   private currentScope(): SettingsScope {
@@ -109,7 +124,7 @@ export class SettingsCategoryNavigation extends Disposable {
       ?? managementGateway('settings', location?.gateway_id);
     return location ? { ...target, gateway_connection_id: location.gateway_connection_id } : target;
   }
-  setCategory(category: SettingsCategory): void { this.category = category; this.update(); }
+  setCategory(category: SettingsCategory, group?: AgentSharedGroup): void { this.category = category; this.group = group; this.update(); }
   setNarrow(narrow: boolean): void { this.selectorContainers.get(this.categorySelector)!.style.display = narrow ? '' : 'none'; }
   categoryForNode(element: SettingsTreeGroupElement | null) {
     const id = element && (settingsCategories.find(category => `boxteam.settings.category.${category.id}` === element.id)?.id
@@ -140,7 +155,8 @@ export class SettingsCategoryNavigation extends Disposable {
     // 高级设置只接收没有专属分类的分组；目录与原设置搜索共用这份成员关系。
     const groups = root.children.filter((child): child is SettingsTreeGroupElement => child instanceof SettingsTreeGroupElement
       && (this.category === 'client' || (this.category === 'runtime'
-        ? !settingsCategories.some(category => (category.groups as readonly string[]).includes(child.id))
+        ? (child.id === 'resources' && this.currentScope() === 'gateway')
+          || !settingsCategories.some(category => (category.groups as readonly string[]).includes(child.id))
         : (this.definition.groups as readonly string[]).includes(child.id))));
     selected.children = groups;
     this.tocChildren.set(this.category, groups.map(project));
@@ -149,7 +165,11 @@ export class SettingsCategoryNavigation extends Disposable {
   }
   get filter(): SettingsTreeGroupElement | undefined { return this.category === 'client' ? undefined : this.nodes.find(node => node.id === `boxteam.settings.category.${this.category}`); }
   private update(): void {
-    this.categorySelector.select(settingsCategories.findIndex(item => item.id === this.category));
+    const groups: readonly AgentSharedGroup[] = this.category === 'agents' ? agentSharedGroups : [];
+    this.categorySelector.setOptions([
+      ...settingsCategories.map(item => ({ text: t(item.label) })),
+      ...groups.map(group => ({ text: settingsGroupLabel(group) })),
+    ], this.group ? settingsCategories.length + groups.indexOf(this.group) : settingsCategories.findIndex(item => item.id === this.category));
     const business = this.category !== 'client';
     for (const selector of [this.targetSelector, this.scopeSelector, this.workspaceSelector]) this.selectorContainers.get(selector)!.style.display = business ? '' : 'none';
     if (!business) { this.controls.title = ''; return; }
@@ -212,11 +232,12 @@ export class SettingsCategoryNavigation extends Disposable {
         { workspace_id: workspace, source_key: sourceKey, source_scope: requestedScope });
       lifetime.check();
       if (!captured || request.token.isCancellationRequested || this._store.isDisposed) return;
+      const group = this.category === category ? this.group : undefined;
       await this.bindSource(captured.location, captured.document, request.token, category);
       if (request.token.isCancellationRequested || this._store.isDisposed) return;
       if (captured.location.workspace_id) this.businessLocation = captured.location;
       selectManagementTarget('settings', target, workspace);
-      this.setCategory(category); this.changed();
+      this.setCategory(category, group); this.changed();
     } finally { progress.done(); }
   }
   override dispose(): void {

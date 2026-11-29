@@ -215,7 +215,6 @@ describe("Composer /compact 命令", () => {
           uri: "boxteam://workspace/workspace/resources/session/session",
           scope: "workspace",
           title: "压缩测试",
-          current_agent_id: "default",
           created_at: "2026-07-28T00:00:00Z",
           updated_at: "2026-07-28T00:00:00Z",
         },

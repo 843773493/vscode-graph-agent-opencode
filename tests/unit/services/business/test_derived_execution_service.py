@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -13,16 +13,25 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 
 from app.agents.tool_node_adapter import DerivedToolPolicyMiddleware
 from app.core.identifier import create_prefixed_id
+from app.core.job_context import (
+    reset_current_agent_id,
+    reset_current_model_plan,
+    set_current_agent_id,
+    set_current_model_plan,
+)
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import BackgroundTaskHandle
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.business.derived_execution_service import (
     DerivedExecutionConflictError,
     DerivedExecutionService,
+)
+from app.services.orchestration.background_work.derived_execution import (
+    DerivedExecutionHandler,
 )
 
 
@@ -39,13 +48,14 @@ def derived_case():
     async def admission(_session):
         yield
 
-    async def session_get(_session):
-        return SimpleNamespace(current_agent_id="default")
+    async def thread_selection(session, thread):
+        assert (session, thread) == (session_id, thread_id)
+        return ThreadSelection("default", "daily")
 
     def freeze_input(session, thread, **kwargs):
         state.freezes += 1
         state.frozen = SimpleNamespace(**{key: kwargs[key] for key in (
-            "task_id", "plan_id", "instruction", "allowed_tool_ids", "deadline", "max_model_calls", "submission_hash", "model_recipe", "gateway_id", "initial_tool_set",
+            "task_id", "plan_id", "instruction", "allowed_tool_ids", "deadline", "max_model_calls", "submission_hash", "model_plan", "gateway_id", "initial_tool_set",
         )}, checkpoint_ns="", source_view_id="view-first", refs=(SimpleNamespace(
             session_id=session, thread_id=thread, ref_id=state.source, content_hash="hash-first"),))
         return DetailRef(session, thread, "derived-input", "input")
@@ -71,15 +81,17 @@ def derived_case():
         return state.handle
 
     registry = SimpleNamespace(spawn_derived=spawn, get_handle=lambda *_: state.handle, recover_derived_thread=recover, cancel=cancel)
-    handler = SimpleNamespace(kind="derived_execution", version=1, read_input=lambda _: state.frozen, completed_result=lambda _: None)
-    config = SimpleNamespace(get_snapshot=lambda: SimpleNamespace(revision="config-first"), use_snapshot=lambda _: nullcontext(),
-        resolve_agent_model=lambda *_: ModelReferenceDTO(provider_id="primary", model_id="default"),
-        freeze_model_recipe=lambda _: {"model": state.model},
-        get_agent_runtime_config=lambda *_, **__: {"system_prompt": "冻结规则", "runtime_identity_description": "本地运行时"})
+    handler = SimpleNamespace(kind=DerivedExecutionHandler.kind, version=DerivedExecutionHandler.version,
+        read_input=lambda _: state.frozen, completed_result=lambda _: None)
+    config = SimpleNamespace(freeze_model_plan=lambda agent_id, plan_id: {
+            "model_plan_id": plan_id, "config_revision": "config-first",
+            "system_prompt": "冻结规则", "runtime_identity_description": "本地运行时",
+            "models": [{"provider_id": "primary", "model_id": "default", "model": state.model}],
+        })
     service = DerivedExecutionService(registry=registry, handler=handler,
         store=SimpleNamespace(admission=admission, resolve_thread=lambda *_: None),
         saver=SimpleNamespace(freeze_derived_input=freeze_input, read_derived_input=lambda *_: state.frozen, discard_derived_input=release),
-        sessions=SimpleNamespace(get=session_get), config=config,
+        sessions=SimpleNamespace(thread_selection=thread_selection), config=config,
         tool_settings=lambda: SimpleNamespace(derived_tools=lambda *_: ({"read_file": SimpleNamespace(
             execution_enabled=state.tool_enabled, confirmation_required=state.tool_confirmation)}, state.tool_set)))
     request = DerivedExecutionSubmitRequest(session_id=session_id, thread_id=thread_id, idempotency_key="same",
@@ -96,7 +108,8 @@ async def test_retry_reuses_first_source_model_deadline_and_allows_promotion(der
     again = await service.submit(request.model_copy(update={"foreground": True}))
     assert again.task_id == first.task_id
     assert again.source_last_ref.item_id == "first-item"
-    assert state.frozen.model_recipe == {"model": "first-model"}
+    assert state.frozen.model_plan["model_plan_id"] == "daily"
+    assert state.frozen.model_plan["models"] == [{"provider_id": "primary", "model_id": "default", "model": "first-model"}]
     assert state.frozen.deadline == deadline
     assert state.freezes == 1
     assert state.promotions == 1
@@ -107,6 +120,27 @@ async def test_retry_reuses_first_source_model_deadline_and_allows_promotion(der
     assert state.freezes == 1
     assert state.released == 0
     assert state.promotions == 1
+
+
+@pytest.mark.asyncio
+async def test_parent_derived_uses_frozen_agent_and_plan_under_its_own_input_identity(derived_case):
+    service, state, request = derived_case
+    parent_plan = {
+        "model_plan_id": "parent-plan", "config_revision": "parent-revision",
+        "system_prompt": "父执行指令", "runtime_identity_description": "父执行运行时",
+        "models": [{"provider_id": "parent-provider", "model_id": "parent-model"}],
+    }
+    agent_token = set_current_agent_id("parent-agent")
+    plan_token = set_current_model_plan(parent_plan)
+    try:
+        accepted = await service.submit(request)
+    finally:
+        reset_current_model_plan(plan_token)
+        reset_current_agent_id(agent_token)
+
+    assert state.handle.agent_id == "parent-agent"
+    assert state.frozen.model_plan == parent_plan
+    assert state.frozen.plan_id == accepted.task_id.replace("derived-", "derived-plan-", 1)
 
 
 @pytest.mark.asyncio

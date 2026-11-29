@@ -72,7 +72,7 @@ def fork_output(fork_output_request: SessionForkTransferRequest):
             session_id=TARGET_SESSION, workspace_id=WORKSPACE_ID,
             resource_identity=session_resource_identity(WORKSPACE_ID, TARGET_SESSION),
             uri=request.target_container_uri, scope="workspace", title="/ordinary/session-title",
-            current_agent_id="default", created_at=now, updated_at=now,
+            created_at=now, updated_at=now,
         ),
         thread_id=TARGET_THREAD,
         thread_uri=thread_resource_uri(WORKSPACE_ID, TARGET_SESSION, TARGET_THREAD, gateway_authority=GATEWAY_ID),

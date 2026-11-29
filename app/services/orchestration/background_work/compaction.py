@@ -18,6 +18,7 @@ from app.agents.summarization.generation import (
     CompactionGenerator,
     SummaryCallBudget,
 )
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.background_work import (
@@ -27,7 +28,7 @@ from app.domain.background_work import (
 )
 from app.domain.itemized.compaction import FrozenCompactionTaskInput
 from app.domain.itemized.identity.detail_ref import DetailRef
-from app.runtime.provider_model import build_model_from_provider
+from app.runtime.agent_runtime import build_model_plan_candidates
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -37,7 +38,7 @@ from app.services.orchestration.resource_activation import ResourceActivationCoo
 
 class CompactionTaskHandler:
     kind = "context_compaction"
-    version = 1
+    version = 2
     effect: Literal["derived_request"] = "derived_request"
 
     def __init__(self, *, saver: RolloutCheckpointSaver, config: ConfigService,
@@ -125,19 +126,23 @@ class CompactionTaskHandler:
     async def step(self, handle: BackgroundTaskHandle) -> BackgroundTaskStep:
         with workspace_context(self._workspace_id, self._workspace_root, session_catalog=self._session_catalog):
             value = await run_sync_shielded(self.read_input, handle)
-            calls, failures, _retryable = await run_sync_shielded(self._saver._storage.compactions.call_usage, value.frozen)
+            calls, failures, retryable = await run_sync_shielded(self._saver._storage.compactions.call_usage, value.frozen)
             budget = SummaryCallBudget(self.deadline(handle).timestamp(), calls_used=calls, failure_retries_used=min(max(failures - 1, 0), 1))
             previous = await run_sync_shielded(self._saver._storage.compactions.predecessor_result, value.frozen)
             async with AsyncExitStack() as resources:
-                provider = await self._config.prepare_model_recipe(value.model_recipe)
-                model = await run_sync_shielded(build_model_from_provider, provider, {}, invocation_purpose="compaction")
-                resources.push_async_callback(run_cleanup_shielded, model.aclose)
-                await CompactionGenerator(saver=self._saver, model=model, activation=self._activation, trace_sink=self._trace_sink,
+                runtime, credentials = await self._config.prepare_frozen_model_plan(value.model_plan)
+                with self._config.use_llm_credentials(credentials):
+                    candidates = await run_sync_shielded(
+                        build_model_plan_candidates, self._config, runtime, invocation_purpose="compaction",
+                        release=lambda model: resources.push_async_callback(run_cleanup_shielded, model.aclose),
+                    )
+                resources.callback(reset_current_model_plan, set_current_model_plan(value.model_plan))
+                await CompactionGenerator(saver=self._saver, candidates=candidates, activation=self._activation, trace_sink=self._trace_sink,
                     target_constraint=value.target_constraint,
                     initial_sources=value.initial_sources, initial_tool_set=value.initial_tool_set,
                     provider_wait=None if self._provider_wait is None else lambda active: self._provider_wait(handle, active)).generate(
                     value.frozen, budget=budget, derived_summaries=() if previous is None else (previous,),
-                    allow_external_retry=calls > 0,
+                    allow_external_retry=retryable,
                     publication_gate=self._registry().derived_publication(handle),
                 )
             result = await run_sync_shielded(self.result, handle)
