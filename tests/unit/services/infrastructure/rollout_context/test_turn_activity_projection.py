@@ -182,7 +182,10 @@ def test_standalone_internal_reasoning_identity_does_not_require_message_project
     assert detailed.id == part.id and detailed.text == "独立思考正文"
 
 
-def test_internal_tool_failure_survives_summary_and_detail_without_execution_timing(source_seal_case, monkeypatch):
+@pytest.mark.parametrize("runtime_carriers", [False, True])
+def test_internal_tool_failure_survives_summary_and_detail_without_execution_timing(
+    source_seal_case, monkeypatch, runtime_carriers,
+):
     """无Turn的真实写入和冷读也保留结果marker，轻摘要不为它打开正文。"""
     case = source_seal_case
     saver, owner = case.saver, case.owner
@@ -211,6 +214,29 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
         message, item_sequence=index + 1, message_id=message.id, turn_id=None,
         execution_id=admission.execution_id, timestamp=(stamp + timedelta(seconds=index + 1)).isoformat(),
     ))
+    call, result = items
+    visible_call, visible_result = call, result
+    if runtime_carriers:
+        model_call_id = "internal-tool-model"
+        scoped_call_id = f"{model_call_id}:tool-call:internal-call"
+        accumulator = CanonicalBlockAccumulator(
+            turn_id=None, execution_id=admission.execution_id,
+            producer_id=model_call_id, model_call_id=model_call_id,
+        )
+        accumulator.accept({"block_id": scoped_call_id, "carrier_type": "tool_call",
+                            "tool_call_id": scoped_call_id, "name": "read", "args": {"path": "A"}})
+        stream, = accumulator.finalize(first_item_sequence=1)
+        visible_call = replace(stream, created_at=(stamp + timedelta(milliseconds=500)).isoformat())
+        visible_result = CanonicalItemRecord.create(
+            item_sequence=1, item_id="internal-tool-attempt-result", semantic_kind="tool_result",
+            payload_kind="tool_result", status="completed", wire_role="tool",
+            producer_ref={"producer_kind": "tool", "producer_id": "internal-tool-attempt", "invocation_id": model_call_id},
+            projection_identity=ItemProjectionIdentity(model_call_id=model_call_id),
+            created_at=(stamp + timedelta(milliseconds=1500)).isoformat(),
+            payload={**result.payload, "tool_call_id": scoped_call_id, "result_id": "internal-tool-attempt",
+                     "tool_invocation_id": "internal-tool-invocation", "tool_attempt_id": "internal-tool-attempt"},
+        )
+        items = (visible_call, call, visible_result, result)
     saver.converge_execution(owner.session_id, thread_id=owner.thread_id, turn_id=None,
         execution_id=admission.execution_id, outcome="completed", turn_status=None, items=items)
     with (session_thread_owner_scope(MutationIntentOwner(owner.session_id, owner.thread_id), langgraph_thread_id=owner.thread_id),
@@ -227,6 +253,7 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
     ))
     projected = summary.internal_executions[0].response_items
     assert [part.kind for part in projected] == ["tool_call", "tool_result"]
+    assert [part.source.item_id for part in projected] == [visible_call.item_id, visible_result.item_id]
     assert all(part.tool_outcome == "failure" and part.tool_execution is None for part in projected)
     assert all(part.arguments is None and part.result is None for part in projected)
     monkeypatch.setattr(cold._context_reader, "read_canonical_items", read_bodies)
@@ -236,6 +263,13 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
     )).internal_executions[0].response_items
     assert [part.tool_outcome for part in detail] == ["failure", "failure"]
     assert detail[0].arguments == '{"path": "A"}' and detail[1].result == "文件不存在"
+    if runtime_carriers:
+        with pytest.raises(ValueError, match="不属于当前可见历史或已被替代"):
+            cold.load_history(owner.session_id, owner.thread_id, TurnHistoryLoadRequest(
+                execution_id=admission.execution_id, item_ids=[call.item_id],
+                include=["internal", "tool_call"], source_view_id=summary.source_view_id,
+                source_view_revision=summary.source_view_revision,
+            ))
 
 
 def test_parallel_tool_history_keeps_committed_outcomes(tmp_path, session_bundle_factory):

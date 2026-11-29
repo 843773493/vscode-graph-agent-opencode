@@ -53,6 +53,8 @@ _INVALID_SCOPE_SQL = load_sql(
 )
 _SURVIVOR_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/survivor.sql",
+) + " AND " + load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/history/internal_tool_survivor.sql",
 )
 
 _COORDINATES_SQL = load_sql(
