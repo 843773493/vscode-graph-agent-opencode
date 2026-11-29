@@ -242,11 +242,13 @@ try {
     await api(controlPath, { action: 'pause', expected_execution_id: pending.data.execution_id });
     await expect(forward).toBeEnabled();
   } finally { await testControl({ action: 'release', ...toolBarrier }); }
+  const independentDraft = '这是另一份未发送草稿';
+  await composer(page).fill(independentDraft);
   await api(controlPath, { action: 'interrupt', expected_execution_id: pending.data.execution_id });
-  await composer(page).fill('这是另一份未发送草稿');
   result.phase = 'recovery-unapplied';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(forward).toBeEnabled({ timeout: 30_000 });
+  await expect(composer(page)).toHaveValue(independentDraft);
   expect((await api(`${pending.path}/${pending.data.operation_id}`)).status).toBe('not_applied');
   // 刷新会恢复独立阅读位置，等恢复完成后再按正常入口回到最新一轮。
   await page.waitForLoadState('networkidle');
@@ -260,7 +262,7 @@ try {
   expect(acceptedPending.status()).toBe(200);
   expect(acceptedPending.request().postDataJSON().operation_id).toBe(`forward-steer:${pending.data.operation_id}`);
   await expect(section(page)).toContainText('未应用的补充已在新轮收到', { timeout: 30_000 });
-  await expect(composer(page)).toHaveValue('这是另一份未发送草稿');
+  await expect(composer(page)).toHaveValue(independentDraft);
   await expect(forward).toBeHidden();
   // 最终文本可能先于执行终态到达。结算与对应补读属于这次发送。
   await expect(section(page).getByRole('button', { name: '暂停推进', exact: true })).toBeHidden({ timeout: 30_000 });
