@@ -30,7 +30,11 @@ from app.core.trace_middleware import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.domain.itemized.execution_admission import InternalExecutionIntent
+from app.domain.itemized.execution_admission import (
+    InternalExecutionIntent,
+    TaskTrigger,
+    TurnExecutionIdentity,
+)
 from app.domain.itemized.execution_queue import ExecutionQueuePause
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
@@ -68,13 +72,26 @@ class RuntimeSourceDispatcher:
         admission = self._saver.execution_admission(
             pause.session_id, thread_id=pause.thread_id, execution_id=pause.execution_id,
         )
-        original = self._saver.execution_queue_record(pause.session_id, pause.thread_id, admission.job_id).input
         message = internal_message_factory.build(
             kind="execution_resume",
             control="用户要求继续进程退出前暂停的任务。基于已保存上下文继续推进；"
                     "未确认结果的工具可能已产生副作用，先核实实际状态，不要盲目重复执行。",
             sections=(PromptSection("control_context", {"previous_execution_id": pause.execution_id}),),
         )
+        if admission.turn_id is not None:
+            digest = self._digest(pause.session_id, pause.thread_id, pause.pause_id)
+            job_id = f"rjob_{digest}"
+            notice = runtime_context_decision(
+                pause.session_id, pause.thread_id, message, source_id="execution_resume",
+                item_id=f"item-resume-{digest}", context_mode="event",
+            )
+            async with self._sessions.session_write_admission(pause.session_id):
+                self._saver.resume_turn(
+                    pause.session_id, thread_id=pause.thread_id, turn_id=admission.turn_id, job_id=job_id,
+                    pause_id=pause.pause_id, expected_execution_id=pause.execution_id, resume_notice=notice,
+                )
+            return job_id
+        original = self._saver.execution_queue_record(pause.session_id, pause.thread_id, admission.job_id).input
         accepted = await self.submit(
             pause.session_id, pause.thread_id, message, source_id="execution_resume",
             idempotency_key=f"execution-resume:{pause.pause_id}",
@@ -202,6 +219,7 @@ class RuntimeSourceDispatcher:
         background: bool = False,
         expected_agent_id: str | None = None,
         continuation_selection: ThreadSelection | None = None,
+        task_trigger: TaskTrigger | None = None,
     ) -> MessageRunAccepted:
         validate_internal_message(message.content, message.metadata)
         state_message = message if context_mode == "state" else None
@@ -254,6 +272,7 @@ class RuntimeSourceDispatcher:
                         "metadata": message_metadata, "queue_dispatch_policy": queue_dispatch_policy,
                         "background": background, "context_mode": context_mode,
                         "expected_agent_id": expected_agent_id,
+                        "task_trigger": task_trigger,
                     }).rsplit(":", 1)[1],
                     recovery_ref=_WAKEUP_RECOVERY_REF + canonical_json_bytes([execution_id, agent_id, model]).decode(),
                 )
@@ -282,7 +301,7 @@ class RuntimeSourceDispatcher:
                             "created_at": created_at,
                         },
                     ),
-                    state_message=state_message, background=background,
+                    state_message=state_message, background=background, task_trigger=task_trigger,
                 )
                 if lease.state == "settling":
                     control.settle_lease(
@@ -292,7 +311,12 @@ class RuntimeSourceDispatcher:
         return await self.dispatch(wakeup)
 
     async def dispatch(self, wakeup: RuntimeExecutionWakeup) -> MessageRunAccepted:
-        async with self._dispatch_locks.lock_for(wakeup.admission_idempotency_key), self._sessions.session_write_admission(wakeup.session_id):
+        # 继续和取消先取得 Thread 准入；派发沿同一顺序，避免等待对方持有的 Session 写锁。
+        async with (
+            self._jobs.thread_input_admission(wakeup.session_id, wakeup.thread_id, require_open_admission=False),
+            self._dispatch_locks.lock_for(wakeup.admission_idempotency_key),
+            self._sessions.session_write_admission(wakeup.session_id),
+        ):
             resolver = self._sessions.path_resolver
             resolver.resolve_thread_node(wakeup.session_id, wakeup.thread_id)
             with closing(SessionControlStore(resolver.resolve_session_node(wakeup.session_id) / CONTROL_DATABASE_NAME)) as control:
@@ -315,8 +339,9 @@ class RuntimeSourceDispatcher:
         message_id = message.id
         if not isinstance(message_id, str) or not message_id:
             raise RuntimeError("runtime wakeup canonical input 缺少 projection message identity")
-        intent = InternalExecutionIntent(message_id=message_id, execution_id=wakeup.execution_id,
-                                         admission_idempotency_key=wakeup.admission_idempotency_key)
+        record = self._saver.execution_queue_record(wakeup.session_id, wakeup.thread_id, wakeup.job_id)
+        binding = record.input.execution_binding
+        turn_id = record.cursor.admission.turn_id
         gateway_token = set_current_gateway_id(wakeup.gateway_id)
         request_token = set_current_request_id(wakeup.request_id)
         stage = "execution-outcome"
@@ -334,13 +359,14 @@ class RuntimeSourceDispatcher:
                 stage = "job-dispatch"
                 dispatch = await self._jobs.start_job(
                     wakeup.session_id, str(message.content), thread_id=wakeup.thread_id,
-                    execution_binding=intent, reserved_job_id=wakeup.job_id,
+                    execution_binding=binding,
+                    reserved_job_id=None if isinstance(binding, TurnExecutionIdentity) else wakeup.job_id,
                     agent_id=wakeup.agent_id, message_id=message_id,
                     message_created_at=wakeup.message_created_at,
                     message_metadata=dict(message.response_metadata),
                     queue_dispatch_policy=cast(QueueDispatchPolicy, wakeup.queue_dispatch_policy),
                 )
-            accepted = MessageRunAccepted(message_id=message_id, job_id=wakeup.job_id, turn_id=None,
+            accepted = MessageRunAccepted(message_id=message_id, job_id=wakeup.job_id, turn_id=turn_id,
                                           status=dispatch.job_status, dispatch=dispatch, thread_id=wakeup.thread_id)
             stage = "dispatch-receipt"
             self._saver.finish_runtime_wakeup(wakeup, dispatch_generation=generation,

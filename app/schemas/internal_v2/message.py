@@ -72,7 +72,7 @@ class MessageRunAccepted(BaseModel):
     operation_id: str | None = None
     message_id: str
     job_id: str
-    # 用户消息返回真实 Turn，内部执行显式为空；不得以 Job 身份替代。
+    # 独立任务返回真实 Turn；不创建 Turn 的执行显式为空。
     turn_id: str | None
     status: JobDispatchStatus
     dispatch: JobDispatchSnapshotDTO

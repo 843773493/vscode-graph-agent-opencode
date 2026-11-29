@@ -31,6 +31,7 @@ from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.execution_steering import SteerConflictError, SteerPendingError
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.prompting import internal_message_factory
 from app.schemas.internal_v2.message import MessageDTO
@@ -381,7 +382,7 @@ async def test_steer_preserves_root_and_receipt_until_original_control_settles_i
         with pytest.raises(SteerConflictError, match="不同目标或输入"):
             case.saver.accept_execution_steer(case.session, case.thread,
                 **{**arguments, "submission_hash": "another-input"})
-        assert case.saver.pending_execution_steers(case.session, case.thread, admission.execution_id) == (receipt,)
+        assert case.saver.execution_steer_snapshot(case.session, case.thread).pending == (receipt,)
         with case.saver._storage.storage.read_connection(case.session, case.thread) as connection:
             root_id, = connection.execute("SELECT root_input_item_id FROM turn_records WHERE turn_id=?",
                                          (admission.turn_id,)).fetchone()
@@ -401,7 +402,7 @@ async def test_steer_preserves_root_and_receipt_until_original_control_settles_i
         assert settled.status == "not_applied" and settled.reason == ("paused" if control == "pause" else "cancelled")
         assert settled.revision > receipt.revision
         assert restarted.accept_execution_steer(case.session, case.thread, **arguments) == settled
-        assert restarted.pending_execution_steers(case.session, case.thread, admission.execution_id) == ()
+        assert restarted.execution_steer_snapshot(case.session, case.thread).pending == ()
         history = restarted.load_history(case.session, case.thread,
             TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
         historical = history.items[0].user_messages[1].steer
@@ -423,6 +424,7 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
         receipts = [case.saver.accept_execution_steer(case.session, case.thread,
             execution_id=admission.execution_id, operation_id=f"steer-{index}", message_id=f"msg-steer-{index}",
             submission_hash=f"input-{index}", payload=f"补充要求{index}", payload_kind="text") for index in (1, 2)]
+        assert case.saver.execution_steer_snapshot(case.session, case.thread).pending == tuple(receipts)
         tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
         manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
         with (session_thread_owner_scope(MutationIntentOwner(case.session, case.thread), langgraph_thread_id=case.thread),
@@ -446,7 +448,24 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
                 case.saver.seal_context_plan(case.session, case.thread, registered.draft,
                     turn_id=admission.turn_id, execution_id=admission.execution_id, provider_version="test-provider",
                     wire_profile=None, wire_params=None, seal_idempotency_key="without-steer")
-            assert [case.saver.execution_steer(case.session, case.thread, r.operation_id).status for r in receipts] == ["pending", "pending"]
+            both_items = case.saver.read_canonical_items(case.session, case.thread,
+                item_ids=tuple(receipt.item_id for receipt in receipts))
+            both_refs = tuple(ContextRef.canonical_item(item, session_id=case.session, thread_id=case.thread)
+                              for item in both_items)
+            unsteered = case.saver.compose_committed_context_plan(case.session, case.thread,
+                plan_id="two-steers", tool_set=tools)
+            registered = case.saver.create_context_plan(case.session, replace(
+                unsteered, plan_creation_idempotency_key="create-two-steers",
+                refs=(*unsteered.refs, *both_refs),
+            ))
+            with pytest.raises(SteerConflictError, match="其它 pending"):
+                case.saver.seal_context_plan(case.session, case.thread, registered.draft,
+                    turn_id=admission.turn_id, execution_id=admission.execution_id, provider_version="test-provider",
+                    wire_profile=None, wire_params=None, seal_idempotency_key="two-steers")
+            assert case.saver.execution_steer_snapshot(case.session, case.thread).pending == tuple(receipts)
+            with storage.read_connection(case.session, case.thread) as connection:
+                assert connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone() == (0,)
+                assert connection.execute("SELECT COUNT(*) FROM context_assembly_selections").fetchone() == (0,)
 
             snapshots = []
             request_messages = [root]

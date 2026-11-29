@@ -18,7 +18,7 @@ from app.core.path_utils import (
     workspace_context,
 )
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.schemas.internal_v2.session import (
     SessionCreateRequest,
@@ -159,7 +159,7 @@ async def test_queue_freezes_selected_model_as_plain_json(services) -> None:
     _config, sessions, _path = services
     session = await sessions.create(SessionCreateRequest())
     frozen = ExecutionQueueInput(
-        execution_binding=UserExecutionIdentity(turn_id="turn-one", job_id="job-one", admission_idempotency_key="admission-one"),
+        execution_binding=TurnExecutionIdentity(turn_id="turn-one", job_id="job-one", admission_idempotency_key="admission-one"),
         message_id="message-one", agent_id=session.initial_thread_selection.agent_id,
         model_plan_id=session.initial_thread_selection.model_plan_id, queue_dispatch_policy="after_execution",
         gateway_id=None, request_id=None, created_at=session.created_at.isoformat(),

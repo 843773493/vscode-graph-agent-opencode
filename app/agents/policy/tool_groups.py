@@ -75,6 +75,8 @@ DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
         "create_team_member",
         "assign_team_task",
         "update_team_task",
+        "control_team_task",
+        "steer_team_task",
     }
 )
 AGENT_COLLABORATION_EXTENSION_TOOL_NAMES = frozenset(

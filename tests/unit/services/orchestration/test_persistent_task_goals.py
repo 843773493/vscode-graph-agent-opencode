@@ -166,8 +166,10 @@ class _Orchestrator:
         idempotency_key,
         queue_dispatch_policy="after_execution",
         background=False,
+        task_trigger=None,
     ):
         assert background is True
+        assert task_trigger == "goal"
         self.calls.append(
             (session_id, message.content, message.metadata, queue_dispatch_policy)
         )

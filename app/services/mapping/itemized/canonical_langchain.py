@@ -15,7 +15,11 @@ from app.domain.itemized.enums import SemanticKind
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.model_source import ModelSource
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
-from app.domain.itemized.records import CanonicalItemRecord, RuntimeNoticePayload
+from app.domain.itemized.records import (
+    CanonicalItemRecord,
+    RuntimeNoticePayload,
+    task_input_notice,
+)
 from app.prompting import PromptSection, internal_message_factory
 from app.prompting.validation import internal_prompt_metadata, validate_internal_message
 from app.services.mapping.itemized.carrier_dedup import (
@@ -45,9 +49,9 @@ def project_summary_source(group: Sequence[CanonicalItemRecord]) -> BaseMessage:
         raise ValueError("summary-source-mismatch: canonical 来源不是完整的唯一消息")
     expected = originals[0]
     anchor = group[-1]
-    if anchor.semantic_kind == SemanticKind.RUNTIME_NOTICE and isinstance(anchor.payload, Mapping) and "prompt" in anchor.payload:
+    if anchor.semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT}:
         # checkpoint 保留原始内部 XML；附件块只在 Provider 投影时组合。
-        expected = expected.model_copy(update={"content": RuntimeNoticePayload.from_dict(anchor.payload).prompt})
+        expected = expected.model_copy(update={"content": project_runtime_notice(anchor).content})
     return expected
 
 
@@ -244,7 +248,7 @@ def project_derived_summary_message(text: str, *, message_id: str) -> HumanMessa
 def project_runtime_notice(item: CanonicalItemRecord) -> HumanMessage:
     """checkpoint 与 canonical 投影共用通知身份、原 prompt 和展示事实。"""
     metadata = _internal_prompt_projection_metadata(item)
-    content = item.payload
+    content = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
     if isinstance(content, Mapping) and set(content) & {"prompt", "display_part"}:
         notice = RuntimeNoticePayload.from_dict(content)
         content = notice.prompt
@@ -290,15 +294,16 @@ def project_canonical_items(
         if item.semantic_kind == SemanticKind.TOOL_RESULT:
             messages.append(project_tool_result(item))
             continue
-        if item.semantic_kind == SemanticKind.RUNTIME_NOTICE:
-            if not include_runtime_notices:
+        if item.semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT}:
+            if item.semantic_kind == SemanticKind.RUNTIME_NOTICE and not include_runtime_notices:
                 continue
             if item.wire_role != "user":
                 raise ValueError(
                     "source-mismatch: runtime_notice 必须投影为 user: "
                     f"{item.item_id}"
                 )
-            content = project_runtime_notice_content(item.payload)
+            payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
+            content = project_runtime_notice_content(payload)
             if not content:
                 continue
             notice = project_runtime_notice(item)

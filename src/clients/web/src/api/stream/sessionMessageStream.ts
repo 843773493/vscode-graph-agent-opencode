@@ -40,6 +40,7 @@ export async function getSessionMessageStreamSnapshot(
     workspaceId?: string | null;
     threadId: string;
     turnStreamId?: string | null;
+    executionId?: string | null;
     signal?: AbortSignal;
   },
 ): Promise<MessageStreamSnapshotResponse> {
@@ -47,6 +48,7 @@ export async function getSessionMessageStreamSnapshot(
   if (!targetThreadId) throw new Error("消息流请求缺少权威 thread owner");
   const params = new URLSearchParams();
   params.set("thread_id", targetThreadId);
+  if (options.executionId) params.set("execution_id", options.executionId);
   if (options.turnStreamId) params.set("turn_stream_id", options.turnStreamId);
   try {
     const response = await requestJson<APIResponse<MessageStreamSnapshotResponse>>(
@@ -60,7 +62,8 @@ export async function getSessionMessageStreamSnapshot(
     const snapshot = validateMessageStreamSnapshot(unwrapApiData(response));
     if (snapshot.session_id !== sessionId || snapshot.turn_id !== turnId
       || snapshot.thread_id !== targetThreadId
-      || (options.turnStreamId && snapshot.turn_stream_id !== options.turnStreamId)) {
+      || (options.turnStreamId && snapshot.turn_stream_id !== options.turnStreamId)
+      || (options.executionId && snapshot.execution_id !== options.executionId)) {
       throw new Error("消息流快照 owner 与请求不一致");
     }
     return snapshot;
@@ -80,6 +83,7 @@ export async function streamSessionMessageEvents(
     workspaceId?: string | null;
     threadId: string;
     turnStreamId?: string | null;
+    executionId?: string | null;
     afterSeq?: number;
     onEvent?: (event: MessageStreamEvent) => void;
     onActivity?: () => void;
@@ -95,6 +99,7 @@ export async function streamSessionMessageEvents(
   try {
   await consumeRealtimeSubscription(port, () => {
     const params = new URLSearchParams({ thread_id: targetThreadId });
+    if (options.executionId) params.set("execution_id", options.executionId);
     if (frozenStreamId) params.set("turn_stream_id", frozenStreamId);
     if (afterSeq !== undefined) params.set("after_seq", String(afterSeq));
     return { path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/message-stream?${params}`,
@@ -119,7 +124,8 @@ export async function streamSessionMessageEvents(
           const event = validateMessageStreamEvent(data);
           if (event.session_id !== sessionId || event.turn_id !== turnId
             || event.thread_id !== targetThreadId
-            || (frozenStreamId && event.turn_stream_id !== frozenStreamId)) {
+            || (frozenStreamId && event.turn_stream_id !== frozenStreamId)
+            || (options.executionId && event.execution_id !== options.executionId)) {
             throw new Error("消息流事件 owner 与冻结请求不一致");
           }
           frozenStreamId = event.turn_stream_id;
@@ -172,6 +178,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
     "tool_attempt_id",
     "tool_execution_id",
     "workspace_id",
+    "execution_id",
   ] as const) {
     const envelopeValue = value[field];
     const payloadValue = value.payload[field];
@@ -189,6 +196,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
   }
   const envelope = {
     event_id: eventId,
+    execution_id: stringValue(value.execution_id) ?? undefined,
     session_id: sessionId,
     thread_id: threadId,
     turn_id: turnId,

@@ -116,10 +116,14 @@ ACTIVITY_OUTCOME_EXECUTION_LOST: ActivityOutcome
 ACTIVITY_OUTCOME_OUTCOME_UNKNOWN: ActivityOutcome
 
 class StreamOpened(_message.Message):
-    __slots__ = ("status",)
+    __slots__ = ("status", "execution_id", "started_at")
     STATUS_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    STARTED_AT_FIELD_NUMBER: _ClassVar[int]
     status: StreamStatus
-    def __init__(self, status: _Optional[_Union[StreamStatus, str]] = ...) -> None: ...
+    execution_id: str
+    started_at: str
+    def __init__(self, status: _Optional[_Union[StreamStatus, str]] = ..., execution_id: _Optional[str] = ..., started_at: _Optional[str] = ...) -> None: ...
 
 class ModelStarted(_message.Message):
     __slots__ = ("model_call_id", "attempt", "model")
@@ -636,7 +640,7 @@ class RecoveryState(_message.Message):
     def __init__(self, status: _Optional[str] = ..., code: _Optional[str] = ..., message: _Optional[str] = ..., resumable: _Optional[bool] = ...) -> None: ...
 
 class StreamSnapshot(_message.Message):
-    __slots__ = ("snapshot_seq", "stream_status", "agent_loop_status", "current_model_call_id", "current_attempt", "blocks", "tool_executions", "interrupt_request_id", "interrupt_status", "failure", "resumable", "tool_calls", "model_calls", "activities", "resource_refs", "active_state", "interrupt_state", "recovery", "workspace_id", "terminal_commit_id", "terminal_outcome")
+    __slots__ = ("snapshot_seq", "stream_status", "agent_loop_status", "current_model_call_id", "current_attempt", "blocks", "tool_executions", "interrupt_request_id", "interrupt_status", "failure", "resumable", "tool_calls", "model_calls", "activities", "resource_refs", "active_state", "interrupt_state", "recovery", "workspace_id", "terminal_commit_id", "terminal_outcome", "execution_id", "started_at")
     SNAPSHOT_SEQ_FIELD_NUMBER: _ClassVar[int]
     STREAM_STATUS_FIELD_NUMBER: _ClassVar[int]
     AGENT_LOOP_STATUS_FIELD_NUMBER: _ClassVar[int]
@@ -658,6 +662,8 @@ class StreamSnapshot(_message.Message):
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     TERMINAL_COMMIT_ID_FIELD_NUMBER: _ClassVar[int]
     TERMINAL_OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    STARTED_AT_FIELD_NUMBER: _ClassVar[int]
     snapshot_seq: int
     stream_status: StreamStatus
     agent_loop_status: str
@@ -679,10 +685,12 @@ class StreamSnapshot(_message.Message):
     workspace_id: str
     terminal_commit_id: int
     terminal_outcome: str
-    def __init__(self, snapshot_seq: _Optional[int] = ..., stream_status: _Optional[_Union[StreamStatus, str]] = ..., agent_loop_status: _Optional[str] = ..., current_model_call_id: _Optional[str] = ..., current_attempt: _Optional[int] = ..., blocks: _Optional[_Iterable[_Union[MessageBlockSnapshot, _Mapping]]] = ..., tool_executions: _Optional[_Iterable[_Union[ToolExecutionSnapshot, _Mapping]]] = ..., interrupt_request_id: _Optional[str] = ..., interrupt_status: _Optional[str] = ..., failure: _Optional[_Union[StreamFailure, _Mapping]] = ..., resumable: _Optional[bool] = ..., tool_calls: _Optional[_Iterable[_Union[ToolCall, _Mapping]]] = ..., model_calls: _Optional[_Iterable[_Union[ModelCallSnapshot, _Mapping]]] = ..., activities: _Optional[_Iterable[_Union[Activity, _Mapping]]] = ..., resource_refs: _Optional[_Iterable[_Union[ResourceRef, _Mapping]]] = ..., active_state: _Optional[_Union[ActiveState, _Mapping]] = ..., interrupt_state: _Optional[_Union[InterruptState, _Mapping]] = ..., recovery: _Optional[_Union[RecoveryState, _Mapping]] = ..., workspace_id: _Optional[str] = ..., terminal_commit_id: _Optional[int] = ..., terminal_outcome: _Optional[str] = ...) -> None: ...
+    execution_id: str
+    started_at: str
+    def __init__(self, snapshot_seq: _Optional[int] = ..., stream_status: _Optional[_Union[StreamStatus, str]] = ..., agent_loop_status: _Optional[str] = ..., current_model_call_id: _Optional[str] = ..., current_attempt: _Optional[int] = ..., blocks: _Optional[_Iterable[_Union[MessageBlockSnapshot, _Mapping]]] = ..., tool_executions: _Optional[_Iterable[_Union[ToolExecutionSnapshot, _Mapping]]] = ..., interrupt_request_id: _Optional[str] = ..., interrupt_status: _Optional[str] = ..., failure: _Optional[_Union[StreamFailure, _Mapping]] = ..., resumable: _Optional[bool] = ..., tool_calls: _Optional[_Iterable[_Union[ToolCall, _Mapping]]] = ..., model_calls: _Optional[_Iterable[_Union[ModelCallSnapshot, _Mapping]]] = ..., activities: _Optional[_Iterable[_Union[Activity, _Mapping]]] = ..., resource_refs: _Optional[_Iterable[_Union[ResourceRef, _Mapping]]] = ..., active_state: _Optional[_Union[ActiveState, _Mapping]] = ..., interrupt_state: _Optional[_Union[InterruptState, _Mapping]] = ..., recovery: _Optional[_Union[RecoveryState, _Mapping]] = ..., workspace_id: _Optional[str] = ..., terminal_commit_id: _Optional[int] = ..., terminal_outcome: _Optional[str] = ..., execution_id: _Optional[str] = ..., started_at: _Optional[str] = ...) -> None: ...
 
 class MessageStreamEvent(_message.Message):
-    __slots__ = ("event_id", "session_id", "turn_id", "turn_stream_id", "event_seq", "emitted_at", "type", "model_call_id", "block_id", "tool_execution_id", "job_id", "workspace_id", "tool_call_id", "tool_invocation_id", "tool_attempt_id", "thread_id", "stream_opened", "model_started", "model_completed", "model_retrying", "model_failed", "block_started", "block_delta", "block_completed", "tool_call", "tool_call_delta", "tool_call_completed", "tool_started", "tool_completed", "interrupt_requested", "interrupt_rejected", "stream_completed", "stream_interrupted", "stream_failed", "stream_snapshot", "activity")
+    __slots__ = ("event_id", "session_id", "turn_id", "turn_stream_id", "event_seq", "emitted_at", "type", "model_call_id", "block_id", "tool_execution_id", "job_id", "workspace_id", "tool_call_id", "tool_invocation_id", "tool_attempt_id", "thread_id", "execution_id", "stream_opened", "model_started", "model_completed", "model_retrying", "model_failed", "block_started", "block_delta", "block_completed", "tool_call", "tool_call_delta", "tool_call_completed", "tool_started", "tool_completed", "interrupt_requested", "interrupt_rejected", "stream_completed", "stream_interrupted", "stream_failed", "stream_snapshot", "activity")
     EVENT_ID_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     TURN_ID_FIELD_NUMBER: _ClassVar[int]
@@ -699,6 +707,7 @@ class MessageStreamEvent(_message.Message):
     TOOL_INVOCATION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_ATTEMPT_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     STREAM_OPENED_FIELD_NUMBER: _ClassVar[int]
     MODEL_STARTED_FIELD_NUMBER: _ClassVar[int]
     MODEL_COMPLETED_FIELD_NUMBER: _ClassVar[int]
@@ -735,6 +744,7 @@ class MessageStreamEvent(_message.Message):
     tool_invocation_id: str
     tool_attempt_id: str
     thread_id: str
+    execution_id: str
     stream_opened: StreamOpened
     model_started: ModelStarted
     model_completed: ModelCompleted
@@ -755,4 +765,4 @@ class MessageStreamEvent(_message.Message):
     stream_failed: StreamFailure
     stream_snapshot: StreamSnapshot
     activity: Activity
-    def __init__(self, event_id: _Optional[str] = ..., session_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., turn_stream_id: _Optional[str] = ..., event_seq: _Optional[int] = ..., emitted_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., type: _Optional[str] = ..., model_call_id: _Optional[str] = ..., block_id: _Optional[str] = ..., tool_execution_id: _Optional[str] = ..., job_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., stream_opened: _Optional[_Union[StreamOpened, _Mapping]] = ..., model_started: _Optional[_Union[ModelStarted, _Mapping]] = ..., model_completed: _Optional[_Union[ModelCompleted, _Mapping]] = ..., model_retrying: _Optional[_Union[ModelRetrying, _Mapping]] = ..., model_failed: _Optional[_Union[ModelFailed, _Mapping]] = ..., block_started: _Optional[_Union[BlockStarted, _Mapping]] = ..., block_delta: _Optional[_Union[BlockDelta, _Mapping]] = ..., block_completed: _Optional[_Union[BlockCompleted, _Mapping]] = ..., tool_call: _Optional[_Union[ToolCall, _Mapping]] = ..., tool_call_delta: _Optional[_Union[ToolCallDelta, _Mapping]] = ..., tool_call_completed: _Optional[_Union[ToolCallCompleted, _Mapping]] = ..., tool_started: _Optional[_Union[ToolStarted, _Mapping]] = ..., tool_completed: _Optional[_Union[ToolCompleted, _Mapping]] = ..., interrupt_requested: _Optional[_Union[InterruptRequested, _Mapping]] = ..., interrupt_rejected: _Optional[_Union[InterruptRejected, _Mapping]] = ..., stream_completed: _Optional[_Union[StreamCompleted, _Mapping]] = ..., stream_interrupted: _Optional[_Union[StreamInterrupted, _Mapping]] = ..., stream_failed: _Optional[_Union[StreamFailure, _Mapping]] = ..., stream_snapshot: _Optional[_Union[StreamSnapshot, _Mapping]] = ..., activity: _Optional[_Union[Activity, _Mapping]] = ...) -> None: ...
+    def __init__(self, event_id: _Optional[str] = ..., session_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., turn_stream_id: _Optional[str] = ..., event_seq: _Optional[int] = ..., emitted_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., type: _Optional[str] = ..., model_call_id: _Optional[str] = ..., block_id: _Optional[str] = ..., tool_execution_id: _Optional[str] = ..., job_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., stream_opened: _Optional[_Union[StreamOpened, _Mapping]] = ..., model_started: _Optional[_Union[ModelStarted, _Mapping]] = ..., model_completed: _Optional[_Union[ModelCompleted, _Mapping]] = ..., model_retrying: _Optional[_Union[ModelRetrying, _Mapping]] = ..., model_failed: _Optional[_Union[ModelFailed, _Mapping]] = ..., block_started: _Optional[_Union[BlockStarted, _Mapping]] = ..., block_delta: _Optional[_Union[BlockDelta, _Mapping]] = ..., block_completed: _Optional[_Union[BlockCompleted, _Mapping]] = ..., tool_call: _Optional[_Union[ToolCall, _Mapping]] = ..., tool_call_delta: _Optional[_Union[ToolCallDelta, _Mapping]] = ..., tool_call_completed: _Optional[_Union[ToolCallCompleted, _Mapping]] = ..., tool_started: _Optional[_Union[ToolStarted, _Mapping]] = ..., tool_completed: _Optional[_Union[ToolCompleted, _Mapping]] = ..., interrupt_requested: _Optional[_Union[InterruptRequested, _Mapping]] = ..., interrupt_rejected: _Optional[_Union[InterruptRejected, _Mapping]] = ..., stream_completed: _Optional[_Union[StreamCompleted, _Mapping]] = ..., stream_interrupted: _Optional[_Union[StreamInterrupted, _Mapping]] = ..., stream_failed: _Optional[_Union[StreamFailure, _Mapping]] = ..., stream_snapshot: _Optional[_Union[StreamSnapshot, _Mapping]] = ..., activity: _Optional[_Union[Activity, _Mapping]] = ...) -> None: ...

@@ -160,7 +160,7 @@ class SessionControlStore(
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
         "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
-    ] = 23
+    ] = 24
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):
@@ -234,8 +234,13 @@ class SessionControlStore(
         self._publication_lock = publication_lock
 
     def _notify_committed(self, *, thread_id: str | None = None) -> None:
+        self.notify_change(self.database_path, thread_id=thread_id)
+
+    @staticmethod
+    def notify_change(database_path: Path, *, thread_id: str | None = None) -> None:
+        """提交后使原 Thread 清单或选择快照失效，不写入控制库。"""
         with _commit_observers_lock:
-            for loop, changed in _commit_observers.get((self.database_path, thread_id), ()):
+            for loop, changed in _commit_observers.get((database_path, thread_id), ()):
                 loop.call_soon_threadsafe(changed.set)
 
     @classmethod

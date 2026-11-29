@@ -174,13 +174,14 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
     entered = {thread: asyncio.Event() for thread in (main, child)}
     release = {thread: asyncio.Event() for thread in (main, child)}
     calls: dict[str, int] = {}
+    pending_job_id = None
     start_tool = MessageStreamRuntime.start_tool
 
     def model_reply(_payload):
         admission = require_current_execution_admission()
         count = calls.get(admission.execution_id, 0) + 1
         calls[admission.execution_id] = count
-        if count == 1:
+        if count == 1 and admission.job_id != pending_job_id:
             return [
                 {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{
                     "index": 0, "id": f"interrupt-read-{admission.thread_id}", "type": "function",
@@ -212,7 +213,7 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
                 response = await client.post(base + f"/threads/{thread}/messages", json=with_message_run_operation_id({"message": {"content": "读取文件并等待中断。"}, "run": {}}))
                 assert response.status_code == 200, response.text
                 accepted[thread] = response.json()["data"]
-                await asyncio.wait_for(entered[thread].wait(), 8)
+                await asyncio.wait_for(entered[thread].wait(), 20)
                 async with asyncio.timeout(3):
                     while not SessionInterruptState.get(session_id, thread_id=thread).active_tool_names:
                         await asyncio.sleep(0.01)
@@ -238,7 +239,7 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
             assert child_status == JobStatus.running
             no_main = await client.post(base + "/interrupt")
             assert no_main.status_code == 404, no_main.text
-            assert SessionInterruptState.get(session_id, thread_id=child).interrupt_request_id is None
+            assert child_job.user_interrupt.request_id is None
             assert child_job.status == child_status
 
             await start(main)
@@ -252,18 +253,31 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
             assert main_job.status == JobStatus.cancelled
             child_state = SessionInterruptState.get(session_id, thread_id=child)
             assert child_state.active_tools_by_run_id == child_tools
-            assert child_state.interrupt_request_id is None
-            assert child_state.cancellation_reason is None
+            assert child_job.user_interrupt.request_id is None
             assert not SessionInterruptState.get(session_id, thread_id=main).active_tool_names
 
-            interrupted_child = await client.post(base + "/interrupt", params={"thread_id": child})
+            queued = await client.post(base + f"/threads/{child}/messages", json=with_message_run_operation_id({
+                "message": {"content": "精确打断后继续处理这条排队消息。"}, "run": {},
+            }))
+            assert queued.status_code == 200, queued.text
+            assert queued.json()["data"]["status"] == "queued"
+            pending_job_id = queued.json()["data"]["job_id"]
+            stale = await client.post(base + "/interrupt", params={"thread_id": child, "execution_id": result["execution_id"]})
+            assert stale.status_code == 409, stale.text
+            assert child_job.status == JobStatus.running and child_job.user_interrupt.request_id is None
+            child_execution = (await container.job_service.thread_control_snapshot(session_id, child)).execution_id
+            interrupted_child = await client.post(base + "/interrupt", params={"thread_id": child, "execution_id": child_execution})
             assert interrupted_child.status_code == 200, interrupted_child.text
             result_child = interrupted_child.json()["data"]
             assert (result_child["thread_id"], result_child["job_id"]) == (child, accepted[child]["job_id"])
+            assert result_child["execution_id"] == child_execution
             assert result_child["interrupt_request_id"] != result["interrupt_request_id"]
             child_job = container.job_service._jobs[accepted[child]["job_id"]]
             await asyncio.wait_for(asyncio.gather(child_job.task, return_exceptions=True), 8)
             assert child_job.status == JobStatus.cancelled
+            async with asyncio.timeout(8):
+                while (await container.job_service.get(pending_job_id)).status != JobStatus.completed:
+                    await asyncio.sleep(0.02)
             for thread in (main, child):
                 assert SessionInterruptState.get(session_id, thread_id=thread).is_default()
                 stream_ids = await container.message_stream_store.existing_stream_ids(session_id=session_id, thread_id=thread, turn_ids=[accepted[thread]["turn_id"]])

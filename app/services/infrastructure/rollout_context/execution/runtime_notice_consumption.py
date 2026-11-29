@@ -23,7 +23,7 @@ from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
 
 
 def acceptance_metadata(
-    connection: sqlite3.Connection, *, turn_id: str, ingress_id: str, acceptance_key: str,
+    connection: sqlite3.Connection, *, turn_id: str, ingress_id: str | None, acceptance_key: str,
 ) -> tuple[dict[str, object], int] | None:
     """重放只读首次提交的冻结值，不观察当前 membership 或 notice。"""
     rows = connection.execute(

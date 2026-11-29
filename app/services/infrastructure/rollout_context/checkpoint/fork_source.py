@@ -563,12 +563,13 @@ class CheckpointForkSource:
     @staticmethod
     def _completed_fork_anchor(connection: sqlite3.Connection, view_id: str) -> tuple[str, str, str] | None:
         completed = connection.execute(
-            "SELECT final.item_id,turn.session_id,turn.thread_id "
+            "SELECT boundary.item_id,turn.session_id,turn.thread_id "
             "FROM context_view_turns member JOIN turn_records turn ON turn.turn_id=member.turn_id "
-            "JOIN context_view_items final ON final.view_id=member.view_id "
-            "AND final.item_id=turn.final_item_id AND final.visible=1 AND final.context_selected=1 "
-            "WHERE member.view_id=? AND turn.status='completed' "
-            "ORDER BY final.context_ordinal DESC LIMIT 1", (view_id,),
+            "JOIN context_view_items boundary ON boundary.view_id=member.view_id "
+            "AND boundary.item_id=CASE turn.status WHEN 'completed_empty' THEN turn.root_input_item_id ELSE turn.final_item_id END "
+            "AND boundary.visible=1 AND boundary.context_selected=1 "
+            "WHERE member.view_id=? AND turn.status IN ('completed','completed_empty') "
+            "ORDER BY boundary.context_ordinal DESC LIMIT 1", (view_id,),
         ).fetchone()
         if completed is None and connection.execute(
             "SELECT 1 FROM context_view_turns WHERE view_id=? LIMIT 1", (view_id,),

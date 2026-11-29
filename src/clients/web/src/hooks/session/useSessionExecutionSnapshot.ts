@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import { observeThreadExecution } from "../../api/jobs";
 import { queryExecutionSteer } from "../../api/session/sessionMessages";
@@ -7,6 +7,7 @@ import type { AppState } from "../../types/frontend";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { writePendingSnapshot } from "../../state/conversations";
 import { cloneMaps } from "../../state/appStateMaps";
+import { retainSteerInput } from "../../state/messageSubmissions/storage";
 import { errorMessage } from "../../utils/errorMessage";
 import type { SetAppState } from "../contentViewLoaderTypes";
 
@@ -20,6 +21,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
 }) {
   const reads = useRef(createSnapshotReadCoordinator());
   const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey]);
+  const [liveTurn, setLiveTurn] = useState<{ owner: object; turnId: string; executionId: string } | null>(null);
   const ownerRef = useRef(owner); ownerRef.current = owner;
   const receiver = useRef<{ owner: object; receive: (receipt: ExecutionSteerReceiptDTO) => Promise<void> } | null>(null);
   const receiveExecutionSteer = useCallback((receipt: ExecutionSteerReceiptDTO) => {
@@ -65,6 +67,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     const controller = new AbortController();
     const inputOwner = { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: currentThreadId };
     let snapshotRevision = -1;
+    let activeExecutionId: string | null = null;
     let activeTurnId: string | undefined;
     let pendingSteers = new Map<string, ExecutionSteerReceiptDTO>();
     for (const turn of Object.values(readState().turnTimelinesBySession?.get(currentSessionCacheKey)?.turnsById ?? {})) {
@@ -91,6 +94,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         if (known.status !== "pending") pendingSteers.delete(receipt.operation_id);
         return;
       }
+      void retainSteerInput(inputOwner, receipt.operation_id, receipt.execution_id, receipt.status).catch(reportError);
       if (receipt.status === "pending") pendingSteers.set(receipt.operation_id, receipt);
       else pendingSteers.delete(receipt.operation_id);
       if (input?.steer && input.steer.revision >= receipt.revision) return;
@@ -118,11 +122,37 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     void observeThreadExecution(apiPort, currentWorkspaceId, currentSessionId, currentThreadId, {
       control: snapshot => {
         if (snapshot.steer_revision === undefined || snapshot.steer_revision < snapshotRevision) return;
+        if (controller.signal.aborted || ownerRef.current !== owner) return;
+        const nextTurnId = snapshot.turn_id, nextExecutionId = snapshot.execution_id;
+        setLiveTurn(previous => nextTurnId && nextExecutionId
+          ? previous?.owner === owner && previous.turnId === nextTurnId && previous.executionId === nextExecutionId
+            ? previous : { owner, turnId: nextTurnId, executionId: nextExecutionId }
+          : previous?.owner === owner ? previous : null);
         const changed = snapshot.steer_revision > snapshotRevision;
         snapshotRevision = snapshot.steer_revision;
         const turnId = snapshot.turn_id ?? activeTurnId;
         activeTurnId = snapshot.turn_id;
-        if (changed && turnId) void refreshInputs(turnId);
+        if (snapshot.job_id && nextTurnId && nextExecutionId && activeExecutionId !== nextExecutionId) {
+          activeExecutionId = nextExecutionId;
+          const jobId = snapshot.job_id;
+          setState(previous => {
+            if (controller.signal.aborted || ownerRef.current !== owner) return previous;
+            const next = cloneMaps(previous);
+            const pending = next.pendingConversations.get(currentSessionCacheKey) ?? [];
+            const row = pending.find(item => item.jobId === jobId);
+            next.activeJobIdsBySession.set(currentSessionCacheKey, jobId);
+            next.pendingConversations.set(currentSessionCacheKey, [...pending.filter(item => item.turnId !== nextTurnId && item.jobId !== jobId), {
+              conversationId: nextTurnId, sessionId: currentSessionId, threadId: currentThreadId,
+              displayMode: "live", userMessage: null, assistantMessages: [], events: [], source: "pending",
+              ...row, turnId: nextTurnId, jobId, executionId: nextExecutionId, status: "running",
+              activeJobOverlay: true, pending: true, pendingPosition: undefined,
+            }]);
+            return next;
+          });
+          void refreshInputs(nextTurnId);
+        } else if (changed && turnId) {
+          void refreshInputs(turnId);
+        }
         const previous = pendingSteers;
         pendingSteers = new Map(snapshot.pending_steers.map(item => [item.operation_id, item]));
         for (const item of previous.values()) {
@@ -159,5 +189,5 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     });
     return () => { controller.abort(); reads.current.dispose(); if (receiver.current?.owner === owner) receiver.current = null; };
   }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey, owner, setState, readState, refreshTurnInputs]);
-  return { confirmExecutionSnapshot, receiveExecutionSteer };
+  return { confirmExecutionSnapshot, receiveExecutionSteer, liveTurn: liveTurn?.owner === owner ? liveTurn : null };
 }

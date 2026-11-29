@@ -7,7 +7,7 @@ from app.abstractions.internal_message import (
     RuntimeContextMode,
     RuntimeContextReceipt,
 )
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TaskTrigger, TurnExecutionIdentity
 from app.schemas.internal_v2.message import MessageDTO, MessageRunAccepted
 from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 
@@ -33,9 +33,10 @@ class SessionMessageOrchestratorProtocol(Protocol):
         queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
+        task_trigger: TaskTrigger | None = None,
     ) -> MessageRunAccepted: ...
 
-    def reserve_user_execution_identity(self) -> UserExecutionIdentity: ...
+    def reserve_user_execution_identity(self) -> TurnExecutionIdentity: ...
 
     async def prepare_user_message(
         self, session_id: str, content: str, *, thread_id: str,
@@ -47,7 +48,8 @@ class SessionMessageOrchestratorProtocol(Protocol):
         session_id: str,
         message: MessageDTO,
         *,
-        execution_binding: UserExecutionIdentity,
+        execution_binding: TurnExecutionIdentity,
         selection: ThreadSelection | None = None,
         background: bool = False,
+        automation_source_id: str | None = None,
     ) -> MessageRunAccepted: ...

@@ -249,7 +249,7 @@ class TurnResponseItemDTO(BaseModel):
 class TurnActivityStatsDTO(BaseModel):
     """Turn 折叠行使用的可展开中间 item 统计，不包含 Item 正文。
 
-    duration_ms 由历史 owner 按 Turn acceptance 到 terminal 计算整数毫秒，
+    duration_ms 由历史 owner 按 Turn 首次实际开始到 terminal 计算整数毫秒，
     进行中或无统计投影时为 None，不使用消息投影时间或累计工具耗时。
     生命周期时刻必须合法、带时区且不倒退；Web live 计时沿原展示规则。
     """
@@ -285,6 +285,11 @@ class TurnBaseDTO(BaseModel):
     session_id: str = Field(min_length=1)
     ordinal: int = Field(ge=1)
     root_logical_item_ordinal: int = Field(ge=0)
+    root_input_item_id: str | None = None
+    execution_id: str | None = None
+    started_at: datetime | None = None
+    task_trigger: str | None = None
+    task_notice: InternalExecutionDisplayItemDTO | None = None
     # revision 精确绑定 Session/thread rollout 的 database_meta.history_view_revision；不是单 view、Turn 或 projection_epoch。
     # 同一 owner 的 COW 换 view 仍可比较，跨 owner 不可比；逐行冻结绑定，接受新页不会改写旧行。
     source_view_id: str = Field(min_length=1, description="实际历史读取快照的 view；消息操作原样携带。")
@@ -581,6 +586,7 @@ class InternalDisplayProvenanceDTO(BaseModel):
     source_thread_id: str | None = Field(default=None, min_length=1, max_length=256)
     delegation_id: str | None = Field(default=None, min_length=1, max_length=256)
     source_execution_id: str | None = Field(default=None, min_length=1, max_length=256)
+    source_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
     source_item_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 

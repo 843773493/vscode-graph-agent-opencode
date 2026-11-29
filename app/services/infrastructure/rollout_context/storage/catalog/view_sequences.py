@@ -103,7 +103,7 @@ class RolloutViewSequenceMixin:
         sequences: list[int] = []
         for item_id, semantic_kind, projection_manifest, sequence in rows:
             if sequence is None:
-                if semantic_kind not in {"user_input", "assistant_output", "tool_call", "tool_result"}:
+                if semantic_kind not in {"user_input", "task_input", "assistant_output", "tool_call", "tool_result"}:
                     continue
                 group = ItemProjectionManifest.from_dict(json.loads(projection_manifest)).projection_group
                 if group is not None and group.ordinal < group.size - 1:

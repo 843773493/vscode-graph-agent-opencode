@@ -16,7 +16,7 @@ import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLog
 import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
-  freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
+  freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission, retainSteerInput,
   type FrozenMessageSubmission, type FrozenQueuedMessageSubmission, type FrozenSteerSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/boxteam/workspace/v2/public";
@@ -395,7 +395,7 @@ export function submitFrozenMessage(port: number, record: FrozenQueuedMessageSub
 export function submitFrozenMessage(port: number, record: FrozenSteerSubmission): Promise<ExecutionSteerReceiptDTO>;
 export function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<MessageRunAccepted | ExecutionSteerReceiptDTO>;
 export async function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<MessageRunAccepted | ExecutionSteerReceiptDTO> {
-  if (record.state === "rejected") throw new MessageSubmissionRejectedError(record.request.operation_id, record.error ?? "消息已被拒绝，请编辑后重新提交");
+  if (record.state !== "unconfirmed") throw new MessageSubmissionRejectedError(record.request.operation_id, record.error ?? "原输入已有接收结论");
   const { owner, request } = record;
   const key = JSON.stringify([messageSubmissionKey(owner), request.operation_id]);
   // 只记录本页面尚在发送的请求；接收事实和刷新恢复仍归后端及原持久输入。
@@ -423,6 +423,14 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
         catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
         throw new ThreadSelectionChangedError(error.message, { cause: error });
       }
+      else if (record.executionId && error instanceof HttpRequestError && error.status === 409
+        && error.detail && typeof error.detail === "object" && "code" in error.detail
+        && error.detail.code === "steer_target_expired") {
+        const reason = "reason" in error.detail && error.detail.reason === "replaced" ? "replaced" : "ended";
+        try { await retainSteerInput(owner, request.operation_id, record.executionId, "target_expired", undefined, reason); }
+        catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
+        throw new MessageSubmissionRejectedError(request.operation_id, error);
+      }
       else if (error instanceof HttpRequestError && [400, 422, ...(record.executionId ? [409] : [])].includes(error.status)) {
         // 消息入口在准入前拒绝且原身份查询未接收，才允许用户编辑为新操作。
         try { await rejectMessageSubmission(record, error.message); }
@@ -431,7 +439,11 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
       } else throw new MessageSubmissionUnknownError(request.operation_id, error);
     }
     // 接收已确定时，清理失败仍按原身份恢复，不能让 Composer 生成新操作重发。
-    try { await releaseMessageSubmission(record); }
+    try {
+      if ("execution_id" in accepted) {
+        await retainSteerInput(owner, request.operation_id, accepted.execution_id, accepted.status);
+      } else await releaseMessageSubmission(record);
+    }
     catch (error) { throw new MessageSubmissionUnknownError(request.operation_id, error); }
     return accepted;
   } finally {
@@ -448,13 +460,16 @@ export async function reconcileMessageSubmissions(port: number, owner: MessageSu
   const results: Array<{ record: FrozenMessageSubmission; accepted: MessageRunAccepted | null; steer?: ExecutionSteerReceiptDTO | null }> = [];
   for (const record of records) {
     signal?.throwIfAborted();
-    if (record.state === "rejected" || activeMessageSubmissions.has(JSON.stringify([messageSubmissionKey(owner), record.request.operation_id]))) {
+    if (record.state === "rejected" || record.state === "steer_forwardable"
+      || activeMessageSubmissions.has(JSON.stringify([messageSubmissionKey(owner), record.request.operation_id]))) {
       results.push({ record, accepted: null }); continue;
     }
     const result = await queryFrozenInput(port, record, signal);
     signal?.throwIfAborted();
     if (result) {
-      await releaseMessageSubmission(record);
+      if ("execution_id" in result) {
+        await retainSteerInput(owner, record.request.operation_id, result.execution_id, result.status);
+      } else await releaseMessageSubmission(record);
       results.push({ record, accepted: "dispatch" in result ? result : null, steer: "dispatch" in result ? null : result });
     } else results.push({ record, accepted: null });
   }
@@ -502,12 +517,12 @@ async function prepareSessionAttachments(port: number, sessionId: string, thread
 }
 
 export async function sendExecutionSteer(port: number, owner: MessageSubmissionOwner, executionId: string,
-  content: string, attachments: AttachmentRef[]): Promise<ExecutionSteerReceiptDTO> {
+  content: string, attachments: AttachmentRef[], teamId?: string): Promise<ExecutionSteerReceiptDTO> {
   const stable = await prepareSessionAttachments(port, owner.sessionId, owner.threadId, owner.workspaceKey, attachments);
   const frozen = await freezeMessageSubmission(owner, {
     operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
     message: { role: "user", content, attachments: stable, metadata: {} },
-  }, executionId);
+  }, executionId, teamId);
   return submitFrozenMessage(port, frozen);
 }
 

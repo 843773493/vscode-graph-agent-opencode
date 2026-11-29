@@ -82,7 +82,7 @@ def test_initialize_creates_tables_and_sets_user_version(tmp_path: Path) -> None
     try:
         version = int(created.connection.execute("PRAGMA user_version").fetchone()[0])
         # fresh schema 11 不再维护 SessionControl 的第二套 ToolSet 镜像。
-        assert version == SessionControlStore.SCHEMA_VERSION == 23
+        assert version == SessionControlStore.SCHEMA_VERSION == 24
         tables = {
             str(row[0])
             for row in created.connection.execute(
@@ -100,6 +100,7 @@ def test_initialize_creates_tables_and_sets_user_version(tmp_path: Path) -> None
         # D5：communication outbox/inbox ledger 表幂等落库
         assert {"communication_outbox", "communication_inbox"} <= tables
         assert "fork_retention_releases" in tables
+        assert "collaboration_team_memberships" in tables
     finally:
         created.close()
 

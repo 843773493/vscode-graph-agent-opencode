@@ -252,6 +252,11 @@ async def test_steer_http_receipt_preserves_identity_and_control_result(
         execution = state["execution_id"]
         path = f"/api/v1/sessions/{session}/threads/{first['thread_id']}/executions/{execution}/steer"
         payload = {"operation_id": "steer-receipt", "message": {"content": "保留独立补充输入"}}
+        denied = await case.client.post(path, json=payload, headers={"X-Local-Token": "invalid"})
+        assert denied.status_code == 401, denied.text
+        missing = await case.client.post(path.replace(execution, "exec-unknown"), json=payload)
+        assert missing.status_code == 409, missing.text
+        assert missing.json()["detail"] == "目标执行不存在或不属于当前 Thread"
         response = await case.client.post(path, json=payload)
         assert response.status_code == 200, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
@@ -320,6 +325,7 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
     ])
     control = case.replay.control
     control.arm(first_call, "model.response_ready")
+    control.arm(continued_call, "model.response_ready")
     try:
         first = await _send(case, session, "保存上下文后等待继续")
         await asyncio.to_thread(control.acknowledged, first_call, "model.response_ready", 60)
@@ -349,17 +355,28 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
                                         json={"action": "resume", "expected_execution_id": original})
         assert resumed.status_code == 200, resumed.text
         assert not resumed.json()["data"]["advancement_paused"]
+        await asyncio.to_thread(control.acknowledged, continued_call, "model.response_ready", 60)
+        original_steer_path = (
+            f"/api/v1/sessions/{session}/threads/{first['thread_id']}/executions/{original}/steer"
+        )
+        refused = await case.client.post(original_steer_path, json={
+            "operation_id": "stale-steer-after-resume", "message": {"content": "不能注入后继执行"},
+        })
+        assert refused.status_code == 409, refused.text
+        detail = refused.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("steer_target_expired", "replaced")
+        control.release(continued_call, "model.response_ready")
         await _completed(case.client, queued["job_id"])
         with sqlite3.connect(case.main_thread_node(session) / "rollout/index.sqlite") as connection:
             executions = connection.execute("SELECT execution_id,execution_origin,outcome FROM executions ORDER BY execution_ordinal").fetchall()
             assert len(executions) == 3
-            assert executions[0] == (original, "user_turn", "execution_lost")
+            assert executions[0] == (original, "turn", "execution_lost")
             assert [row[2] for row in executions[1:]] == ["completed", "completed"]
             assert connection.execute("SELECT COUNT(*) FROM turn_acceptances").fetchone() == (2,)
             assert connection.execute("SELECT COUNT(*) FROM execution_queue_pause").fetchone() == (0,)
         wire = json.dumps(case.request(continued_call)["messages"], ensure_ascii=False)
         assert original in wire and "保存上下文后等待继续" in wire
-        assert "之后处理的输入" not in wire
+        assert "之后处理的输入" not in wire and "不能注入后继执行" not in wire
         assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [first_call, continued_call, queued_call]
         await case.hard_restart()
         idle = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
@@ -367,3 +384,4 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         case.record("durable-pause", {"recovered": state, "executions": executions, "idle_after_second_restart": idle})
     finally:
         control.release(first_call, "model.response_ready")
+        control.release(continued_call, "model.response_ready")

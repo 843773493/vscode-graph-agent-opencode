@@ -10,7 +10,7 @@ import pytest
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.core.identifier import create_prefixed_id
 from app.core.key_lock_pool import KeyLockPool
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionProgress
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskCheckRequest,
@@ -34,7 +34,7 @@ def report_case(empty_workspace_scope, monkeypatch):
     now = datetime(2026, 11, 17, tzinfo=UTC)
     session_id, thread_id = create_prefixed_id("ses"), create_prefixed_id("thr")
     target_session, target_thread = create_prefixed_id("ses"), create_prefixed_id("thr")
-    identity = UserExecutionIdentity(job_id="child-job", turn_id="child-turn", admission_idempotency_key="child-key")
+    identity = TurnExecutionIdentity(job_id="child-job", turn_id="child-turn", admission_idempotency_key="child-key")
 
     @asynccontextmanager
     async def admission(_session_id):

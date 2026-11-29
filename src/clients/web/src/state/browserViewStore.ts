@@ -45,9 +45,12 @@ export async function updateBrowserView<T>(key: string, update: (current: T | un
     const request = store.get(key) as IDBRequest<T | undefined>;
     let value: T | undefined;
     let failure: unknown;
+    let changed = false;
     request.onsuccess = () => {
       try {
         value = update(request.result);
+        if (value === request.result) return;
+        changed = true;
         if (value === undefined) store.delete(key);
         else store.put(value, key);
       } catch (error) {
@@ -55,7 +58,7 @@ export async function updateBrowserView<T>(key: string, update: (current: T | un
         transaction.abort();
       }
     };
-    transaction.oncomplete = () => { publishChange(key); resolve(value); };
+    transaction.oncomplete = () => { if (changed) publishChange(key); resolve(value); };
     transaction.onabort = () => reject(failure ?? new Error(`保存浏览器视图失败：${transaction.error?.message}`));
   });
 }

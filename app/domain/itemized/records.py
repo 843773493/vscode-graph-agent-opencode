@@ -83,6 +83,7 @@ _DISPLAY_PROVENANCE_FIELDS = frozenset(
         "source_thread_id",
         "delegation_id",
         "source_execution_id",
+        "source_turn_id",
         "source_item_id",
     }
 )
@@ -140,6 +141,7 @@ class InternalDisplayProvenance:
     source_thread_id: str | None = None
     delegation_id: str | None = None
     source_execution_id: str | None = None
+    source_turn_id: str | None = None
     source_item_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -324,6 +326,24 @@ def _validate_producer(value: object) -> dict[str, object]:
     return validate_producer_ref(value)
 
 
+def task_input_notice(payload: object) -> object:
+    """任务根复用 runtime prompt／展示合同，来源由独立结构保存。"""
+    raw = _strict_mapping(payload, {"trigger", "source_id", "input", "reference"}, "task_input")
+    if not {"trigger", "source_id", "input"} <= raw.keys():
+        raise ItemSchemaError("task_input 缺少 trigger、source_id 或 input")
+    trigger = _non_empty_string(raw["trigger"], "task_input.trigger")
+    if trigger not in {"goal", "automation", "seed", "delegation", "communication", "follow_up"}:
+        raise ItemSchemaError("task_input.trigger 未登记")
+    _non_empty_string(raw["source_id"], "task_input.source_id")
+    if "reference" in raw:
+        _strict_mapping(raw["reference"], {"creation_idempotency_key", "task_seed_hash", "reference_binding_hash"}, "task_input.reference")
+    value = raw["input"]
+    if isinstance(value, str):
+        return _non_empty_string(value, "task_input.input")
+    RuntimeNoticePayload.from_dict(value)
+    return value
+
+
 def _validate_payload(
     semantic_kind: str,
     payload_kind: str,
@@ -338,13 +358,10 @@ def _validate_payload(
         payload, (Mapping, list, tuple)
     ):
         raise ItemSchemaError("structured_content payload 必须是 object 或 array")
-    if (
-        semantic_kind == SemanticKind.RUNTIME_NOTICE
-        and payload_kind == PayloadKind.STRUCTURED_CONTENT
-        and isinstance(payload, Mapping)
-        and set(payload) & _RUNTIME_NOTICE_PAYLOAD_FIELDS
-    ):
-        notice = RuntimeNoticePayload.from_dict(payload)
+    notice_payload = task_input_notice(payload) if semantic_kind == SemanticKind.TASK_INPUT else payload
+    if (semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT}
+            and isinstance(notice_payload, Mapping) and set(notice_payload) & _RUNTIME_NOTICE_PAYLOAD_FIELDS):
+        notice = RuntimeNoticePayload.from_dict(notice_payload)
         annotation = extensions.get("boxteam.checkpoint.annotations", {})
         annotations = annotation.get("value") if isinstance(annotation, Mapping) else None
         prompt_kind = annotations.get("structured_prompt_kind") if isinstance(annotations, Mapping) else None
@@ -466,12 +483,12 @@ CANONICAL_ITEM_FORMAT_VERSION: Annotated[
     int,
     "boxteam.version:rollout.canonical-jsonl",
     "boxteam.contract-files:/app/services/infrastructure/rollout_context/storage/serialization.py",
-] = 3
+] = 4
 
 
 @dataclass(frozen=True, slots=True)
 class CanonicalItemRecord:
-    # 行协议版本与类别固定为 v3 item，不能和 v1 message 混写。
+    # canonical Item 只使用当前格式。
     format_version: int
     record_type: str
     # 物理追加序号只描述日志顺序，不决定模型 selection 顺序。
@@ -680,9 +697,9 @@ class CanonicalItemRecord:
 
     def validate(self) -> None:
         if type(self.format_version) is not int or self.format_version != CANONICAL_ITEM_FORMAT_VERSION:
-            raise FormatDispatchError("CanonicalItemRecord 必须是 v3 item envelope")
+            raise FormatDispatchError("CanonicalItemRecord 必须是 v4 item envelope")
         if type(self.record_type) is not str or self.record_type != "item":
-            raise FormatDispatchError("CanonicalItemRecord 必须是 v3 item envelope")
+            raise FormatDispatchError("CanonicalItemRecord 必须是 v4 item envelope")
         if not isinstance(self.item_sequence, int) or isinstance(
             self.item_sequence, bool
         ):
@@ -730,12 +747,10 @@ class CanonicalItemRecord:
             if field_value is not None:
                 _non_empty_string(field_value, field_name)
         if self.turn_scope == TurnScope.TURN_ROOT:
-            if self.turn_id is None or semantic != SemanticKind.USER_INPUT:
-                raise ItemSchemaError("turn_root 必须是带 turn_id 的 user_input")
-            if producer.get("producer_kind") != "user":
-                raise ItemSchemaError(
-                    "turn_root 的 producer_ref.producer_kind 必须是 user"
-                )
+            if self.turn_id is None or semantic not in {SemanticKind.USER_INPUT, SemanticKind.TASK_INPUT}:
+                raise ItemSchemaError("turn_root 必须是带 turn_id 的用户或任务输入")
+            if producer.get("producer_kind") != ("user" if semantic == SemanticKind.USER_INPUT else "runtime"):
+                raise ItemSchemaError("turn_root 来源与语义类别不一致")
         elif self.turn_scope == TurnScope.TURN_MEMBER:
             if self.turn_id is None:
                 raise ItemSchemaError("turn_member 必须带 turn_id")
@@ -749,11 +764,14 @@ class CanonicalItemRecord:
             TurnScope.TURN_MEMBER,
         }:
             raise ItemSchemaError("带 turn_id 的 item 必须是 root/member")
-        if semantic == SemanticKind.RUNTIME_NOTICE and self.turn_scope not in {
-            TurnScope.AMBIENT,
-            TurnScope.PENDING_NEXT_TURN,
-        }:
-            raise ItemSchemaError("runtime_notice 必须位于 ambient/pending_next_turn")
+        if semantic == SemanticKind.RUNTIME_NOTICE:
+            if self.turn_scope == TurnScope.TURN_MEMBER:
+                if self.wire_role != "user" or producer.get("producer_kind") != "runtime":
+                    raise ItemSchemaError("Turn 内补充通知必须由 runtime 提供 user 协议输入")
+            elif self.turn_scope not in {TurnScope.AMBIENT, TurnScope.PENDING_NEXT_TURN}:
+                raise ItemSchemaError("runtime_notice 必须绑定现有 Turn 或作为 ambient/pending_next_turn 通知")
+        if semantic == SemanticKind.TASK_INPUT and (self.turn_scope != TurnScope.TURN_ROOT or self.wire_role != "user"):
+            raise ItemSchemaError("task_input 必须是提供给模型的 Turn 根")
         if (
             semantic != SemanticKind.TOOL_RESULT
             and isinstance(self.payload, Mapping)

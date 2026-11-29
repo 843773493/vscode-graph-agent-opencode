@@ -172,10 +172,10 @@ def test_internal_context_marker_has_execution_boundary_without_turn_root(notice
     assert rows[0].item_id is None
 
 
-@pytest.fixture(params=["user_turn", "internal"])
+@pytest.fixture(params=["turn", "internal"])
 def fenced_checkpoint(notice_case, request):
     case = notice_case
-    if request.param == "user_turn":
+    if request.param == "turn":
         _accepted, admission = case.user("fence-reader")
         stored_admission, root = case.saver._storage.executions.accepted_user_input(
             admission.session_id, thread_id=admission.thread_id, job_id=admission.job_id,
@@ -241,8 +241,8 @@ def test_latest_checkpoint_rechecks_current_and_future_admission_after_success(f
         original_database = tuple(connection.iterdump())
         canonical = case.saver._storage.storage.jsonl_path(case.session, thread_id=case.thread)
         original_bytes = canonical.read_bytes()
-        error = ("user_turn execution admission preimage 与 acceptance 不一致"
-                 if corrupt_current and admission.execution_origin == "user_turn"
+        error = ("任务执行 admission preimage 与 acceptance 不一致"
+                 if corrupt_current and admission.execution_origin == "turn"
                  else "internal admission hash 与冻结 request 不一致")
         with case.scope(admission), pytest.raises(RuntimeError, match=error):
             case.saver.get_tuple(config)

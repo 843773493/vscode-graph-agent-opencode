@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.core.job_event_bus import JobEventBus
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.schemas.internal_v2.common import JobStatus, MessageRole
 from app.schemas.internal_v2.message import MessageDTO
@@ -121,7 +121,7 @@ def _request(
     request_id: str | None = "request_test",
 ) -> PendingRequestDTO:
     now = datetime.now(UTC)
-    execution_binding = UserExecutionIdentity(
+    execution_binding = TurnExecutionIdentity(
         job_id=job_id,
         turn_id=f"turn_{job_id}",
         admission_idempotency_key=f"admission_{job_id}",
@@ -152,7 +152,9 @@ def _request(
         execution_binding=execution_binding, message_id=message_id, agent_id="default", model_plan_id="default",
         queue_dispatch_policy="after_execution", gateway_id=gateway_id, request_id=request_id, created_at=now.isoformat(),
     ))
-    reference = PendingRequestControl.model_validate(request.model_dump(exclude={"content", "attachments", "message_created_at", "message_metadata", "reorderable"}))
+    reference = PendingRequestControl.model_validate(
+        request.model_dump(include=set(PendingRequestControl.model_fields))
+    )
     message = input_owner.accepted_job_message(reference)
     return request.model_copy(update={"message_created_at": message.created_at.isoformat(), "message_metadata": {**message.metadata, "boxteam_model_plan_id": "default"}})
 
@@ -495,6 +497,7 @@ async def test_restore_and_new_send_keep_one_session_fifo_order(
             thread_id=pending_input_owner._resolve_main_thread_id("ses_019b8605a35b7fd6829e9dfec660d38c"),
             message_id="msg_new",
             message_created_at=new_created.isoformat(),
+            message_metadata={"boxteam_model_plan_id": "default"},
             execution_binding=new_binding,
         ),
     )

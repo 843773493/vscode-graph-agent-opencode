@@ -80,6 +80,8 @@ export function applySnapshotState(
   identity: MessageStreamSnapshotIdentity,
 ): MessageStreamState {
   const next = createMessageStreamState(current.sessionId, current.turnId, identity.turn_stream_id, current.sessionCacheKey, current.threadId);
+  next.executionId = snapshot.execution_id;
+  next.startedAt = snapshot.started_at;
   next.workspaceId = snapshot.workspace_id ?? identity.workspace_id ?? current.workspaceId;
   next.lastEventSeq = snapshot.snapshot_seq;
   next.terminalCommitId = snapshot.terminal_commit_id ?? null;

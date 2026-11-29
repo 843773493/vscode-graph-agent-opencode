@@ -152,7 +152,7 @@ async def test_generation_report_obeys_budget_and_preserves_child_result(source_
     task = await _create(case, configuration)
     await case.plan(session_id, [{"content": "已收到分支结果"}], usage=USAGE)
     barrier = "budget-child"
-    case.control.arm_match(barrier, "thread.runtime.acquired", {"execution_origin": "user_turn"})
+    case.control.arm_match(barrier, "thread.runtime.acquired", {"execution_origin": "turn"})
     try:
         run = await _check(case, task)
         await asyncio.to_thread(case.control.acknowledged_match, barrier)

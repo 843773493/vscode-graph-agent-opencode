@@ -258,6 +258,7 @@ describe("子会话线程面板", () => {
   test("团队投影展示同一 Session 的协调者、成员角色和任务状态", () => {
     const board: ChildThreadList["teams"][number] = {
       team_id: "team_owner", session_id: "ses_parent", name: "README 审查团队", coordinator_thread_id: "thr_main_canonical", version: 4,
+      running_count: 0, queued_count: 0, paused_count: 0,
       members: [
         { thread_id: "thr_main_canonical", role: "coordinator", work_mode: "write" },
         { thread_id: "thr_reviewer", role: "reviewer", work_mode: "read_only" },
@@ -413,7 +414,7 @@ describe("子会话线程面板", () => {
       );
     });
 
-    const rows = renderer!.root.findAllByProps({ className: "child-thread-main" }).slice(1);
+    const rows = renderer!.root.findAllByType("button").filter(node => node.props.className === "child-thread-main").slice(1);
     expect(rows).toHaveLength(2);
     expect(renderer!.root.findAllByProps({ className: "codicon codicon-debug" })).toHaveLength(0);
     expect(renderer!.root.findAllByType("button").filter(node => String(node.props["aria-label"]).startsWith("调试子线程："))).toHaveLength(0);

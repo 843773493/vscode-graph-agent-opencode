@@ -83,7 +83,7 @@ async def test_internal_http_interrupt_and_final_commit_have_one_winner(
                 assert response.status_code == 200, response.text
                 assert response.json()["data"]["status"] == "completed"
                 assert case.runner.saver.internal_execution_interrupt(admission) is None
-                assert SessionInterruptState.get(session_id, thread_id=thread_id).interrupt_request_id is None
+                assert job.user_interrupt.request_id is None
             release.set()
             response = await asyncio.wait_for(interrupt_task, 8)
             assert response.status_code == 200, response.text

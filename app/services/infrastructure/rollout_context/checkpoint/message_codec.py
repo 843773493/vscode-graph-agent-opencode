@@ -371,7 +371,15 @@ class LangChainMessageCodec:
             raise TypeError("消息 codec 只接受 LangChain BaseMessage")
         # 复用前直接检查旧组的完整性、顺序和来源，无需为校验构造整条消息投影。
         if canonical_items:
-            validate_group(canonical_items)
+            anchor = validate_group(canonical_items)
+            if anchor.semantic_kind == SemanticKind.TASK_INPUT or (
+                anchor.semantic_kind == SemanticKind.RUNTIME_NOTICE and anchor.turn_scope == TurnScope.TURN_MEMBER
+            ):
+                frozen = project_runtime_notice(anchor)
+                if (not isinstance(message, HumanMessage) or frozen.id != message_id or anchor.turn_id != turn_id
+                        or message.content != frozen.content):
+                    raise ValueError("checkpoint 不得改写原任务输入或协作补充")
+                return tuple(canonical_items)
         # 这里只适配正文；typed 身份和 annotations 已从 metadata 单独读取，
         # 不再序列化整份 metadata、artifact 和其它未消费字段。
         data_mapping = message.model_dump(include={"content", "tool_calls", "invalid_tool_calls", "tool_call_id", "name"})
@@ -582,7 +590,7 @@ class LangChainMessageCodec:
             )
         elif item.semantic_kind == SemanticKind.COMPACTION_SUMMARY:
             message = project_compaction_summary(item)
-        elif item.semantic_kind == SemanticKind.RUNTIME_NOTICE:
+        elif item.semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT}:
             message = project_runtime_notice(item).model_copy(update={"id": message_id})
         elif item.semantic_kind == SemanticKind.TOOL_RESULT:
             message = project_tool_result(item).model_copy(update={"id": message_id})
@@ -595,7 +603,7 @@ class LangChainMessageCodec:
         response = data.get("response_metadata")
         merged = dict(response) if isinstance(response, Mapping) else {}
         merged.update(project_annotations(item))
-        if item.semantic_kind == SemanticKind.RUNTIME_NOTICE:
+        if item.semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT}:
             merged["internal"] = True
             merged["message_metadata"] = {
                 **merged.get("message_metadata", {}),

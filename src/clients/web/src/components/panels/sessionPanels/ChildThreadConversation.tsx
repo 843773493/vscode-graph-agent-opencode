@@ -115,7 +115,7 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
       </div>
       <div className="child-thread-conversation-actions">
         <button type="button" onClick={() => void conversation.refresh()} disabled={snapshot.loading}><span className={`codicon codicon-refresh${snapshot.loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />{t("child.latest")}</button>
-        <button type="button" onClick={() => void conversation.openReport()} disabled={snapshot.loading || !thread.report_execution_id || !thread.report_status || thread.report_status === "unknown"}>{t("child.viewReport")}</button>
+        <button type="button" onClick={() => void conversation.openReport()} disabled={snapshot.loading || !thread.report_turn_id || !thread.report_status || thread.report_status === "unknown"}>{t("child.viewReport")}</button>
         {onFork ? <button type="button" onClick={() => onFork({})}>{t("child.fork")}</button> : null}
         {page?.has_before ? <button type="button" onClick={() => void conversation.loadEarlier()} disabled={snapshot.loading}>{t("child.earlier")}</button> : null}
       </div>

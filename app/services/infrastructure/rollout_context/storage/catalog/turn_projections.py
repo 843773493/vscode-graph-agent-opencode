@@ -29,7 +29,7 @@ VISIBLE_NORMAL_TURN_PREDICATE = (
     "WHERE canonical_turn.turn_id = cvt.turn_id "
     "AND cvt.root_input_item_id = canonical_turn.root_input_item_id "
     "AND root.turn_id = canonical_turn.turn_id "
-    "AND root.semantic_kind = 'user_input' AND root.turn_scope = 'turn_root' "
+    "AND root.semantic_kind IN ('user_input', 'task_input') AND root.turn_scope = 'turn_root' "
     "AND root.status = 'completed' AND membership.source_kind = 'canonical' "
     "AND EXISTS (SELECT 1 FROM item_catalog AS visible_item "
     "CROSS JOIN context_view_items AS visible_membership "

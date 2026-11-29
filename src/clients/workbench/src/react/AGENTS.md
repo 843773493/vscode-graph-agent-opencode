@@ -38,7 +38,7 @@ Composer 只在原草稿恢复后向所属 ChatSurface 发布临时写入句柄�
 
 资源页打开 Thread、调试、原生更改审阅及消息引用文件的异步拒绝交给同一 Thread 的错误出口。文件预览与调试操作已有的局部错误继续由原组件呈现，普通进度不升级为错误。
 
-左侧会话树只展示 catalog 的 Session 与文件夹，不混入 Thread。会话资源栏在“运行与连接”右侧提供独立 Thread 标签，索引及来源报告复用同一 loader；隐藏资源栏、切换标签或隐藏所属编辑器后停止读取与轮询。主／子 Thread 的打开与调试固定发起编辑器组；Tab 顶部的原生 Quick Pick 继续作为快捷选择入口。运行与连接只展示当前 Thread 的运行资源。
+左侧会话树只展示 catalog 的 Session 与文件夹，不混入 Thread。会话状态栏与资源栏的 Thread 标签共用原 Thread 观察和 loader。所属编辑器可见而 Thread 标签未打开时只读团队入口，打开标签后读取完整索引及报告状态；隐藏所属编辑器后释放订阅。主／子 Thread 的打开与调试固定发起编辑器组；Tab 顶部的原生 Quick Pick 继续作为快捷选择入口。运行与连接只展示当前 Thread 的运行资源。
 
 更改面板的选定 changeset 保存在所属 ThreadInput 的原展示态，原按钮及 Quick Access 使用同一选择与 loader；分屏复制、恢复及复用编辑器保留各组选择，不增加更改正文缓存或审阅 writer。
 

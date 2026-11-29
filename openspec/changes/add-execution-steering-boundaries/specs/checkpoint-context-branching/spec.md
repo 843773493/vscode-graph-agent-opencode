@@ -11,5 +11,5 @@
 
 #### Scenario: 补充当前执行不走恢复或新 Turn 准入
 
-- **WHEN** 用户对当前活动普通执行 E 显式提交 steer，随后继续模型请求
+- **WHEN** 用户对当前具备 steer 资格的活动任务执行 E 显式提交 steer，随后继续模型请求
 - **THEN** 沿 E 的原 active view 和原 Turn 追加并按首次封存关系采用输入，不调用 continue/resume、不创建新的 acceptance 或 execution；普通发送仍创建独立 Turn，暂停或不可恢复的历史执行不因 steer 被唤醒

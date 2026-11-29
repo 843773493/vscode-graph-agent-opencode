@@ -13,6 +13,7 @@ from langchain_core.messages import (
 )
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
 
+from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.session_context import AgentContextState
 from app.core.checkpoint_config import build_checkpoint_config
@@ -23,7 +24,7 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
     InternalExecutionInterrupt,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
@@ -187,10 +188,11 @@ class MessageService:
         )
 
     def accept_user_message(
-        self, message: MessageDTO, *, execution_identity: UserExecutionIdentity,
+        self, message: MessageDTO, *, execution_identity: TurnExecutionIdentity,
         queue_input: ExecutionQueueInput,
+        automation_source_id: str | None = None,
     ) -> ExecutionQueueRecord:
-        """在 Job 入队前冻结用户输入，并原子建立 acceptance、Turn/root 和 initial execution。"""
+        """在 Job 入队前冻结输入，并原子建立 Turn、根与初始执行。"""
         if message.role != MessageRole.user or message.thread_id is None:
             raise ValueError("接受用户输入必须提供真实 user 消息和 thread_id")
         accept = getattr(self._checkpointer, "accept_turn", None)
@@ -199,12 +201,13 @@ class MessageService:
         payload, extensions = self._user_input_content(message)
         accepted = accept(
             message.session_id, thread_id=message.thread_id,
-            accepted_ingress_id=message.message_id,
+            accepted_ingress_id=message.message_id if automation_source_id is None else None,
             acceptance_idempotency_key=f"message:{message.message_id}",
             job_id=execution_identity.job_id,
             admission_idempotency_key=execution_identity.admission_idempotency_key,
-            payload=payload,
-            payload_kind="text" if isinstance(payload, str) else "structured_content",
+            payload=payload if automation_source_id is None else
+            {"trigger": "automation", "source_id": automation_source_id, "input": message.content},
+            payload_kind="text" if automation_source_id is None and isinstance(payload, str) else "structured_content",
             turn_id=execution_identity.turn_id,
             root_item_id=f"item-{message.message_id}",
             extensions=extensions, queue_input=queue_input,
@@ -239,21 +242,33 @@ class MessageService:
         payload = user_input_payload(built.content, response.get("attachments"))
         return payload, message_annotations(response)
 
-    def accept_execution_steer(self, message: MessageDTO, *, execution_id: str,
-                               operation_id: str, submission_hash: str) -> ExecutionSteerReceipt:
-        if message.role != MessageRole.user or self._checkpointer is None:
-            raise ValueError("接受补充输入必须提供真实 user 消息和 canonical owner")
-        payload, extensions = self._user_input_content(message)
+    def accept_execution_steer(
+        self, session_id: str, thread_id: str, message: MessageDTO | PreparedInternalMessage, *,
+        execution_id: str, operation_id: str, submission_hash: str, source_execution_id: str | None = None,
+    ) -> ExecutionSteerReceipt:
+        if self._checkpointer is None:
+            raise RuntimeError("接受补充输入缺少 canonical owner")
+        is_user = isinstance(message, MessageDTO)
+        if isinstance(message, MessageDTO):
+            if message.role != MessageRole.user or source_execution_id is not None:
+                raise ValueError("用户补充输入必须提供真实 user 消息")
+            payload, extensions = self._user_input_content(message)
+            message_id = message.message_id
+        else:
+            if source_execution_id is None:
+                raise ValueError("协作补充输入缺少来源执行")
+            payload = message.content
+            extensions = message_annotations(message.metadata)
+            message_id = create_prefixed_id("msg")
         receipt = self._checkpointer.accept_execution_steer(
-            message.session_id, message.thread_id, execution_id=execution_id,
-            operation_id=operation_id, message_id=message.message_id, submission_hash=submission_hash,
-            payload=payload, payload_kind="text" if isinstance(payload, str) else "structured_content",
-            extensions=extensions,
+            session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
+            message_id=message_id, submission_hash=submission_hash, payload=payload,
+            payload_kind="text" if isinstance(payload, str) else "structured_content",
+            extensions=extensions, source_execution_id=source_execution_id,
         )
-        if self._attachment_store is not None:
+        if is_user and self._attachment_store is not None:
             self._attachment_store.complete_message_ingests(
-                message.session_id, thread_id=message.thread_id, message_id=message.message_id,
-                messages=self._checkpointer,
+                session_id, thread_id=thread_id, message_id=message_id, messages=self._checkpointer,
             )
         return receipt
 
@@ -288,7 +303,7 @@ class MessageService:
         if saver is None:
             raise RuntimeError("MessageService 缺少 Job input owner")
         binding = job.execution_binding
-        if isinstance(binding, UserExecutionIdentity):
+        if isinstance(binding, TurnExecutionIdentity):
             # 正文与调度输入共用原快照；不在同次同步准入内重新打开、定位同一个库。
             with saver.open_user_input_snapshot(job.session_id, job.thread_id, job.job_id) as snapshot:
                 admission, frozen = saver.accepted_user_message(
@@ -296,9 +311,10 @@ class MessageService:
                     job_id=job.job_id, message_id=job.message_id, snapshot=snapshot,
                 )
                 dto = checkpoint_message_to_dto(job.session_id, job.thread_id, 0, frozen)
+                content = frozen.content if frozen.response_metadata.get("internal") is True else dto.content
                 if (admission.turn_id != binding.turn_id
                         or admission.admission_idempotency_key != binding.admission_idempotency_key
-                        or dto.content != job.message or dto.attachments != job.attachments):
+                        or content != job.message or dto.attachments != job.attachments):
                     raise ValueError("Job 入队请求与已接受用户输入不一致")
                 record = saver.execution_queue_record(job.session_id, job.thread_id, job.job_id, snapshot=snapshot)
             if self._attachment_store is not None:
@@ -353,7 +369,7 @@ class MessageService:
         if saver is None:
             raise RuntimeError("MessageService 缺少 canonical input reader")
         binding = reference.execution_binding
-        if isinstance(binding, UserExecutionIdentity):
+        if isinstance(binding, TurnExecutionIdentity):
             admission, human = saver.accepted_user_message(
                 reference.session_id, thread_id=reference.thread_id,
                 job_id=reference.job_id, message_id=reference.message_id,
@@ -367,7 +383,7 @@ class MessageService:
                 or admission.turn_id != reference.turn_id):
             raise ValueError("待处理队列引用与权威 admission 不一致")
         dto = checkpoint_message_to_dto(reference.session_id, reference.thread_id, 0, human)
-        if isinstance(binding, UserExecutionIdentity):
+        if isinstance(binding, TurnExecutionIdentity) and human.response_metadata.get("internal") is not True:
             return dto
         if not isinstance(human.content, str):
             raise TypeError("冻结内部输入必须投影为文本")
@@ -469,6 +485,11 @@ class MessageService:
         if self._checkpointer is None:
             raise RuntimeError("MessageService 未配置 execution admission owner")
         return self._checkpointer.execution_admission_for_job(session_id, thread_id=thread_id, job_id=job_id)
+
+    def execution_queue_record(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueRecord:
+        if self._checkpointer is None:
+            raise RuntimeError("MessageService 未配置执行队列 owner")
+        return self._checkpointer.execution_queue_record(session_id, thread_id, job_id)
 
     def submit_system_reminder(
         self,

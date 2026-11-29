@@ -169,7 +169,7 @@ class McpConnectionWaitHandler:
                         metadata={"source": self.kind},
                     ),
                     source_id=handle.task_id, idempotency_key=handle.task_id, queue_dispatch_policy="after_execution",
-                    expected_agent_id=handle.agent_id,
+                    expected_agent_id=handle.agent_id, task_trigger="follow_up",
                 )
             except ThreadSelectionChangedError:
                 return self._finish(checkpoint, "agent_changed")

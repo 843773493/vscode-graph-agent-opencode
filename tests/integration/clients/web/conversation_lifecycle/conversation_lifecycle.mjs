@@ -10343,7 +10343,7 @@ async function teamBoard(owner, teamId) {
 
 async function assertTeamDom(owner, board) {
   await openOwner(owner);
-  const element = (await openOwnerResources(owner)).locator(`[data-team-id="${board.team_id}"]`);
+  const element = (await openOwnerThreads(owner)).locator(`[data-team-id="${board.team_id}"]`);
   await waitUntil(async () => await element.getAttribute("data-team-version") === String(board.version), "右侧侧边栏更新团队版本");
   const text = await element.innerText();
   assert.ok(text.includes(board.name) && text.includes(board.coordinator_thread_id));
@@ -10480,6 +10480,27 @@ async function runTeamActivation(surface, boundary, foreign) {
   const [reviewer, tester] = members;
   const initial = await teamBoard(owner, teamId);
   assert.equal(initial.board.members.length, 3);
+  const unassigned = (await forkOwner(owner, {
+    mode: "view_prefix_fork", creationKind: "new_child_thread", turnId: setup[0].sent.turnId,
+  })).owner;
+  const editor = await activateOwnerTab(owner);
+  const resources = editor.getByRole("button", { name: "切换会话资源", exact: true });
+  if (await resources.getAttribute("aria-expanded") === "true") await resources.click();
+  const status = editor.getByTestId("thread-status");
+  await status.getByRole("button", { name: "团队", exact: true }).click();
+  await status.getByRole("button", { name: initial.board.name, exact: true }).click();
+  const threads = editor.getByRole("tabpanel", { name: "Thread", exact: true }).locator(".child-thread-panel");
+  const filter = threads.getByRole("combobox", { name: "按团队筛选 Thread", exact: true });
+  const row = threadId => threads.locator(`[data-thread-id="${threadId}"]`);
+  await expect(filter).toHaveValue(teamId);
+  await expect(row(reviewer.threadId)).toContainText(initial.board.name);
+  await expect(row(unassigned.threadId)).toHaveCount(0);
+  await filter.selectOption({ label: "未加入团队" });
+  await expect(row(unassigned.threadId)).toBeVisible();
+  await expect(row(reviewer.threadId)).toHaveCount(0);
+  await expect(row(owner.threadId)).toBeVisible();
+  await filter.selectOption({ label: "全部 Thread" });
+  await expect(row(reviewer.threadId)).toBeVisible();
   await assertTeamDom(owner, initial.board);
   const residencyEvidence = { boundary, sessionId: owner.sessionId, threadId: tester.threadId };
   (result.teamResidencySnapshots ??= []).push(residencyEvidence);

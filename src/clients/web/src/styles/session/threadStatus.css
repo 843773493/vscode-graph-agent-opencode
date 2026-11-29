@@ -18,6 +18,7 @@
 .thread-status-detail-body:not([hidden]) ~ .thread-status-detail-body:not([hidden]) { border-top: 1px solid var(--bt-panel-border); }
 .thread-status-detail-body p { margin: 0 0 4px; white-space: pre-wrap; }
 .thread-status-detail-body p:last-child { margin-bottom: 0; }
+.thread-status-team { display: block; width: 100%; min-height: 24px; padding: 2px 4px; color: inherit; background: transparent; border: 0; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .thread-status-detail-body .chat-pending-composer-bar { margin: 0; max-height: none; padding: 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
 .thread-status-detail-body .chat-pending-composer-items { max-height: none; overflow: visible; }
 .thread-status-detail-body .chat-pending-composer-item { padding: 0; }

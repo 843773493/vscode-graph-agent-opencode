@@ -291,6 +291,11 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
             include={
                 "turn_id",
                 "job_id",
+                "execution_id",
+                "root_input_item_id",
+                "started_at",
+                "task_trigger",
+                "task_notice",
                 "session_id",
                 "ordinal",
                 "root_logical_item_ordinal",

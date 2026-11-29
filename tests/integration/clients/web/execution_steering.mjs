@@ -6,7 +6,7 @@ import { planChatCalls, testControl } from '../../../support/e2e_control/browser
 
 const required = name => { if (!process.env[name]) throw new Error(`缺少 ${name}`); return process.env[name]; };
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_execution_steering.py');
-const result = { phase: 'initialize', pageErrors: [], receipts: [], handoffs: [],
+const result = { phase: 'initialize', pageErrors: [], receipts: [], handoffs: [], httpRequests: [],
   boundary: '正式Workbench、真实Gateway和工作区；仅模型HTTP transport使用仓库精确回放，不拦截业务响应' };
 let failure, page;
 try {
@@ -18,14 +18,18 @@ try {
   page = pages[0];
   for (const target of pages) {
     target.on('pageerror', error => result.pageErrors.push(String(error)));
+    target.on('request', request => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/api/')) result.httpRequests.push({ phase: result.phase, path: pathname, method: request.method() });
+    });
     await target.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
     await expect(target.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   }
-  const api = async (path, body) => {
+  const api = async (path, body, method = body === undefined ? 'GET' : 'POST') => {
     const started = performance.now();
-    const response = await page.evaluate(async ({ path, body, owner }) => {
+    const response = await page.evaluate(async ({ path, body, owner, method }) => {
       const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
-      const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
+      const response = await fetch(path, { method,
         headers: { 'Content-Type': 'application/json', 'X-Local-Token': token,
           ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -34,7 +38,7 @@ try {
         throw new Error(JSON.stringify({ path, status: response.status, envelope, requestId }));
       return { data: envelope.data, receipt: { path, requestId, status: response.status,
         bytes: new TextEncoder().encode(raw).byteLength } };
-    }, { path, body, owner: result.owner });
+    }, { path, body, owner: result.owner, method });
     result.receipts.push({ ...response.receipt, elapsedMs: performance.now() - started });
     return response.data;
   };
@@ -45,6 +49,8 @@ try {
   const thread = session.thread_id;
   const uri = `boxteam://${result.owner.gateway_id}/workspace/${result.owner.workspace_id}/resources/session/${session.session_id}/threads/${thread}`;
   for (const target of pages) {
+    await expect(target.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`))
+      .toBeVisible({ timeout: 30_000 });
     await target.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), uri);
   }
   const section = target => target.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread}"]`);
@@ -54,18 +60,29 @@ try {
   const finalText = '第一补充完成\n' + Array.from({ length: 80 }, (_, index) => `阅读锚点 ${index}\n\n`).join('');
   const calls = await planChatCalls(session.session_id, thread,
     [{ label: 'old-first', text: '旧响应尚未结束' }, { label: 'new-first', text: finalText },
-      { label: 'old-offline', text: '第二次旧响应' }, { label: 'new-offline', text: '离线补充完成' }],
+      { label: 'old-offline', text: '第二次旧响应' }, { label: 'new-offline', text: '离线补充完成' },
+      { label: 'late-steer', text: '原轮已经结束' }, { label: 'new-turn', text: '按用户确认单独发送' },
+      { label: 'old-goal', text: '旧目标响应' },
+      { label: 'goal-tool', calls: [{ id: 'call_browser_goal', name: 'update_goal', arguments: { status: 'complete' } }] },
+      { label: 'new-goal', text: '目标补充完成' },
+      { label: 'pending-tool', calls: [{ id: 'call_browser_read', name: 'read_file', arguments: { path: 'README.md' } }] },
+      { label: 'forward-pending', text: '未应用的补充已在新轮收到' }],
     'big-pickle', required('BOXTEAM_STEER_MODEL_ENDPOINT') + '/chat/completions');
-  for (const operation_id of [calls[0], calls[2]]) {
+  for (const operation_id of [calls[0], calls[2], calls[4], calls[6]]) {
     await testControl({ action: 'arm', operation_id, phase: 'model.response_frame/1' });
     run.addCleanup(`release-${operation_id}`, () => testControl({ action: 'release', operation_id, phase: 'model.response_frame/1' }));
   }
-  const submitSupplement = async text => {
+  const openSupplement = async text => {
     await composer(page).fill(text);
     await section(page).locator('[data-testid="composer-send"]').click({ button: 'right' });
     const action = page.getByRole('menuitem', { name: '补充当前执行', exact: true });
     await expect(action).toBeEnabled({ timeout: 15_000 });
-    const accepted = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/steer'));
+    return action;
+  };
+  const steerResponse = response => response.request().method() === 'POST' && response.url().endsWith('/steer');
+  const submitSupplement = async text => {
+    const action = await openSupplement(text);
+    const accepted = page.waitForResponse(steerResponse);
     const started = performance.now();
     await action.click();
     const response = await accepted;
@@ -100,6 +117,7 @@ try {
   await contexts[1].setOffline(true);
   const offlineStarted = await submitSupplement('离线期间迅速应用的输入');
   await expect(section(page)).toContainText('离线补充完成', { timeout: 30_000 });
+  result.phase = 'recovery-reconnect';
   await contexts[1].setOffline(false);
   await expect(section(pages[1]).getByRole('button', { name: '暂停推进', exact: true })).toBeHidden({ timeout: 30_000 });
   await expect(composer(pages[1])).toHaveValue('观察端独立草稿');
@@ -111,17 +129,112 @@ try {
   result.handoffs.push({ scenario: 'offline-reconnect', elapsedMs: performance.now() - offlineStarted });
   await contexts[0].close();
   page = pages[1];
+  result.phase = 'recovery-observer';
   await pages[1].reload({ waitUntil: 'domcontentloaded' });
   await expect(composer(pages[1])).toHaveValue('观察端独立草稿', { timeout: 30_000 });
   const latest = section(pages[1]).getByRole('button', { name: '跳到最新消息', exact: true });
   if (await latest.isVisible()) await latest.click();
   await expect(section(pages[1])).toContainText('离线期间迅速应用的输入', { timeout: 30_000 });
+  result.phase = 'expired-target';
+  await composer(page).fill('将要结束的独立任务');
+  await section(page).locator('[data-testid="composer-send"]').click();
+  await testControl({ action: 'acknowledged', operation_id: calls[4], phase: 'model.response_frame/1' });
+  let receiveSteer, releaseSteer;
+  const steerInFlight = new Promise(resolve => { receiveSteer = resolve; });
+  const permitSteer = new Promise(resolve => { releaseSteer = resolve; });
+  await page.route('**/steer', async route => {
+    receiveSteer(route.request().postDataJSON());
+    await permitSteer;
+    await route.continue();
+  }, { times: 1 });
+  const rejected = page.waitForResponse(steerResponse);
+  await (await openSupplement('结束后等待我明确确认')).click();
+  const original = await steerInFlight;
+  try {
+    await testControl({ action: 'release', operation_id: calls[4], phase: 'model.response_frame/1' });
+    await expect(section(page)).toContainText('原轮已经结束', { timeout: 30_000 });
+    await expect(section(page).getByRole('button', { name: '暂停推进', exact: true })).toBeHidden({ timeout: 30_000 });
+  } finally { releaseSteer(); }
+  const conflict = await rejected;
+  expect(conflict.status()).toBe(409);
+  const conflictBody = await conflict.json();
+  expect(conflictBody.detail).toMatchObject({ code: 'steer_target_expired', reason: 'ended' });
+  result.receipts.push({ path: new URL(conflict.url()).pathname, status: conflict.status(),
+    requestId: conflict.headers()['x-request-id'] });
+  const forward = section(page).getByRole('button', { name: '发送为新一轮', exact: true });
+  await expect(section(page)).toContainText('上一轮已结束');
+  await expect(forward).toBeEnabled();
+  const acceptedForward = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/messages'));
+  await forward.click();
+  const acceptedNew = await acceptedForward;
+  expect(acceptedNew.status()).toBe(200);
+  expect(acceptedNew.request().postDataJSON().operation_id).toBe(`forward-steer:${original.operation_id}`);
+  await expect(section(page)).toContainText('按用户确认单独发送', { timeout: 30_000 });
+  await expect(section(page).locator('.chat-user-bubble').filter({ hasText: '结束后等待我明确确认' })).toHaveCount(1);
+  await expect(forward).toBeHidden();
+  result.phase = 'goal-turn';
+  await page.setViewportSize({ width: 685, height: 884 });
+  const goalPath = `/api/v1/sessions/${session.session_id}/goal`;
+  const previousGoal = await api(goalPath);
+  await api(goalPath, { objective: '独立目标，继续前等待我的补充', operation_id: 'goal-browser-steer',
+    expected_control_revision: previousGoal.control_revision }, 'PUT');
+  await testControl({ action: 'acknowledged', operation_id: calls[6], phase: 'model.response_frame/1' });
+  const goalTurn = section(page).locator('.chat-turn[data-turn-id]').last();
+  await expect(goalTurn.locator('.chat-activity-duration')).toBeVisible({ timeout: 12_000 });
+  const goalTurnId = await goalTurn.getAttribute('data-turn-id');
+  expect(goalTurnId).toBeTruthy();
+  const goalStarted = await submitSupplement('请完成独立目标');
+  const goalSteer = result.receipts.at(-1);
+  await expect(goalTurn).toContainText('目标补充完成', { timeout: 30_000 });
+  expect(await goalTurn.getAttribute('data-turn-id')).toBe(goalTurnId);
+  expect(goalSteer.data.turn_id).toBe(goalTurnId);
+  expect((await api(goalPath)).goal.status).toBe('complete');
+  result.handoffs.push({ scenario: 'goal', elapsedMs: performance.now() - goalStarted });
+  result.phase = 'recovery-goal';
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(section(page).locator(`.chat-turn[data-turn-id="${goalTurnId}"]`)).toContainText('目标补充完成', { timeout: 30_000 });
+  result.phase = 'unapplied-handoff';
+  const toolBarrier = { operation_id: `${calls[9]}:tool-call:call_browser_read`, phase: 'canonical.tool_result.before_commit' };
+  await testControl({ action: 'arm', ...toolBarrier });
+  run.addCleanup('release-pending-tool', () => testControl({ action: 'release', ...toolBarrier }));
+  await composer(page).fill('读取文件后等待补充');
+  await section(page).locator('[data-testid="composer-send"]').click();
+  await testControl({ action: 'acknowledged', ...toolBarrier });
+  const pendingStarted = await submitSupplement('这条补充要另开一轮');
+  const pending = result.receipts.at(-1);
+  expect(pending.data.status).toBe('pending');
+  const controlPath = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${thread}`;
+  try {
+    await api(controlPath, { action: 'pause', expected_execution_id: pending.data.execution_id });
+    await expect(forward).toBeEnabled();
+  } finally { await testControl({ action: 'release', ...toolBarrier }); }
+  await api(controlPath, { action: 'interrupt', expected_execution_id: pending.data.execution_id });
+  await composer(page).fill('这是另一份未发送草稿');
+  result.phase = 'recovery-unapplied';
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(forward).toBeEnabled({ timeout: 30_000 });
+  expect((await api(`${pending.path}/${pending.data.operation_id}`)).status).toBe('not_applied');
+  result.phase = 'unapplied-forward';
+  const forwardedPending = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/messages'));
+  await forward.click();
+  const acceptedPending = await forwardedPending;
+  expect(acceptedPending.status()).toBe(200);
+  expect(acceptedPending.request().postDataJSON().operation_id).toBe(`forward-steer:${pending.data.operation_id}`);
+  await expect(section(page)).toContainText('未应用的补充已在新轮收到', { timeout: 30_000 });
+  await expect(composer(page)).toHaveValue('这是另一份未发送草稿');
+  await expect(forward).toBeHidden();
+  // 最终文本可能先于执行终态到达。结算与对应补读属于这次发送。
+  await expect(section(page).getByRole('button', { name: '暂停推进', exact: true })).toBeHidden({ timeout: 30_000 });
+  result.handoffs.push({ scenario: 'unapplied-forward', elapsedMs: performance.now() - pendingStarted });
+  await page.waitForLoadState('networkidle');
+  result.phase = 'idle';
+  await new Promise(resolve => setTimeout(resolve, 3_200));
+  expect(result.httpRequests.filter(request => request.phase === 'idle')).toEqual([]);
   result.phase = 'warm-receipts';
-  const accepted = result.receipts.findLast(item => item.data?.operation_id);
   const samples = [];
   for (let index = 0; index < 20; index++) {
-    const receipt = await api(`${accepted.path}/${accepted.data.operation_id}`);
-    expect(receipt.operation_id).toBe(accepted.data.operation_id);
+    const receipt = await api(`${goalSteer.path}/${goalSteer.data.operation_id}`);
+    expect(receipt.operation_id).toBe(goalSteer.data.operation_id);
     expect(receipt.status).toBe('applied');
     samples.push(result.receipts.at(-1));
   }

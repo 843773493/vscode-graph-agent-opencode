@@ -22,7 +22,11 @@ from app.api.deps import (
     get_session_turn_replay_service,
     verify_local_token,
 )
-from app.api.errors import not_found_http_error, state_conflict_error, state_conflict_http_error
+from app.api.errors import (
+    not_found_http_error,
+    state_conflict_error,
+    state_conflict_http_error,
+)
 from app.core.exceptions import NotFoundError
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
@@ -84,8 +88,8 @@ async def reorder_pending_requests(
     try:
         async with sessions.session_read_admission(session_id):
             await sessions.resolve_thread(session_id, thread_id)
-            snapshot = await jobs.reorder_pending(session_id, thread_id, message_ids=tuple(payload.message_ids),
-                                                  expected_thread_revision=payload.expected_thread_revision)
+        snapshot = await jobs.reorder_pending(session_id, thread_id, message_ids=tuple(payload.message_ids),
+                                              expected_thread_revision=payload.expected_thread_revision)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except (QueueOrderConflictError, SessionDeletionPendingError) as error:
@@ -299,7 +303,7 @@ async def get_message_submission(
 @router.post(
     "/{session_id}/threads/{thread_id}/executions/{execution_id}/steer",
     response_model=APIResponse[ExecutionSteerReceiptDTO],
-    summary="补充精确的活动用户执行",
+    summary="补充精确的活动任务执行",
 )
 async def steer_execution(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, execution_id: str,

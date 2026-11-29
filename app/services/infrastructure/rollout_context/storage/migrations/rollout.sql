@@ -7,7 +7,7 @@
             last_control_sequence INTEGER NOT NULL, committed_jsonl_offset INTEGER NOT NULL,
             active_branch_id TEXT, projection_epoch INTEGER NOT NULL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-            rollout_format_version INTEGER NOT NULL DEFAULT 3,
+            rollout_format_version INTEGER NOT NULL DEFAULT 4,
             last_item_sequence INTEGER NOT NULL DEFAULT 0,
             history_view_revision INTEGER NOT NULL DEFAULT 0,
             source_overlay_epoch INTEGER NOT NULL DEFAULT 0
@@ -225,8 +225,8 @@
             UNIQUE(relation, source_ref, target_ref, attempt)
         );
         CREATE TABLE IF NOT EXISTS turn_acceptances (
-            accepted_ingress_id TEXT PRIMARY KEY,
-            acceptance_idempotency_key TEXT NOT NULL UNIQUE,
+            accepted_ingress_id TEXT UNIQUE,
+            acceptance_idempotency_key TEXT PRIMARY KEY NOT NULL,
             session_id TEXT NOT NULL,
             thread_id TEXT NOT NULL,
             turn_id TEXT NOT NULL UNIQUE,
@@ -235,6 +235,7 @@
             source_accepted_ingress_id TEXT,
             source_acceptance_idempotency_key TEXT,
             identity_origin TEXT NOT NULL,
+            task_trigger TEXT CHECK(task_trigger IN ('goal','automation','seed','delegation','communication','follow_up')),
             created_at TEXT NOT NULL,
             UNIQUE(session_id, thread_id, accepted_ingress_id),
             UNIQUE(session_id, thread_id, acceptance_idempotency_key),
@@ -262,7 +263,7 @@
             source_branch_id TEXT NOT NULL,
             root_input_item_id TEXT NOT NULL UNIQUE,
             root_input_item_sequence INTEGER,
-            accepted_ingress_id TEXT NOT NULL UNIQUE,
+            accepted_ingress_id TEXT UNIQUE,
             acceptance_idempotency_key TEXT NOT NULL UNIQUE,
             initial_execution_id TEXT NOT NULL UNIQUE,
             last_execution_id TEXT,
@@ -278,7 +279,7 @@
             session_id TEXT NOT NULL,
             thread_id TEXT NOT NULL,
             turn_id TEXT,
-            execution_origin TEXT NOT NULL CHECK(execution_origin IN ('user_turn','internal')),
+            execution_origin TEXT NOT NULL CHECK(execution_origin IN ('turn','internal')),
             job_id TEXT NOT NULL CHECK(length(job_id) > 0),
             admission_idempotency_key TEXT NOT NULL CHECK(length(admission_idempotency_key) > 0),
             admission_payload_hash TEXT NOT NULL CHECK(
@@ -294,10 +295,11 @@
             model_plan_binding_json TEXT CHECK(model_plan_binding_json IS NULL OR json_valid(model_plan_binding_json)),
             first_model_call_id TEXT,
             last_model_call_id TEXT,
+            started_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             CHECK (
-                (execution_origin = 'user_turn' AND turn_id IS NOT NULL AND accepted_ingress_id IS NOT NULL)
+                (execution_origin = 'turn' AND turn_id IS NOT NULL)
                 OR
                 (execution_origin = 'internal' AND turn_id IS NULL AND accepted_ingress_id IS NULL)
             ),

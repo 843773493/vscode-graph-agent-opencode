@@ -13,6 +13,9 @@ from app.domain.itemized.enums import (
     TurnStatus,
 )
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    has_execution_preparation,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
 )
@@ -105,12 +108,6 @@ class RolloutTurnLifecycleMixin:
         }
         if status not in outcomes:
             raise ValueError(f"未知 execution terminal status: {status!r}")
-        if failure is None and status == "execution_lost":
-            failure = {"code": "execution_lost", "message": "工作区后端重启，无法安全续接原 AgentLoop 执行"}
-        outcome = outcomes[status]
-        turn_status = (
-            TurnStatus.UNKNOWN.value if status == "execution_lost" else outcome
-        ) if admission.turn_id is not None else None
         with self._storage._lock(
             admission.thread_id, checkpoint_ns, session_id=admission.session_id,
         ):
@@ -130,9 +127,12 @@ class RolloutTurnLifecycleMixin:
                     ControlOutcome.UNKNOWN.value, ControlOutcome.EXECUTION_LOST.value,
                 }:
                     return True
-                # Job failed 是业务轴；不覆盖已丢失/未知 execution 的恢复语义。
                 if preserve_recovery and status == "failed":
-                    return True
+                    if current_outcome == ControlOutcome.EXECUTION_LOST.value:
+                        return True
+                    # 执行器未交回终态时，区分准备前已知失败和有未确认工作的失联。
+                    if has_execution_preparation(connection, admission.execution_id):
+                        status = "execution_lost"
                 if admission.turn_id is not None:
                     turn = connection.execute(
                         "SELECT status FROM turn_records WHERE session_id = ? "
@@ -151,6 +151,12 @@ class RolloutTurnLifecycleMixin:
                         return True
                 if current_outcome == ControlOutcome.EXECUTION_LOST.value and status == "execution_lost":
                     return True
+            if failure is None and status == "execution_lost":
+                failure = {"code": "execution_lost", "message": "工作区后端重启，无法安全续接原 AgentLoop 执行"}
+            outcome = outcomes[status]
+            turn_status = (
+                TurnStatus.UNKNOWN.value if status == "execution_lost" else outcome
+            ) if admission.turn_id is not None else None
             self.converge_execution(
                 admission.session_id, thread_id=admission.thread_id,
                 turn_id=admission.turn_id, execution_id=admission.execution_id,

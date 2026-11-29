@@ -28,7 +28,7 @@ import {
 
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
-import type { SessionCreateRequest, SessionCreatedDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionCreateRequest, SessionCreatedDTO, TeamEventDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 
 export type CreatedSession = Session & { initial_thread_selection: ThreadSelectionDTO };
 export type SessionCreationOptions = Pick<SessionCreateRequest, "agent_id" | "operation_id">;
@@ -167,16 +167,59 @@ export async function listChildThreads(
   port: number,
   sessionId: string,
   workspaceId?: string | null,
+  teamsOnly = false,
 ): Promise<ChildThreadList> {
+  const query = teamsOnly ? "?teams_only=true" : "";
   return parseChildThreadList(
     unwrapApiData(
       await requestJson<APIResponse<unknown>>(
         port,
-        `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads`,
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads${query}`,
         { headers: workspaceHeader(workspaceId) },
       ),
     ),
   );
+}
+
+export async function changeChildThreadMembership(
+  port: number, workspaceId: string, sessionId: string, threadId: string,
+  teamId: string, action: "join" | "leave",
+): Promise<void> {
+  await requestJson<APIResponse<unknown>>(
+    port,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(threadId)}/${action}`,
+    { method: "POST", headers: workspaceHeader(workspaceId) },
+  );
+}
+
+export type TeamTaskControlAction = "pause" | "resume" | "interrupt" | "cancel";
+
+export async function controlTeamTask(
+  port: number, workspaceId: string, sessionId: string, teamId: string,
+  taskId: string, action: TeamTaskControlAction, executionId: string | null,
+): Promise<void> {
+  await requestJson<APIResponse<unknown>>(
+    port,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams/${encodeURIComponent(teamId)}/tasks/${encodeURIComponent(taskId)}/control/${action}`,
+    { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ expected_execution_id: executionId }) },
+  );
+}
+
+export async function listTeamMembershipChanges(
+  port: number, workspaceId: string, sessionId: string, teamId: string, signal: AbortSignal,
+) {
+  const events = unwrapApiData(await requestJson<APIResponse<TeamEventDTO[]>>(
+    port, `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams/${encodeURIComponent(teamId)}/membership-events`,
+    { headers: workspaceHeader(workspaceId), signal },
+  ));
+  return events.slice().reverse().map(event => {
+    const threadId: unknown = event.payload?.thread_id;
+    if (event.session_id !== sessionId || event.team_id !== teamId || typeof threadId !== "string"
+      || !event.created_at || (event.type !== "member.joined" && event.type !== "member.left")) {
+      throw new Error("团队成员变更响应缺少事件身份或归属不匹配");
+    }
+    return { id: event.event_id, threadId, joined: event.type === "member.joined", at: event.created_at };
+  });
 }
 
 export async function createSession(

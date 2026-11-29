@@ -52,6 +52,7 @@ export function sortConversationViews(
 
 function conversationIdentityKey(conversation: ConversationView): string | null {
   const owner = JSON.stringify([conversation.sessionId, conversation.threadId]);
+  if (conversation.turnId) return `${owner}:turn:${conversation.turnId}`;
   const messageId = conversation.userMessage?.message_id ?? "";
   if (messageId) {
     return `${owner}:message:${messageId}`;
@@ -70,6 +71,7 @@ export function conversationsMatch(
   right: ConversationView,
 ): boolean {
   if (left.sessionId !== right.sessionId || left.threadId !== right.threadId) return false;
+  if (left.turnId && right.turnId) return left.turnId === right.turnId;
   const leftMessageId = left.userMessage?.message_id ?? "";
   const rightMessageId = right.userMessage?.message_id ?? "";
   if (leftMessageId && rightMessageId && leftMessageId === rightMessageId) {
@@ -82,7 +84,9 @@ export function conversationsMatch(
 }
 
 export function conversationMatchKeys(conversation: ConversationView): string[] {
-  const keys: string[] = [];
+  const keys: string[] = conversation.turnId
+    ? [JSON.stringify([conversation.sessionId, conversation.threadId, "turn", conversation.turnId])]
+    : [];
   const messageId = conversation.userMessage?.message_id ?? "";
   if (messageId) {
     keys.push(JSON.stringify([
@@ -125,6 +129,16 @@ export function mergeConversation(
         },
       }
     : persisted.userMessage ?? pending.userMessage;
+  const changedExecution = persisted.turnId && persisted.turnId === pending.turnId
+    && persisted.jobId && pending.jobId && persisted.jobId !== pending.jobId;
+  if (changedExecution) {
+    // 当前控制面已确认新执行时保留历史成员，旧终态只属于前一执行。
+    return pending.activeJobOverlay
+      ? { ...persisted, ...pending, userMessage: persisted.userMessage, responseItems: persisted.responseItems,
+          turnStartedAt: persisted.turnStartedAt, taskTrigger: persisted.taskTrigger, taskNotice: persisted.taskNotice,
+          turnStatus: pending.turnStatus ?? "running" }
+      : persisted;
+  }
   const persistedTerminal = persisted.displayMode === "history"
     && Boolean(persisted.turnStatus)
     && TERMINAL_TURN_STATUSES.has(persisted.turnStatus!);
@@ -148,18 +162,23 @@ export function mergeConversation(
       || (pending.turnId && persisted.turnId !== pending.turnId)) {
       throw new Error("当前 Turn 投影与 live 对话的 Session/Job/Turn 归属不一致");
     }
-    const contextNotices = (persisted.responseItems ?? []).filter(part => part.kind === "context_notice");
-    // 展示坐标与空正文标记消费当前 scope 的 Turn；历史正文和事件不进入 live 视图。
+    const priorItems = (persisted.responseItems ?? []).filter(part => part.kind === "context_notice"
+      || part.source?.execution_id && pending.executionId && part.source.execution_id !== pending.executionId);
+    // 已结算的旧执行和上下文标记沿原历史锚点进入当前 Turn。
     return {
       ...pending,
       userMessage,
       turnId: persisted.turnId,
+      executionId: persisted.executionId ?? pending.executionId,
+      turnStartedAt: persisted.turnStartedAt ?? pending.turnStartedAt,
+      taskTrigger: persisted.taskTrigger ?? pending.taskTrigger,
+      taskNotice: persisted.taskNotice ?? pending.taskNotice,
       turnRevision: persisted.turnRevision,
       turnOrdinal: persisted.turnOrdinal,
       turnItemsView: persisted.turnItemsView,
       rootLogicalItemOrdinal: persisted.rootLogicalItemOrdinal,
-      responseItems: contextNotices.length
-        ? [...(pending.responseItems ?? []).filter(part => part.kind !== "context_notice"), ...contextNotices]
+      responseItems: priorItems.length
+        ? priorItems
         : pending.responseItems,
       turnStatus: TERMINAL_TURN_STATUSES.has(pending.turnStatus ?? "")
         ? pending.turnStatus : persisted.turnStatus,

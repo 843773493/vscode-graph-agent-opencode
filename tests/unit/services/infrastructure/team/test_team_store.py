@@ -32,7 +32,7 @@ def team_store_case(tmp_path):
         yield
 
     @contextmanager
-    def owner(session_id):
+    def owner(session_id, *, read_only=False):
         assert session_id == SESSION_ID
         yield SimpleNamespace(control_store=control)
 

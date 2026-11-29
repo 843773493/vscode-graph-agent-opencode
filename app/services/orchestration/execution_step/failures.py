@@ -10,6 +10,7 @@ from typing import Any
 from app.agents.checkpoint_recovery import CheckpointRecoveryRejectedError
 from app.core.failures import execution_failure_message, public_error, report_failure
 from app.core.job_event_bus import EventType
+from app.core.session_interrupt_state import JobInterrupt
 from app.core.turn_execution_scope import ScopeCancelledError
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.services.business.runtime_reminder import (
@@ -33,6 +34,7 @@ STRUCTURED_CANCELLATION_REASONS = frozenset(
 async def handle_step_cancelled(
     *,
     cancellation_error: asyncio.CancelledError,
+    interrupt: JobInterrupt | None,
     state: Any,
     message_stream_runtime: Any,
     message_stream_writer: Any,
@@ -50,11 +52,11 @@ async def handle_step_cancelled(
     if (admission.session_id, admission.thread_id, admission.job_id) != (session_id, thread_id, job_id):
         raise ValueError("取消收尾与原 execution admission 归属冲突")
     turn_id, execution_id = admission.turn_id, admission.execution_id
-    user_interrupt = state.interrupt_request_id is not None
+    user_interrupt = interrupt is not None and interrupt.request_id is not None
     cancellation_reason = cancelled_error_reason(cancellation_error)
     pending_tool_calls = (
         message_stream_runtime.pending_tool_calls()
-        if message_stream_runtime is not None else ()
+        if message_stream_runtime is not None and not user_interrupt else ()
     )
     complete_pending_tool_call_ids = [
         tool_call_id
@@ -74,21 +76,7 @@ async def handle_step_cancelled(
         if complete_pending_tool_call_ids
         else "execution_lost"
     )
-    failure_message = (
-        "用户中断后的 AgentLoop 失败"
-        if user_interrupt
-        else "Job 启动超过等待首个模型/工具事件的上限"
-        if failure_code == "job_startup_timeout"
-        else "Job 执行超过总超时上限"
-        if failure_code == "job_timeout"
-        else (
-            "模型工具调用参数已完整，但工具执行分派在取消前没有启动: "
-            f"tool_calls={complete_pending_tool_call_ids}"
-        )
-        if failure_code == "tool_dispatch_timeout"
-        else "AgentLoop 因内部取消而结束，未收到用户中断请求"
-    )
-    if not (user_interrupt and state.user_interrupt_reminder_injected):
+    if not (interrupt is not None and interrupt.reminder_persisted):
         try:
             await asyncio.to_thread(
                 submit_execution_interruption_reminder,
@@ -113,39 +101,26 @@ async def handle_step_cancelled(
                 diagnostic_logger=logger,
             )
     if user_interrupt:
-        if state.user_interrupt_reminder_injected:
-            logger.info(
-                "[agent_execution_service] job cancelled after user interrupt "
-                "reminder persisted: job_id=%s",
-                job_id,
-            )
         if message_stream_runtime is not None:
             await message_stream_runtime.finalize_interruption_facts()
-        if turn_id is None:
-            if message_stream_runtime is not None:
+            if turn_id is None:
                 await message_stream_runtime.complete_model(
-                    outcome="user_interrupt",
-                    reason="用户中断 internal execution",
+                    outcome="user_interrupt", reason="用户中断 internal execution",
                 )
-            await asyncio.to_thread(
-                checkpointer.converge_execution,
-                session_id,
-                thread_id=thread_id,
-                turn_id=None,
-                execution_id=execution_id,
-                outcome="cancelled",
-                turn_status=None,
-                checkpoint_ns=checkpoint_ns,
-            )
-            return
-        await asyncio.to_thread(
-            checkpointer.converge_execution, session_id, thread_id=thread_id, turn_id=turn_id,
-            execution_id=execution_id, outcome="cancelled", turn_status="cancelled", checkpoint_ns=checkpoint_ns,
-            interrupt_request_id=state.interrupt_request_id,
-        )
-        if message_stream_writer is not None:
-            await message_stream_writer.close_from_execution(checkpointer, admission)
+        # 显式取消由 Job 在执行器退出后提交终态并发布流事件。
         return
+    failure_message = (
+        "Job 启动超过等待首个模型/工具事件的上限"
+        if failure_code == "job_startup_timeout"
+        else "Job 执行超过总超时上限"
+        if failure_code == "job_timeout"
+        else (
+            "模型工具调用参数已完整，但工具执行分派在取消前没有启动: "
+            f"tool_calls={complete_pending_tool_call_ids}"
+        )
+        if failure_code == "tool_dispatch_timeout"
+        else "AgentLoop 因内部取消而结束，未收到用户中断请求"
+    )
     if message_stream_runtime is not None:
         await message_stream_runtime.fail_pending_tool_calls(
             completion_reason=failure_code,
@@ -206,17 +181,6 @@ async def handle_step_failure(
     )
     if admission is None:
         await publish(EventType.ERROR, {"error": failure_message, "phase": "agent_execution"})
-        return
-    if turn_id is not None and interrupt_state.interrupt_request_id is not None:
-        if message_stream_runtime is not None:
-            await message_stream_runtime.finalize_interruption_facts()
-        await asyncio.to_thread(
-            checkpointer.converge_execution, session_id, thread_id=thread_id, turn_id=turn_id,
-            execution_id=execution_id, outcome="cancelled", turn_status="cancelled", checkpoint_ns=checkpoint_ns,
-            interrupt_request_id=interrupt_state.interrupt_request_id,
-        )
-        if message_stream_writer is not None:
-            await message_stream_writer.close_from_execution(checkpointer, admission)
         return
     failure_code = (
         error.code

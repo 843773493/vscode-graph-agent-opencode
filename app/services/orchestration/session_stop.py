@@ -94,7 +94,12 @@ class SessionStopService:
     async def interrupt(
         self, session_id: str, *, thread_id: str | None = None,
         expected: tuple[str, str | None] | None = None,
+        execution_id: str | None = None,
     ) -> SessionInterruptResultDTO:
+        if execution_id is not None:
+            return await self._jobs.run_session_preparation(session_id, lambda: self._interrupt.interrupt(
+                session_id, thread_id=thread_id, execution_id=execution_id,
+            ))
         policy = self._policy("interrupt")
 
         async def run() -> SessionInterruptResultDTO:

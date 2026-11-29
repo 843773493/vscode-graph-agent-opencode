@@ -27,6 +27,8 @@ DEFAULT_AGENT_TOOL_NAMES = frozenset(
         "create_team_member",
         "assign_team_task",
         "update_team_task",
+        "control_team_task",
+        "steer_team_task",
         "write_todos",
         "read_file",
         "write_file",

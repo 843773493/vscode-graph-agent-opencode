@@ -498,6 +498,10 @@ message TeamTaskSummaryDTO {
   int64 cycle = 6;
   optional string summary = 7;
   optional string error = 8;
+  optional string plan_reference = 9;
+  optional string assigned_turn_id = 10;
+  optional string execution_id = 11;
+  optional string execution_state = 12;
 }
 
 message TeamBoardSummaryDTO {
@@ -508,6 +512,9 @@ message TeamBoardSummaryDTO {
   int64 version = 5;
   repeated TeamMemberSummaryDTO members = 6;
   repeated TeamTaskSummaryDTO tasks = 7;
+  int64 running_count = 8;
+  int64 queued_count = 9;
+  int64 paused_count = 10;
 }
 
 // 有界名称查询；不加载执行运行态，cursor 显式续查尚未覆盖的目录。
@@ -699,6 +706,7 @@ message ChildThreadSummaryDTO {
   optional ChildThreadRuntimeDTO runtime = 10;
   optional string report_execution_id = 11;
   optional string report_status = 12;
+  optional string report_turn_id = 13;
 }
 
 message ChildThreadBlockerDTO {
@@ -1491,6 +1499,8 @@ message PendingRequestDTO {
   google.protobuf.Struct execution_binding = 21;
   bool reorderable = 22;
   optional string request_id = 23;
+  optional string execution_id = 24;
+  optional string task_trigger = 25;
 }
 
 message PendingRequestListDTO {
@@ -2730,7 +2740,6 @@ message ThreadSelectionUpdateRequest {
   optional bool use_agent_default = 4;
 }
 
-
 message StaleTurnCursorErrorDTO {
   optional string code = 1;
   string session_id = 2;
@@ -2830,6 +2839,8 @@ message TeamTaskDTO {
   optional string summary = 12;
   optional string error = 13;
   string updated_by_thread_id = 14;
+  optional string assigned_turn_id = 15;
+  optional string plan_reference = 16;
 }
 
 message TeamTaskOperationDTO {
@@ -3068,6 +3079,11 @@ message TurnDetailDTO {
   // 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。
   optional bool tool_summary_truncated = 28;
   optional boxteam.common.v1.Error failure = 29;
+  optional string execution_id = 31;
+  optional string root_input_item_id = 32;
+  optional google.protobuf.Timestamp started_at = 33;
+  optional string task_trigger = 34;
+  InternalExecutionDisplayItemDTO task_notice = 35;
 }
 
 // 原历史视图的工具结果元数据；发现不读 canonical 正文。
@@ -3253,6 +3269,7 @@ message InternalDisplayProvenanceDTO {
   optional string delegation_id = 3;
   optional string source_execution_id = 4;
   optional string source_item_id = 5;
+  optional string source_turn_id = 6;
 }
 
 message TurnJobSummaryDTO {
@@ -3405,6 +3422,11 @@ message TurnSummaryDTO {
   // 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。
   optional bool tool_summary_truncated = 29;
   optional boxteam.common.v1.Error failure = 30;
+  optional string execution_id = 32;
+  optional string root_input_item_id = 33;
+  optional google.protobuf.Timestamp started_at = 34;
+  optional string task_trigger = 35;
+  InternalExecutionDisplayItemDTO task_notice = 36;
 }
 
 message TurnThinkingBlockDTO {

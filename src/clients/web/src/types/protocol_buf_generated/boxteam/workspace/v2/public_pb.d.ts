@@ -2165,6 +2165,26 @@ export declare type TeamTaskSummaryDTO = Message<"boxteam.workspace.v2.TeamTaskS
    * @generated from field: optional string error = 8;
    */
   error?: string | undefined;
+
+  /**
+   * @generated from field: optional string plan_reference = 9;
+   */
+  planReference?: string | undefined;
+
+  /**
+   * @generated from field: optional string assigned_turn_id = 10;
+   */
+  assignedTurnId?: string | undefined;
+
+  /**
+   * @generated from field: optional string execution_id = 11;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string execution_state = 12;
+   */
+  executionState?: string | undefined;
 };
 
 /**
@@ -2211,6 +2231,21 @@ export declare type TeamBoardSummaryDTO = Message<"boxteam.workspace.v2.TeamBoar
    * @generated from field: repeated boxteam.workspace.v2.TeamTaskSummaryDTO tasks = 7;
    */
   tasks: TeamTaskSummaryDTO[];
+
+  /**
+   * @generated from field: int64 running_count = 8;
+   */
+  runningCount: bigint;
+
+  /**
+   * @generated from field: int64 queued_count = 9;
+   */
+  queuedCount: bigint;
+
+  /**
+   * @generated from field: int64 paused_count = 10;
+   */
+  pausedCount: bigint;
 };
 
 /**
@@ -3072,6 +3107,11 @@ export declare type ChildThreadSummaryDTO = Message<"boxteam.workspace.v2.ChildT
    * @generated from field: optional string report_status = 12;
    */
   reportStatus?: string | undefined;
+
+  /**
+   * @generated from field: optional string report_turn_id = 13;
+   */
+  reportTurnId?: string | undefined;
 };
 
 /**
@@ -6644,6 +6684,16 @@ export declare type PendingRequestDTO = Message<"boxteam.workspace.v2.PendingReq
    * @generated from field: optional string request_id = 23;
    */
   requestId?: string | undefined;
+
+  /**
+   * @generated from field: optional string execution_id = 24;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string task_trigger = 25;
+   */
+  taskTrigger?: string | undefined;
 };
 
 /**
@@ -12264,6 +12314,16 @@ export declare type TeamTaskDTO = Message<"boxteam.workspace.v2.TeamTaskDTO"> & 
    * @generated from field: string updated_by_thread_id = 14;
    */
   updatedByThreadId: string;
+
+  /**
+   * @generated from field: optional string assigned_turn_id = 15;
+   */
+  assignedTurnId?: string | undefined;
+
+  /**
+   * @generated from field: optional string plan_reference = 16;
+   */
+  planReference?: string | undefined;
 };
 
 /**
@@ -13285,6 +13345,31 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
    * @generated from field: optional boxteam.common.v1.Error failure = 29;
    */
   failure?: Error | undefined;
+
+  /**
+   * @generated from field: optional string execution_id = 31;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string root_input_item_id = 32;
+   */
+  rootInputItemId?: string | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Timestamp started_at = 33;
+   */
+  startedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional string task_trigger = 34;
+   */
+  taskTrigger?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.InternalExecutionDisplayItemDTO task_notice = 35;
+   */
+  taskNotice?: InternalExecutionDisplayItemDTO | undefined;
 };
 
 /**
@@ -14074,6 +14159,11 @@ export declare type InternalDisplayProvenanceDTO = Message<"boxteam.workspace.v2
    * @generated from field: optional string source_item_id = 5;
    */
   sourceItemId?: string | undefined;
+
+  /**
+   * @generated from field: optional string source_turn_id = 6;
+   */
+  sourceTurnId?: string | undefined;
 };
 
 /**
@@ -14724,6 +14814,31 @@ export declare type TurnSummaryDTO = Message<"boxteam.workspace.v2.TurnSummaryDT
    * @generated from field: optional boxteam.common.v1.Error failure = 30;
    */
   failure?: Error | undefined;
+
+  /**
+   * @generated from field: optional string execution_id = 32;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string root_input_item_id = 33;
+   */
+  rootInputItemId?: string | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Timestamp started_at = 34;
+   */
+  startedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional string task_trigger = 35;
+   */
+  taskTrigger?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.InternalExecutionDisplayItemDTO task_notice = 36;
+   */
+  taskNotice?: InternalExecutionDisplayItemDTO | undefined;
 };
 
 /**

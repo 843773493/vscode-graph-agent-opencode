@@ -143,13 +143,10 @@ const renderChatPanelItem: ItemContent<
       data-item-id={item.displayPart.item_id} style={{ height: state.bodyHeights.get(item.key) }} aria-busy="true">
       <div role="status">{t("chat.turn.loadingFull")}</div>
     </div>;
-    const source = item.displayPart.provenance;
-    const canOpenReport = state.onOpenChildReport && source.source_session_id === state.sessionId
-      && source.source_thread_id && source.source_thread_id !== state.threadId && source.source_execution_id;
     return (
       <div className="chat-virtual-item">
-        <InternalExecutionTranscriptItem displayPart={item.displayPart} />
-        {canOpenReport ? <button type="button" onClick={() => state.onOpenChildReport?.(source)}>{t("chat.sourceReport")}</button> : null}
+        <InternalExecutionTranscriptItem displayPart={item.displayPart} sessionId={state.sessionId}
+          threadId={state.threadId} onOpenReport={state.onOpenChildReport} />
       </div>
     );
   }
@@ -183,6 +180,7 @@ const renderChatPanelItem: ItemContent<
             onChangePendingPolicy={state.onChangePendingPolicy}
             onOpenAttachment={state.onOpenAttachment}
             onForkConversation={state.onForkConversation}
+            onOpenChildReport={state.onOpenChildReport}
           />
         </ChatTurnErrorBoundary>
       </div>

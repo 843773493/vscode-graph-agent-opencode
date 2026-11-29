@@ -221,9 +221,12 @@ async def test_authorization_continues_without_new_user_turn(
                         await asyncio.sleep(0.05)
                 resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
                 with closing(sqlite3.connect(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite")) as database:
-                    internal = database.execute("SELECT job_id FROM executions WHERE execution_origin='internal'").fetchone()
-                assert internal is not None
-                await wait_for_job_done(client, internal[0], max_attempts=100)
+                    follow_up = database.execute(
+                        "SELECT e.job_id FROM executions e JOIN turn_acceptances a ON a.turn_id=e.turn_id "
+                        "WHERE a.task_trigger='follow_up' AND e.accepted_ingress_id IS NULL"
+                    ).fetchone()
+                assert follow_up is not None
+                await wait_for_job_done(client, follow_up[0], max_attempts=100)
             await asyncio.to_thread(terminate_process, backends[0].process, force=True)
             replay.control.release(task_id, fault)
             replacement = await asyncio.to_thread(
@@ -248,9 +251,10 @@ async def test_authorization_continues_without_new_user_turn(
                 "SELECT execution_id,execution_origin,turn_id,job_id FROM executions "
                 "WHERE session_id=? AND thread_id=? ORDER BY created_at", (session, thread),
             ).fetchall()
-            assert len(executions) == 2 and executions[0][1:3] == ("user_turn", accepted["turn_id"])
-            assert executions[1][1:3] == ("internal", None)
-            assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == inherited_turns + 1
+            assert len(executions) == 2 and executions[0][1:3] == ("turn", accepted["turn_id"])
+            follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
+            assert executions[1][1:3] == ("turn", follow_up[0])
+            assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == inherited_turns + 2
             assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
         if fault != "mcp.wait.dispatcher_accepted":
             await wait_for_job_done(client, executions[1][3], max_attempts=100)
@@ -328,13 +332,16 @@ async def test_cancelling_one_thread_wait_preserves_other_waiter_and_shared_conn
             while not (replay.artifacts / f"{calls[-1]}.json").exists():
                 await asyncio.sleep(0.05)
         resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
-        internal = None
+        follow_up = None
         for selected_session, selected_thread, expected_count in [(cancelled_session, cancelled_thread, 1), (session, thread, 2)]:
             with closing(sqlite3.connect(resolver.resolve_thread_node(selected_session, selected_thread) / "rollout/index.sqlite")) as database:
                 assert database.execute("SELECT count(*) FROM executions").fetchone()[0] == expected_count
                 if selected_session == session:
-                    internal = database.execute("SELECT job_id FROM executions WHERE execution_origin='internal'").fetchone()
-        assert internal is not None
-        await wait_for_job_done(client, internal[0], max_attempts=100)
+                    follow_up = database.execute(
+                        "SELECT e.job_id FROM executions e JOIN turn_acceptances a ON a.turn_id=e.turn_id "
+                        "WHERE a.task_trigger='follow_up' AND e.accepted_ingress_id IS NULL"
+                    ).fetchone()
+        assert follow_up is not None
+        await wait_for_job_done(client, follow_up[0], max_attempts=100)
         assert not (replay.artifacts / f"{cancelled_calls[2]}.json").exists()
         assert secure.exchanges == secure.registrations == 1

@@ -22,11 +22,17 @@ from app.schemas.internal_v2.job import JobControlRequest
 from app.schemas.internal_v2.message import AttachmentRef, MessageDTO
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
+from app.services.infrastructure.message_stream_store import MessageStreamStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.execution_queue import ExecutionQueueService
+from app.services.orchestration.workspace_runtime_lifecycle import (
+    WorkspaceRuntimeLifecycleService,
+)
 from tests.harness.python.run_context import TestRunContext
+from tests.support.background_work import build_background_registry
 from tests.support.workspaces import prepare_test_workspace
 from tests.unit.core.catalog_workspace_helper import (
     CatalogWorkspaceContext,
@@ -62,10 +68,12 @@ class QueueCase:
         message = MessageDTO(
             message_id=create_prefixed_id("msg"), session_id=self.session_id,
             thread_id=self.thread_id, role=MessageRole.user, content=text, created_at=now, updated_at=now,
+            metadata={"boxteam_model_plan_id": "default"},
         )
         frozen = ExecutionQueueInput(
             execution_binding=identity, message_id=message.message_id, agent_id="default",
-            model_plan_id="default", queue_dispatch_policy=policy, gateway_id=None, request_id=None, created_at=now.isoformat(),
+            model_plan_id=message.metadata["boxteam_model_plan_id"], queue_dispatch_policy=policy,
+            gateway_id=None, request_id=None, created_at=now.isoformat(),
             background=background,
         )
         self.messages.accept_user_message(message, execution_identity=identity, queue_input=frozen)
@@ -76,6 +84,7 @@ class QueueCase:
             self.session_id, message.content, thread_id=self.thread_id,
             execution_binding=identity, agent_id="default", message_id=message.message_id,
             message_created_at=message.created_at.isoformat(), queue_dispatch_policy=policy,
+            message_metadata=message.metadata,
         )
 
     def accept_internal(self, text: str, *, background: bool = False, kind: str = "checkpoint_reminder"):
@@ -133,6 +142,7 @@ async def test_user_job_without_acceptance_preserves_missing_input_error(queue_c
     message = MessageDTO(
         message_id=create_prefixed_id("msg"), session_id=case.session_id, thread_id=case.thread_id,
         role=MessageRole.user, content="尚未接受的用户输入", created_at=now, updated_at=now,
+        metadata={"boxteam_model_plan_id": "default"},
     )
     identity = case.jobs.reserve_user_execution_identity()
     # 原单次 reader 对合法但尚未物化的 owner 保持精确缺 Job 错误。
@@ -168,7 +178,7 @@ async def test_user_job_rejects_drift_from_accepted_input(queue_case: QueueCase,
         await case.jobs.start_job(
             case.session_id, message.content, thread_id=case.thread_id, execution_binding=identity,
             agent_id="default", message_id=message.message_id, attachments=message.attachments,
-            message_created_at=message.created_at.isoformat(),
+            message_created_at=message.created_at.isoformat(), message_metadata=message.metadata,
         )
     assert case.saver.execution_queue_record(case.session_id, case.thread_id, identity.job_id) == original
     assert path.read_bytes() == canonical
@@ -242,6 +252,9 @@ async def test_acceptance_commit_is_already_a_cold_runnable_queue(queue_case: Qu
     record = snapshot.records[0]
     assert record.phase == "queued" and record.cursor.admission.job_id == identity.job_id
     assert record.idle_eligible
+    async with asyncio.timeout(5), case.jobs.thread_input_admission(case.session_id, case.thread_id):
+        dispatch = await asyncio.create_task(case.jobs.submission_dispatch(record))
+    assert (dispatch.job_id, dispatch.job_status) == (identity.job_id, "queued")
     with restarted._storage.storage.read_connection(case.session_id, case.thread_id) as connection:
         assert connection.execute("SELECT commit_kind FROM storage_commits WHERE commit_id=?", (record.cursor.commit_id,)).fetchone() == ("acceptance",)
         assert connection.execute("SELECT COUNT(*) FROM executions").fetchone() == (1 + int(prior_execution),)
@@ -251,7 +264,9 @@ async def test_acceptance_commit_is_already_a_cold_runnable_queue(queue_case: Qu
     assert case.jobs._jobs[identity.job_id].message_id == message.message_id
 
 
-async def test_user_completion_and_persistent_requests_share_one_non_preemptive_queue(queue_case: QueueCase) -> None:
+async def test_user_completion_and_persistent_requests_share_one_non_preemptive_queue(
+    queue_case: QueueCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     case = queue_case
     active = case.accept("正在执行的持续任务", background=True)
     await case.start(*active)
@@ -263,8 +278,28 @@ async def test_user_completion_and_persistent_requests_share_one_non_preemptive_
     user2, identity2 = case.accept("用户消息二")
     await case.jobs.list_pending(case.session_id)
     snapshot = await case.store.snapshot(case.session_id, case.thread_id)
-    await case.jobs.reorder_pending(case.session_id, case.thread_id,
-        message_ids=(user2.message_id, user1.message_id), expected_thread_revision=snapshot.thread_revision)
+    loaded, release = asyncio.Event(), asyncio.Event()
+    original_load = case.store.load
+
+    async def hold_queue_read(session_id):
+        result = await original_load(session_id)
+        loaded.set()
+        await release.wait()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case.store, "load", hold_queue_read)
+        refreshing = asyncio.create_task(case.jobs._refresh_pending(case.session_id))
+        try:
+            await asyncio.wait_for(loaded.wait(), 5)
+            async with asyncio.timeout(5), case.jobs.thread_input_admission(case.session_id, case.thread_id):
+                await asyncio.create_task(case.jobs.reorder_pending(case.session_id, case.thread_id,
+                    message_ids=(user2.message_id, user1.message_id), expected_thread_revision=snapshot.thread_revision))
+        finally:
+            release.set()
+            await asyncio.wait_for(refreshing, 5)
+    receipt = await case.jobs.submission_dispatch(case.jobs._jobs[identity2.job_id].queue_record)
+    assert receipt.queued_jobs_ahead == 0
     expected = [identity2.job_id, identity1.job_id, completion.cursor.admission.job_id, persistent.cursor.admission.job_id]
     with RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root) as cold:
         assert [r.cursor.admission.job_id for r in cold.execution_queue_snapshot(case.session_id, case.thread_id).records
@@ -314,9 +349,10 @@ async def test_failed_user_execution_keeps_terminal_notification_after_queued_us
         job.progress_reporter("agent_loop_ready")
         case.executor.started.put_nowait(job.job_id)
         await fail.wait()
-        # 真实执行器先提交执行终态，Job 再记录业务失败；替身也遵守这个边界。
-        case.saver.mark_turn_terminal_status(session_id=case.session_id, thread_id=case.thread_id,
-                                            turn_id=active[1].turn_id, status="failed")
+        # 执行器已提交终态时 Job 复用原结果。
+        case.saver.mark_turn_terminal_status(
+            session_id=case.session_id, thread_id=case.thread_id, turn_id=active[1].turn_id, status="failed",
+        )
         raise ValueError("测试用户请求失败，终端通知仍有效")
 
     monkeypatch.setattr(case.executor, "run", fail_first)
@@ -330,6 +366,8 @@ async def test_failed_user_execution_keeps_terminal_notification_after_queued_us
     fail.set()
     await asyncio.wait_for(asyncio.shield(active_task), 5)
     assert case.jobs._jobs[active_id].status == JobStatus.failed
+    finished = case.saver.execution_queue_record(case.session_id, case.thread_id, active_id)
+    assert finished.phase == "terminal" and finished.outcome == "failed"
     assert case.jobs._thread_current_job.get((case.session_id, case.thread_id)) == pending[1].job_id, (
         case.jobs._pending_queue.queued_job_ids(case.session_id),
         case.saver.execution_queue_snapshot(case.session_id, case.thread_id),
@@ -339,6 +377,30 @@ async def test_failed_user_execution_keeps_terminal_notification_after_queued_us
     await case.jobs.control(pending[1].job_id, JobControlRequest(action="cancel"))
     assert await asyncio.wait_for(case.executor.started.get(), 5) == notification_id
     assert case.jobs._jobs[notification_id].status == JobStatus.running
+
+
+async def test_started_event_failure_commits_terminal_before_next_job(queue_case: QueueCase) -> None:
+    case = queue_case
+    active = case.accept("启动事件将失败")
+    job_id = active[1].job_id
+
+    async def fail_started(event) -> None:
+        if event.type == "job_started" and event.job_id == job_id:
+            raise OSError("启动事件持久化失败")
+
+    await case.jobs._bus.register_durable_listener(fail_started)
+    await case.start(*active)
+    job = case.jobs._jobs[job_id]
+    await asyncio.wait_for(asyncio.shield(job.task), 5)
+    assert job.status == JobStatus.failed and case.executor.started.empty()
+    record = case.saver.execution_queue_record(case.session_id, case.thread_id, job_id)
+    assert (record.phase, record.outcome) == ("terminal", "failed")
+    terminal = case.saver.execution_terminal_result(record.cursor.admission)
+    assert "启动事件持久化失败" in terminal.failure["message"]
+
+    next_message = case.accept("启动失败后的下一条")
+    await case.start(*next_message)
+    assert await asyncio.wait_for(case.executor.started.get(), 5) == next_message[1].job_id
 
 
 async def test_explicit_resume_still_precedes_preserved_user_input(queue_case: QueueCase) -> None:
@@ -368,6 +430,51 @@ async def test_loaded_runtime_discovers_acceptance_without_start_job(queue_case:
     assert case.executor.started.empty()
 
 
+async def test_startup_does_not_resume_interrupted_execution_before_first_model(queue_case: QueueCase) -> None:
+    case = queue_case
+    _, identity = case.accept("中断后、确认停止前退出")
+    record = await case.store.record(case.session_id, case.thread_id, identity.job_id)
+    admission = record.cursor.admission
+    claim = await case.store.claim(record)
+    assert claim is not None
+    await claim.start()
+    assert await case.store.before_dispatch(claim.record)
+    streams = MessageStreamStore(path_resolver=case.workspace.resolver)
+    stream = await streams.open(
+        session_id=case.session_id, thread_id=case.thread_id, turn_id=identity.turn_id,
+        job_id=identity.job_id, execution_id=admission.execution_id, started_at=record.turn_started_at,
+    )
+    interrupt_id = create_prefixed_id("intr")
+    await stream.commit(
+        "interrupt.requested", {"interrupt_request_id": interrupt_id, "reason": "user_requested"},
+        event_id=interrupt_id,
+    )
+    await claim.close()
+
+    async def inspect_checkpoint(_job):
+        pytest.fail("已接受中断的执行不能再选择 checkpoint")
+
+    cold_streams = MessageStreamStore(path_resolver=case.workspace.resolver)
+    lifecycle = WorkspaceRuntimeLifecycleService(
+        workspace_id=case.workspace.workspace_id, job_service=case.jobs,
+        background_task_registry=build_background_registry(case.workspace.sessions_root),
+        trace_event_store=TraceEventStore(sessions_dir=case.workspace.sessions_root),
+        message_stream_store=cold_streams, terminal_status_writer=case.saver,
+        pending_tool_checkpoint_id=inspect_checkpoint, execution_queue_service=case.store,
+    )
+    with workspace_context(case.workspace.workspace_id, case.workspace.workspace_root):
+        await lifecycle.reconcile_stale_executions()
+        await case.jobs.start_restored_executions()
+
+    assert case.executor.started.empty() and case.jobs._thread_current_job == {}
+    assert case.saver.execution_terminal_result(admission).outcome == "execution_lost"
+    events = await cold_streams.list_events(session_id=case.session_id, turn_stream_id=stream.turn_stream_id)
+    terminal, = (event for event in events if event["type"] in {"stream.failed", "stream.interrupted"})
+    assert terminal["type"] == "stream.failed"
+    assert terminal["payload"]["after_interrupt_requested"] is True
+    assert terminal["payload"]["resumable"] is False
+
+
 @pytest.mark.parametrize("prior_interrupt", [False, True])
 async def test_queries_and_restart_do_not_dispatch_interrupt_only_head(
     queue_case: QueueCase, monkeypatch: pytest.MonkeyPatch, prior_interrupt: bool,
@@ -377,8 +484,11 @@ async def test_queries_and_restart_do_not_dispatch_interrupt_only_head(
         previous = case.accept("更早已经完成的显式打断")
         await case.start(*previous)
         assert await case.executor.started.get() == previous[1].job_id
+        record = await case.store.record(case.session_id, case.thread_id, previous[1].job_id)
+        interrupt_id = create_prefixed_id("intr")
+        case.jobs.accept_user_interrupt(record.cursor.admission, interrupt_id)
         await case.jobs.control(previous[1].job_id, JobControlRequest(action="cancel"),
-                                interrupt_request_id=create_prefixed_id("intr"))
+                                interrupt_request_id=interrupt_id)
         await case.jobs.settle_jobs([previous[1].job_id])
     first = case.accept("结束后不能把 idle 传给下一项")
     finish = asyncio.Event()
@@ -428,8 +538,11 @@ async def test_user_interrupt_boundary_survives_deferred_queue_dispatch(queue_ca
     await case.start(*pending, policy="after_execution_interrupt")
 
     async def stop() -> None:
+        record = await case.store.record(case.session_id, case.thread_id, first[1].job_id)
+        interrupt_id = create_prefixed_id("intr")
+        case.jobs.accept_user_interrupt(record.cursor.admission, interrupt_id)
         await case.jobs.control(first[1].job_id, JobControlRequest(action="cancel"),
-                                interrupt_request_id=create_prefixed_id("intr"))
+                                interrupt_request_id=interrupt_id)
         await case.jobs.settle_jobs([first[1].job_id])
         assert case.executor.started.empty()
 
@@ -531,7 +644,20 @@ async def test_delete_cancels_durable_entries_before_discarding_jobs(queue_case:
 
 async def test_stop_keeps_user_input_but_cancels_accepted_internal_continuation(queue_case: QueueCase) -> None:
     case = queue_case
-    await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="pause", expected_execution_id=None)
+    original = case.accept("退出前的原用户任务")
+    record = case.saver.execution_queue_record(case.session_id, case.thread_id, original[1].job_id)
+    claim = await case.store.claim(record)
+    assert claim is not None
+    await claim.start()
+    await claim.close()
+    admission = record.cursor.admission
+    pause = await case.store.pause(case.session_id, case.thread_id, execution_id=admission.execution_id)
+    case.saver.mark_execution_lost(case.session_id, thread_id=case.thread_id, turn_id=admission.turn_id,
+                                   execution_id=admission.execution_id)
+    case.jobs.restore_paused_threads((pause,))
+    resumed_job_id = case.jobs.reserve_internal_job_id()
+    case.saver.resume_turn(case.session_id, thread_id=case.thread_id, turn_id=admission.turn_id,
+                          job_id=resumed_job_id, pause_id=pause.pause_id, expected_execution_id=admission.execution_id)
     intent = InternalExecutionIntent(create_prefixed_id("msg"), create_prefixed_id("exec"), create_prefixed_id("admission"))
     job_id = case.jobs.reserve_internal_job_id()
     now = datetime.now(UTC).isoformat()
@@ -549,8 +675,9 @@ async def test_stop_keeps_user_input_but_cancels_accepted_internal_continuation(
     ), deadline=asyncio.get_running_loop().time() + 5)
     # 冷读原 owner，确认取消真正落盘，而非仅移除内存队列。
     cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
-    cancelled = cold.execution_queue_record(case.session_id, case.thread_id, job_id)
-    assert (cancelled.phase, cancelled.outcome) == ("terminal", "cancelled")
+    for cancelled_id in (job_id, resumed_job_id):
+        cancelled = cold.execution_queue_record(case.session_id, case.thread_id, cancelled_id)
+        assert (cancelled.phase, cancelled.outcome) == ("terminal", "cancelled")
     pending = cold.execution_queue_snapshot(case.session_id, case.thread_id)
     assert [row.cursor.admission.job_id for row in pending.records] == [user.job_id]
     assert pending.pause is not None and pending.pause.execution_id is None

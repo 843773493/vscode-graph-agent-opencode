@@ -529,6 +529,10 @@ export interface TeamTaskSummaryDTO {
   cycle: number;
   summary?: string | undefined;
   error?: string | undefined;
+  plan_reference?: string | undefined;
+  assigned_turn_id?: string | undefined;
+  execution_id?: string | undefined;
+  execution_state?: string | undefined;
 }
 
 export interface TeamBoardSummaryDTO {
@@ -539,6 +543,9 @@ export interface TeamBoardSummaryDTO {
   version: number;
   members: TeamMemberSummaryDTO[];
   tasks: TeamTaskSummaryDTO[];
+  running_count: number;
+  queued_count: number;
+  paused_count: number;
 }
 
 /** 有界名称查询；不加载执行运行态，cursor 显式续查尚未覆盖的目录。 */
@@ -732,6 +739,7 @@ export interface ChildThreadSummaryDTO {
   runtime?: ChildThreadRuntimeDTO | undefined;
   report_execution_id?: string | undefined;
   report_status?: string | undefined;
+  report_turn_id?: string | undefined;
 }
 
 export interface ChildThreadBlockerDTO {
@@ -1524,6 +1532,8 @@ export interface PendingRequestDTO {
   execution_binding: { [key: string]: any } | undefined;
   reorderable: boolean;
   request_id?: string | undefined;
+  execution_id?: string | undefined;
+  task_trigger?: string | undefined;
 }
 
 export interface PendingRequestListDTO {
@@ -2870,6 +2880,8 @@ export interface TeamTaskDTO {
   summary?: string | undefined;
   error?: string | undefined;
   updated_by_thread_id: string;
+  assigned_turn_id?: string | undefined;
+  plan_reference?: string | undefined;
 }
 
 export interface TeamTaskOperationDTO {
@@ -3121,6 +3133,11 @@ export interface TurnDetailDTO {
   /** 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。 */
   tool_summary_truncated?: boolean | undefined;
   failure?: Error | undefined;
+  execution_id?: string | undefined;
+  root_input_item_id?: string | undefined;
+  started_at?: string | undefined;
+  task_trigger?: string | undefined;
+  task_notice: InternalExecutionDisplayItemDTO | undefined;
 }
 
 /** 原历史视图的工具结果元数据；发现不读 canonical 正文。 */
@@ -3308,6 +3325,7 @@ export interface InternalDisplayProvenanceDTO {
   delegation_id?: string | undefined;
   source_execution_id?: string | undefined;
   source_item_id?: string | undefined;
+  source_turn_id?: string | undefined;
 }
 
 export interface TurnJobSummaryDTO {
@@ -3474,6 +3492,11 @@ export interface TurnSummaryDTO {
   /** 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。 */
   tool_summary_truncated?: boolean | undefined;
   failure?: Error | undefined;
+  execution_id?: string | undefined;
+  root_input_item_id?: string | undefined;
+  started_at?: string | undefined;
+  task_trigger?: string | undefined;
+  task_notice: InternalExecutionDisplayItemDTO | undefined;
 }
 
 export interface TurnThinkingBlockDTO {
@@ -7810,6 +7833,10 @@ function createBaseTeamTaskSummaryDTO(): TeamTaskSummaryDTO {
     cycle: 0,
     summary: undefined,
     error: undefined,
+    plan_reference: undefined,
+    assigned_turn_id: undefined,
+    execution_id: undefined,
+    execution_state: undefined,
   };
 }
 
@@ -7824,6 +7851,10 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
       cycle: isSet(object.cycle) ? globalThis.Number(object.cycle) : 0,
       summary: isSet(object.summary) ? globalThis.String(object.summary) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      plan_reference: isSet(object.plan_reference) ? globalThis.String(object.plan_reference) : undefined,
+      assigned_turn_id: isSet(object.assigned_turn_id) ? globalThis.String(object.assigned_turn_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      execution_state: isSet(object.execution_state) ? globalThis.String(object.execution_state) : undefined,
     };
   },
 
@@ -7853,6 +7884,18 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     if (message.error !== undefined) {
       obj.error = message.error;
     }
+    if (message.plan_reference !== undefined) {
+      obj.plan_reference = message.plan_reference;
+    }
+    if (message.assigned_turn_id !== undefined) {
+      obj.assigned_turn_id = message.assigned_turn_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.execution_state !== undefined) {
+      obj.execution_state = message.execution_state;
+    }
     return obj;
   },
 
@@ -7869,12 +7912,27 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     message.cycle = object.cycle ?? 0;
     message.summary = object.summary ?? undefined;
     message.error = object.error ?? undefined;
+    message.plan_reference = object.plan_reference ?? undefined;
+    message.assigned_turn_id = object.assigned_turn_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.execution_state = object.execution_state ?? undefined;
     return message;
   },
 };
 
 function createBaseTeamBoardSummaryDTO(): TeamBoardSummaryDTO {
-  return { team_id: "", name: "", session_id: "", coordinator_thread_id: "", version: 0, members: [], tasks: [] };
+  return {
+    team_id: "",
+    name: "",
+    session_id: "",
+    coordinator_thread_id: "",
+    version: 0,
+    members: [],
+    tasks: [],
+    running_count: 0,
+    queued_count: 0,
+    paused_count: 0,
+  };
 }
 
 export const TeamBoardSummaryDTO: MessageFns<TeamBoardSummaryDTO> = {
@@ -7891,6 +7949,9 @@ export const TeamBoardSummaryDTO: MessageFns<TeamBoardSummaryDTO> = {
       tasks: globalThis.Array.isArray(object?.tasks)
         ? object.tasks.map((e: any) => TeamTaskSummaryDTO.fromJSON(e))
         : [],
+      running_count: isSet(object.running_count) ? globalThis.Number(object.running_count) : 0,
+      queued_count: isSet(object.queued_count) ? globalThis.Number(object.queued_count) : 0,
+      paused_count: isSet(object.paused_count) ? globalThis.Number(object.paused_count) : 0,
     };
   },
 
@@ -7917,6 +7978,15 @@ export const TeamBoardSummaryDTO: MessageFns<TeamBoardSummaryDTO> = {
     if (message.tasks?.length) {
       obj.tasks = message.tasks.map((e) => TeamTaskSummaryDTO.toJSON(e));
     }
+    if (message.running_count !== 0) {
+      obj.running_count = Math.round(message.running_count);
+    }
+    if (message.queued_count !== 0) {
+      obj.queued_count = Math.round(message.queued_count);
+    }
+    if (message.paused_count !== 0) {
+      obj.paused_count = Math.round(message.paused_count);
+    }
     return obj;
   },
 
@@ -7932,6 +8002,9 @@ export const TeamBoardSummaryDTO: MessageFns<TeamBoardSummaryDTO> = {
     message.version = object.version ?? 0;
     message.members = object.members?.map((e) => TeamMemberSummaryDTO.fromPartial(e)) || [];
     message.tasks = object.tasks?.map((e) => TeamTaskSummaryDTO.fromPartial(e)) || [];
+    message.running_count = object.running_count ?? 0;
+    message.queued_count = object.queued_count ?? 0;
+    message.paused_count = object.paused_count ?? 0;
     return message;
   },
 };
@@ -9130,6 +9203,7 @@ function createBaseChildThreadSummaryDTO(): ChildThreadSummaryDTO {
     runtime: undefined,
     report_execution_id: undefined,
     report_status: undefined,
+    report_turn_id: undefined,
   };
 }
 
@@ -9152,6 +9226,7 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
         ? globalThis.String(object.report_execution_id)
         : undefined,
       report_status: isSet(object.report_status) ? globalThis.String(object.report_status) : undefined,
+      report_turn_id: isSet(object.report_turn_id) ? globalThis.String(object.report_turn_id) : undefined,
     };
   },
 
@@ -9193,6 +9268,9 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     if (message.report_status !== undefined) {
       obj.report_status = message.report_status;
     }
+    if (message.report_turn_id !== undefined) {
+      obj.report_turn_id = message.report_turn_id;
+    }
     return obj;
   },
 
@@ -9215,6 +9293,7 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
       : undefined;
     message.report_execution_id = object.report_execution_id ?? undefined;
     message.report_status = object.report_status ?? undefined;
+    message.report_turn_id = object.report_turn_id ?? undefined;
     return message;
   },
 };
@@ -14348,6 +14427,8 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     execution_binding: undefined,
     reorderable: false,
     request_id: undefined,
+    execution_id: undefined,
+    task_trigger: undefined,
   };
 }
 
@@ -14381,6 +14462,8 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       execution_binding: isObject(object.execution_binding) ? object.execution_binding : undefined,
       reorderable: isSet(object.reorderable) ? globalThis.Boolean(object.reorderable) : false,
       request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
     };
   },
 
@@ -14455,6 +14538,12 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.request_id !== undefined) {
       obj.request_id = message.request_id;
     }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.task_trigger !== undefined) {
+      obj.task_trigger = message.task_trigger;
+    }
     return obj;
   },
 
@@ -14486,6 +14575,8 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.execution_binding = object.execution_binding ?? undefined;
     message.reorderable = object.reorderable ?? false;
     message.request_id = object.request_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.task_trigger = object.task_trigger ?? undefined;
     return message;
   },
 };
@@ -22592,6 +22683,8 @@ function createBaseTeamTaskDTO(): TeamTaskDTO {
     summary: undefined,
     error: undefined,
     updated_by_thread_id: "",
+    assigned_turn_id: undefined,
+    plan_reference: undefined,
   };
 }
 
@@ -22614,6 +22707,8 @@ export const TeamTaskDTO: MessageFns<TeamTaskDTO> = {
       summary: isSet(object.summary) ? globalThis.String(object.summary) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
       updated_by_thread_id: isSet(object.updated_by_thread_id) ? globalThis.String(object.updated_by_thread_id) : "",
+      assigned_turn_id: isSet(object.assigned_turn_id) ? globalThis.String(object.assigned_turn_id) : undefined,
+      plan_reference: isSet(object.plan_reference) ? globalThis.String(object.plan_reference) : undefined,
     };
   },
 
@@ -22661,6 +22756,12 @@ export const TeamTaskDTO: MessageFns<TeamTaskDTO> = {
     if (message.updated_by_thread_id !== "") {
       obj.updated_by_thread_id = message.updated_by_thread_id;
     }
+    if (message.assigned_turn_id !== undefined) {
+      obj.assigned_turn_id = message.assigned_turn_id;
+    }
+    if (message.plan_reference !== undefined) {
+      obj.plan_reference = message.plan_reference;
+    }
     return obj;
   },
 
@@ -22683,6 +22784,8 @@ export const TeamTaskDTO: MessageFns<TeamTaskDTO> = {
     message.summary = object.summary ?? undefined;
     message.error = object.error ?? undefined;
     message.updated_by_thread_id = object.updated_by_thread_id ?? "";
+    message.assigned_turn_id = object.assigned_turn_id ?? undefined;
+    message.plan_reference = object.plan_reference ?? undefined;
     return message;
   },
 };
@@ -23923,6 +24026,11 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     source_view_revision: 0,
     tool_summary_truncated: undefined,
     failure: undefined,
+    execution_id: undefined,
+    root_input_item_id: undefined,
+    started_at: undefined,
+    task_trigger: undefined,
+    task_notice: undefined,
   };
 }
 
@@ -23978,6 +24086,11 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
         ? globalThis.Boolean(object.tool_summary_truncated)
         : undefined,
       failure: isSet(object.failure) ? Error.fromJSON(object.failure) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      root_input_item_id: isSet(object.root_input_item_id) ? globalThis.String(object.root_input_item_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
+      task_notice: isSet(object.task_notice) ? InternalExecutionDisplayItemDTO.fromJSON(object.task_notice) : undefined,
     };
   },
 
@@ -24070,6 +24183,21 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.failure !== undefined) {
       obj.failure = Error.toJSON(message.failure);
     }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.root_input_item_id !== undefined) {
+      obj.root_input_item_id = message.root_input_item_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
+    if (message.task_trigger !== undefined) {
+      obj.task_trigger = message.task_trigger;
+    }
+    if (message.task_notice !== undefined) {
+      obj.task_notice = InternalExecutionDisplayItemDTO.toJSON(message.task_notice);
+    }
     return obj;
   },
 
@@ -24110,6 +24238,13 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.tool_summary_truncated = object.tool_summary_truncated ?? undefined;
     message.failure = (object.failure !== undefined && object.failure !== null)
       ? Error.fromPartial(object.failure)
+      : undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.root_input_item_id = object.root_input_item_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
+    message.task_trigger = object.task_trigger ?? undefined;
+    message.task_notice = (object.task_notice !== undefined && object.task_notice !== null)
+      ? InternalExecutionDisplayItemDTO.fromPartial(object.task_notice)
       : undefined;
     return message;
   },
@@ -25205,6 +25340,7 @@ function createBaseInternalDisplayProvenanceDTO(): InternalDisplayProvenanceDTO 
     delegation_id: undefined,
     source_execution_id: undefined,
     source_item_id: undefined,
+    source_turn_id: undefined,
   };
 }
 
@@ -25218,6 +25354,7 @@ export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceD
         ? globalThis.String(object.source_execution_id)
         : undefined,
       source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : undefined,
+      source_turn_id: isSet(object.source_turn_id) ? globalThis.String(object.source_turn_id) : undefined,
     };
   },
 
@@ -25238,6 +25375,9 @@ export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceD
     if (message.source_item_id !== undefined) {
       obj.source_item_id = message.source_item_id;
     }
+    if (message.source_turn_id !== undefined) {
+      obj.source_turn_id = message.source_turn_id;
+    }
     return obj;
   },
 
@@ -25251,6 +25391,7 @@ export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceD
     message.delegation_id = object.delegation_id ?? undefined;
     message.source_execution_id = object.source_execution_id ?? undefined;
     message.source_item_id = object.source_item_id ?? undefined;
+    message.source_turn_id = object.source_turn_id ?? undefined;
     return message;
   },
 };
@@ -25944,6 +26085,11 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     source_view_revision: 0,
     tool_summary_truncated: undefined,
     failure: undefined,
+    execution_id: undefined,
+    root_input_item_id: undefined,
+    started_at: undefined,
+    task_trigger: undefined,
+    task_notice: undefined,
   };
 }
 
@@ -26000,6 +26146,11 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
         ? globalThis.Boolean(object.tool_summary_truncated)
         : undefined,
       failure: isSet(object.failure) ? Error.fromJSON(object.failure) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      root_input_item_id: isSet(object.root_input_item_id) ? globalThis.String(object.root_input_item_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
+      task_notice: isSet(object.task_notice) ? InternalExecutionDisplayItemDTO.fromJSON(object.task_notice) : undefined,
     };
   },
 
@@ -26095,6 +26246,21 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.failure !== undefined) {
       obj.failure = Error.toJSON(message.failure);
     }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.root_input_item_id !== undefined) {
+      obj.root_input_item_id = message.root_input_item_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
+    if (message.task_trigger !== undefined) {
+      obj.task_trigger = message.task_trigger;
+    }
+    if (message.task_notice !== undefined) {
+      obj.task_notice = InternalExecutionDisplayItemDTO.toJSON(message.task_notice);
+    }
     return obj;
   },
 
@@ -26136,6 +26302,13 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.tool_summary_truncated = object.tool_summary_truncated ?? undefined;
     message.failure = (object.failure !== undefined && object.failure !== null)
       ? Error.fromPartial(object.failure)
+      : undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.root_input_item_id = object.root_input_item_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
+    message.task_trigger = object.task_trigger ?? undefined;
+    message.task_notice = (object.task_notice !== undefined && object.task_notice !== null)
+      ? InternalExecutionDisplayItemDTO.fromPartial(object.task_notice)
       : undefined;
     return message;
   },

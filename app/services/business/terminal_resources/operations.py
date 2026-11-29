@@ -63,10 +63,15 @@ class TerminalOperations(ResourceOperations):
     async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.claim_terminal_completion_notification(
-            terminal_id, completion_event_id=completion_event_id,
-            command_start_sequence=command_start_sequence,
-        ))
+        async with self._resource(terminal_id) as record:
+            result = await self._call_locked(record, lambda: self._owner._transport.claim_terminal_completion_notification(
+                terminal_id, completion_event_id=completion_event_id,
+                command_start_sequence=command_start_sequence,
+            ))
+            origin = self._owner._leases.get(terminal_id)
+            if origin is not None and origin.created_by_turn_id is not None:
+                result["source_turn_id"] = origin.created_by_turn_id
+            return result
 
     async def finish_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,

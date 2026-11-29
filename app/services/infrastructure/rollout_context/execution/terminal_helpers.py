@@ -30,6 +30,15 @@ if TYPE_CHECKING:
     )
 
 
+def has_execution_preparation(connection: sqlite3.Connection, execution_id: str) -> bool:
+    """首个上下文装配或 ModelCall 表明执行已越过可直接重启的边界。"""
+    return connection.execute(
+        "SELECT 1 FROM model_calls WHERE execution_id=? UNION ALL "
+        "SELECT 1 FROM context_assemblies WHERE execution_id=? LIMIT 1",
+        (execution_id, execution_id),
+    ).fetchone() is not None
+
+
 def execution_lost_tool_results(
     storage: RolloutStorage, admission: ExecutionAdmission, connection: sqlite3.Connection, *,
     turn_id: str | None, checkpoint_ns: str,

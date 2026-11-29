@@ -65,7 +65,7 @@ export interface ChildThreadSelectionIntent {
   sessionId: string;
   threadId: string;
   view: "history" | "report";
-  reportExecutionId?: string;
+  reportTurnId?: string;
 }
 
 export function resolveTerminalResourceTarget({
@@ -112,13 +112,13 @@ export function useChildThreadConversation({
   const sendingRef = useRef(new Set<string>());
   const selectionIntent: ChildThreadSelectionIntent | null = selection?.scope === scope && workspaceId && sessionId
     ? { workspaceId, sessionId, threadId: selection.threadId, view: selection.view,
-      ...(selection.reportExecutionId ? { reportExecutionId: selection.reportExecutionId } : {}) } : null;
+      ...(selection.reportTurnId ? { reportTurnId: selection.reportTurnId } : {}) } : null;
   const selectedThread = selectionIntent
     ? threads.find((thread) => thread.thread_id === selectionIntent.threadId) ?? null : null;
   const threadId = selectedThread?.thread_id ?? null;
-  const reportExecutionId = selectionIntent?.reportExecutionId ?? selectedThread?.report_execution_id ?? undefined;
+  const reportTurnId = selectionIntent?.reportTurnId ?? selectedThread?.report_turn_id;
   const key = threadId ? JSON.stringify([scope, threadId]) : null;
-  const selectionToken = JSON.stringify([key, selectionIntent?.view, selectionIntent?.reportExecutionId]);
+  const selectionToken = JSON.stringify([key, selectionIntent?.view, reportTurnId]);
   const selectionTokenRef = useRef(selectionToken);
   selectionTokenRef.current = selectionToken;
   const activeKeyRef = useRef(key);
@@ -133,7 +133,7 @@ export function useChildThreadConversation({
 
   const read = useCallback(async (view: "history" | "report", older = false, silent = false) => {
     if (!sessionId || !threadId || !key || activeKeyRef.current !== key) return;
-    if (view === "report" && !reportExecutionId) return;
+    if (view === "report" && !reportTurnId) return;
     const previous = latestRef.current;
     const cursor = older ? previous[view]?.before_cursor : null;
     if (older && !cursor) return;
@@ -149,7 +149,7 @@ export function useChildThreadConversation({
       let page = await loadSessionHistory(apiPort, sessionId, {
         direction: older ? "before" : "tail",
         cursor: cursor ?? undefined,
-        ...(view === "report" ? { execution_id: reportExecutionId } : { turns: checkRevision ? 1 : 10 }),
+        ...(view === "report" && reportTurnId ? { turn_ids: [reportTurnId] } : { turns: checkRevision ? 1 : 10 }),
         include: checkRevision ? ["metadata"] : [...INCLUDE],
       }, workspaceId, controller.signal, threadId);
       if (controller.signal.aborted || readRef.current !== controller || selectionTokenRef.current !== selectionToken) return;
@@ -166,7 +166,7 @@ export function useChildThreadConversation({
         if (controller.signal.aborted || readRef.current !== controller || selectionTokenRef.current !== selectionToken) return;
         if (page.thread_id !== threadId) throw new Error(t("child.historyOwnerMismatch"));
       }
-      if (view === "report" && !(page.internal_executions ?? []).some((execution) => execution.execution_id === reportExecutionId)) {
+      if (view === "report" && !page.items.some(turn => turn.turn_id === reportTurnId)) {
         throw new Error(t("child.reportMissing"));
       }
       const current = latestRef.current;
@@ -183,7 +183,7 @@ export function useChildThreadConversation({
           view, loading: false, error: null, paged: view === "history" && older,
         }));
       }
-      if (view === "report" && reportExecutionId === selectedThread?.report_execution_id && selectedThread?.report_status) {
+      if (view === "report" && reportTurnId === selectedThread?.report_turn_id && selectedThread?.report_status) {
         const reportKey = JSON.stringify([apiPort, scope, threadId]);
         const revision = `${selectedThread.report_execution_id}:${selectedThread.report_status}`;
         if (readReports[reportKey] !== revision) {
@@ -195,7 +195,7 @@ export function useChildThreadConversation({
       if (controller.signal.aborted || readRef.current !== controller || selectionTokenRef.current !== selectionToken) return;
       update(key, (prior) => ({ ...prior, loading: false, error: errorMessage(error) }));
     }
-  }, [apiPort, key, scope, reportExecutionId, selectionToken, selectedThread?.report_execution_id, selectedThread?.report_status, sessionId, threadId, update, workspaceId]);
+  }, [apiPort, key, scope, reportTurnId, selectionToken, selectedThread?.report_turn_id, selectedThread?.report_execution_id, selectedThread?.report_status, sessionId, threadId, update, workspaceId]);
 
   useEffect(() => {
     readRef.current?.abort();
@@ -341,12 +341,12 @@ export function useChildThreadConversation({
     owner: { workspaceId: string; sessionId: string },
     id: string,
     view: "history" | "report" = "history",
-    reportExecutionId?: string,
+    reportTurnId?: string,
   ) => {
     const ownerScope = JSON.stringify([owner.workspaceId, owner.sessionId]);
     setSelection((prior) => prior?.scope === ownerScope && prior.threadId === id && prior.view === view
-      && prior.reportExecutionId === reportExecutionId
-      ? prior : { scope: ownerScope, threadId: id, view, ...(reportExecutionId ? { reportExecutionId } : {}) });
+      && prior.reportTurnId === reportTurnId
+      ? prior : { scope: ownerScope, threadId: id, view, ...(reportTurnId ? { reportTurnId } : {}) });
   }, []);
   const selectThread = useCallback((id: string, view: "history" | "report" = "history") => {
     if (!workspaceId || !sessionId) return;
@@ -367,10 +367,10 @@ export function useChildThreadConversation({
     close,
     setDraft: (draft: string) => { if (key) update(key, (prior) => ({ ...prior, draft })); },
     refresh: () => read("history"),
-    openReport: () => read("report"),
+    openReport: () => { if (threadId) selectThread(threadId, "report"); },
     loadEarlier: () => read(snapshot.view, true),
     send,
-    isUnread: (thread: ChildThreadSummary) => Boolean(thread.report_execution_id && thread.report_status
+    isUnread: (thread: ChildThreadSummary) => Boolean(thread.report_turn_id && thread.report_execution_id && thread.report_status
       && thread.report_status !== "unknown"
       && seen[JSON.stringify([apiPort, scope, thread.thread_id])] !== `${thread.report_execution_id}:${thread.report_status}`),
   };

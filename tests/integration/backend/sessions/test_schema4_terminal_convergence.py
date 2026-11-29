@@ -107,13 +107,13 @@ def terminal_case(
         yield case
 
 
-@pytest.fixture(params=("user_turn", "internal"))
+@pytest.fixture(params=("turn", "internal"))
 def terminal_execution_case(
     request: pytest.FixtureRequest,
     terminal_case: TerminalCase,
 ) -> Iterator[TerminalCase]:
     case = terminal_case
-    if request.param == "user_turn":
+    if request.param == "turn":
         yield case
         return
     execution_id = f"internal-{case.session_id}"

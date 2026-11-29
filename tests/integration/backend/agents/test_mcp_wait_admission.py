@@ -143,8 +143,9 @@ async def test_user_input_finishes_before_authorization_continuation(pending_wai
         executions = database.execute(
             "SELECT execution_origin,turn_id,job_id FROM executions ORDER BY created_at",
         ).fetchall()
-        assert [row[:2] for row in executions] == [("user_turn", wait.turn), ("user_turn", user["turn_id"]), ("internal", None)]
-        assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == 2
+        follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
+        assert [row[:2] for row in executions] == [("turn", wait.turn), ("turn", user["turn_id"]), ("turn", follow_up[0])]
+        assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == 3
     await wait_for_job_done(wait.client, executions[-1][2], max_attempts=100)
     records = verify_requests(wait, 6)
     assert any("授权期间的新输入" in str(message["content"]) for message in records[2]["messages"])
@@ -247,7 +248,8 @@ async def test_wait_registered_after_authorization_observes_original_terminal_st
         index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
         with closing(sqlite3.connect(index)) as database:
             executions = database.execute("SELECT execution_origin,turn_id,job_id FROM executions ORDER BY created_at").fetchall()
-            assert [row[:2] for row in executions] == [("user_turn", accepted["turn_id"]), ("internal", None)]
+            follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
+            assert [row[:2] for row in executions] == [("turn", accepted["turn_id"]), ("turn", follow_up[0])]
             assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
         await wait_for_job_done(client, executions[-1][2], max_attempts=100)
         records = verify_requests(PendingWait(client, replay, case, secure, session, thread, operation, task, calls,

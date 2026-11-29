@@ -43,6 +43,7 @@ interface MessageStreamEventEnvelope {
   tool_invocation_id?: string;
   tool_attempt_id?: string;
   job_id?: string;
+  execution_id?: string;
 }
 
 export interface MessageStreamDataEvent extends MessageStreamEventEnvelope {
@@ -142,6 +143,8 @@ export interface MessageStreamState {
   threadId: string;
   turnId: string;
   turnStreamId: string;
+  executionId?: string;
+  startedAt?: string;
   lastEventSeq: number;
   terminalCommitId?: number | null;
   terminalOutcome?: string | null;

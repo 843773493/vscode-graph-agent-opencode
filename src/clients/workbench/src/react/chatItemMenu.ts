@@ -48,12 +48,13 @@ export class ChatItemMenu extends Disposable {
     }));
   }
 
-  readonly show = ({ source, anchor, actions }: ChatItemMenuRequest): void => {
+  readonly show = ({ source, anchor, actions, onVisibilityChange }: ChatItemMenuRequest): void => {
     this.hide();
     source.focus({ preventScroll: true });
     this.menus.showContextMenu({
       actionRunner: this.runner,
       getAnchor: () => anchor,
+      autoSelectItem: anchor === source,
       getMenuClassName: () => 'boxteam-chat-item-menu',
       getActions: () => actions.map(action => toAction({ ...action, id: `boxteam.chat.${action.id}`,
         run: async () => {
@@ -65,9 +66,11 @@ export class ChatItemMenu extends Disposable {
         this.opened = false;
         this.bindings.clear();
         this.hover.hideHover(true);
+        onVisibilityChange?.(false);
       },
     });
     this.opened = true;
+    onVisibilityChange?.(true);
     // 原菜单刻意不展示 tooltip；仅为本次菜单的现有行接入原 Hover，不修改全局菜单。
     const container = this.views.getContextViewElement();
     container.querySelectorAll<HTMLElement>('[role="menuitem"]').forEach((row, index) => {

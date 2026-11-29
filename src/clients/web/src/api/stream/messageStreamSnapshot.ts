@@ -79,6 +79,8 @@ const SNAPSHOT_FIELDS = new Set([
   "snapshot_seq",
   "terminal_commit_id",
   "terminal_outcome",
+  "execution_id",
+  "started_at",
   "stream_status",
   "agent_loop_status",
   "current_model_call_id",

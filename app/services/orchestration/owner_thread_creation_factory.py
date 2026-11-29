@@ -74,15 +74,16 @@ class OwnerThreadCreationFactory:
             control.bind_collaboration_publication(callback, publication_lock)
 
     @contextmanager
-    def for_owner_session(self, session_id: str) -> Iterator[ThreadCreationService]:
+    def for_owner_session(self, session_id: str, *, read_only: bool = False) -> Iterator[ThreadCreationService]:
         """连接覆盖本次查询或完整创建，成功、异常和取消都显式关闭。"""
         resolver = self._require_catalog_resolver()
         session_dir = self._session_dir_for(session_id)
-        control_store = SessionControlStore(session_dir / CONTROL_DATABASE_NAME)
+        control_store = SessionControlStore(session_dir / CONTROL_DATABASE_NAME, read_only=read_only)
         with closing(control_store):
-            self._controls.add(control_store)
+            if not read_only:
+                self._controls.add(control_store)
             try:
-                if self._collaboration_publication is not None:
+                if not read_only and self._collaboration_publication is not None:
                     control_store.bind_collaboration_publication(self._collaboration_publication, self._collaboration_lock)
                 yield ThreadCreationService(
                     store=resolver.catalog_store,
@@ -93,7 +94,7 @@ class OwnerThreadCreationFactory:
                     gate=self._gate,
                 )
             finally:
-                self._controls.remove(control_store)
+                self._controls.discard(control_store)
 
     def validate_owner_thread(self, session_id: str, thread_id: str) -> None:
         self._require_catalog_resolver().resolve_thread_node(session_id, thread_id)

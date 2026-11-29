@@ -25,7 +25,7 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 
 @pytest.fixture
 def recovery_case():
-    admission = ExecutionAdmission("session", "thread", "execution", "job", "admission", "user_turn", "turn")
+    admission = ExecutionAdmission("session", "thread", "execution", "job", "admission", "turn", "turn")
     codec = LangChainMessageCodec()
     raw = AIMessage(content="执行冻结通信。", id="carrier", response_metadata={"model_call_id": "model"}, tool_calls=[
         {"id": f"call-{index}", "name": name, "args": {}, "type": "tool_call"}

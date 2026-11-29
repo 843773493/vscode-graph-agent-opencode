@@ -537,7 +537,7 @@ class PersistentTaskRuntime:
                         await self._orchestrator.submit_runtime_event(
                             session_id, message, thread_id=thread_id, source_id=source_id, idempotency_key=run.run_id,
                             queue_dispatch_policy=action.queue_dispatch_policy,
-                            context_mode=context_mode, background=True,
+                            context_mode=context_mode, background=True, task_trigger="automation",
                         )
                         wakeup = self._dispatcher.submitted(session_id, thread_id, idempotency_key=run.run_id)
                         if wakeup is None:

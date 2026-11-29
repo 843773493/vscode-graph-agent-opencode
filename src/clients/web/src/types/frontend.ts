@@ -82,6 +82,10 @@ export interface ConversationView {
   displayMode: "history" | "live";
   /** 展示历史中的权威 Turn 身份；待处理消息和旧诊断路径没有该字段。 */
   turnId?: string;
+  executionId?: string;
+  turnStartedAt?: string;
+  taskTrigger?: string;
+  taskNotice?: import("./backend").InternalExecutionDisplayItem;
   turnRevision?: number;
   /** 远处历史正文已释放，进入渲染范围时从权威历史补读。 */
   bodyEvicted?: true;

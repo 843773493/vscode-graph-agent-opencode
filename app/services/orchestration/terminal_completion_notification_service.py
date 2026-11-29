@@ -6,6 +6,10 @@ from contextlib import aclosing
 from urllib.error import URLError
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 
 from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
 from app.abstractions.terminal.execution_monitor import (
@@ -21,8 +25,12 @@ from app.abstractions.workspace_resources import (
 )
 from app.core.exceptions import NotFoundError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.prompting.factory import internal_message_factory
 from app.services.business.workspace_resources.owner import ResourceConflict
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +43,7 @@ class TerminalCompletionNotificationService:
         *,
         terminal_client: TerminalExecutionMonitorClientProtocol,
         session_orchestrator: SessionMessageOrchestratorProtocol,
+        saver: RolloutCheckpointSaver,
         reconcile_interval_seconds: float = 60,
         reconnect_delay_seconds: float = 5,
     ) -> None:
@@ -42,6 +51,7 @@ class TerminalCompletionNotificationService:
             raise ValueError("终端对账与重连间隔必须大于 0")
         self._terminal_client = terminal_client
         self._session_orchestrator = session_orchestrator
+        self._saver = saver
         self._reconcile_interval_seconds = reconcile_interval_seconds
         self._reconnect_delay_seconds = reconnect_delay_seconds
         self._task: asyncio.Task[None] | None = None
@@ -141,29 +151,52 @@ class TerminalCompletionNotificationService:
                 )
 
         try:
-            await self._session_orchestrator.submit_runtime_event(
-                owner_session_id,
-                internal_message_factory.build(
-                    kind="terminal_execution_completed",
-                    control=(
-                        "后台终端命令已经结束。使用 write_stdin 读取 session_id="
-                        f"{terminal_id} 的最终未消费输出，并根据结果继续完成当前任务。"
-                        "不要仅根据完成通知推断命令成功。"
-                    ),
-                    metadata={
-                        "terminal_completion_event_id": completion_event_id,
-                        "terminal_id": terminal_id,
-                        "command_start_sequence": command_start_sequence,
-                    },
-                ),
-                source_id=f"terminal:{terminal_id}:completion",
-                idempotency_key=completion_event_id,
-                queue_dispatch_policy="after_execution",
-                thread_id=thread_id,
+            source_turn_id = (
+                None if "source_turn_id" not in claim
+                else self._required_string(claim, "source_turn_id")
             )
-            dispatched = True
+            source = None if source_turn_id is None else await asyncio.to_thread(
+                self._saver.turn_initial_queue_input, owner_session_id, thread_id, source_turn_id,
+            )
+            gateway_token = set_current_gateway_id(source.gateway_id if source else None)
+            request_token = set_current_request_id(source.request_id if source else None)
+            try:
+                await self._submit_follow_up(
+                    owner_session_id, thread_id, terminal_id, completion_event_id, command_start_sequence, source_turn_id,
+                )
+                dispatched = True
+            finally:
+                reset_current_request_id(request_token)
+                reset_current_gateway_id(gateway_token)
         finally:
             await run_cleanup_shielded(finish)
+
+    async def _submit_follow_up(
+        self, session_id: str, thread_id: str, terminal_id: str,
+        completion_event_id: str, command_start_sequence: int, source_turn_id: str | None,
+    ) -> None:
+        await self._session_orchestrator.submit_runtime_event(
+            session_id,
+            internal_message_factory.build(
+                kind="terminal_execution_completed",
+                control=(
+                    "后台终端命令已经结束。使用 write_stdin 读取 session_id="
+                    f"{terminal_id} 的最终未消费输出，并根据结果继续完成当前任务。"
+                    "不要仅根据完成通知推断命令成功。"
+                ),
+                metadata={
+                    "terminal_completion_event_id": completion_event_id,
+                    "terminal_id": terminal_id,
+                    "command_start_sequence": command_start_sequence,
+                    "source_turn_id": source_turn_id,
+                },
+            ),
+            source_id=f"terminal:{terminal_id}:completion",
+            idempotency_key=completion_event_id,
+            queue_dispatch_policy="after_execution",
+            thread_id=thread_id,
+            task_trigger="follow_up",
+        )
 
     async def _run(self) -> None:
         while True:

@@ -350,11 +350,12 @@ async def test_busy_task_queues_without_fake_user_turn_and_cancels_unstarted_wor
     assert detail["consumption"] is None
     assert detail["execution_outcome"] == "cancelled"
     assert case.call_count(session_id, thread_id) == 1
+    automation_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='automation'")
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions ORDER BY created_at") == [
-        ("user_turn", user["turn_id"]), ("internal", None),
+        ("turn", user["turn_id"]), ("turn", automation_turn[0]),
     ]
     notice_id, = case.sql(session_id, thread_id,
-        "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='runtime_notice'", (delivery["execution_id"],))[0]
+        "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='task_input'", (delivery["execution_id"],))[0]
     assert (notice_id == delivery["item_id"]) == (context_mode == "event")
     assert case.sql(session_id, thread_id, "SELECT execution_id,job_id,source_item_id,gateway_id FROM runtime_execution_wakeups") == [
         (delivery["execution_id"], delivery["job_id"], notice_id, case.gateway_id),
@@ -439,7 +440,7 @@ async def test_real_backend_restart_reconciles_accepted_action_before_revision_s
     assert (current["lifecycle"], current["revision"], current["definition_revision"]) == ("paused", 3, 2)
     assert current["configuration"] == changed["configuration"]
     assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(int(mode == "context_and_run"),)]
-    assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(int(mode == "context_only"),)]
+    assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
     assert case.call_count(session_id, thread_id) == 1
     await case.restart(hard=False)
     assert await _run(case, task, run) == actual
@@ -663,8 +664,9 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     await _job(case, wakeup[0])
     goal = (await case.client.get(f"/api/v1/sessions/{session_id}/goal")).json()["data"]["goal"]
     assert goal["goal_id"] == response.json()["data"]["goal"]["goal_id"] and goal["status"] == "complete"
-    assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id,outcome FROM executions") == [("internal", None, "completed")]
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+    goal_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='goal'")
+    assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id,outcome FROM executions") == [("turn", goal_turn[0], "completed")]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
     assert case.call_count(session_id, thread_id) == 2 and len(case.requests()) == 2
     # 显式验证 worker 排空，而不是把测试函数结束误记为生命周期完成。
     await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)

@@ -53,7 +53,7 @@ def log_session(session_bundle_factory):
                 execution_id="execution-log",
                 job_id="job-log",
                 admission_idempotency_key="admission-log",
-                execution_origin="user_turn",
+                execution_origin="turn",
                 turn_id="turn-log",
             )
             stack.enter_context(

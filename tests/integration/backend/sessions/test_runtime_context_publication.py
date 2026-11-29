@@ -166,7 +166,7 @@ async def test_busy_publication_waits_for_next_model_preparation_without_new_job
     assert read_bytes.decode().splitlines()[0] in read_result
     assert "sha256:" + hashlib.sha256(read_bytes).hexdigest() in read_result
     assert case.sql(session_id, thread_id,
-        "SELECT execution_origin,turn_id FROM executions") == [("user_turn", accepted["turn_id"])]
+        "SELECT execution_origin,turn_id FROM executions") == [("turn", accepted["turn_id"])]
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM model_calls") == [(2,)]
     assert len(case.requests()) == 2
     case.write_actual("busy-context-only", {"receipt": asdict(receipt), "first_request": before, "second_request": wire})

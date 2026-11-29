@@ -625,10 +625,11 @@ export type TurnDetailBatchRequest = Omit<WorkspaceProtocol.TurnDetailBatchReque
   tool_call_ids?: string[] | null;
   include?: string[];
 };
-export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats"> & {
+export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats" | "task_notice"> & {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
+  started_at?: string | null;
   source_message_ids?: string[];
   merged_job_ids?: string[];
   user_messages?: TurnUserMessage[];
@@ -638,6 +639,7 @@ export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "u
   response_items?: TurnResponseItem[];
   items?: TraceEventDTO[];
   activity_stats?: TurnActivityStats;
+  task_notice?: InternalExecutionDisplayItem | null;
 };
 export type TurnHistoryLoadRequest = Omit<WorkspaceProtocol.TurnHistoryLoadRequest, "turn_ids" | "item_ids" | "tool_call_ids" | "include"> & {
   turn_ids?: string[] | null;
@@ -697,11 +699,12 @@ export type TurnPage = Omit<WorkspaceProtocol.TurnPageDTO, "items" | "next_curso
 };
 export type TurnSummary = Omit<
   WorkspaceProtocol.TurnSummaryDTO,
-  "created_at" | "updated_at" | "completed_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats"
+  "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "task_notice"
 > & {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
+  started_at?: string | null;
   source_message_ids?: string[];
   merged_job_ids?: string[];
   user_messages?: TurnUserMessageSummary[];
@@ -709,6 +712,7 @@ export type TurnSummary = Omit<
   tool_summary?: TurnToolSummary[];
   response_items?: TurnResponseItem[];
   activity_stats?: TurnActivityStats;
+  task_notice?: InternalExecutionDisplayItem | null;
 };
 export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO;
 export type TurnResponseItem = Omit<WorkspaceProtocol.TurnResponseItemDTO, "kind" | "projection" | "status" | "source" | "carrier_type" | "tool_call_id" | "tool_name" | "arguments" | "result" | "context_cursor" | "tool_execution" | "tool_outcome" | "content"> & {

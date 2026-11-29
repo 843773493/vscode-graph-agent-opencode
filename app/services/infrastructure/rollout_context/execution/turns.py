@@ -7,7 +7,9 @@ ports；它们不承担 LangChain/provider projection，也不读取 v1 数据�
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from collections.abc import Mapping
+from contextlib import nullcontext
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text as _now
@@ -19,7 +21,7 @@ from app.domain.itemized.enums import (
     TurnScope,
     TurnStatus,
 )
-from app.domain.itemized.execution_admission import user_turn_admission_payload_hash
+from app.domain.itemized.execution_admission import turn_admission_payload_hash
 from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
     MessageSubmissionConflictError,
@@ -64,7 +66,7 @@ class RolloutTurnsMixin:
         session_id: str,
         *,
         thread_id: str,
-        accepted_ingress_id: str,
+        accepted_ingress_id: str | None,
         acceptance_idempotency_key: str,
         job_id: str,
         admission_idempotency_key: str,
@@ -84,11 +86,13 @@ class RolloutTurnsMixin:
         replay_of_turn_id: str | None = None,
         identity_origin: str = "runtime",
         queue_input: ExecutionQueueInput | None = None,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> dict[str, object]:
         """在同一事务建立 acceptance、Turn、root item 与 initial execution。"""
         session_id = strict_text(session_id, field="session_id")
         owner_thread_id = self._storage.fork_paths.thread_identity(session_id, strict_text(thread_id, field="thread_id"))
-        strict_text(accepted_ingress_id, field="accepted_ingress_id")
+        strict_optional_text(accepted_ingress_id, field="accepted_ingress_id")
+        semantic = SemanticKind.USER_INPUT if accepted_ingress_id is not None else SemanticKind.TASK_INPUT
         strict_text(
             acceptance_idempotency_key,
             field="acceptance_idempotency_key",
@@ -123,8 +127,12 @@ class RolloutTurnsMixin:
             field="replay_of_turn_id",
         )
         strict_text(identity_origin, field="identity_origin")
-        with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with (self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns)
+              if writer_connection is None else nullcontext(writer_connection)) as connection:
+            if writer_connection is None:
+                connection.execute("BEGIN IMMEDIATE")
+            elif not connection.in_transaction:
+                raise RuntimeError("任务准入必须使用活动写事务")
             if connection.execute(
                 "SELECT 1 FROM execution_steers s JOIN executions e ON e.execution_id=s.execution_id "
                 "WHERE s.operation_id=? AND e.session_id=? AND e.thread_id=?",
@@ -197,7 +205,7 @@ class RolloutTurnsMixin:
                         "acceptance identity 索引损坏：一个 ingress/key 命中多个记录"
                     )
                 row = existing[0]
-                existing_ingress_id = strict_text(
+                existing_ingress_id = strict_optional_text(
                     row[0], field="turn_acceptances.accepted_ingress_id"
                 )
                 existing_acceptance_key = strict_text(
@@ -224,7 +232,7 @@ class RolloutTurnsMixin:
                     raise ValueError(
                         "acceptance identity 冲突：同 key/ingress 对应不同 payload"
                     )
-                if existing_branch_id != branch_value:
+                if branch_id is not None and existing_branch_id != branch_value:
                     raise ValueError(
                         "acceptance identity 冲突：同 ingress/key 不能绑定不同 source branch"
                     )
@@ -238,7 +246,7 @@ class RolloutTurnsMixin:
                 existing_admission_hash = strict_text(
                     row[8], field="executions.admission_payload_hash"
                 )
-                expected_admission_hash = user_turn_admission_payload_hash(
+                expected_admission_hash = turn_admission_payload_hash(
                     session_id=session_id,
                     thread_id=owner_thread_id,
                     turn_id=existing_turn_id,
@@ -398,7 +406,8 @@ class RolloutTurnsMixin:
                         execution_id=stored_execution_id, checkpoint_ns=checkpoint_ns,
                     )
                     self.publish_execution_queue_input(connection, admission, queue_input, checkpoint_ns=checkpoint_ns)
-                    self._storage._commit_connection(connection)
+                    if writer_connection is None:
+                        self._storage._commit_connection(connection)
                 return {
                     "turn_id": stored_turn_id,
                     "root_input_item_id": stored_root_item_id,
@@ -421,7 +430,7 @@ class RolloutTurnsMixin:
                         + ":"
                         + owner_thread_id
                         + ":"
-                        + accepted_ingress_id
+                        + (accepted_ingress_id or acceptance_idempotency_key)
                     ).encode("utf-8")
                 ).hexdigest()[:24]
             )
@@ -482,7 +491,7 @@ class RolloutTurnsMixin:
                 )
             admission_job_id = job_id
             admission_key = admission_idempotency_key
-            admission_hash = user_turn_admission_payload_hash(
+            admission_hash = turn_admission_payload_hash(
                 session_id=session_id,
                 thread_id=owner_thread_id,
                 turn_id=turn_value,
@@ -510,12 +519,12 @@ class RolloutTurnsMixin:
             root = CanonicalItemRecord.create(
                 item_sequence=item_sequence,
                 item_id=root_item_value,
-                semantic_kind=SemanticKind.USER_INPUT,
+                semantic_kind=semantic,
                 payload_kind=payload_kind,
                 status=CanonicalItemStatus.COMPLETED,
                 producer_ref={
-                    "producer_kind": "user",
-                    "producer_id": accepted_ingress_id,
+                    "producer_kind": "user" if accepted_ingress_id is not None else "runtime",
+                    "producer_id": accepted_ingress_id or root_item_value.removeprefix("item-"),
                     "invocation_id": execution_id,
                 },
                 payload=payload,
@@ -577,14 +586,14 @@ class RolloutTurnsMixin:
                 timestamp=_now(),
             )
             if materialized is None:
-                raise RuntimeError("acceptance user root 未生成 message projection")
+                raise RuntimeError("任务根未生成 message projection")
             (
                 materialized_sequence,
                 projection_message_id,
                 projection_role,
             ) = materialized
             if materialized_sequence != root_message_sequence:
-                raise RuntimeError("acceptance user root message sequence 冲突")
+                raise RuntimeError("任务根 message sequence 冲突")
             self._storage._upsert_turn(
                 connection,
                 turn_value,
@@ -629,7 +638,7 @@ class RolloutTurnsMixin:
                 )
             timestamp = _now()
             connection.execute(
-                "INSERT INTO turn_acceptances(accepted_ingress_id, acceptance_idempotency_key, session_id, thread_id, turn_id, payload_hash, source_session_id, source_accepted_ingress_id, source_acceptance_idempotency_key, identity_origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO turn_acceptances(accepted_ingress_id, acceptance_idempotency_key, session_id, thread_id, turn_id, payload_hash, source_session_id, source_accepted_ingress_id, source_acceptance_idempotency_key, identity_origin, created_at, task_trigger) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     accepted_ingress_id,
                     acceptance_idempotency_key,
@@ -642,6 +651,7 @@ class RolloutTurnsMixin:
                     source_acceptance_idempotency_key,
                     identity_origin,
                     timestamp,
+                    payload["trigger"] if semantic == SemanticKind.TASK_INPUT else None,
                 ),
             )
             connection.execute(
@@ -707,7 +717,7 @@ class RolloutTurnsMixin:
                         f"active view Turn root identity 冲突: turn_id={turn_value}"
                     )
             connection.execute(
-                "INSERT INTO executions(execution_id, session_id, thread_id, turn_id, execution_origin, job_id, admission_idempotency_key, admission_payload_hash, attempt, execution_ordinal, accepted_ingress_id, outcome, created_at, updated_at) VALUES (?, ?, ?, ?, 'user_turn', ?, ?, ?, 1, 1, ?, 'unknown', ?, ?)",
+                "INSERT INTO executions(execution_id, session_id, thread_id, turn_id, execution_origin, job_id, admission_idempotency_key, admission_payload_hash, attempt, execution_ordinal, accepted_ingress_id, outcome, created_at, updated_at) VALUES (?, ?, ?, ?, 'turn', ?, ?, ?, 1, 1, ?, 'unknown', ?, ?)",
                 (
                     execution_id,
                     session_id,
@@ -738,7 +748,9 @@ class RolloutTurnsMixin:
                     execution_id=execution_id, checkpoint_ns=checkpoint_ns,
                 )
                 self.publish_execution_queue_input(connection, admission, queue_input, checkpoint_ns=checkpoint_ns)
-            self._storage._commit_connection(connection)
+            if writer_connection is None:
+                self._storage._commit_connection(connection)
+                self._storage.notify_thread_task_changed(session_id, owner_thread_id)
             return {
                 "turn_id": turn_value,
                 "root_input_item_id": root.item_id,

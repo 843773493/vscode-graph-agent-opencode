@@ -372,7 +372,7 @@ class RolloutCheckpointQueriesMixin:
             "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 "
             # 当前执行允许晚到 retry；先前用户执行的通知只读取本次接纳前已提交的事实。
             "AND (item.execution_id=? OR execution.session_id=? AND execution.thread_id=? "
-            "AND execution.execution_origin='user_turn' AND item.semantic_kind='runtime_notice' "
+            "AND execution.execution_origin='turn' AND item.semantic_kind='runtime_notice' "
             "AND item.turn_scope='pending_next_turn' AND item.turn_id IS NULL AND item.commit_id<=?) "
             "ORDER BY member.context_ordinal",
             (view_id, admission.execution_id, session_id, thread_id, cursor.commit_id),
@@ -587,9 +587,10 @@ class RolloutCheckpointQueriesMixin:
                             "JOIN context_view_items AS member ON member.view_id = branch.head_view_id AND member.visible = 1 AND member.context_selected=1 "
                             "JOIN item_catalog AS item ON item.item_id = member.item_id "
                             "LEFT JOIN turn_records AS turn ON turn.root_input_item_id = item.item_id "
-                            "LEFT JOIN turn_acceptances AS acceptance ON acceptance.accepted_ingress_id = turn.accepted_ingress_id "
+                            "LEFT JOIN turn_acceptances AS acceptance ON acceptance.session_id = turn.session_id "
+                            "AND acceptance.thread_id = turn.thread_id AND acceptance.turn_id = turn.turn_id "
                             "LEFT JOIN messages AS message ON message.jsonl_offset = item.jsonl_offset AND message.jsonl_length = item.jsonl_length "
-                            "WHERE namespace.checkpoint_ns = ? AND item.semantic_kind = 'user_input' AND item.turn_scope = 'turn_root' "
+                            "WHERE namespace.checkpoint_ns = ? AND item.semantic_kind IN ('user_input','task_input') AND item.turn_scope = 'turn_root' "
                             "ORDER BY member.context_ordinal",
                             (checkpoint_ns,),
                         ).fetchall()

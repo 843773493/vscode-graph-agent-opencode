@@ -9,7 +9,7 @@ from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import (
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.runtime_state import JobRuntimeState
@@ -63,7 +63,7 @@ def execution_service() -> tuple[JobExecutionService, _StepExecutor]:
 @pytest.mark.parametrize(
     "execution_binding",
     [
-        UserExecutionIdentity(
+        TurnExecutionIdentity(
             job_id="job_runtime",
             turn_id="turn_runtime",
             admission_idempotency_key="adm_runtime",
@@ -144,7 +144,7 @@ async def test_auto_title_io_failure_preserves_execution_and_original_diagnostic
     job = JobRuntimeState(
         job_id="job_title", session_id="ses_title", thread_id="thr_title", message="消息",
         agent_id="default", message_id="msg_title", message_created_at="2026-10-25T00:00:00+00:00",
-        execution_binding=UserExecutionIdentity(job_id="job_title", turn_id="turn_title",
+        execution_binding=TurnExecutionIdentity(job_id="job_title", turn_id="turn_title",
                                                 admission_idempotency_key="adm_title"),
     )
     assert await service.run(job) == "已执行"

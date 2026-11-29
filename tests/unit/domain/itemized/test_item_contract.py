@@ -259,7 +259,7 @@ def test_runtime_notice_cannot_masquerade_as_user_turn_root() -> None:
     assert item.producer_ref["producer_kind"] == "runtime"
     with pytest.raises(
         ItemSchemaError,
-        match="turn_root 必须是带 turn_id 的 user_input",
+        match="turn_root 必须是带 turn_id 的用户或任务输入",
     ):
         replace(item, turn_id="turn-runtime-notice", turn_scope="turn_root")
 
@@ -668,14 +668,14 @@ def test_canonical_item_round_trip_rejects_legacy_message_fields(
         CanonicalItemRecord.from_dict(legacy)
 
 
-@pytest.mark.parametrize("format_version", [1, 2, 3.0, True, "3", 4])
+@pytest.mark.parametrize("format_version", [1, 2, 3, 4.0, True, "4", 5])
 def test_canonical_item_rejects_non_exact_format_version(
     user_item: CanonicalItemRecord,
     format_version: object,
 ) -> None:
     raw = user_item.to_dict()
     raw["format_version"] = format_version
-    with pytest.raises(FormatDispatchError, match="v3 item envelope"):
+    with pytest.raises(FormatDispatchError, match="v4 item envelope"):
         CanonicalItemRecord.from_dict(raw)
 
 

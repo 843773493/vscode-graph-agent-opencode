@@ -1,24 +1,26 @@
 import React, { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { t } from "../../../../shared/core/i18n/index.js";
+import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { queuedThreadMessages, threadStatusSyncError, type ThreadStatusInput } from "../../state/threadStatus";
 import QueueDetails from "../chat/pending/PendingQueueBar";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import ComposerQuestions from "./ComposerQuestions";
 import { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
 import type { UserQuestionOwner } from "../../api/userQuestions";
+import type { ChildThreadList } from "../../types/backend";
 import ComposerTaskList, { type ComposerTasks } from "./ComposerTaskList";
 
 export interface ThreadStatusBarProps extends ThreadStatusInput {
   queueActions?: Pick<React.ComponentProps<typeof QueueDetails>, "onClear" | "onRemove" | "onChangePolicy" | "onReorder">;
   submission?: { count: number; attention: boolean; content: React.ReactNode };
   tasks?: ComposerTasks;
+  teams?: { items: Pick<ChildThreadList["teams"][number], "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   questionOwner?: UserQuestionOwner;
 }
 
-type Section = "tasks" | "queue" | "questions";
+type Section = "tasks" | "queue" | "questions" | "teams";
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions, submission, tasks, questionOwner, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions, submission, tasks, teams, questionOwner, ...input }: ThreadStatusBarProps) {
   const queued = queuedThreadMessages(input.conversations);
   const report = useContext(ComposerDiagnosticsContext);
   const [presentation, setPresentation] = useState<{ ids: Section[]; open: Section[] }>({ ids: [], open: [] });
@@ -26,6 +28,7 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, quest
   const syncError = threadStatusSyncError(input);
   useEffect(() => { if (syncError) report(`${t("thread.status.syncFailed")}: ${syncError}`); }, [report, syncError]);
   useEffect(() => { if (tasks?.error) report(`${t("composer.tasks.title")}: ${tasks.error}`); }, [report, tasks?.error]);
+  useEffect(() => { if (teams?.error) report(`${t("child.teams")}: ${teams.error}`); }, [report, teams?.error]);
   const panelPrefix = useId();
   const stack = useRef<HTMLDivElement>(null);
   const triggers = useRef<Partial<Record<Section, HTMLButtonElement | null>>>({});
@@ -43,6 +46,13 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, quest
   if (questions.count > 0) items.push({ id: "questions", title: t("composer.questions.title"),
     label: t("composer.questions.count", questions.count), icon: "codicon-comment-discussion",
     content: presentation.open.includes("questions") ? <ComposerQuestions {...questions} /> : null });
+  if (teams?.items.length) items.push({ id: "teams", title: t("child.teams"), label: t("child.teams"),
+    icon: "codicon-organization", attention: Boolean(teams.error),
+    content: teams.items.map(team => <button key={team.team_id} type="button" className="thread-status-team"
+      onClick={() => teams.onOpen(team.team_id)}>{team.name}
+      {team.running_count + team.queued_count + team.paused_count > 0 ? <small>
+        {t("child.teamActivity", formatNumber(team.running_count), formatNumber(team.queued_count), formatNumber(team.paused_count))}
+      </small> : null}</button>) });
   const ids = items.map(item => item.id);
   // 只在条目增删时协调展示态；普通状态更新保留手动折叠和首次出现顺序。
   if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))) {

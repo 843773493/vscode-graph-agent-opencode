@@ -194,16 +194,11 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                         f"{snapshot.turn_id} status={turn[0]}"
                     )
             execution = connection.execute(
-                "SELECT turn_id, execution_origin FROM executions "
+                "SELECT turn_id FROM executions "
                 "WHERE session_id = ? AND thread_id = ? AND execution_id = ?",
                 (snapshot.session_id, snapshot.thread_id, snapshot.execution_id),
             ).fetchone()
-            if (
-                execution is None
-                or execution[0] != snapshot.turn_id
-                or required_text(execution[1], field="execution.execution_origin")
-                != ("internal" if snapshot.turn_id is None else "user_turn")
-            ):
+            if execution is None or execution[0] != snapshot.turn_id:
                 raise ValueError(
                     "assembly execution 不存在或不属于 snapshot session/thread/Turn"
                 )
@@ -264,10 +259,10 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 ),
             )
             _assert_one_row(cursor, context="context assembly 写入")
-            self._context.executions.bind_steer_in_assembly(connection, snapshot, checkpoint_ns)
             self._write_context_assembly_manifest(
                 connection, snapshot, checkpoint_ns=checkpoint_ns,
             )
+            self._context.executions.bind_steer_in_assembly(connection, snapshot, checkpoint_ns)
             registration = bind_sealed_registration(connection, seal, snapshot_json=snapshot_json)
             if activation_binding is not None:
                 # activation 行与 assembly 行必须原子提交：任何一侧失败都在

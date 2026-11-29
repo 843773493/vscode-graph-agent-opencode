@@ -15,7 +15,7 @@ from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.domain.itemized.execution_admission import (
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.common import MessageRole
@@ -212,8 +212,8 @@ def _running_dispatch(session_id: str, job_id: str) -> JobDispatchSnapshotDTO:
 _UNSET = object()
 
 
-def _user_identity(job_id: str) -> UserExecutionIdentity:
-    return UserExecutionIdentity(job_id=job_id, turn_id=f"turn_{job_id}", admission_idempotency_key=f"adm_{job_id}")
+def _user_identity(job_id: str) -> TurnExecutionIdentity:
+    return TurnExecutionIdentity(job_id=job_id, turn_id=f"turn_{job_id}", admission_idempotency_key=f"adm_{job_id}")
 
 
 class _FakeSession:
@@ -239,7 +239,7 @@ class _FakeMessageService:
         self.created_messages = []
         self.accepted_messages = []
 
-    def accept_user_message(self, message, *, execution_identity, queue_input):
+    def accept_user_message(self, message, *, execution_identity, queue_input, automation_source_id=None):
         assert queue_input.execution_binding == execution_identity
         assert queue_input.message_id == message.message_id
         self.accepted_messages.append((message, execution_identity))

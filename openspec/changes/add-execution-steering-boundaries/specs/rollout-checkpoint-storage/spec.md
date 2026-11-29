@@ -36,7 +36,7 @@ pending／not_applied 输入 SHALL 保留可读历史，但排除在可发送上
 
 ### Requirement: 当前队列记录必须使用 execution 调度语义
 
-当前版本的输入调度持久记录 SHALL 使用 queue dispatch 命名及有效策略，不再写入旧 delivery 名称或工具结果回退标记。rollout 目标 schema 35 覆盖队列与 runtime wakeup 字段，SessionControlStore 目标 schema 21 覆盖通信 inbox／outbox 列；各原 owner 在业务读写前拒绝旧开发结构。历史迁移 SQL 及离线入口保持原来源／目标结构，不因引用当前 schema 常量而误标版本，不新增开发库自动迁移。补充输入引用与普通执行调度由原 owner 持有，不另建兼容表或第二事实源。原已封存请求、canonical payload 及其 hash MUST 保持不可变；支持范围内结构转换只能沿原 owner 版本化迁移完成，未验收开发残留不得由普通读取自动修复。
+当前版本的输入调度持久记录 SHALL 使用 queue dispatch 命名及有效策略，不再写入旧 delivery 名称或工具结果回退标记。rollout owner 登记队列与 runtime wakeup 结构，SessionControlStore 登记通信 inbox／outbox 结构；各原 owner 在业务读写前统一校验各自的当前 schema，拒绝旧开发结构。历史迁移 SQL 及离线入口保持原来源／目标结构，不因引用当前 schema 常量而误标版本，不新增开发库自动迁移。补充输入引用与普通执行调度由原 owner 持有，不另建兼容表或第二事实源。原已封存请求、canonical payload 及其 hash MUST 保持不可变；支持范围内结构转换只能沿原 owner 版本化迁移完成，未验收开发残留不得由普通读取自动修复。
 
 历史 pending v5 的来源 DTO SHALL 冻结实际字段和枚举，不因继承当前 DTO 而改变同一版本含义；测试使用实际来源合同，不以当前控制投影伪造旧格式。原迁移入口及启动调用 SHALL 按已登记的支持来源／目标核验；保留入口不构成支持声明，启动检查不得隐式执行离线导入。未登记到当前目标的转换在写入前明确拒绝并保留原件，不猜测旧策略含义，不以字段别名进入普通业务链路。
 

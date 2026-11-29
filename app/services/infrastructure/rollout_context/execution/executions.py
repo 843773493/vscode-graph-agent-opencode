@@ -29,6 +29,7 @@ from app.domain.itemized.records import (
 from app.domain.itemized.validation import validate_turn_transition
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     execution_lost_tool_results,
+    read_terminal_result,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     load_committed_idempotency_commit,
@@ -186,7 +187,7 @@ class RolloutExecutionsMixin:
                     completion_deadline=completion_deadline,
                 )
             turn = connection.execute(
-                "SELECT status, final_item_id FROM turn_records "
+                "SELECT status, final_item_id, last_execution_id, initial_execution_id FROM turn_records "
                 "WHERE session_id = ? AND thread_id = ? AND turn_id = ?",
                 (session_id, owner_thread_id, turn_id),
             ).fetchone()
@@ -202,11 +203,16 @@ class RolloutExecutionsMixin:
                 raise KeyError(f"execution 不存在或不属于 Turn: {execution_id}")
             if strict_text(
                 execution[1], field="executions.execution_origin"
-            ) != "user_turn":
+            ) != "turn":
                 raise ValueError(
                     "terminal Turn convergence 只接受 user_turn execution: "
                     f"execution_id={execution_id}"
                 )
+            if turn[2] != execution_id:
+                terminal = read_terminal_result(connection, execution_id=execution_id, turn_id=turn_id)
+                if terminal is not None and terminal.outcome == outcome and not items:
+                    return terminal.commit_id
+                raise ValueError(f"Turn 当前 execution 已变化: execution_id={execution_id}")
             current_execution_outcome = strict_text(
                 execution[0], field="executions.outcome"
             )
@@ -540,10 +546,10 @@ class RolloutExecutionsMixin:
                 require_view=True,
             )
             queued = connection.execute("SELECT phase FROM execution_queue WHERE execution_id=?", (execution_id,)).fetchone()
-            if queued == ("queued",):
+            if queued == ("queued",) and turn[3] == execution_id:
                 admission = self._read_execution_admission_connection(connection, session_id=session_id,
                     thread_id=owner_thread_id, execution_id=execution_id, checkpoint_ns=checkpoint_ns)
-                self._publish_queued_user_turn(connection, admission, checkpoint_ns=checkpoint_ns)
+                self._publish_queued_turn(connection, admission, checkpoint_ns=checkpoint_ns)
             timestamp = _now()
             execution_update = connection.execute(
                 "UPDATE executions SET outcome = ?, updated_at = ? "
@@ -666,4 +672,5 @@ class RolloutExecutionsMixin:
                     (_now(),),
                 )
             self._storage._commit_connection(connection)
-            return commit_id
+        self._storage.notify_thread_task_changed(session_id, owner_thread_id)
+        return commit_id

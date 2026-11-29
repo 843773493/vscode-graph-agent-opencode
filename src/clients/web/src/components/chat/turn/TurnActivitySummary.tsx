@@ -28,20 +28,17 @@ export function formatActivityDuration(durationMs: number | null | undefined): s
   return t("chat.activity.seconds", formatNumber(durationMs / 1000, { maximumFractionDigits: durationMs >= 10_000 ? 0 : 1 }));
 }
 
-/** 运行中只从原统计向前计时；真实终态立即使用权威值，不累计并行活动。 */
-function useProcessDuration(scope: string, settled: boolean, duration: number | null | undefined) {
-  const [clock, setClock] = React.useState({scope, duration});
-  const current = React.useRef(clock); current.current = clock;
+/** 活动标题只在本地推进时钟，使用后端持久的首次执行开始。 */
+function useProcessDuration(settled: boolean, duration: number | null | undefined, startedAt?: string) {
+  const start = startedAt ? Date.parse(startedAt) : Number.NaN;
+  const [now, setNow] = React.useState(Date.now);
   React.useEffect(() => {
-    if (settled || duration == null || typeof window === "undefined") return;
-    const previous = current.current;
-    const baseline = previous.scope === scope ? Math.max(duration, previous.duration ?? duration) : duration;
-    const started = performance.now();
-    setClock({scope, duration: baseline});
-    const timer = window.setInterval(() => setClock({scope, duration: baseline + performance.now() - started}), 1000);
+    if (settled || !Number.isFinite(start)) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [scope, settled, duration]);
-  return settled || duration == null || clock.scope !== scope ? duration : Math.max(duration, clock.duration ?? duration);
+  }, [settled, start]);
+  return settled || !Number.isFinite(start) ? duration : Math.max(0, now - start);
 }
 
 function itemNode(item: WorkItem, slot?: string): TranscriptNodeKey {
@@ -144,8 +141,8 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
 }
 
 /** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
-export function ProcessActivity({ process, groups, settled, stats, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, activityItems = [], itemRunning = false, itemStatus, defaultOpen = !settled }: {
-  process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean; stats?: ConversationView["activityStats"];
+export function ProcessActivity({ process, groups, settled, stats, startedAt, sourceLabel, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, activityItems = [], itemRunning = false, itemStatus, defaultOpen = !settled }: {
+  process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean; stats?: ConversationView["activityStats"]; startedAt?: string; sourceLabel?: string;
   usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
   binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
   onForkItem?: (id: string) => void; segment?: string;
@@ -198,7 +195,7 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
   }, [loadDetails, binding?.sourceViewId, binding?.sourceViewRevision, process.kind, process.id]);
   const hasContents = processGroups.length > 0 || (stats?.item_count ?? 0) > 0;
   const toggle = () => { if (open && containsTarget) close(); if (!open) setError(null); setOpen(!open); };
-  const elapsed = useProcessDuration(JSON.stringify(process), settled, stats?.duration_ms);
+  const elapsed = useProcessDuration(settled, stats?.duration_ms, startedAt);
   const duration = !showTiming ? undefined : elapsed == null
     ? (!settled ? t("chat.activity.running") : undefined) : formatActivityDuration(elapsed);
   const statusDetail = status?.detail ? failureSummary(status.detail) : undefined;
@@ -215,7 +212,7 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
     {loadDetails && binding && process.kind !== "stream" && (outline?.beforeCursor || settled && truncated && !outline)
       ? <button type="button" disabled={loading} aria-busy={loading} onClick={() => void fetchOutline(outline?.beforeCursor)}>{t("chat.process.loadEarlier")}</button> : null}
     {error ? <div role="alert" className="chat-inline-error">{failureSummary(error)}</div> : null}
-    {hasContents || status || duration || usage ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={stats?.item_count} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
+    {hasContents || status || duration || usage || sourceLabel ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={stats?.item_count} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
       <button ref={bindHeader} className={`chat-thinking-toggle${!open && activeItem ? " has-live-activity" : ""}`} type="button" {...nodeAttributes(header)} data-transcript-members={JSON.stringify(processGroups.flatMap(group => [
         ...(group.kind === "work" ? [activityGroupNode(group)] : []),
         ...(group.kind === "work" ? group.items : [group.item]).flatMap(item => item.kind === "context_event"
@@ -228,6 +225,7 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
           {duration ? <span className="chat-activity-duration">{duration}</span> : null}
           {stats ? <span className="chat-activity-items">{t("chat.activity.items", formatNumber(stats.item_count))}</span> : null}
           {status ? <span className="chat-activity-status">{status.title}</span> : null}
+          {sourceLabel ? <span className="chat-activity-status">{sourceLabel}</span> : null}
           {usage ? <ResponseUsage {...usage} /> : null}
         </span>
         {!open && activeItem ? <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={itemBaseline} /> : null}
@@ -301,7 +299,9 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
     itemStatus={conversation.messageStream?.connectionStatus !== "connected" ? t("chat.activity.connectionUnconfirmed")
       : conversation.messageStream.streamStatus === "interrupting" ? t("chat.activity.stopping")
       : conversation.messageStream.recovery ? t("chat.activity.connectionUnconfirmed") : undefined}
-    groups={groups} stats={conversation.activityStats} status={historicalBoundaryStatus(conversation)} usage={usage}
+    groups={groups} stats={conversation.activityStats} startedAt={conversation.turnStartedAt}
+    sourceLabel={conversation.taskTrigger ? t(`chat.turn.source.${conversation.taskTrigger}`) : undefined}
+    status={historicalBoundaryStatus(conversation)} usage={usage}
     outline={conversation.activityOutline}
     truncated={conversation.historyTruncated}
     binding={conversation.sourceViewId && conversation.sourceViewRevision !== undefined ? { sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision } : undefined}

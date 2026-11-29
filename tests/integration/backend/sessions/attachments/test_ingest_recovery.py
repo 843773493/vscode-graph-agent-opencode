@@ -20,7 +20,7 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -66,7 +66,7 @@ from app.core.path_utils import build_session_catalog_components, catalog_provid
 from app.core.phase_observer import bind_phase_observer
 from app.core.session_control_store import SessionControlStore
 from app.core.workspace_identity import read_workspace_id
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
 from app.services.business.message_service import MessageService
@@ -118,7 +118,7 @@ with (
     async def send():
         if boundary.startswith("steer-"):
             root_message = await messages.create(session, MessageCreateRequest(content="原始执行"))
-            identity = UserExecutionIdentity(job_id="job_steer_crash", turn_id="turn_steer_crash",
+            identity = TurnExecutionIdentity(job_id="job_steer_crash", turn_id="turn_steer_crash",
                 admission_idempotency_key="adm_steer_crash")
             target = messages.accept_user_message(root_message, execution_identity=identity,
                 queue_input=ExecutionQueueInput(execution_binding=identity,
@@ -132,7 +132,7 @@ with (
                 claim_owner=claim.claim_owner, claim_generation=claim.claim_generation)
         message = await messages.create(session, MessageCreateRequest(content="使用附件", attachments=[attachment]))
         if boundary.startswith("steer-"):
-            messages.accept_execution_steer(message, execution_id=target.cursor.admission.execution_id,
+            messages.accept_execution_steer(message.session_id, message.thread_id, message, execution_id=target.cursor.admission.execution_id,
                 operation_id="steer-attachment-crash", submission_hash="steer-attachment-crash-preimage")
         else:
             accept_queued_message(messages, message)
@@ -277,7 +277,7 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
     case = ingest_case
     if consumer == "steer":
         root = await case.messages.create(SESSION, MessageCreateRequest(content="原执行"))
-        identity = UserExecutionIdentity(job_id="job_steer_target", turn_id="turn_steer_target",
+        identity = TurnExecutionIdentity(job_id="job_steer_target", turn_id="turn_steer_target",
                                          admission_idempotency_key="adm_steer_target")
         target = case.messages.accept_user_message(root, execution_identity=identity, queue_input=ExecutionQueueInput(
             execution_binding=identity, message_id=root.message_id, agent_id="default", model_plan_id="default",
@@ -306,10 +306,10 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
     message = await case.messages.create(SESSION, MessageCreateRequest(content="使用附件", attachments=[attachment]))
     with pytest.raises(RuntimeError, match="injected attachment settlement failure"):
         if consumer == "steer":
-            case.messages.accept_execution_steer(message, execution_id=target.cursor.admission.execution_id,
+            case.messages.accept_execution_steer(message.session_id, message.thread_id, message, execution_id=target.cursor.admission.execution_id,
                 operation_id="steer-attachment", submission_hash="steer-attachment-preimage")
         else:
-            queued_identity = UserExecutionIdentity(
+            queued_identity = TurnExecutionIdentity(
                 job_id="job_settlement", turn_id="turn_settlement", admission_idempotency_key="adm_settlement",
             )
             case.messages.accept_user_message(message, execution_identity=queued_identity, queue_input=ExecutionQueueInput(
@@ -402,7 +402,7 @@ async def test_recovery_releases_only_unaccepted_message_reference(
         )
         case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
     else:
-        queued_identity = UserExecutionIdentity(
+        queued_identity = TurnExecutionIdentity(
             job_id=create_prefixed_id("job"), turn_id=create_prefixed_id("turn"), admission_idempotency_key=create_prefixed_id("adm"),
         )
         case.messages.accept_user_message(message, execution_identity=queued_identity, queue_input=ExecutionQueueInput(

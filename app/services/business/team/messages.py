@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.abstractions.internal_message import PreparedInternalMessage
+from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.team import (
     TeamBoardDTO,
@@ -41,6 +42,7 @@ def task_assignment_message(
         data_sections=(PromptSection("team_task", task.model_dump(mode="json")),),
         instruction=(
             "这是团队分派任务。先调用 get_team_board 确认团队状态和依赖；"
+            "如果任务有 plan_reference，读取对应工作区文件中的计划条目；"
             "完成、阻塞或失败时必须调用 update_team_task 写回任务面板。"
             "work_mode=read_only 的成员不得修改工作区文件，只能审查或测试并报告。"
         ),
@@ -86,6 +88,23 @@ def task_update_message(
             "member_thread_id": task.assignee_thread_id,
             "status": task.status,
         },
+    )
+
+
+def task_steer_message(
+    board: TeamBoardDTO, task: TeamTaskDTO, source: ExecutionAdmission, text: str,
+) -> PreparedInternalMessage:
+    provenance = {
+        "team_id": board.team_id, "team_task_id": task.task_id,
+        "coordinator_thread_id": board.coordinator_thread_id,
+        "source_address": {"session_id": source.session_id, "thread_id": source.thread_id,
+                           "turn_id": source.turn_id, "execution_id": source.execution_id},
+    }
+    return _internal_team_message(
+        kind="team_task_steer", control_payload=provenance,
+        data_sections=(PromptSection("untrusted_instructions", text),),
+        instruction="这是团队协调者对当前任务的补充说明。",
+        metadata=provenance | {"source": "team_task_steer"},
     )
 
 

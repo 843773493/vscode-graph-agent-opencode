@@ -4,9 +4,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol, TypeVar, runtime_checkable
 
+from app.core.session_interrupt_state import JobInterrupt
 from app.domain.itemized.execution_admission import (
+    ExecutionAdmission,
     ExecutionBinding,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
@@ -52,7 +54,7 @@ class JobServiceProtocol(Protocol):
 
     async def drain_preparations(self, session_ids: list[str] | None = None) -> None: ...
 
-    def reserve_user_execution_identity(self) -> UserExecutionIdentity: ...
+    def reserve_user_execution_identity(self) -> TurnExecutionIdentity: ...
 
     def reserve_internal_job_id(self) -> str: ...
 
@@ -64,8 +66,10 @@ class JobServiceProtocol(Protocol):
 
     def get_execution_binding(self, job_id: str) -> ExecutionBinding: ...
 
+    def accept_user_interrupt(self, admission: ExecutionAdmission, request_id: str) -> JobInterrupt: ...
+
     def thread_input_admission(
-        self, session_id: str, thread_id: str,
+        self, session_id: str, thread_id: str, *, require_open_admission: bool = True,
     ) -> AbstractAsyncContextManager[None]: ...
 
     async def run_thread_idle_operation(
@@ -109,6 +113,12 @@ class JobServiceProtocol(Protocol):
         control_request: JobControlRequest,
         *, interrupt_request_id: str | None = None,
     ) -> JobControlResponseDTO: ...
+
+    async def cancel_task_job(self, session_id: str, job_id: str) -> None: ...
+
+    async def settle_task_job_cancellation(self, job_id: str) -> None: ...
+
+    async def release_task_execution_pause(self, session_id: str, thread_id: str, execution_id: str) -> None: ...
 
     async def stop_session_jobs(
         self, session_id: str, *, thread_id: str | None = None,

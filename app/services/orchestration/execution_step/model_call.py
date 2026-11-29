@@ -256,8 +256,8 @@ class StepModelCallAdapter:
             or admission.thread_id != self._thread_id
             or admission.job_id != self._job_id
             or admission.execution_origin
-            not in {"user_turn", "internal"}
-            or (admission.execution_origin == "user_turn")
+            not in {"turn", "internal"}
+            or (admission.execution_origin == "turn")
             != (admission.turn_id is not None)
         ):
             raise RuntimeError(

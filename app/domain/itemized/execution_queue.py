@@ -5,18 +5,26 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from app.domain.itemized.execution_admission import (
     ExecutionAdmissionCursor,
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 
 QueueDispatchPolicy = Literal["after_execution", "after_execution_interrupt"]
 QueueDispatchBoundary = Literal["idle", "execution_finished", "execution_interrupted"]
 ExecutionQueuePhase = Literal["queued", "claimed", "started", "terminal"]
+
+
+class TurnExecutionState(NamedTuple):
+    job_id: str
+    execution_id: str
+    phase: ExecutionQueuePhase
+    outcome: str
+    pause_execution_id: str | None
 
 
 class MessageSubmissionConflictError(ValueError):
@@ -46,7 +54,7 @@ class ExecutionQueueInput:
     background: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.execution_binding, (UserExecutionIdentity, InternalExecutionIntent)):
+        if not isinstance(self.execution_binding, (TurnExecutionIdentity, InternalExecutionIntent)):
             raise TypeError("队列输入必须携带完整 execution binding")
         if (isinstance(self.execution_binding, InternalExecutionIntent)
                 and self.execution_binding.derived_reference is not None):
@@ -72,7 +80,7 @@ class ExecutionQueueInput:
         binding = value.get("execution_binding")
         if not isinstance(binding, dict):
             raise TypeError("队列输入缺少 execution binding")
-        identity = UserExecutionIdentity if "turn_id" in binding else InternalExecutionIntent
+        identity = TurnExecutionIdentity if "turn_id" in binding else InternalExecutionIntent
         return cls(**{**value, "execution_binding": identity(**binding)})
 
 
@@ -92,6 +100,9 @@ class ExecutionQueueRecord:
     idle_eligible: bool
     queue_position: int = 0
     priority: int = 0
+    turn_started_at: str | None = None
+    task_trigger: str | None = None
+    reorderable: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.idle_eligible, bool):
@@ -126,6 +137,15 @@ class ExecutionQueueSnapshot:
     records: tuple[ExecutionQueueRecord, ...]
     revision: int
     pause: ExecutionQueuePause | None = None
+
+
+class ExecutionQueueDispatch(NamedTuple):
+    phase: ExecutionQueuePhase
+    outcome: str
+    queue_dispatch_policy: QueueDispatchPolicy
+    active_job_id: str | None
+    queued_job_ids: tuple[str, ...]
+    revision: int
 
 
 @dataclass(frozen=True, slots=True)

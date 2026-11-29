@@ -10,7 +10,7 @@ from app.abstractions.execution_queue import ExecutionQueueLoad
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionAdmissionCursor,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
@@ -59,10 +59,10 @@ def job_service_factory():
             if job.job_id in records:
                 return records[job.job_id]
             binding = job.execution_binding
-            user = isinstance(binding, UserExecutionIdentity)
+            user = isinstance(binding, TurnExecutionIdentity)
             admission = ExecutionAdmission(job.session_id, job.thread_id,
                 f"execution-{job.job_id}" if user else binding.execution_id,
-                job.job_id, binding.admission_idempotency_key, "user_turn" if user else "internal",
+                job.job_id, binding.admission_idempotency_key, "turn" if user else "internal",
                 binding.turn_id if user else None)
             record = ExecutionQueueRecord(ExecutionAdmissionCursor(admission, len(records) + 1,
                 "acceptance" if user else "execution_admission"), queue_input,
@@ -97,7 +97,7 @@ def job_service_factory():
             binding = job.execution_binding
             return PendingRequestDTO(job_id=identity, execution_binding=binding, message_id=job.message_id,
                 session_id=job.session_id, thread_id=job.thread_id,
-                turn_id=binding.turn_id if isinstance(binding, UserExecutionIdentity) else None,
+                turn_id=binding.turn_id if isinstance(binding, TurnExecutionIdentity) else None,
                 agent_id=job.agent_id, gateway_id=job.gateway_id, request_id=job.request_id,
                 content=job.message, attachments=job.attachments, message_metadata=job.message_metadata,
                 message_created_at=job.message_created_at, enqueue_sequence=record.cursor.commit_id,
@@ -121,7 +121,7 @@ def job_service_factory():
                 job = states[previous.cursor.admission.job_id]
                 if job.status.value not in {"completed", "succeeded", "failed", "cancelled", "timed_out"}:
                     return None
-                if record.queue_dispatch_policy == "after_execution_interrupt" and job.interrupt_request_id is None and not record.idle_eligible:
+                if record.queue_dispatch_policy == "after_execution_interrupt" and job.user_interrupt.request_id is None and not record.idle_eligible:
                     return None
             record = replace(record, phase="claimed", claim_owner="unit-holder", claim_generation=record.claim_generation + 1)
             records[identity] = record
@@ -133,12 +133,13 @@ def job_service_factory():
             handle.close = AsyncMock()
             return handle
 
-        async def snapshot(session_id, thread_id):
+        async def snapshot(session_id, thread_id, *, selected=None):
             loaded = await load(session_id)
-            selected = [record for record in loaded.records if record.cursor.admission.thread_id == thread_id]
+            records_to_project = [record for record in (loaded.records if selected is None else selected.records)
+                                  if record.cursor.admission.thread_id == thread_id and record.phase == "queued"]
             return PendingRequestListDTO(session_id=session_id, thread_id=thread_id,
                 requests=[await project(record, position=position, snapshot_version=loaded.snapshot_version)
-                          for position, record in enumerate(selected)],
+                          for position, record in enumerate(records_to_project)],
                 active_job_id=next((identity for identity, record in records.items()
                     if record.phase in {"claimed", "started"} and record.cursor.admission.thread_id == thread_id), None),
                 snapshot_version=revision, thread_revision=revision)

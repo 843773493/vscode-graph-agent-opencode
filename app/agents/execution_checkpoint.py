@@ -15,7 +15,7 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     checkpoint_messages,
@@ -70,13 +70,13 @@ def checkpoint_accepted_execution_input(
         raise ValueError("执行输入 checkpoint 缺少真实 thread_id")
     if not isinstance(job_id, str) or not job_id:
         raise ValueError("执行输入 checkpoint 缺少真实 job_id")
-    if not isinstance(execution_binding, (UserExecutionIdentity, InternalExecutionIntent)):
+    if not isinstance(execution_binding, (TurnExecutionIdentity, InternalExecutionIntent)):
         raise TypeError("执行输入必须携带 typed execution binding")
     execution_intent = execution_binding if isinstance(execution_binding, InternalExecutionIntent) else None
     if execution_intent is not None and execution_intent.message_id != message_id:
         raise ValueError("internal execution intent 与持久化消息 identity 不一致")
-    if isinstance(execution_binding, UserExecutionIdentity) and execution_binding.job_id != job_id:
-        raise ValueError("user execution identity 的 job_id 与当前 Job 不一致")
+    if isinstance(execution_binding, TurnExecutionIdentity) and execution_binding.job_id != job_id:
+        raise ValueError("任务 Turn 的 job_id 与当前 Job 不一致")
 
     read_message = getattr(checkpointer, "accepted_internal_message" if execution_intent is not None else "accepted_user_message", None)
     if not callable(read_message):
@@ -86,7 +86,7 @@ def checkpoint_accepted_execution_input(
         session_id, thread_id=thread_id, job_id=job_id, message_id=message_id,
         checkpoint_ns=checkpoint_ns, **options,
     )
-    expected_origin = "internal" if execution_intent is not None else "user_turn"
+    expected_origin = "internal" if execution_intent is not None else "turn"
     if not isinstance(admission, ExecutionAdmission):
         raise TypeError("checkpoint saver 返回了非法 execution admission")
     if (
@@ -96,7 +96,7 @@ def checkpoint_accepted_execution_input(
         or admission.admission_idempotency_key != execution_binding.admission_idempotency_key
         or admission.execution_origin != expected_origin
         or (execution_intent is not None and (admission.turn_id is not None or admission.execution_id != execution_intent.execution_id))
-        or (isinstance(execution_binding, UserExecutionIdentity) and admission.turn_id != execution_binding.turn_id)
+        or (isinstance(execution_binding, TurnExecutionIdentity) and admission.turn_id != execution_binding.turn_id)
     ):
         raise RuntimeError(
             "message checkpoint admission 与 SessionThread/job/origin 不一致: "

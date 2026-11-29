@@ -8,7 +8,7 @@ from app.core.job_event_bus import JobEventBus
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.prompting import PromptSection, internal_message_factory
@@ -31,6 +31,8 @@ from tests.unit.services.business.job.test_pending_persistence import (
 from tests.unit.services.business.job.test_pending_persistence import (
     store_factory as store_factory,  # noqa: PLC0414
 )
+
+_MODEL_PLAN_METADATA = {"boxteam_model_plan_id": "default"}
 
 
 class _DummyJobExecutor:
@@ -76,6 +78,7 @@ async def test_thread_pending_reads_keep_exact_active_slot_and_session_controls(
             jobs[message_id] = await service.start_job(
                 session_id, message_id, thread_id=thread_id, message_id=message_id,
                 message_created_at="2026-07-17T00:00:00+00:00",
+                message_metadata=_MODEL_PLAN_METADATA,
             )
 
     aggregate = await service.list_pending(session_id)
@@ -139,6 +142,7 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
         return await service.start_job(
             session_id, content, thread_id=thread_id, message_id=message_id,
             message_created_at=now.isoformat(), execution_binding=binding, queue_dispatch_policy=queue_dispatch_policy,
+            message_metadata=_MODEL_PLAN_METADATA,
         )
 
     active = await accepted("active", "msg_active")
@@ -203,9 +207,10 @@ async def test_job_service_returns_frozen_execution_binding(job_service_factory,
         thread_id="thr_session_execution_binding",
         message_id="msg_user_binding",
         message_created_at="2026-07-17T00:00:00+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     user_binding = service.get_execution_binding(user_job.job_id)
-    assert isinstance(user_binding, UserExecutionIdentity)
+    assert isinstance(user_binding, TurnExecutionIdentity)
     assert user_binding.job_id == user_job.job_id
     assert user_binding.turn_id
     assert user_binding.admission_idempotency_key
@@ -232,6 +237,7 @@ async def test_job_service_returns_frozen_execution_binding(job_service_factory,
         execution_binding=internal_binding,
         message_id=internal_binding.message_id,
         message_created_at="2026-07-17T00:00:01+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     assert service.get_execution_binding(internal_job.job_id) is internal_binding
 
@@ -263,6 +269,7 @@ async def test_internal_job_allocates_one_id_when_reservation_is_absent(job_serv
         execution_binding=execution_binding,
         message_id=execution_binding.message_id,
         message_created_at="2026-07-17T00:00:00+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
 
     assert dispatch.job_id == "job_allocated_once"
@@ -330,6 +337,7 @@ async def test_pending_request_projects_nullable_turn_id_from_execution_binding(
         thread_id=f"thr_{session_id}",
         message_id="msg_active_turn_projection",
         message_created_at="2026-07-17T00:00:00+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     user_job = await service.start_job(
         session_id,
@@ -337,6 +345,7 @@ async def test_pending_request_projects_nullable_turn_id_from_execution_binding(
         thread_id=f"thr_{session_id}",
         message_id="msg_user_turn_projection",
         message_created_at="2026-07-17T00:00:01+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     internal_binding = InternalExecutionIntent(
         message_id="msg_internal_turn_projection",
@@ -350,6 +359,7 @@ async def test_pending_request_projects_nullable_turn_id_from_execution_binding(
         message_id=internal_binding.message_id,
         message_created_at="2026-07-17T00:00:02+00:00",
         execution_binding=internal_binding,
+        message_metadata=_MODEL_PLAN_METADATA,
     )
 
     snapshot = await service.list_pending(session_id)
@@ -361,7 +371,7 @@ async def test_pending_request_projects_nullable_turn_id_from_execution_binding(
     )
     user_binding = service.get_execution_binding(user_job.job_id)
 
-    assert isinstance(user_binding, UserExecutionIdentity)
+    assert isinstance(user_binding, TurnExecutionIdentity)
     assert user_request.turn_id == user_binding.turn_id
     assert user_request.turn_id != user_job.job_id
     assert internal_request.turn_id is None
@@ -369,7 +379,7 @@ async def test_pending_request_projects_nullable_turn_id_from_execution_binding(
 
 def test_execution_bindings_reject_reused_identity_values():
     with pytest.raises(ValueError, match="彼此独立"):
-        UserExecutionIdentity(
+        TurnExecutionIdentity(
             job_id="job_same",
             turn_id="job_same",
             admission_idempotency_key="adm_other",
@@ -396,6 +406,7 @@ async def test_pending_request_uses_safe_display_content(job_service_factory,
         thread_id=f"thr_{session_id}",
         message_id="msg_active",
         message_created_at="2026-07-17T00:00:00+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     prepared = internal_message_factory.build(
         kind="generated_session_result",
@@ -412,7 +423,7 @@ async def test_pending_request_uses_safe_display_content(job_service_factory,
         thread_id=f"thr_{session_id}",
         message_id="msg_internal",
         message_created_at="2026-07-17T00:00:01+00:00",
-        message_metadata=prepared.metadata,
+        message_metadata={**prepared.metadata, **_MODEL_PLAN_METADATA},
     )
 
     snapshot = await service.list_pending(session_id, thread_id=f"thr_{session_id}" if thread_scope else None)
@@ -436,6 +447,7 @@ async def test_stale_policy_update_is_rejected(job_service_factory, monkeypatch,
         thread_id=f"thr_{session_id}",
         message_id="msg_active",
         message_created_at="2026-07-17T00:00:00+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     queued = await service.start_job(
         session_id,
@@ -443,6 +455,7 @@ async def test_stale_policy_update_is_rejected(job_service_factory, monkeypatch,
         thread_id=f"thr_{session_id}",
         message_id="msg_queued",
         message_created_at="2026-07-17T00:00:01+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
 
     with pytest.raises(RuntimeError, match="快照已过期"):
@@ -473,6 +486,7 @@ async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_facto
         thread_id=f"thr_{session_id}",
         message_id="msg_active",
         message_created_at="2026-07-17T00:00:00+00:00",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     await service.start_job(
         session_id,
@@ -481,6 +495,7 @@ async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_facto
         message_id="msg_queued",
         message_created_at="2026-07-17T00:00:01+00:00",
         queue_dispatch_policy="after_execution",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
     await service.start_job(
         session_id,
@@ -489,6 +504,7 @@ async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_facto
         message_id="msg_tail",
         message_created_at="2026-07-17T00:00:02+00:00",
         queue_dispatch_policy="after_execution",
+        message_metadata=_MODEL_PLAN_METADATA,
     )
 
     wait_reason_before = {
@@ -555,6 +571,7 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
             jobs[message_id] = await service.start_job(
                 session_id, message_id, thread_id=thread, message_id=message_id,
                 message_created_at=now.isoformat(), execution_binding=binding,
+                message_metadata=_MODEL_PLAN_METADATA,
             )
     before = await service.list_pending(session_id, thread_id=main)
     sibling = await service.list_pending(session_id, thread_id=child)

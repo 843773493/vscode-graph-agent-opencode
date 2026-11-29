@@ -449,11 +449,6 @@ class ModelCallExecution:
         if admission.session_id != session_id or admission.thread_id != thread_id:
             raise RuntimeError("itemized context request 与当前 execution owner 不一致")
         turn_id = admission.turn_id
-        if (
-            (admission.execution_origin == "user_turn" and turn_id is None)
-            or (admission.execution_origin == "internal" and turn_id is not None)
-        ):
-            raise RuntimeError("itemized context Turn 与 execution admission origin 不一致")
         target_format = _target_format(request.model)
         if self._graph_model_binding is None:
             raise RuntimeError("model-call execution 尚未绑定实际 Agent 图")
@@ -1541,11 +1536,11 @@ class ModelCallExecution:
                                  tools: list[dict[str, object]], *, request: ModelRequest[Any],
                                  known_pending: frozenset[str]) -> ModelResponse[Any]:
         scope = get_current_turn_execution_scope()
-        if scope is None or scope.admission is None or scope.admission.execution_origin != "user_turn":
+        if scope is None or scope.admission is None or scope.admission.turn_id is None:
             return await self._ainvoke(prepared, messages, tools)
         inbox = scope.control_inbox
         if inbox is None:
-            raise RuntimeError("活动用户执行缺少原控制 inbox")
+            raise RuntimeError("活动任务执行缺少原控制 inbox")
         admission = scope.admission
         call_id = prepared["callback_model_call_id"]
 
@@ -1580,8 +1575,8 @@ class ModelCallExecution:
                     # 已发生的真实上游错误优先，不能被同时到达的 steer 掩盖。
                     if invocation.done():
                         invocation.result()
-                    superseded = await pending()
                     scope.model_steer_changed.clear()
+                    superseded = await pending()
                     if superseded or invocation.done():
                         boundary.decision.set_result(not superseded)
                         break
@@ -1618,7 +1613,7 @@ class ModelCallExecution:
     async def _adopt_execution_steers(self, request: ModelRequest[Any]) -> tuple[ModelRequest[Any], frozenset[str]]:
         """调用方已持同一 Session 的读或控制准入。"""
         scope = get_current_turn_execution_scope()
-        if scope is None or scope.admission is None or scope.admission.execution_origin != "user_turn":
+        if scope is None or scope.admission is None or scope.admission.turn_id is None:
             return request, frozenset()
         state = self._graph_request.get()
         if state is None:

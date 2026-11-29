@@ -42,7 +42,7 @@ from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.hashing import canonical_json_bytes, content_hash, sha256_jcs
@@ -272,7 +272,7 @@ class MessageLifetimeCase:
     messages: MessageService
     orchestrator: SessionMessageOrchestrator
     owner: MutationIntentOwner
-    identity: UserExecutionIdentity
+    identity: TurnExecutionIdentity
     started_jobs: list[str]
 
     async def delete_thread(self) -> None:
@@ -294,7 +294,7 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
     store = AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"))
     resolver = store._path_resolver
     thread_id = resolver.main_thread_id(session_id)
-    identity = UserExecutionIdentity(
+    identity = TurnExecutionIdentity(
         job_id=create_prefixed_id("job"), turn_id=create_prefixed_id("turn"),
         admission_idempotency_key=create_prefixed_id("adm"),
     )

@@ -19,7 +19,11 @@ from app.domain.itemized.hashing import (
     payload_content_length,
 )
 from app.domain.itemized.identity.refs import ContextRef, ref_identity
-from app.domain.itemized.records import CanonicalItemRecord, RuntimeNoticePayload
+from app.domain.itemized.records import (
+    CanonicalItemRecord,
+    RuntimeNoticePayload,
+    task_input_notice,
+)
 from app.domain.itemized.runtime import ProvenanceEdge
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     check_resource_target,
@@ -231,12 +235,13 @@ class RolloutItemsMixin:
         )
         self._insert_item_projection(connection, item, commit_recorded_at)
         self._insert_canonical_relations(connection, item)
-        if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE} and isinstance(item.payload, Mapping):
+        payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
+        if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} and isinstance(payload, Mapping):
             # 用户与内部消息的 typed 附件槽在首次 canonical 提交时统一登记。
             # 同一附件的多次使用分别归各 item，不借用 blob owner 的单 item_ref。
-            attachments = item.payload.get("attachments", [])
-            if item.semantic_kind == SemanticKind.RUNTIME_NOTICE and set(item.payload) & {"prompt", "display_part"}:
-                attachments = list(RuntimeNoticePayload.from_dict(item.payload).attachments)
+            attachments = payload.get("attachments", [])
+            if item.semantic_kind != SemanticKind.USER_INPUT and set(payload) & {"prompt", "display_part"}:
+                attachments = list(RuntimeNoticePayload.from_dict(payload).attachments)
             if not isinstance(attachments, list):
                 raise TypeError("canonical attachments 必须是 typed list")
             for ordinal, attachment in enumerate(attachments):
@@ -298,7 +303,7 @@ class RolloutItemsMixin:
             origin = _strict_db_text(admission[1], field="executions.execution_origin")
             if turn_id != admitted_turn_id:
                 raise RuntimeError(f"request item Turn 与 durable execution admission 不一致: execution_id={execution_id}")
-            if origin == "user_turn" and turn_id is None:
+            if origin == "turn" and turn_id is None:
                 raise RuntimeError("user_turn request item admission 缺少真实 Turn")
             if origin == "internal" and turn_id is not None:
                 raise RuntimeError("internal request item admission 必须 Turn-less")

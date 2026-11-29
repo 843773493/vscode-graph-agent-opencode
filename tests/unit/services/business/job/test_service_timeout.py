@@ -9,7 +9,7 @@ from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.prompting import internal_message_factory
 from app.schemas.internal_v2.common import ControlAction, JobStatus
@@ -25,7 +25,7 @@ def _binding(job_id: str, message_id: str, metadata: dict[str, object]):
             message_id=message_id, execution_id=create_prefixed_id("exe"),
             admission_idempotency_key=create_prefixed_id("adm"),
         )
-    return UserExecutionIdentity(
+    return TurnExecutionIdentity(
         job_id=job_id, turn_id=create_prefixed_id("turn"),
         admission_idempotency_key=create_prefixed_id("adm"),
     )

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import load_sql
 from app.domain.itemized.execution_steering import ExecutionSteerReceipt
+from app.domain.itemized.records import RuntimeNoticePayload, task_input_notice
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     read_terminal_result,
 )
@@ -112,7 +113,12 @@ class TurnProjectionReadMixin:
         v2_turns = connection.execute(
             "SELECT tr.turn_id, tr.status, tr.final_item_id, tr.session_id, "
             "tr.thread_id, tr.last_execution_id, e.execution_id, e.session_id, "
-            "e.thread_id, e.turn_id, e.job_id, tr.created_at, tr.updated_at FROM turn_records AS tr "
+            "e.thread_id, e.turn_id, e.job_id, tr.updated_at, tr.root_input_item_id, "
+            "(SELECT MIN(started_at) FROM executions attempt WHERE attempt.session_id=tr.session_id "
+            "AND attempt.thread_id=tr.thread_id AND attempt.turn_id=tr.turn_id), "
+            "acceptance.task_trigger FROM turn_records AS tr "
+            "JOIN turn_acceptances acceptance ON acceptance.session_id=tr.session_id "
+            "AND acceptance.thread_id=tr.thread_id AND acceptance.turn_id=tr.turn_id "
             "LEFT JOIN executions AS e ON e.execution_id = tr.last_execution_id "
             f"WHERE tr.turn_id IN ({placeholders})",
             ids,
@@ -268,13 +274,36 @@ class TurnProjectionReadMixin:
         # TurnRecord 是 v2 的生命周期事实源；旧 turns 行仅保留 message
         # sequence projection，不能覆盖失败、取消或执行丢失等 v2 状态。
         projected_turn_ids: set[str] = set()
+        task_roots = dict(connection.execute(
+            "SELECT tr.root_input_item_id, membership.logical_item_ordinal "
+            "FROM turn_records tr JOIN item_catalog root ON root.item_id=tr.root_input_item_id "
+            "JOIN context_view_items membership ON membership.item_id=root.item_id "
+            f"WHERE tr.turn_id IN ({placeholders}) AND root.semantic_kind='task_input' "
+            "AND json_extract(root.projection_manifest_json, "
+            "'$.extensions.\"boxteam.checkpoint.annotations\".value.structured_prompt_kind')='generated_session_result' "
+            "AND membership.view_id=? AND membership.visible=1",
+            (*ids, view_id),
+        )) if include is None or include & {"user", "internal"} else {}
+        task_notices = {}
+        for item in self.read_items(snapshot.session_id, snapshot.thread_id,
+                                    item_ids=task_roots, snapshot=snapshot) if task_roots else ():
+            notice = task_input_notice(item.payload)
+            if not isinstance(notice, Mapping):
+                continue
+            display = RuntimeNoticePayload.from_dict(notice).display_part
+            if display is not None and display.kind == "generated_session_result":
+                task_notices[item.item_id] = {
+                    "kind": display.kind, "text": display.text, "provenance": display.provenance.to_dict(),
+                    "item_id": item.item_id, "item_sequence": item.item_sequence,
+                    "logical_item_ordinal": task_roots[item.item_id], "created_at": item.created_at,
+                }
         validated_historical_owners: set[tuple[str, str]] = set()
         # turn_records 保存记录自身的执行归属，可能等于当前归属，也可能是由本地冻结 binding 保留的来源归属；只在当前库校验，不重定向源路径。
         current_storage_owner = (snapshot.session_id, snapshot.thread_id)
         for (
             turn_id, status, final_item_id, historical_session_id, historical_thread_id,
             last_execution_id, execution_id, execution_session_id,
-            execution_thread_id, execution_turn_id, job_id, accepted_at, changed_at,
+            execution_thread_id, execution_turn_id, job_id, changed_at, root_item_id, started_at, task_trigger,
         ) in v2_turns:
             turn_id = strict_text(turn_id, field="turn_records.turn_id")
             historical_owner = (
@@ -324,13 +353,17 @@ class TurnProjectionReadMixin:
                 projection["failure"] = terminal.failure
             projection["job_id"] = job_id
             projection["status"] = _V2_TO_HISTORY_STATUS[status]
-            # 消息时钟不代表 Turn 生命周期；未终结时不生成完成耗时。
-            accepted = _required_datetime(accepted_at, field="turn_records.created_at")
+            projection["execution_id"] = last_execution_id
+            projection["root_input_item_id"] = root_item_id
+            projection["task_trigger"] = task_trigger
+            projection["task_notice"] = task_notices.get(root_item_id)
+            started = _required_datetime(started_at, field="executions.started_at") if started_at is not None else None
+            projection["started_at"] = started
             changed = _required_datetime(changed_at, field="turn_records.updated_at")
-            if changed < accepted:
+            if started is not None and changed < started:
                 raise RuntimeError(f"Turn 生命周期时间倒退: {turn_id}")
             projection["activity_stats"]["duration_ms"] = (
-                None if status in {"open", "active"} else (changed - accepted) // timedelta(milliseconds=1)
+                None if status in {"open", "active"} or started is None else (changed - started) // timedelta(milliseconds=1)
             )
             projected_turn_ids.add(turn_id)
             if final_item_id is not None:

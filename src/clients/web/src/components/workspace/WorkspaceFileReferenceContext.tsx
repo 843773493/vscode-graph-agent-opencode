@@ -29,7 +29,7 @@ export type WorkspaceFileReferenceResolution =
   | { status: "error"; message: string };
 
 interface WorkspaceFileReferenceContextValue {
-  resolve: (target: string) => Promise<WorkspaceFileReferenceResolution>;
+  resolve: (target: string, exact?: boolean) => Promise<WorkspaceFileReferenceResolution>;
   open: (
     resolution: Extract<WorkspaceFileReferenceResolution, { status: "resolved" }>,
   ) => void;
@@ -140,7 +140,7 @@ export function WorkspaceFileReferenceProvider({
   children: React.ReactNode;
 }) {
   const resolve = useCallback(
-    async (target: string): Promise<WorkspaceFileReferenceResolution> => {
+    async (target: string, exact = false): Promise<WorkspaceFileReferenceResolution> => {
       if (!workspaceId) return { status: "error", message: t("workspace.fileReference.missingWorkspace") };
       let reference: WorkspaceFileReference | null;
       try {
@@ -159,7 +159,7 @@ export function WorkspaceFileReferenceProvider({
             try {
               return { status: "resolved", content: await getWorkspaceFileContent(apiPort, reference.path, workspaceId) };
             } catch (error: unknown) {
-              if (!(error instanceof HttpRequestError && error.status === 404)
+              if (exact || !(error instanceof HttpRequestError && error.status === 404)
                   || isExplicitWorkspaceFileTarget(reference.path) || reference.path.includes("\\")
                   || reference.path.split("/").includes("..")) throw error;
             }
@@ -171,7 +171,7 @@ export function WorkspaceFileReferenceProvider({
             }
             return { status: "resolved", content: await getWorkspaceFileContent(apiPort, lookup.path, workspaceId) };
           } catch (error: unknown) {
-            return error instanceof HttpRequestError && error.status === 404
+            return !exact && error instanceof HttpRequestError && error.status === 404
               ? { status: "missing" }
               : { status: "error", message: errorMessage(error) };
           }

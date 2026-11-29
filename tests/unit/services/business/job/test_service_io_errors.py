@@ -9,7 +9,7 @@ import sqlite3
 import pytest
 
 from app.core.job_event_bus import EventType
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.lifecycle import transition_job_status
 from app.services.business.job.service import JobState
@@ -74,7 +74,7 @@ async def test_job_io_failure_has_public_reason_and_original_diagnostic(
         thread_id=job_fixture_thread_id(session_id), message="验证 I/O 失败",
         message_id="msg_io_failure", message_created_at="2026-10-25T00:00:00+00:00",
         agent_id="default", status=JobStatus.queued,
-        execution_binding=UserExecutionIdentity(job_id="job_io_failure", turn_id="turn_io_failure",
+        execution_binding=TurnExecutionIdentity(job_id="job_io_failure", turn_id="turn_io_failure",
                                                 admission_idempotency_key="adm_io_failure"),
     )
     service._jobs[job.job_id] = job

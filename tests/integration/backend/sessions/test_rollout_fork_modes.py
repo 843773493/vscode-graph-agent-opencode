@@ -97,8 +97,8 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
-    user_turn_admission_payload_hash,
+    TurnExecutionIdentity,
+    turn_admission_payload_hash,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.hash.request_hash import context_request_hash_preimage
@@ -1278,7 +1278,7 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         root_item_id="item-u1",
         initial_execution_id="execution-turn-1",
         queue_input=ExecutionQueueInput(
-            execution_binding=UserExecutionIdentity("job-turn-1", "turn-1", "admission-turn-1"),
+            execution_binding=TurnExecutionIdentity("job-turn-1", "turn-1", "admission-turn-1"),
             message_id="u1", agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution",
             gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
             created_at=datetime.now(UTC).isoformat(),
@@ -1347,7 +1347,7 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         root_item_id="item-u2",
         initial_execution_id="execution-turn-2",
         queue_input=ExecutionQueueInput(
-            execution_binding=UserExecutionIdentity("job-turn-2", "turn-2", "admission-turn-2"),
+            execution_binding=TurnExecutionIdentity("job-turn-2", "turn-2", "admission-turn-2"),
             message_id="u2", agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution",
             gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
             created_at=datetime.now(UTC).isoformat(),
@@ -7996,7 +7996,7 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
         initial = by_id["execution-retry-initial"]
         retry = by_id[retry_id]
         internal = by_id["execution-internal-notice"]
-        assert initial[2] == retry[2] == "user_turn"
+        assert initial[2] == retry[2] == "turn"
         assert initial[3] == "job-retry-initial" and retry[3] == "job-retry-resumed"
         assert retry[6] == initial[0]
         assert internal[1:4] == (None, "internal", "job-internal-notice")
@@ -8013,7 +8013,7 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
         ).fetchone() == (0,)
         payload_hash = connection.execute("SELECT payload_hash FROM turn_acceptances").fetchone()[0]
         for row in (initial, retry):
-            assert row[5] == user_turn_admission_payload_hash(
+            assert row[5] == turn_admission_payload_hash(
                 session_id=source.session_id, thread_id=source_owner.thread_id, turn_id=row[1],
                 execution_id=row[0], job_id=row[3], admission_idempotency_key=row[4],
                 accepted_ingress_id=row[7], payload_hash=payload_hash,

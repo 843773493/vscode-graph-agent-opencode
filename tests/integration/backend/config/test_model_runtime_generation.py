@@ -131,7 +131,7 @@ def acquire_runtime(runtime_case: RuntimeCase):
         lease = await runtime_case.executor._acquire_step_agent(
             admission=ExecutionAdmission(session_id="session-network", thread_id="thread-network",
                 execution_id=f"execution-{sequence}", job_id=f"job-{sequence}",
-                admission_idempotency_key=f"admission-{sequence}", execution_origin="user_turn", turn_id=f"turn-{sequence}"),
+                admission_idempotency_key=f"admission-{sequence}", execution_origin="turn", turn_id=f"turn-{sequence}"),
             agent_id="default", execution_overrides={}, model_visibility_overrides={}, model_plan=runtime_case.config.freeze_model_plan("default", "default"),
             include_team_tools=False,
         )

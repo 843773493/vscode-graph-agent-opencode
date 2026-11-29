@@ -102,7 +102,13 @@ from app.schemas.internal_v2.session_resource import (
     SessionResourceListDTO,
 )
 from app.schemas.internal_v2.sse import event_responses
-from app.schemas.internal_v2.team import TeamBoardDTO
+from app.schemas.internal_v2.team import (
+    TeamBoardDTO,
+    TeamEventDTO,
+    TeamTaskControlAction,
+    TeamTaskControlRequest,
+    TeamTaskDTO,
+)
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.trace_search import TraceLocationDTO, TraceReferenceDTO
 from app.schemas.internal_v2.workspace import (
@@ -508,19 +514,27 @@ async def list_session_child_threads(
     residency_tracker: Annotated[ThreadResidencyTracker, Depends(get_thread_residency_tracker)],
     saver: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
     team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    teams_only: bool = False,
 ):
     try:
         async with session_service.session_read_admission(session_id):
-            result = await session_service.list_child_threads(session_id)
             main_thread_id = await session_service.resolve_main_thread(session_id)
-            result.teams = await team_service.list_summaries(
-                requester_session_id=session_id, requester_thread_id=main_thread_id,
+            teams = await team_service.list_summaries(
+                requester_session_id=session_id, requester_thread_id=main_thread_id, include_details=not teams_only,
             )
-            outcomes = await run_sync_shielded(
-                saver.runtime_execution_outcomes, session_id,
-                {item.thread_id: item.report_execution_id for item in result.items
-                 if item.report_execution_id is not None and item.admission_state == "bound"},
+            if teams_only:
+                return APIResponse(
+                    data=ChildThreadListDTO(parent_session_id=session_id, items=[], total=0, teams=teams),
+                    request_id=request_id,
+                )
+            result = await session_service.list_child_threads(session_id)
+            result.teams = teams
+            task_times, reports = await run_sync_shielded(
+                saver.child_thread_list_states, session_id,
+                {item.thread_id: item.report_execution_id if item.admission_state == "bound" else None
+                 for item in result.items},
             )
+            result.items.sort(key=lambda item: (task_times.get(item.thread_id, item.created_at), item.thread_id), reverse=True)
             for item in result.items:
                 snapshot = residency_tracker.snapshot(session_id, item.thread_id)
                 item.runtime = ChildThreadRuntimeDTO(
@@ -530,7 +544,7 @@ async def list_session_child_threads(
                     blockers=[{"kind": blocker.kind, "reason": blocker.reason} for blocker in snapshot.blockers],
                 )
                 if item.report_execution_id is not None and item.admission_state == "bound":
-                    item.report_status = outcomes[item.thread_id]
+                    item.report_status, item.report_turn_id = reports[item.thread_id]
                     if item.report_status in {"completed", "completed_empty"}:
                         item.status = "completed"
                     elif item.report_status in {"failed", "cancelled", "interrupted", "execution_lost"}:
@@ -559,6 +573,78 @@ async def get_session_team_board(
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except (RuntimeError, TimeoutError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/{session_id}/teams/{team_id}/membership-events", response_model=APIResponse[list[TeamEventDTO]])
+async def list_session_team_membership_events(
+    session_id: CanonicalSessionId,
+    team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
+    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+):
+    try:
+        async with session_service.session_read_admission(session_id):
+            events = await team_service.recent_membership_changes(session_id, team_id)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except (RuntimeError, TimeoutError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=events, request_id=request_id)
+
+
+@router.post(
+    "/{session_id}/teams/{team_id}/members/{thread_id}/{action}",
+    response_model=APIResponse[TeamBoardDTO],
+)
+async def change_session_team_membership(
+    session_id: CanonicalSessionId,
+    team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
+    thread_id: CanonicalThreadId,
+    action: Literal["join", "leave"],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+):
+    try:
+        result = await team_service.change_membership(
+            session_id=session_id, team_id=team_id, child_thread_id=thread_id, join=action == "join",
+        )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except (SessionDeletionPendingError, ValueError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/{session_id}/teams/{team_id}/tasks/{task_id}/control/{action}", response_model=APIResponse[TeamTaskDTO])
+async def control_session_team_task(
+    session_id: CanonicalSessionId,
+    team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
+    task_id: Annotated[str, Path(pattern=r"^ttask_[0-9a-f]{32}$")],
+    action: TeamTaskControlAction,
+    payload: TeamTaskControlRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
+    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+):
+    try:
+        thread_id = await session_service.resolve_main_thread(session_id)
+        result = await team_service.control_task(
+            session_id=session_id, thread_id=thread_id, team_id=team_id, task_id=task_id,
+            action=action, expected_execution_id=payload.expected_execution_id,
+        )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except (SessionDeletionPendingError, ClientStateConflictError, ValueError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
@@ -1259,11 +1345,14 @@ async def interrupt_session(
     request_id: Annotated[str, Depends(get_request_id)],
     session_stop_service: Annotated[SessionStopService, Depends(get_session_stop_service)],
     thread_id: CanonicalThreadId | None = None,
+    execution_id: Annotated[str | None, Query(min_length=1, description="只打断指定执行，不应用会话资源停止策略")] = None,
 ):
     try:
-        result = await session_stop_service.interrupt(session_id=session_id, thread_id=thread_id)
+        result = await session_stop_service.interrupt(session_id=session_id, thread_id=thread_id, execution_id=execution_id)
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except ValueError as e:

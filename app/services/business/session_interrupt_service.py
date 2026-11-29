@@ -6,16 +6,13 @@ from datetime import UTC, datetime
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_read import SessionThreadReaderProtocol
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import EventType
 from app.core.session_interrupt_state import SessionInterruptState
 from app.core.turn_execution_scope import (
     TurnControlCoordinator,
     TurnExecutionScopeRegistry,
-)
-from app.domain.itemized.execution_admission import (
-    InternalExecutionIntent,
-    UserExecutionIdentity,
 )
 from app.schemas.internal_v2.common import ControlAction
 from app.schemas.internal_v2.job import JobControlRequest
@@ -47,7 +44,7 @@ class SessionInterruptService:
         self._execution_scope_registry = execution_scope_registry
 
     async def interrupt(
-        self, session_id: str, *, thread_id: str | None = None,
+        self, session_id: str, *, thread_id: str | None = None, execution_id: str | None = None,
     ) -> SessionInterruptResultDTO:
         # 仅在解析身份时持有读准入；JobService 自有准入不可嵌套同一 Session gate。
         async with self._session_service.session_read_admission(session_id):
@@ -56,10 +53,10 @@ class SessionInterruptService:
                 if thread_id is None
                 else await self._session_service.resolve_thread(session_id, thread_id)
             )
-        return await self._interrupt_thread(session_id, target_thread)
+        return await self._interrupt_thread(session_id, target_thread, execution_id)
 
     async def _interrupt_thread(
-        self, session_id: str, thread_id: str,
+        self, session_id: str, thread_id: str, execution_id: str | None,
     ) -> SessionInterruptResultDTO:
         # 活动执行已在 Job owner 内；停止准入内不能恢复队列或申请新的 preparation。
         jobs = await self._job_service.list()
@@ -73,42 +70,19 @@ class SessionInterruptService:
             None,
         )
         if active_job is None:
+            if execution_id is not None:
+                raise ClientStateConflictError("打断目标已不再执行，请刷新后重试")
             raise ValueError(f"SessionThread {session_id}/{thread_id} 当前没有正在运行的任务")
 
         # 选中后冻结 Job，绑定已消失时明确失败，不能重选后继执行或其它 Thread。
-        execution_binding = self._job_service.get_execution_binding(active_job.job_id)
-        admission = self._message_service.execution_admission_for_job(
-            session_id, thread_id=thread_id, job_id=active_job.job_id,
-        )
-        if (
-            (admission.session_id, admission.thread_id, admission.job_id)
-            != (session_id, thread_id, active_job.job_id)
-            or admission.admission_idempotency_key != execution_binding.admission_idempotency_key
-        ):
-            raise RuntimeError(f"中断目标与 execution admission 归属不一致: {session_id}/{thread_id}/{active_job.job_id}")
-
-        if isinstance(execution_binding, UserExecutionIdentity):
-            if (execution_binding.job_id != active_job.job_id
-                    or admission.turn_id != execution_binding.turn_id
-                    or admission.execution_origin != "user_turn"):
-                raise RuntimeError(
-                    "active Job 与 user execution identity 不一致: "
-                    f"job_id={active_job.job_id!r} "
-                    f"identity_job_id={execution_binding.job_id!r}"
-                )
-            turn_id = execution_binding.turn_id
-        elif isinstance(execution_binding, InternalExecutionIntent):
-            if (admission.execution_id != execution_binding.execution_id
-                    or admission.turn_id is not None
-                    or admission.execution_origin != "internal"
-                    or active_job.message_id != execution_binding.message_id):
-                raise RuntimeError("中断目标与 internal execution identity 不一致")
-            turn_id = None
-        else:
-            raise TypeError(
-                "JobService 返回了非法 execution binding: "
-                f"{type(execution_binding).__name__}"
-            )
+        record = self._message_service.execution_queue_record(session_id, thread_id, active_job.job_id)
+        admission = record.cursor.admission
+        if execution_id is not None and admission.execution_id != execution_id:
+            raise ClientStateConflictError("打断目标已不再执行，请刷新后重试")
+        if record.input.execution_binding != self._job_service.get_execution_binding(admission.job_id):
+            raise RuntimeError(f"活动 Job 与原准入绑定不一致: {admission.job_id}")
+        turn_id = admission.turn_id
+        registry = self._execution_scope_registry
 
         state = SessionInterruptState.get(session_id, thread_id=thread_id)
         phase = state.phase or "text"
@@ -120,27 +94,17 @@ class SessionInterruptService:
 
         def prepare_cancellation(*, reminder_persisted: bool = False) -> None:
             nonlocal cancellation_prepared
-            # durable accept 后、取消信号前同步发布；runner 收尾必须先看到该身份。
-            SessionInterruptState.set(
-                session_id, thread_id=thread_id,
-                interrupt_request_id=interrupt_request_id,
-                cancellation_reason="user_requested",
-            )
+            interrupt = self._job_service.accept_user_interrupt(admission, interrupt_request_id)
             cancellation_prepared = True
             if not reminder_persisted:
                 self._append_user_interrupt_reminder(
                     session_id=session_id, thread_id=thread_id,
                     execution_id=admission.execution_id, phase=phase,
-                    tool_name=tool_name, interrupted_at=interrupted_at,
+                    tool_name=tool_name, interrupted_at=interrupted_at, interrupt_request_id=interrupt_request_id,
                 )
-            SessionInterruptState.set(
-                session_id, thread_id=thread_id,
-                user_interrupt_reminder_injected=True,
-            )
+            interrupt.reminder_persisted = True
 
         try:
-            message_stream = None
-            control_inbox = None
             if turn_id is None:
                 reminder, metadata = self._user_interrupt_reminder_payload(
                     phase=phase, tool_name=tool_name, interrupted_at=interrupted_at,
@@ -162,6 +126,8 @@ class SessionInterruptService:
                 if accepted is None:
                     if not isinstance(result, str):
                         raise RuntimeError("内部中断缺少接受事实或终态拒绝")
+                    if execution_id is not None:
+                        raise ClientStateConflictError("打断目标已结束，请刷新后重试")
                     return SessionInterruptResultDTO(
                         execution_id=admission.execution_id,
                         session_id=session_id, thread_id=thread_id, job_id=active_job.job_id,
@@ -169,29 +135,22 @@ class SessionInterruptService:
                         interrupt_request_id=interrupt_request_id, phase=phase,
                         tool_name=tool_name, interrupted_at=interrupted_at,
                     )
-                if self._execution_scope_registry is not None:
-                    await self._execution_scope_registry.cancel(admission.execution_id, "user_requested")
-            if turn_id is not None:
+                if registry is not None:
+                    await registry.cancel(admission.execution_id, "user_requested")
+            else:
                 message_stream = await self._message_stream_store.open(
                     session_id=session_id,
-                    thread_id=active_job.thread_id,
+                    thread_id=thread_id,
                     turn_id=turn_id,
-                    job_id=active_job.job_id,
+                    job_id=admission.job_id,
+                    execution_id=admission.execution_id,
+                    started_at=record.turn_started_at,
                 )
-                control_inbox = (
-                    self._execution_scope_registry.get_inbox(message_stream.turn_stream_id)
-                    if self._execution_scope_registry is not None
-                    else None
-                )
-                scope = (
-                    self._execution_scope_registry.get(message_stream.turn_stream_id)
-                    if self._execution_scope_registry is not None
-                    else None
-                )
-                if control_inbox is not None and scope is not None:
+                scope = registry.get(message_stream.turn_stream_id) if registry is not None else None
+                if scope is not None and scope.control_inbox is not None:
                     interrupt_event = await TurnControlCoordinator(
                         scope=scope,
-                        inbox=control_inbox,
+                        inbox=scope.control_inbox,
                         writer=message_stream,
                     ).submit_interrupt(
                         command_id=interrupt_request_id,
@@ -209,7 +168,15 @@ class SessionInterruptService:
                         },
                         event_id=interrupt_request_id,
                     )
+                    if interrupt_event["type"] != "interrupt.rejected":
+                        try:
+                            prepare_cancellation()
+                        finally:
+                            if registry is not None:
+                                await registry.cancel(message_stream.turn_stream_id, "user_requested")
                 if interrupt_event["type"] == "interrupt.rejected":
+                    if execution_id is not None:
+                        raise ClientStateConflictError("打断目标已结束，请刷新后重试")
                     stream_state = await self._message_stream_store.get_state(
                         message_stream.turn_stream_id
                     )
@@ -224,15 +191,6 @@ class SessionInterruptService:
                         tool_name=tool_name,
                         interrupted_at=interrupted_at,
                     )
-            if turn_id is not None and (control_inbox is None or scope is None):
-                try:
-                    prepare_cancellation()
-                finally:
-                    if message_stream is not None and self._execution_scope_registry is not None:
-                        await self._execution_scope_registry.cancel(
-                            message_stream.turn_stream_id,
-                            "user_requested",
-                        )
         finally:
             # 接受身份发布后，即使 reminder 或 scope hook 失败，也必须通知已冻结的 Job。
             if cancellation_prepared:
@@ -257,7 +215,7 @@ class SessionInterruptService:
             )
 
         return SessionInterruptResultDTO(
-                        execution_id=admission.execution_id,
+            execution_id=admission.execution_id,
             session_id=session_id,
             thread_id=thread_id,
             job_id=active_job.job_id,
@@ -277,10 +235,11 @@ class SessionInterruptService:
         phase: str,
         tool_name: str | None,
         interrupted_at: datetime,
+        interrupt_request_id: str,
     ) -> bool:
         reminder, metadata = self._user_interrupt_reminder_payload(
             phase=phase, tool_name=tool_name, interrupted_at=interrupted_at,
-            interrupt_request_id=SessionInterruptState.get(session_id, thread_id=thread_id).interrupt_request_id,
+            interrupt_request_id=interrupt_request_id,
         )
         injected = self._message_service.submit_system_reminder(
             session_id=session_id,

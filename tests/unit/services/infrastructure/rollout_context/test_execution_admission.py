@@ -23,6 +23,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     internal_execution_request_preimage,
 )
+from app.domain.itemized.execution_steering import SteerConflictError
 from app.domain.itemized.hashing import content_hash, sha256_jcs
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
@@ -124,6 +125,19 @@ def notice_turn_factory(saver: RolloutCheckpointSaver) -> Callable[[str], Execut
             SESSION_ID, thread_id=thread_id, execution_id=execution_id,
         )
     return accept
+
+
+def test_steer_rejects_accepted_turn_before_execution_starts(
+    saver: RolloutCheckpointSaver, notice_turn_factory: Callable[[str], ExecutionAdmission],
+) -> None:
+    admission = notice_turn_factory("not-started")
+    with pytest.raises(SteerConflictError, match="当前执行尚未开始"):
+        saver.accept_execution_steer(
+            SESSION_ID, admission.thread_id, execution_id=admission.execution_id,
+            operation_id="steer-not-started", message_id="msg-steer-not-started",
+            submission_hash=sha256_jcs("补充要求"), payload="补充要求", payload_kind="text",
+        )
+    assert saver.execution_steer_snapshot(SESSION_ID, admission.thread_id).pending == ()
 
 
 @pytest.mark.parametrize("timing", ["prior_before_acceptance", "prior_after_acceptance", "current_after_acceptance"])
@@ -249,6 +263,7 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
             )
             message = _internal_notice(intent.message_id)
             message.response_metadata["created_at"] = created_at
+            message.response_metadata["boxteam_model_plan_id"] = "default"
             accepted.append(saver.commit_runtime_source_wakeup(
                 wakeup, source_kind="generated_session_result", intent=intent, message=message,
             ))
@@ -336,6 +351,18 @@ def test_internal_admission_creates_turnless_execution_and_reuses_exact_identity
     )
 
     assert first == repeated == expected
+    with pytest.raises(SteerConflictError, match="目标执行不存在或不属于当前 Thread"):
+        saver.accept_execution_steer(
+            SESSION_ID, thread_id, execution_id="unknown-execution", operation_id="steer-unknown",
+            message_id="steer-unknown-message", submission_hash=sha256_jcs("补充要求"),
+            payload="补充要求", payload_kind="text",
+        )
+    with pytest.raises(SteerConflictError, match="没有已准入的任务 Turn"):
+        saver.accept_execution_steer(
+            SESSION_ID, thread_id, execution_id=first.execution_id, operation_id="steer-turnless",
+            message_id="steer-turnless-message", submission_hash=sha256_jcs("补充要求"),
+            payload="补充要求", payload_kind="text",
+        )
     assert asdict(first) == {
         "session_id": SESSION_ID, "thread_id": thread_id,
         "execution_id": expected.execution_id, "job_id": expected.job_id,
@@ -643,7 +670,7 @@ def test_user_turn_admission_hash_binds_acceptance_payload_without_conflating_ha
         execution_id="execution-user-admission",
         job_id="job-user-admission",
         admission_idempotency_key="admission-user-admission",
-        execution_origin="user_turn",
+        execution_origin="turn",
         turn_id="turn-user-admission",
     )
     assert saver.execution_admission_for_job(
@@ -688,7 +715,8 @@ def test_accepted_user_reader_returns_matching_admission_and_keeps_frozen_checks
         else:
             db.execute("UPDATE turn_records SET root_input_item_id='missing-other-root' WHERE turn_id='turn-other'")
             db.execute("UPDATE turn_records SET root_input_item_id='item-message-other' WHERE turn_id='turn-original'")
-    with pytest.raises(RuntimeError, match="preimage|已接受用户根输入"):
+    error = ("preimage" if corruption == "preimage" else "已接受的任务根输入与 Turn/acceptance 不一致")
+    with pytest.raises(RuntimeError, match=error):
         saver.accepted_user_message(SESSION_ID, thread_id=thread_id, job_id="job-original",
                                     message_id="message-original", checkpoint_ns=checkpoint_ns)
 

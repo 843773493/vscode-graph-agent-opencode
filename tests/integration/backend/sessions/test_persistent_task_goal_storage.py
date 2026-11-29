@@ -485,7 +485,7 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
         assert created["goal_id"] == goal_id and created["token_budget"] == 345
         original, = _sql(case.workspace, session_id, thread_id,
                         "SELECT execution_id,job_id,turn_id,execution_origin,outcome FROM executions")
-        assert original[1] == sent["job_id"] and original[3] == "user_turn"
+        assert original[1] == sent["job_id"] and original[3] == "turn"
         assert original[4] == ("unknown" if phase == "inflight_model" else "completed")
         assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(0,)]
         assert case.call_count(session_id, thread_id) == 2
@@ -525,12 +525,15 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
         assert goal["status"] == "complete"
         assert goal["goal_id"] == goal_id and goal["objective"] == created["objective"] and goal["token_budget"] == 345
         assert set(_goal_state(case, session_id)["accounted_jobs"]) == {wakeup[1]} and wakeup[0] == f"goal:{goal_id}:state"
-        assert _sql(case.workspace, session_id, thread_id,
-                    "SELECT execution_id,job_id,turn_id,execution_origin,outcome FROM executions ORDER BY created_at") == [
-                        (*original[:4], "execution_lost" if phase == "inflight_model" else "completed"),
-                        (wakeup[2], wakeup[1], None, "internal", "completed"),
-                    ]
-        assert _sql(case.workspace, session_id, thread_id, "SELECT turn_id FROM turn_records") == [(original[2],)]
+        executions = _sql(case.workspace, session_id, thread_id,
+                          "SELECT execution_id,job_id,turn_id,execution_origin,outcome FROM executions ORDER BY created_at")
+        assert executions[0] == (*original[:4], "execution_lost" if phase == "inflight_model" else "completed")
+        goal_execution, goal_job, goal_turn, origin, outcome = executions[1]
+        assert (goal_execution, goal_job, origin, outcome) == (wakeup[2], wakeup[1], "turn", "completed")
+        assert goal_turn and goal_turn != original[2]
+        assert set(_sql(case.workspace, session_id, thread_id, "SELECT turn_id FROM turn_records")) == {
+            (original[2],), (goal_turn,),
+        }
         models = _sql(case.workspace, session_id, thread_id,
                       "SELECT model_call_id,execution_id FROM model_calls ORDER BY created_at")
         assert models == [*before_models, (complete_call, wakeup[2]), (final_call, wakeup[2])]
@@ -613,7 +616,7 @@ async def test_goal_restart_before_continuation_acceptance_does_not_lose_activat
                 "SELECT graph_revision FROM thread_catalog WHERE thread_id=?",
                 (thread_id,),
             ).fetchone() == (18,)
-        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
         await case.restart(hard=True)
         assert (await _goal(case, session_id))["goal_id"] == goal_id
         assert (await _goal(case, session_id))["status"] == "complete"
@@ -697,7 +700,7 @@ async def test_goal_inflight_model_restart_preserves_loss_pause_and_new_objectiv
             assert len(wakeups) == 1 and goal["tokens_used"] == 0
         count = 3 if operation == "objective" else 1
         assert case.call_count(session_id, thread_id) == count
-        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(len(wakeups),)]
         await case.restart(hard=True)
         assert (await _goal(case, session_id))["status"] == expected
         assert case.call_count(session_id, thread_id) == count
@@ -815,7 +818,7 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
         result, = [message for message in messages if message.get("role") == "tool"]
         assert result["tool_call_id"] == call["id"] and json.loads(result["content"]) == read_result
         assert case.call_count(session_id, thread_id) == 3
-        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
         await case.restart(hard=True)
         assert await _goal(case, session_id) == goal
         assert case.call_count(session_id, thread_id) == 3
@@ -877,7 +880,7 @@ async def test_goal_restart_after_execution_before_continuation_record_reconcile
         assert {job_id: account["tokens"] for job_id, account in _goal_state(case, session_id)["accounted_jobs"].items()} == {
             wakeups[0][1]: 11, wakeups[1][1]: 22,
         }
-        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(2,)]
         await case.restart(hard=True)
         assert (await _goal(case, session_id))["status"] == "complete"
         assert case.call_count(session_id, thread_id) == 3

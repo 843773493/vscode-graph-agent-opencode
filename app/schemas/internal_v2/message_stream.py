@@ -214,6 +214,8 @@ class MessageStreamSnapshotDTO(_MessageStreamDTO):
     workspace_id: str | None = Field(default=None, min_length=1)
     terminal_commit_id: int | None = Field(default=None, ge=1)
     terminal_outcome: str | None = None
+    execution_id: str | None = None
+    started_at: str | None = None
     snapshot_seq: int = Field(ge=0)
     stream_status: StreamStatus
     agent_loop_status: str = Field(min_length=1)

@@ -302,10 +302,10 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
   });
 });
 
-  test("汇报入口只回传当前 Session 精确 child/execution 来源，DOM 不暴露来源身份", () => {
+  test("汇报入口只回传当前 Session 精确 child/Turn 来源，DOM 不暴露来源身份", () => {
     installVirtuosoEnvironment();
     const source: InternalDisplayProvenance = {
-      source_session_id: "session-1", source_thread_id: "child-private", source_execution_id: "execution-private",
+      source_session_id: "session-1", source_thread_id: "child-private", source_turn_id: "turn-private", source_execution_id: "execution-private",
     };
     const display: InternalExecutionDisplayItem = {
       kind: "generated_session_result", text: "子线程已提交报告。", item_id: "notice-private", item_sequence: 1,
@@ -335,7 +335,7 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
       { ...source, source_session_id: "copied-source-session" },
       { ...source, source_thread_id: "thread-main" },
       { ...source, source_thread_id: undefined },
-      { ...source, source_execution_id: undefined },
+      { ...source, source_turn_id: undefined },
     ]) {
       act(() => { item = create(renderItem(invalid)); });
       expect(item.root.findAllByType("button")).toHaveLength(0);

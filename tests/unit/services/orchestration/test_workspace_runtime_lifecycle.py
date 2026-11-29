@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,7 +16,7 @@ from app.core.path_utils import get_session_path_resolver, workspace_context
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionAdmissionCursor,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
@@ -94,7 +95,7 @@ class EmptyExecutionQueueService:
     def add_started(self, event: JobCreatedEvent) -> None:
         payload = event.payload
         binding = payload.execution_binding
-        assert isinstance(binding, UserExecutionIdentity)
+        assert isinstance(binding, TurnExecutionIdentity)
         created_at = payload.message_created_at.isoformat()
         queue_input = ExecutionQueueInput(
             execution_binding=binding,
@@ -112,7 +113,7 @@ class EmptyExecutionQueueService:
             execution_id=f"execution-{event.job_id}",
             job_id=event.job_id,
             admission_idempotency_key=binding.admission_idempotency_key,
-            execution_origin="user_turn",
+            execution_origin="turn",
             turn_id=binding.turn_id,
         )
         record = ExecutionQueueRecord(
@@ -261,7 +262,7 @@ async def test_force_interrupt_persists_event_and_cancels_job(pending_checkpoint
         status=JobStatus.running,
         task=task,
         thread_id=create_prefixed_id("thr"),
-        execution_binding=UserExecutionIdentity(job_id="job_running", turn_id=create_prefixed_id("turn"), admission_idempotency_key=create_prefixed_id("adm")),
+        execution_binding=TurnExecutionIdentity(job_id="job_running", turn_id=create_prefixed_id("turn"), admission_idempotency_key=create_prefixed_id("adm")),
     )
     jobs._jobs[job.job_id] = job
     jobs._thread_current_job[(job.session_id, job.thread_id)] = job.job_id
@@ -372,7 +373,7 @@ def _created_request(session_id: str, thread_id: str, job_id: str) -> JobCreated
             session_id=session_id, thread_id=thread_id, message=f"原始消息 {thread_id}",
             agent_id="default", message_id=create_prefixed_id("msg"),
             message_created_at=datetime.now(UTC),
-            execution_binding=UserExecutionIdentity(
+            execution_binding=TurnExecutionIdentity(
                 job_id=job_id, turn_id=create_prefixed_id("turn"),
                 admission_idempotency_key=create_prefixed_id("adm"),
             ),
@@ -383,7 +384,7 @@ def _created_request(session_id: str, thread_id: str, job_id: str) -> JobCreated
 @pytest.mark.asyncio
 @pytest.mark.parametrize("thread_role", ["main", "child"])
 async def test_startup_restores_only_the_matching_created_and_started_owner(
-    tmp_path: Path, session_bundle_factory, session_lifecycle_guard,
+    tmp_path: Path, session_bundle_factory, session_lifecycle_guard, monkeypatch: pytest.MonkeyPatch,
     recovery_inspectors, thread_role: str,
 ) -> None:
     session_id = "ses_019c70f868da751480de63aa344e28c9"
@@ -398,6 +399,8 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
         tmp_path=tmp_path,
         terminal_status_writer=writer, session_lifecycle_guard=session_lifecycle_guard,
     )
+    # 此用例只登记合成队列身份，真实消息流恢复另由持久队列集成用例验证。
+    monkeypatch.setattr(runtime._message_stream_store, "has_requested_interrupt", AsyncMock(return_value=False))
     request = _created_request(session_id, thread_id, "job-owner-match")
     # 同 owner 的重复 created/started 保持原恢复身份，不造成第二个 Job。
     for _ in range(2):

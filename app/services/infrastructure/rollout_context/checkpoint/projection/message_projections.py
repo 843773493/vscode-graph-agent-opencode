@@ -76,6 +76,7 @@ class RolloutMessageProjectionMixin:
             return None
         if item.semantic_kind not in {
             SemanticKind.USER_INPUT.value,
+            SemanticKind.TASK_INPUT.value,
             SemanticKind.RUNTIME_NOTICE.value,
             SemanticKind.ASSISTANT_OUTPUT.value,
             SemanticKind.REASONING.value,
@@ -141,6 +142,7 @@ class RolloutMessageProjectionMixin:
         )
         expected_role = {
             SemanticKind.USER_INPUT.value: "user",
+            SemanticKind.TASK_INPUT.value: "user",
             SemanticKind.RUNTIME_NOTICE.value: "user",
             SemanticKind.ASSISTANT_OUTPUT.value: "assistant",
             SemanticKind.REASONING.value: "assistant",
@@ -228,7 +230,7 @@ class RolloutMessageProjectionMixin:
                 catalog_length,
                 len(content_bytes),
                 _hash_bytes(content_bytes),
-                "internal" if item.semantic_kind == SemanticKind.RUNTIME_NOTICE else "visible",
+                "internal" if item.semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} else "visible",
                 commit_id,
                 timestamp,
             ),

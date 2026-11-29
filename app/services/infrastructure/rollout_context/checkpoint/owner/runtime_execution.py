@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime
@@ -22,13 +22,17 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionTerminalResult,
     InternalExecutionIntent,
+    TaskTrigger,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
     ExecutionCompletionPage,
+    ExecutionQueueDispatch,
     ExecutionQueueInput,
     ExecutionQueuePause,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
+    TurnExecutionState,
 )
 from app.domain.itemized.execution_steering import (
     ExecutionSteerReceipt,
@@ -40,7 +44,11 @@ from app.domain.itemized.mutation_intents import (
     ApplySourceLifecycleDecision,
     MutationIntentOwner,
 )
-from app.domain.itemized.records import CanonicalItemRecord, InternalDisplayProvenance
+from app.domain.itemized.records import (
+    CanonicalItemRecord,
+    InternalDisplayProvenance,
+    task_input_notice,
+)
 from app.domain.itemized.runtime import ModelCallRecord
 from app.domain.itemized.runtime_wakeup import (
     RuntimeExecutionProgress,
@@ -96,11 +104,12 @@ class RuntimeExecutionOwnerMixin:
     def accept_execution_steer(self, session_id: str, thread_id: str, *, execution_id: str,
                                operation_id: str, message_id: str, submission_hash: str,
                                payload: object, payload_kind: str,
-                               extensions: Mapping[str, object] | None = None) -> ExecutionSteerReceipt:
+                               extensions: Mapping[str, object] | None = None,
+                               source_execution_id: str | None = None) -> ExecutionSteerReceipt:
         return self._storage.executions.accept_execution_steer(
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
             message_id=message_id, submission_hash=submission_hash, payload=payload,
-            payload_kind=payload_kind, extensions=extensions,
+            payload_kind=payload_kind, extensions=extensions, source_execution_id=source_execution_id,
         )
 
     def execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
@@ -157,6 +166,9 @@ class RuntimeExecutionOwnerMixin:
     def execution_queue_before_dispatch(self, record: ExecutionQueueRecord) -> bool:
         return self._storage.executions.execution_queue_before_dispatch(record)
 
+    def turn_initial_queue_input(self, session_id: str, thread_id: str, turn_id: str) -> ExecutionQueueInput:
+        return self._storage.executions.turn_initial_queue_input(session_id, thread_id, turn_id)
+
     def execution_queue_owners(self, *, session_id: str | None) -> tuple[MutationIntentOwner, ...]:
         return self._storage.checkpoints.list_checkpoint_owners(session_id=session_id)
 
@@ -165,6 +177,9 @@ class RuntimeExecutionOwnerMixin:
 
     def execution_queue_revision(self, session_id: str, thread_id: str) -> int:
         return self._storage.executions.execution_queue_revision(session_id, thread_id)
+
+    def execution_queue_dispatch(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueDispatch:
+        return self._storage.executions.execution_queue_dispatch(session_id, thread_id, job_id)
 
     def execution_queue_record(
         self, session_id: str, thread_id: str, job_id: str, *, snapshot: RolloutReadSnapshot | None = None,
@@ -215,13 +230,13 @@ class RuntimeExecutionOwnerMixin:
                 item = storage._read_canonical_item_from_catalog(
                     connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=item_id,
                 )
-                if item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE} or item.producer_ref["producer_id"] != message_id:
+                if item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} or item.producer_ref["producer_id"] != message_id:
                     raise RuntimeError("附件消息身份与 canonical 输入不一致")
                 admission = self._storage.executions._read_execution_admission_connection(
                     connection, session_id=session_id, thread_id=thread_id, execution_id=row[0], checkpoint_ns="",
                 )
                 cursor = self._storage.executions.execution_admission_cursor(admission, connection=connection)
-                if admission.execution_origin == "user_turn":
+                if admission.execution_origin == "turn":
                     if item.turn_scope == TurnScope.TURN_MEMBER:
                         accepted = connection.execute(
                             "SELECT item_id FROM execution_steers WHERE item_id=? AND execution_id=?",
@@ -242,7 +257,8 @@ class RuntimeExecutionOwnerMixin:
                     "SELECT resource_uri FROM item_resource_references WHERE item_id=? "
                     "AND resource_kind='attachment' ORDER BY reference_ordinal", (item_id,),
                 ))
-                attachments = item.payload.get("attachments", []) if isinstance(item.payload, Mapping) else []
+                payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
+                attachments = payload.get("attachments", []) if isinstance(payload, Mapping) else []
                 if references != tuple(entry["file_id"] for entry in attachments):
                     raise RuntimeError("canonical 附件正文与使用索引不一致")
                 projected = self._storage.attachment_projection.project_attachment_payload(session_id, thread_id, {"attachments": list(attachments)})
@@ -447,6 +463,7 @@ class RuntimeExecutionOwnerMixin:
         intent: InternalExecutionIntent, message: HumanMessage,
         state_message: PreparedInternalMessage | None = None,
         background: bool = False,
+        task_trigger: TaskTrigger | None = None,
     ) -> RuntimeExecutionWakeup:
         notice, _request = self._internal_execution_input(intent, message)
         if notice is None:
@@ -473,6 +490,7 @@ class RuntimeExecutionOwnerMixin:
         return self._storage.executions.commit_runtime_source_wakeup(
             decision, notice, wakeup, queue_input=queue_input,
             state_decision=state, state_item=None if state is None else source_lifecycle_item(state),
+            task_trigger=task_trigger,
         )
 
     def runtime_wakeup_for_admission(
@@ -605,15 +623,27 @@ class RuntimeExecutionOwnerMixin:
     def runtime_execution_outcome(self, session_id: str, thread_id: str, execution_id: str) -> str:
         return self._storage.executions.runtime_execution_outcome(session_id, thread_id, execution_id)
 
-    def runtime_execution_outcomes(self, session_id: str, executions: Mapping[str, str]) -> dict[str, str]:
-        """同批复用已核验的线程路径，结果仍从每个线程的权威 rollout 库读取。"""
+    def turn_execution_states(
+        self, session_id: str, thread_id: str, turn_ids: Collection[str],
+    ) -> dict[str, TurnExecutionState]:
+        return self._storage.executions.turn_execution_states(session_id, thread_id, turn_ids)
+
+    def child_thread_list_states(
+        self, session_id: str, children: Mapping[str, str | None],
+    ) -> tuple[dict[str, datetime], dict[str, tuple[str, str | None]]]:
+        """同批复用已核验的线程路径，分别返回最近任务时间与初始执行状态。"""
         resolver = self._storage.storage._path_resolver
+        executions = self._storage.executions
+        times, reports = {}, {}
         with resolver.thread_resolution_scope():
-            resolver.resolve_thread_nodes(session_id, list(executions))
-            return {
-                thread_id: self.runtime_execution_outcome(session_id, thread_id, execution_id)
-                for thread_id, execution_id in executions.items()
-            }
+            resolver.resolve_thread_nodes(session_id, list(children))
+            for thread_id, report_id in children.items():
+                accepted_at, report = executions.child_thread_list_state(session_id, thread_id, report_id)
+                if accepted_at is not None:
+                    times[thread_id] = accepted_at
+                if report is not None:
+                    reports[thread_id] = report
+        return times, reports
 
     def execution_progress(self, session_id: str, thread_id: str, *, job_id: str, execution_id: str) -> RuntimeExecutionProgress:
         return self._storage.executions.execution_progress(session_id, thread_id, job_id=job_id, execution_id=execution_id)
@@ -629,12 +659,36 @@ class RuntimeExecutionOwnerMixin:
             wakeup, dispatch_generation=dispatch_generation, receipt=receipt, error=error,
         )
 
+    def accept_seed_turn(
+        self, session_id: str, *, thread_id: str, execution_id: str, queue_input: ExecutionQueueInput,
+        reference: dict[str, object], message: HumanMessage,
+    ) -> None:
+        """从创建 owner 的冻结 seed 建立唯一任务根，并保留引用用于审计。"""
+        binding = queue_input.execution_binding
+        if not isinstance(binding, TurnExecutionIdentity):
+            raise TypeError("seed 必须绑定任务 Turn")
+        seed, _ = self._internal_execution_input(
+            InternalExecutionIntent(queue_input.message_id, execution_id, binding.admission_idempotency_key), message,
+        )
+        if seed is None:
+            raise RuntimeError("seed 缺少 canonical 输入")
+        self.accept_turn(
+            session_id, thread_id=thread_id, accepted_ingress_id=None, job_id=binding.job_id,
+            acceptance_idempotency_key=binding.admission_idempotency_key,
+            admission_idempotency_key=binding.admission_idempotency_key,
+            turn_id=binding.turn_id, initial_execution_id=execution_id, root_item_id=seed.item_id,
+            payload_kind="structured_content",
+            payload={"trigger": "seed", "source_id": f"thread-seed:{reference['creation_idempotency_key']}",
+                     "input": seed.payload, "reference": reference},
+            extensions=seed.extensions, provenance_relations=seed.provenance_relations, queue_input=queue_input,
+        )
+
     def accept_turn(
         self,
         session_id: str,
         *,
         thread_id: str,
-        accepted_ingress_id: str,
+        accepted_ingress_id: str | None,
         acceptance_idempotency_key: str,
         job_id: str,
         admission_idempotency_key: str,
@@ -655,7 +709,7 @@ class RuntimeExecutionOwnerMixin:
         identity_origin: str = "runtime",
         queue_input: ExecutionQueueInput | None = None,
     ) -> dict[str, object]:
-        """在 checkpoint owner 内接受一个真实用户 Turn。"""
+        """在 checkpoint owner 内接受独立对话任务并建立 Turn。"""
         return self._storage.executions.accept_turn(
             session_id,
             thread_id=thread_id,
@@ -860,13 +914,17 @@ class RuntimeExecutionOwnerMixin:
         thread_id: str,
         job_id: str,
         checkpoint_ns: str = "",
+        pause_id: str | None = None,
+        expected_execution_id: str | None = None,
+        resume_notice: ApplySourceLifecycleDecision | None = None,
     ) -> dict[str, object]:
         return self._storage.executions.resume_turn(
             session_id,
             turn_id=turn_id,
             thread_id=thread_id,
             job_id=job_id,
-            checkpoint_ns=checkpoint_ns,
+            checkpoint_ns=checkpoint_ns, pause_id=pause_id,
+            expected_execution_id=expected_execution_id, resume_notice=resume_notice,
         )
 
     def mark_execution_lost(

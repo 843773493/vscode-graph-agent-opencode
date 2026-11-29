@@ -11,8 +11,9 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
+from app.domain.itemized.execution_queue import ExecutionQueueSnapshot
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.pending_request import (
@@ -84,7 +85,7 @@ class JobPendingRequestController:
         if job.queue_dispatch_policy is None:
             raise RuntimeError(f"待处理 Job 缺少 queue_dispatch_policy: job_id={job.job_id}")
         execution_binding = job.execution_binding
-        if isinstance(execution_binding, UserExecutionIdentity):
+        if isinstance(execution_binding, TurnExecutionIdentity):
             turn_id = execution_binding.turn_id
         elif isinstance(execution_binding, InternalExecutionIntent):
             turn_id = None
@@ -119,7 +120,7 @@ class JobPendingRequestController:
             metadata = {**message.metadata, "boxteam_model_plan_id": job.message_metadata.get("boxteam_model_plan_id")}
         display = project_message_for_display(content, metadata)
         return PendingRequestDTO(
-            **reference.model_dump(), content=display.content, attachments=list(attachments),
+            **reference.model_dump(), content=display.content, attachments=list(attachments) if display.visible else [],
             message_created_at=created_at, message_metadata=display.metadata,
         )
 
@@ -130,8 +131,18 @@ class JobPendingRequestController:
         return next((value for key, value in current_jobs.items() if key[0] == session_id), None)
 
     async def list(
-        self, session_id: str, *, thread_id: str | None = None,
+        self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
     ) -> PendingRequestListDTO:
+        if thread_id is not None and self._execution_queue is not None:
+            # 先读取权威顺序和 CAS 版本，再短暂读取本地等待原因。
+            snapshot = await self._execution_queue.snapshot(session_id, thread_id, selected=selected)
+            async with self._lock:
+                entries = {job_id: self._pending_queue.entry(job_id)
+                           for job_id in self._pending_queue.queued_job_ids(session_id, thread_id)}
+                return snapshot.model_copy(update={"requests": [request.model_copy(update={
+                    "waiting_reason": entries[request.job_id].waiting_reason,
+                    "last_dispatch_boundary": entries[request.job_id].last_dispatch_boundary,
+                }) if request.job_id in entries else request for request in snapshot.requests]})
         async with self._lock:
             return await self._snapshot_unlocked(session_id, thread_id=thread_id)
 
@@ -177,15 +188,6 @@ class JobPendingRequestController:
     async def _snapshot_unlocked(
         self, session_id: str, *, thread_id: str | None = None,
     ) -> PendingRequestListDTO:
-        if thread_id is not None and self._execution_queue is not None:
-            # 顺序与 CAS 版本来自同一次权威快照，不能给旧内存顺序配上新版本。
-            snapshot = await self._execution_queue.snapshot(session_id, thread_id)
-            entries = {self._get_jobs()[job_id].message_id: self._pending_queue.entry(job_id)
-                       for job_id in self._pending_queue.queued_job_ids(session_id, thread_id)}
-            return snapshot.model_copy(update={"requests": [request.model_copy(update={
-                "waiting_reason": entries[request.message_id].waiting_reason,
-                "last_dispatch_boundary": entries[request.message_id].last_dispatch_boundary,
-            }) if request.message_id in entries else request for request in snapshot.requests]})
         jobs = self._get_jobs()
         requests = []
         for position, job_id in enumerate(

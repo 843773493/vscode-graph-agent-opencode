@@ -20,7 +20,7 @@ import pytest
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import session_artifact_uri
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.records import user_input_payload
 from app.schemas.internal_v2.message import (
@@ -60,7 +60,7 @@ def _accept_legacy_attachment(container: AppContainer, message: MessageDTO, atta
         message_id=message.message_id, display_content=None, attachments=[attachment],
         message_created_at=created_at, message_metadata={},
     )
-    identity = UserExecutionIdentity(
+    identity = TurnExecutionIdentity(
         job_id=create_prefixed_id("job"), turn_id=create_prefixed_id("turn"),
         admission_idempotency_key=create_prefixed_id("adm"),
     )

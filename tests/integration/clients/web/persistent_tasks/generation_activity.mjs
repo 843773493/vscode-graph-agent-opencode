@@ -50,7 +50,7 @@ try {
   await panel.getByText("暂无运行记录。", { exact: true }).waitFor();
   for (const [id, phase, details] of [
     ["generation-created", "task.generation.session_created_before_record", { task_id: task.task_id }],
-    ["generation-executing", "thread.runtime.acquired", { execution_origin: "user_turn" }],
+    ["generation-executing", "thread.runtime.acquired", { execution_origin: "turn" }],
   ]) {
     await testControl({ action: "arm_match", barrier_id: id, phase, details }); barriers.add(id);
   }

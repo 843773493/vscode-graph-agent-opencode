@@ -1529,7 +1529,7 @@ def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart
         execution_id=str(replay["initial_execution_id"]),
     )
     assert (admission.session_id, admission.thread_id, admission.execution_origin, admission.turn_id) == (
-        case.owner.session_id, case.owner.thread_id, "user_turn", replay["turn_id"],
+        case.owner.session_id, case.owner.thread_id, "turn", replay["turn_id"],
     )
     assert case.connection.execute(
         "SELECT root_input_item_id, initial_execution_id, replay_of_turn_id, status "

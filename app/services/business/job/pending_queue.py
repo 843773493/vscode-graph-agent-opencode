@@ -151,6 +151,25 @@ class JobPendingQueue:
     def peek_head(self, session_id: str, thread_id: str) -> QueueEntry | None:
         return self._thread_head_entry(session_id, thread_id)
 
+    def reorder(self, session_id: str, thread_id: str, ordered_ids: tuple[str, ...]) -> None:
+        waiting = self._waiting.get(session_id)
+        if not waiting:
+            return
+        in_thread = self.queued_job_ids(session_id, thread_id)
+        existing = set(in_thread)
+        reordered_ids = tuple(job_id for job_id in ordered_ids if job_id in existing)
+        reordered = set(reordered_ids)
+        replacement = iter(reordered_ids)
+        # 新准入或撤回可以同时发生。只交换本次持久快照和镜像共有的项。
+        self._waiting[session_id] = deque(
+            next(replacement) if job_id in reordered else job_id for job_id in waiting
+        )
+        for position, job_id in enumerate(self.queued_job_ids(session_id, thread_id)):
+            entry = self._entries[job_id]
+            if job_id != in_thread[position]:
+                entry.waiting_reason = None
+                self._sync_positional_waiting_reason(entry, is_head=position == 0)
+
     def update_policy(
         self,
         session_id: str,

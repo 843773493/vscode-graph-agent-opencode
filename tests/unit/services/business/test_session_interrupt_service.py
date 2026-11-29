@@ -15,15 +15,16 @@ from app.agents.tool_invocation_context import ThreadRuntimeBinding
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver, workspace_context
-from app.core.session_interrupt_state import SessionInterruptState
+from app.core.session_interrupt_state import JobInterrupt, SessionInterruptState
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.turn_execution_scope import AgentControlInbox, TurnExecutionScopeRegistry
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
+from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import ControlAction, JobStatus, RunMode
@@ -74,17 +75,18 @@ class FakeJobService:
     def __init__(
         self,
         job: JobDTO,
-        execution_binding: InternalExecutionIntent | UserExecutionIdentity | None = None,
+        execution_binding: InternalExecutionIntent | TurnExecutionIdentity | None = None,
         control_status: JobStatus = JobStatus.cancelling,
     ) -> None:
         self.job = job
         self.control_status = control_status
-        self.execution_binding = execution_binding or UserExecutionIdentity(
+        self.execution_binding = execution_binding or TurnExecutionIdentity(
             job_id=job.job_id,
             turn_id=f"turn:{job.job_id}",
             admission_idempotency_key=f"admission:{job.job_id}",
         )
         self.control_requests: list[JobControlRequest] = []
+        self.user_interrupt = JobInterrupt()
 
     async def list(self, session_id: str | None = None) -> list[JobDTO]:
         if session_id is None or self.job.session_id == session_id:
@@ -94,10 +96,15 @@ class FakeJobService:
     def get_execution_binding(
         self,
         job_id: str,
-    ) -> InternalExecutionIntent | UserExecutionIdentity:
+    ) -> InternalExecutionIntent | TurnExecutionIdentity:
         if job_id != self.job.job_id:
             raise KeyError(job_id)
         return self.execution_binding
+
+    def accept_user_interrupt(self, admission: ExecutionAdmission, request_id: str) -> JobInterrupt:
+        assert admission.job_id == self.job.job_id
+        self.user_interrupt.request_id = request_id
+        return self.user_interrupt
 
     async def control(
         self,
@@ -107,6 +114,7 @@ class FakeJobService:
     ) -> JobControlResponseDTO:
         if job_id != self.job.job_id:
             raise AssertionError(f"意外的 job_id: {job_id}")
+        assert interrupt_request_id == self.user_interrupt.request_id
         self.control_requests.append(control_request)
         return JobControlResponseDTO(
             job_id=job_id,
@@ -122,7 +130,7 @@ class FakeJobService:
 async def test_reminder_failure_still_cancels_frozen_job_and_registered_scope(registration):
     session_id = "ses_019b782883b57e5b8a8f9d1b7645266d"
     thread_id = "thr_019bef80066f7038ae8e88ccb2e5e2eb"
-    binding = UserExecutionIdentity(job_id="job_cancel", turn_id="turn_cancel", admission_idempotency_key="admission_cancel")
+    binding = TurnExecutionIdentity(job_id="job_cancel", turn_id="turn_cancel", admission_idempotency_key="admission_cancel")
     job = JobDTO(
         job_id=binding.job_id, message_id="msg_cancel", session_id=session_id, thread_id=thread_id,
         mode=RunMode.single_agent, status=JobStatus.running, entry_agent="default",
@@ -131,10 +139,13 @@ async def test_reminder_failure_still_cancels_frozen_job_and_registered_scope(re
     jobs = FakeJobService(job, execution_binding=binding)
     failure = RuntimeError("reminder 写入失败")
     messages = SimpleNamespace(
-        execution_admission_for_job=Mock(return_value=SimpleNamespace(
-            session_id=session_id, thread_id=thread_id, job_id=binding.job_id,
-            admission_idempotency_key=binding.admission_idempotency_key,
-            execution_id="execution_cancel", turn_id=binding.turn_id, execution_origin="user_turn",
+        execution_queue_record=Mock(return_value=SimpleNamespace(
+            cursor=SimpleNamespace(admission=ExecutionAdmission(
+                session_id=session_id, thread_id=thread_id, job_id=binding.job_id,
+                admission_idempotency_key=binding.admission_idempotency_key,
+                execution_id="execution_cancel", turn_id=binding.turn_id, execution_origin="turn",
+            )),
+            input=SimpleNamespace(execution_binding=binding), turn_started_at=None,
         )),
         submit_system_reminder=Mock(side_effect=failure),
     )
@@ -158,14 +169,13 @@ async def test_reminder_failure_still_cancels_frozen_job_and_registered_scope(re
             await service.interrupt(session_id)
         assert caught.value is failure
         assert [request.action for request in jobs.control_requests] == [ControlAction.cancel]
-        state = SessionInterruptState.get(session_id, thread_id=thread_id)
-        assert state.interrupt_request_id and state.cancellation_reason == "user_requested"
-        assert not state.user_interrupt_reminder_injected
+        assert jobs.user_interrupt.request_id
+        assert not jobs.user_interrupt.reminder_persisted
         assert writer.commit.await_count == 1
         if scope is not None:
             assert scope.cancellation_signal.reason == "user_requested"
         if registration == "inbox":
-            assert inbox.get(state.interrupt_request_id).status == "consumed"
+            assert inbox.get(jobs.user_interrupt.request_id).status == "consumed"
     finally:
         if scope is not None:
             await scope.close()
@@ -182,6 +192,14 @@ def _thread_binding(
     )
 
 
+def _queue_input(binding: TurnExecutionIdentity | InternalExecutionIntent, message_id: str) -> ExecutionQueueInput:
+    return ExecutionQueueInput(
+        execution_binding=binding, message_id=message_id, agent_id="default", model_plan_id="default",
+        queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+        created_at="2026-10-04T00:00:00+00:00",
+    )
+
+
 def _accept_user_execution(
     saver: RolloutCheckpointSaver,
     binding: ThreadRuntimeBinding,
@@ -189,10 +207,11 @@ def _accept_user_execution(
     job_id: str,
     message_id: str,
     content: str,
-) -> tuple[UserExecutionIdentity, ExecutionAdmission, HumanMessage]:
+) -> tuple[TurnExecutionIdentity, ExecutionAdmission, HumanMessage]:
     turn_id = f"turn:{job_id}"
     execution_id = f"execution:{job_id}"
     admission_key = f"admission:{job_id}"
+    identity = TurnExecutionIdentity(job_id=job_id, turn_id=turn_id, admission_idempotency_key=admission_key)
     saver.accept_turn(
         binding.session_id,
         thread_id=binding.thread_id,
@@ -204,16 +223,12 @@ def _accept_user_execution(
         turn_id=turn_id,
         root_item_id=f"item-{message_id}",
         initial_execution_id=execution_id,
+        queue_input=_queue_input(identity, message_id),
     )
     admission = saver.execution_admission(
         binding.session_id,
         thread_id=binding.thread_id,
         execution_id=execution_id,
-    )
-    identity = UserExecutionIdentity(
-        job_id=job_id,
-        turn_id=turn_id,
-        admission_idempotency_key=admission_key,
     )
     return identity, admission, HumanMessage(content=content, id=message_id)
 
@@ -254,6 +269,7 @@ def _admit_internal_execution(
         job_id=job_id,
         intent=intent,
         message=message,
+        queue_input=_queue_input(intent, message_id),
     )
     return intent, admission, message
 
@@ -389,7 +405,7 @@ async def test_user_interrupt_injects_system_reminder_before_task_cancel(
     assert result.tool_name == tool_name
     assert job_service.control_requests
     assert job_service.control_requests[0].action == ControlAction.cancel
-    assert SessionInterruptState.get(session_id, thread_id=binding.thread_id).user_interrupt_reminder_injected is True
+    assert job_service.user_interrupt.reminder_persisted
     assert event_bus.events
     assert event_bus.events[-1]["event_type"] == "session_interrupted"
 
@@ -438,10 +454,12 @@ async def test_user_interrupt_injects_system_reminder_before_task_cancel(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True])
 async def test_user_interrupt_submits_reminder_without_existing_checkpoint(
     tmp_path,
     session_bundle_factory,
     interrupt_sessions,
+    resume: bool,
 ) -> None:
     session_id = "ses_019c75960c0c763d844344c4deaada6e"
     job_id = "job_user_interrupt_missing_checkpoint"
@@ -449,7 +467,7 @@ async def test_user_interrupt_submits_reminder_without_existing_checkpoint(
 
     saver = RolloutCheckpointSaver(sessions_dir=tmp_path)
     binding = _thread_binding(tmp_path, session_id)
-    execution_binding, _admission, _user_message = _accept_user_execution(
+    execution_binding, admission, _user_message = _accept_user_execution(
         saver,
         binding,
         job_id=job_id,
@@ -460,6 +478,30 @@ async def test_user_interrupt_submits_reminder_without_existing_checkpoint(
     message_stream_store = MessageStreamStore(
         path_resolver=get_session_path_resolver(tmp_path),
     )
+    claim = saver.claim_execution_queue(session_id, binding.thread_id, job_id=job_id,
+        claim_owner="interrupt-test", previous_generation=0)
+    saver.start_execution_queue(session_id, binding.thread_id, job_id=job_id,
+        claim_owner="interrupt-test", claim_generation=claim.claim_generation)
+    started_at = saver.execution_queue_record(session_id, binding.thread_id, job_id).turn_started_at
+    assert started_at is not None
+    previous = None
+    if resume:
+        previous = await message_stream_store.open(session_id=session_id, thread_id=binding.thread_id,
+            turn_id=execution_binding.turn_id, job_id=job_id, execution_id=admission.execution_id, started_at=started_at)
+        pause = saver.pause_execution_queue(session_id, binding.thread_id, execution_id=admission.execution_id)
+        saver.mark_execution_lost(session_id, thread_id=binding.thread_id,
+            turn_id=execution_binding.turn_id, execution_id=admission.execution_id)
+        await previous.commit("stream.failed", {"code": "execution_lost", "message": "执行已丢失"})
+        job_id += "_resumed"
+        saver.resume_turn(session_id, thread_id=binding.thread_id, turn_id=execution_binding.turn_id,
+            job_id=job_id, pause_id=pause.pause_id, expected_execution_id=admission.execution_id)
+        saver.resume_execution_queue(session_id, binding.thread_id, pause_id=pause.pause_id, continuation_job_id=job_id)
+        claim = saver.claim_execution_queue(session_id, binding.thread_id, job_id=job_id,
+            claim_owner="interrupt-test", previous_generation=0)
+        saver.start_execution_queue(session_id, binding.thread_id, job_id=job_id,
+            claim_owner="interrupt-test", claim_generation=claim.claim_generation)
+        execution_binding = claim.input.execution_binding
+        admission = claim.cursor.admission
     SessionInterruptState.set(
         session_id, thread_id=binding.thread_id,
         phase="text",
@@ -490,8 +532,18 @@ async def test_user_interrupt_submits_reminder_without_existing_checkpoint(
 
     assert result.thread_id == binding.thread_id
     assert result.job_id == job_id
+    assert result.execution_id == admission.execution_id
+    writer = await message_stream_store.open_existing(session_id=session_id, thread_id=binding.thread_id,
+        turn_id=execution_binding.turn_id, execution_id=admission.execution_id)
+    state = await message_stream_store.get_state(writer.turn_stream_id)
+    assert state["started_at"] == started_at
+    assert state["stream_status"] == "interrupting"
+    if previous is not None:
+        assert previous.turn_stream_id != writer.turn_stream_id
+        events = await message_stream_store.list_events(session_id=session_id, turn_stream_id=previous.turn_stream_id)
+        assert [event["type"] for event in events] == ["stream.opened", "stream.failed"]
     assert job_service.control_requests
-    assert SessionInterruptState.get(session_id, thread_id=binding.thread_id).user_interrupt_reminder_injected is True
+    assert job_service.user_interrupt.reminder_persisted
     projections = saver._storage.storage.read_item_projections(session_id, binding.thread_id)
     reminders = [
         projection
@@ -656,7 +708,7 @@ async def test_internal_job_interrupt_never_opens_a_turn_stream(
     )
     assert repeated == accepted
     assert saver._storage.storage.read_items(session_id, binding.thread_id) == items
-    assert SessionInterruptState.get(session_id, thread_id=binding.thread_id).interrupt_request_id
+    assert case.jobs.user_interrupt.request_id == result.interrupt_request_id
     assert event_bus.events[-1]["event_type"] == "session_interrupted"
     SessionInterruptState.clear(session_id, thread_id=binding.thread_id)
 
@@ -752,10 +804,9 @@ async def test_fork_inherited_internal_interrupt_is_historical_not_target_contro
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("memory_published", [False, True])
 @pytest.mark.parametrize("failure_kind", ["execution_error", "execution_lost"])
 async def test_internal_failure_after_accepted_interrupt_keeps_real_outcome(
-    internal_interrupt_case, memory_published, failure_kind,
+    internal_interrupt_case, failure_kind,
 ):
     from app.core.failures import public_error
     from app.core.turn_execution_scope import ScopeCancelledError
@@ -770,11 +821,7 @@ async def test_internal_failure_after_accepted_interrupt_keeps_real_outcome(
     runtime, writer, publish = AsyncMock(), AsyncMock(), AsyncMock()
     await handle_step_failure(
         error=error,
-        interrupt_state=SimpleNamespace(
-            interrupt_request_id=accepted.interrupt_request_id if memory_published else None,
-            cancellation_reason="user_requested" if memory_published else None,
-            tool_name=None,
-        ),
+        interrupt_state=SimpleNamespace(tool_name=None),
         message_stream_runtime=runtime, message_stream_writer=writer,
         checkpointer=case.saver, session_id=case.session_id,
         thread_id=case.binding.thread_id, job_id=case.admission.job_id,

@@ -59,6 +59,7 @@ async def _submit(runtime: PersistentTaskRuntime, goal: SessionGoalStateDTO,
         await runtime._orchestrator.submit_runtime_event(
             goal.session_id, dispatch.message, thread_id=goal.thread_id, source_id=dispatch.source_id,
             idempotency_key=key, queue_dispatch_policy="after_execution", background=True,
+            task_trigger="goal",
         )
         wakeup = runtime._dispatcher.submitted(goal.session_id, goal.thread_id, idempotency_key=key)
         if wakeup is None:

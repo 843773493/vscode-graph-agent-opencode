@@ -27,13 +27,13 @@ from app.core.model_delta_context import (
     model_tool_invocation_scope,
 )
 from app.core.path_utils import get_session_catalog_components, workspace_context
-from app.core.session_interrupt_state import SessionInterruptState
+from app.core.session_interrupt_state import JobInterrupt, current_job_interrupt
 from app.core.turn_execution_scope import ScopeCancelledError
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
@@ -144,7 +144,7 @@ class _AcceptedUserInputStore:
 
     def __init__(self) -> None:
         self._messages: dict[tuple[str, str, str, str], HumanMessage] = {}
-        self._bindings: dict[tuple[str, str, str], UserExecutionIdentity] = {}
+        self._bindings: dict[tuple[str, str, str], TurnExecutionIdentity] = {}
 
     def accept(
         self,
@@ -156,7 +156,7 @@ class _AcceptedUserInputStore:
         message: str,
         message_created_at: str,
         message_metadata: dict[str, object] | None,
-        execution_binding: UserExecutionIdentity,
+        execution_binding: TurnExecutionIdentity,
     ) -> None:
         if execution_binding.job_id != job_id:
             raise ValueError("已接受输入的 execution binding 与 Job 不一致")
@@ -217,7 +217,7 @@ class _AcceptedUserInputStore:
             execution_id="execution_test",
             job_id=job_id,
             admission_idempotency_key=binding.admission_idempotency_key,
-            execution_origin="user_turn",
+            execution_origin="turn",
             turn_id=binding.turn_id,
         )
 
@@ -599,8 +599,8 @@ def stream_metadata(
     }
 
 
-def _user_execution_binding(job_id: str) -> UserExecutionIdentity:
-    return UserExecutionIdentity(
+def _user_execution_binding(job_id: str) -> TurnExecutionIdentity:
+    return TurnExecutionIdentity(
         job_id=job_id,
         turn_id=f"turn_{job_id}",
         admission_idempotency_key=f"adm_{job_id}",
@@ -610,7 +610,7 @@ def _user_execution_binding(job_id: str) -> UserExecutionIdentity:
 async def _run_accepted_step(service, agent_execution_dependencies, **step_args):
     """先登记真实 owner/job/message 输入，再从正式 Step 入口执行。"""
     execution_binding = step_args["execution_binding"]
-    if not isinstance(execution_binding, UserExecutionIdentity):
+    if not isinstance(execution_binding, TurnExecutionIdentity):
         raise TypeError("测试 helper 只接受已登记的用户执行身份")
     agent_execution_dependencies["accepted_user_inputs"].accept(
         session_id=step_args["session_id"],
@@ -2184,31 +2184,31 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_after_user_interrupt_closes_as_interrupted(
-    agent_execution_dependencies,
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), RuntimeError("工具停止后抛出异常")])
+async def test_cancelled_after_user_interrupt_leaves_terminal_to_job(
+    agent_execution_dependencies, error,
 ):
     service = _build_agent_execution_service(agent_execution_dependencies)
+    interrupt = JobInterrupt()
 
     async def process_user_cancelled(**_kwargs):
-        SessionInterruptState.set(
-            "ses_user_cancelled", thread_id="thr_test",
-            interrupt_request_id="intr_user_cancelled",
-            cancellation_reason="user_requested",
-            user_interrupt_reminder_injected=True,
-        )
-        raise asyncio.CancelledError()
+        interrupt.request_id = "intr_user_cancelled"
+        interrupt.reminder_persisted = True
+        raise error
 
-    with (  # noqa: SIM117 - 取消异常需要单独断言原始 CancelledError。
-        patch(
-            "app.services.orchestration.agent_execution_service.assemble_agent",
-            return_value=MagicMock(),
-        ),
-        patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
-            side_effect=process_user_cancelled,
-        ),
-    ):
-        with pytest.raises(asyncio.CancelledError):
+    token = current_job_interrupt.set(interrupt)
+    try:
+        with (
+            patch(
+                "app.services.orchestration.agent_execution_service.assemble_agent",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+                side_effect=process_user_cancelled,
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
             await _run_accepted_step(service, agent_execution_dependencies,
                 session_id="ses_user_cancelled",
                 message="用户打断",
@@ -2219,12 +2219,13 @@ async def test_cancelled_after_user_interrupt_closes_as_interrupted(
                 message_created_at="2026-07-20T00:00:00+00:00",
                 thread_id="thr_test",
             )
+    finally:
+        current_job_interrupt.reset(token)
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_from_execution.assert_awaited_once()
+    writer.close_from_execution.assert_not_awaited()
     saver = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value
-    assert saver.converge_execution.call_args.kwargs["outcome"] == "cancelled"
-    assert "failure" not in saver.converge_execution.call_args.kwargs
+    saver.converge_execution.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -2295,7 +2296,7 @@ async def test_runtime_generation_uses_the_execution_graph_selector(
                     session_id="ses_frozen_graph", thread_id="thr_test",
                     execution_id="exec_frozen_graph", job_id="job_frozen_graph",
                     admission_idempotency_key="adm_frozen_graph",
-                    execution_origin="user_turn", turn_id="turn_frozen_graph",
+                    execution_origin="turn", turn_id="turn_frozen_graph",
                 ),
                 agent_id="test_agent", execution_overrides={},
                 model_visibility_overrides={}, model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
@@ -2332,7 +2333,7 @@ async def test_generation_reactor_release_is_isolated_per_thread(agent_execution
                 execution_id=f"exec_{job_id}",
                 job_id=job_id,
                 admission_idempotency_key=f"adm_{job_id}",
-                execution_origin="user_turn",
+                execution_origin="turn",
                 turn_id=f"turn_{job_id}",
             ),
             agent_id="test_agent",
@@ -2397,7 +2398,7 @@ async def test_mcp_catalog_change_updates_resident_registry_without_rebuilding_r
             admission=ExecutionAdmission(
                 session_id="ses_mcp_resident", thread_id="thr_test",
                 execution_id=f"exec_{job_id}", job_id=job_id,
-                admission_idempotency_key=f"adm_{job_id}", execution_origin="user_turn", turn_id=f"turn_{job_id}",
+                admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}",
             ),
             agent_id="test_agent",
             execution_overrides={} if mcp_enabled is None else {"mcp__mini__echo": mcp_enabled},
@@ -2480,7 +2481,7 @@ async def test_named_secret_rotation_rebuilds_resident_model_on_next_turn(agent_
     async def acquire(job_id):
         return await service._acquire_step_agent(admission=ExecutionAdmission(
             session_id="ses_named_secret", thread_id="thr_test", execution_id=f"exec_{job_id}", job_id=job_id,
-            admission_idempotency_key=f"adm_{job_id}", execution_origin="user_turn", turn_id=f"turn_{job_id}"),
+            admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}"),
             agent_id="test_agent", execution_overrides={}, model_visibility_overrides={},
             model_plan=config.freeze_model_plan("test_agent", "default"), include_team_tools=False)
 

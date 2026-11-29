@@ -317,6 +317,21 @@ def select_view_prefix(
                 connection.execute(load_sql(__package__, "migrations/drop_fork_selected_executions.sql"))
                 _include_delta_history(connection)
                 _include_pending_message_references(storage, connection, stage=stage)
+                # 无输出的完成边界没有 ModelCall producer，由已选 checkpoint 的冻结请求引用保留事实。
+                connection.execute(
+                    "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) "
+                    "SELECT DISTINCT assembly.assembly_id,1 FROM fork_selected_checkpoints selected "
+                    "JOIN checkpoint_context_source_snapshots source ON source.checkpoint_id=selected.checkpoint_id "
+                    "JOIN context_assemblies assembly ON assembly.assembly_id=source.source_assembly_id "
+                    "JOIN turn_records turn ON turn.last_execution_id=assembly.execution_id "
+                    "AND turn.session_id=assembly.session_id AND turn.thread_id=assembly.thread_id "
+                    "JOIN fork_selected_items root ON root.item_id=turn.root_input_item_id "
+                    "WHERE turn.root_input_item_id=? AND root.visible_ordinal IS NOT NULL "
+                    "AND turn.status='completed_empty' AND assembly.status='terminal' "
+                    "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=1,"
+                    "visited=CASE WHEN expand_body<1 THEN 0 ELSE visited END",
+                    (anchor_item_id,),
+                )
                 checkpoints_frozen = True
                 continue
             for assembly_id, expand_body in assemblies:

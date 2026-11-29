@@ -20,6 +20,16 @@ export declare type StreamOpened = Message<"boxteam.workspace.message.v1.StreamO
    * @generated from field: boxteam.workspace.message.v1.StreamStatus status = 1;
    */
   status: StreamStatus;
+
+  /**
+   * @generated from field: optional string execution_id = 2;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string started_at = 3;
+   */
+  startedAt?: string | undefined;
 };
 
 /**
@@ -1452,6 +1462,16 @@ export declare type StreamSnapshot = Message<"boxteam.workspace.message.v1.Strea
    * @generated from field: optional string terminal_outcome = 21;
    */
   terminalOutcome?: string | undefined;
+
+  /**
+   * @generated from field: optional string execution_id = 22;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string started_at = 23;
+   */
+  startedAt?: string | undefined;
 };
 
 /**
@@ -1543,6 +1563,11 @@ export declare type MessageStreamEvent = Message<"boxteam.workspace.message.v1.M
    * @generated from field: string thread_id = 16;
    */
   threadId: string;
+
+  /**
+   * @generated from field: optional string execution_id = 17;
+   */
+  executionId?: string | undefined;
 
   /**
    * @generated from oneof boxteam.workspace.message.v1.MessageStreamEvent.payload

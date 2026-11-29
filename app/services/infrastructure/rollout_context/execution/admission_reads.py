@@ -10,7 +10,7 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionAdmissionCursor,
     internal_execution_request_preimage,
-    user_turn_admission_payload_hash,
+    turn_admission_payload_hash,
 )
 from app.domain.itemized.hashing import sha256_jcs, validate_hash_token
 from app.domain.itemized.records import CanonicalItemRecord
@@ -113,7 +113,14 @@ class RolloutExecutionAdmissionReadMixin:
         )
         if stored != admission:
             raise ValueError("准入游标与权威 execution identity 不一致")
-        if admission.execution_origin == "user_turn":
+        resumed = connection.execute(
+            "SELECT resumed_from_execution_id FROM executions WHERE execution_id=?", (admission.execution_id,),
+        ).fetchone()
+        if admission.execution_origin == "turn" and resumed[0] is not None:
+            kind, subject, key = CommitKind.EXECUTION_ADMISSION.value, admission.execution_id, admission.admission_idempotency_key
+            metadata = {"job_id": admission.job_id, "turn_id": admission.turn_id, "previous_execution_id": resumed[0]}
+            mode, item_ids = "metadata_only", ()
+        elif admission.execution_origin == "turn":
             root = connection.execute(
                 "SELECT acceptance.accepted_ingress_id, acceptance.acceptance_idempotency_key, "
                 "acceptance.payload_hash, turn.root_input_item_id, item.content_hash, item.item_sequence "
@@ -222,7 +229,7 @@ class RolloutExecutionAdmissionReadMixin:
                 "SELECT item.item_id FROM future f JOIN item_catalog item ON item.execution_id=f.execution_id "
                 "WHERE f.execution_id<>? UNION SELECT item.item_id FROM future f "
                 "JOIN executions e ON e.execution_id=f.execution_id JOIN item_catalog item ON item.turn_id=e.turn_id "
-                "WHERE f.execution_id<>? AND e.turn_id IS NOT NULL",
+                "WHERE f.execution_id<>? AND e.resumed_from_execution_id IS NULL",
                 (checkpoint_ns, checkpoint_ns, dispatch[0], admission.execution_id, admission.execution_id),
             ).fetchall()
             excluded.update(row[0] for row in rows)
@@ -235,7 +242,7 @@ class RolloutExecutionAdmissionReadMixin:
                 "SELECT execution_id FROM executions WHERE execution_id=commit_record.subject_id "
                 "AND execution_origin='internal' AND commit_record.commit_kind='execution_admission' "
                 "UNION ALL SELECT execution_id FROM executions WHERE turn_id=commit_record.subject_id "
-                "AND execution_origin='user_turn' AND commit_record.commit_kind='acceptance') "
+                "AND execution_origin='turn' AND commit_record.commit_kind='acceptance') "
                 "LEFT JOIN turn_records AS turn ON turn.turn_id=execution.turn_id "
                 "AND turn.session_id=execution.session_id AND turn.thread_id=execution.thread_id "
                 "WHERE commit_record.commit_id>? AND commit_record.commit_kind IN ('execution_admission','acceptance') "
@@ -268,7 +275,7 @@ class RolloutExecutionAdmissionReadMixin:
         self, session_id: str, *, thread_id: str, job_id: str, checkpoint_ns: str = "",
         snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[ExecutionAdmission, CanonicalItemRecord]:
-        """只读取 acceptance 已冻结的真实用户根输入，不创建或补造任何事实。"""
+        """读取 acceptance 已冻结的任务根输入，包括用户与自动任务。"""
         session_id = strict_text(session_id, field="session_id")
         thread_id = self._storage.fork_paths.thread_identity(session_id, strict_text(thread_id, field="thread_id"))
         job_id = strict_text(job_id, field="job_id")
@@ -279,8 +286,8 @@ class RolloutExecutionAdmissionReadMixin:
                     connection, session_id=session_id, thread_id=thread_id,
                     job_id=job_id, checkpoint_ns=checkpoint_ns,
                 )
-                if admission.execution_origin != "user_turn" or admission.turn_id is None:
-                    raise ValueError("读取用户根输入必须提供真实 user-turn admission")
+                if admission.execution_origin != "turn" or admission.turn_id is None:
+                    raise ValueError("读取任务根输入必须提供已准入的任务 Turn")
                 root = connection.execute(
                     "SELECT turn.root_input_item_id, acceptance.payload_hash "
                     "FROM turn_records AS turn JOIN turn_acceptances AS acceptance "
@@ -289,15 +296,15 @@ class RolloutExecutionAdmissionReadMixin:
                     (admission.session_id, admission.thread_id, admission.turn_id),
                 ).fetchone()
                 if root is None:
-                    raise RuntimeError("用户执行缺少同 owner 的 acceptance/root")
+                    raise RuntimeError("任务执行缺少同 owner 的 acceptance/root")
                 item = self._storage.read_items(
                     admission.session_id, admission.thread_id, checkpoint_ns=checkpoint_ns,
                     item_ids=(strict_text(root[0], field="turn_records.root_input_item_id"),),
                     connection=connection,
                 )[0]
-                if (item.semantic_kind != SemanticKind.USER_INPUT or item.turn_scope != TurnScope.TURN_ROOT
+                if (item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.TASK_INPUT} or item.turn_scope != TurnScope.TURN_ROOT
                         or item.turn_id != admission.turn_id or item.content_hash != root[1]):
-                    raise RuntimeError("已接受用户根输入与 Turn/acceptance 不一致")
+                    raise RuntimeError("已接受的任务根输入与 Turn/acceptance 不一致")
                 return admission, item
         except RolloutNotMaterializedError as error:
             raise KeyError(f"Job execution admission 不存在: session_id={session_id!r}, thread_id={thread_id!r}, job_id={job_id!r}, checkpoint_ns={checkpoint_ns!r}") from error
@@ -362,7 +369,7 @@ class RolloutExecutionAdmissionReadMixin:
         checkpoint_ns: str = "",
         writer_connection: sqlite3.Connection | None = None,
     ) -> ExecutionAdmission:
-        """读取并核验 owner 下的 user-turn/internal execution admission。"""
+        """读取并核验指定 owner 下的执行准入。"""
         session_id = strict_text(session_id, field="session_id")
         owner_thread_id = self._storage.fork_paths.thread_identity(session_id, strict_text(thread_id, field="thread_id"))
         execution_id = strict_text(execution_id, field="execution_id")
@@ -414,15 +421,14 @@ class RolloutExecutionAdmissionReadMixin:
                     "internal execution 不得绑定 Turn 或 accepted ingress: "
                     f"execution_id={execution_id}"
                 )
-        elif origin == "user_turn":
-            if turn_id is None or accepted_ingress_id is None:
+        elif origin == "turn":
+            if turn_id is None:
                 raise RuntimeError(
-                    "user_turn execution 缺少 Turn/accepted ingress: "
+                    "任务执行缺少 Turn: "
                     f"execution_id={execution_id}"
                 )
             acceptance = connection.execute(
-                "SELECT tr.accepted_ingress_id, ta.accepted_ingress_id, "
-                "ta.turn_id, ta.payload_hash "
+                "SELECT tr.accepted_ingress_id, ta.accepted_ingress_id, ta.payload_hash "
                 "FROM turn_records AS tr JOIN turn_acceptances AS ta "
                 "ON ta.session_id = tr.session_id AND ta.thread_id = tr.thread_id "
                 "AND ta.turn_id = tr.turn_id "
@@ -431,34 +437,30 @@ class RolloutExecutionAdmissionReadMixin:
             ).fetchone()
             if acceptance is None:
                 raise RuntimeError(
-                    "user_turn execution 与真实 acceptance/Turn 关系不一致: "
+                    "任务执行缺少对应的 Turn acceptance: "
                     f"execution_id={execution_id}"
                 )
-            turn_ingress_id = strict_text(
+            turn_ingress_id = strict_optional_text(
                 acceptance[0],
                 field="turn_records.accepted_ingress_id",
             )
-            acceptance_ingress_id = strict_text(
+            acceptance_ingress_id = strict_optional_text(
                 acceptance[1],
                 field="turn_acceptances.accepted_ingress_id",
             )
-            acceptance_turn_id = strict_text(
-                acceptance[2], field="turn_acceptances.turn_id"
-            )
             acceptance_payload_hash = validate_hash_token(
-                acceptance[3],
+                acceptance[2],
                 "turn_acceptances.payload_hash",
             )
             if (
                 turn_ingress_id != accepted_ingress_id
                 or acceptance_ingress_id != accepted_ingress_id
-                or acceptance_turn_id != turn_id
             ):
                 raise RuntimeError(
-                    "user_turn execution 与真实 acceptance/Turn 关系不一致: "
+                    "任务执行与 Turn acceptance 的 ingress 不一致: "
                     f"execution_id={execution_id}"
                 )
-            expected_admission_hash = user_turn_admission_payload_hash(
+            expected_admission_hash = turn_admission_payload_hash(
                 session_id=session_id,
                 thread_id=thread_id,
                 turn_id=turn_id,
@@ -470,7 +472,7 @@ class RolloutExecutionAdmissionReadMixin:
             )
             if admission_payload_hash != expected_admission_hash:
                 raise RuntimeError(
-                    "user_turn execution admission preimage 与 acceptance 不一致: "
+                    "任务执行 admission preimage 与 acceptance 不一致: "
                     f"execution_id={execution_id}"
                 )
         else:

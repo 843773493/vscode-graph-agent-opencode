@@ -86,20 +86,17 @@ export function pendingSnapshotToConversations(
   );
   const conversations: ConversationView[] = [];
   for (const request of orderedRequests) {
-    // 内部准入的 turn_id 明确为空；其展示只来自 standalone history envelope。
+    // 没有任务 Turn 的执行不在对话队列创建回合。
     if (request.turn_id === null) {
       continue;
     }
-    const messageUpdatedAt = request.message_metadata?.updated_at;
-    if (typeof messageUpdatedAt !== "string" || !messageUpdatedAt) {
-      throw new Error(`待处理消息缺少 canonical updated_at: message_id=${request.message_id}`);
-    }
-    conversations.push({
-      conversationId: request.message_id,
-      displayMode: "live" as const,
-      sessionId: request.session_id,
-      threadId: request.thread_id,
-      userMessage: {
+    let userMessage: ConversationView["userMessage"] = null;
+    if (!request.task_trigger) {
+      const messageUpdatedAt = request.message_metadata?.updated_at;
+      if (typeof messageUpdatedAt !== "string" || !messageUpdatedAt) {
+        throw new Error(`待处理消息缺少 canonical updated_at: message_id=${request.message_id}`);
+      }
+      userMessage = {
         message_id: request.message_id,
         session_id: request.session_id,
         thread_id: request.thread_id,
@@ -114,12 +111,21 @@ export function pendingSnapshotToConversations(
         },
         created_at: request.message_created_at,
         updated_at: messageUpdatedAt,
-      },
+      };
+    }
+    conversations.push({
+      conversationId: request.message_id,
+      displayMode: "live" as const,
+      sessionId: request.session_id,
+      threadId: request.thread_id,
+      userMessage,
       assistantMessages: [],
       events: [],
       status: "queued",
       jobId: request.job_id,
       turnId: request.turn_id ?? undefined,
+      executionId: request.execution_id ?? undefined,
+      taskTrigger: request.task_trigger ?? undefined,
       pending: true,
       queueDispatchPolicy: request.queue_dispatch_policy,
       enqueueSequence: request.enqueue_sequence,
@@ -277,6 +283,9 @@ export function syncActiveJobConversation(
     ? {
         ...conversation,
         turnId: activeTurn?.turn_id ?? conversation.turnId,
+        executionId: activeTurn?.execution_id ?? conversation.executionId,
+        turnStartedAt: activeTurn?.started_at ?? conversation.turnStartedAt,
+        taskTrigger: activeTurn?.task_trigger ?? conversation.taskTrigger,
         pending: true,
         pendingPosition: undefined,
         queueDispatchPolicy: undefined,
@@ -293,6 +302,9 @@ export function syncActiveJobConversation(
       sessionId,
       threadId,
       turnId: activeTurn.turn_id,
+      executionId: activeTurn.execution_id ?? undefined,
+      turnStartedAt: activeTurn.started_at ?? undefined,
+      taskTrigger: activeTurn.task_trigger ?? undefined,
       userMessage: null,
       assistantMessages: [],
       events: [],

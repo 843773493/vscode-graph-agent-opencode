@@ -70,6 +70,8 @@ enum ActivityOutcome {
 
 message StreamOpened {
   StreamStatus status = 1;
+  optional string execution_id = 2;
+  optional string started_at = 3;
 }
 
 message ModelStarted {
@@ -379,6 +381,8 @@ message StreamSnapshot {
   optional string workspace_id = 19;
   optional int64 terminal_commit_id = 20;
   optional string terminal_outcome = 21;
+  optional string execution_id = 22;
+  optional string started_at = 23;
 }
 
 message MessageStreamEvent {
@@ -398,6 +402,7 @@ message MessageStreamEvent {
   optional string tool_invocation_id = 14;
   optional string tool_attempt_id = 15;
   string thread_id = 16;
+  optional string execution_id = 17;
   oneof payload {
     StreamOpened stream_opened = 20;
     ModelStarted model_started = 21;

@@ -99,6 +99,11 @@ describe("待处理消息状态", () => {
       ...snapshot,
       requests: snapshot.requests?.map((request) => ({ ...request, message_metadata: {} })),
     })).toThrow("缺少 canonical updated_at");
+    const [goal] = pendingSnapshotToConversations({
+      ...snapshot,
+      requests: [{ ...snapshot.requests![0], task_trigger: "goal", message_metadata: {} }],
+    });
+    expect([goal.turnId, goal.taskTrigger, goal.userMessage]).toEqual(["turn_queued", "goal", null]);
     const history = {
       ...pending[0],
       conversationId: "msg_history",

@@ -318,7 +318,6 @@ class TurnExecutionScopeRegistry:
 
     def __init__(self) -> None:
         self._scopes: dict[str, TurnExecutionScope] = {}
-        self._inboxes: dict[str, AgentControlInbox] = {}
 
     def create(self, turn_stream_id: str, *, admission: ExecutionAdmission | None = None) -> TurnExecutionScope:
         if turn_stream_id in self._scopes:
@@ -331,10 +330,10 @@ class TurnExecutionScopeRegistry:
         return self._scopes.get(turn_stream_id)
 
     def register_inbox(self, turn_stream_id: str, inbox: AgentControlInbox) -> None:
-        if turn_stream_id in self._inboxes:
+        scope = self._scopes[turn_stream_id]
+        if scope.control_inbox is not None:
             raise RuntimeError(f"Turn 已存在 AgentControlInbox: turn_stream_id={turn_stream_id}")
-        self._inboxes[turn_stream_id] = inbox
-        self._scopes[turn_stream_id].control_inbox = inbox
+        scope.control_inbox = inbox
 
     def execution_scope(self, session_id: str, thread_id: str, execution_id: str) -> TurnExecutionScope | None:
         """沿原活动 scope 定位精确执行，不维护第二套 execution 注册索引。"""
@@ -343,7 +342,8 @@ class TurnExecutionScopeRegistry:
                      == (session_id, thread_id, execution_id)), None)
 
     def get_inbox(self, turn_stream_id: str) -> AgentControlInbox | None:
-        return self._inboxes.get(turn_stream_id)
+        scope = self._scopes.get(turn_stream_id)
+        return None if scope is None else scope.control_inbox
 
     async def cancel(self, turn_stream_id: str, reason: str) -> bool:
         scope = self._scopes.get(turn_stream_id)
@@ -353,15 +353,13 @@ class TurnExecutionScopeRegistry:
 
     async def close(self, turn_stream_id: str) -> None:
         scope = self._scopes.get(turn_stream_id)
-        inbox = self._inboxes.get(turn_stream_id)
-        if scope is not None:
-            await scope.close()
+        if scope is None:
+            return
+        await scope.close()
+        if scope.control_inbox is not None:
+            await scope.control_inbox.close()
         # 清理失败或观察者取消时保留原登记；并发关闭的迟到等待者不得删除新一代。
-        if inbox is not None and self._inboxes.get(turn_stream_id) is inbox:
-            await inbox.close()
-            if self._inboxes.get(turn_stream_id) is inbox:
-                del self._inboxes[turn_stream_id]
-        if scope is not None and self._scopes.get(turn_stream_id) is scope:
+        if self._scopes.get(turn_stream_id) is scope:
             del self._scopes[turn_stream_id]
 
     def active_ids(self) -> tuple[str, ...]:
@@ -377,14 +375,6 @@ class AgentControlCommand:
     payload: dict[str, object]
     control_seq: int
     status: str = "accepted"
-
-
-@dataclass(frozen=True, slots=True)
-class ExecutionSteerWakeup:
-    """已持久接受操作的轻引用；正文和状态只归原 rollout owner。"""
-
-    operation_id: str
-    execution_id: str
 
 
 class AgentControlInbox:
@@ -411,7 +401,7 @@ class AgentControlInbox:
         self._state_path = state_path
         self._next_seq = 0
         self._commands: dict[str, AgentControlCommand] = {}
-        self._pending: asyncio.Queue[AgentControlCommand | ExecutionSteerWakeup] = asyncio.Queue()
+        self._pending: asyncio.Queue[AgentControlCommand] = asyncio.Queue()
         self.control_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._closed = False
@@ -465,11 +455,7 @@ class AgentControlInbox:
             await self._commit(command, enqueue=True)
             return command
 
-    def wake_steer(self, reference: ExecutionSteerWakeup) -> None:
-        self._require_open()
-        self._pending.put_nowait(reference)
-
-    async def next(self) -> AgentControlCommand | ExecutionSteerWakeup:
+    async def next(self) -> AgentControlCommand:
         return await self._pending.get()
 
     async def mark(self, command_id: str, status: str) -> AgentControlCommand:
@@ -704,14 +690,7 @@ class AgentLoopControlCoordinator:
     writer: MessageStreamCommitter | None
     command_handlers: Mapping[str, Callable[[AgentControlCommand], Awaitable[dict[str, object]]]] = field(default_factory=dict)
 
-    async def process(self, command: AgentControlCommand | ExecutionSteerWakeup) -> dict[str, object]:
-        if isinstance(command, ExecutionSteerWakeup):
-            admission = self.scope.admission
-            if admission is None or admission.execution_id != command.execution_id:
-                raise RuntimeError("steer 唤醒与活动 scope 执行身份不一致")
-            if not self.scope.is_closed and not self.scope.cancellation_signal.is_cancelled:
-                self.scope.model_steer_changed.set()
-            return {"operation_id": command.operation_id}
+    async def process(self, command: AgentControlCommand) -> dict[str, object]:
         if command.kind == "interrupt" and self.writer is not None:
             return await TurnControlCoordinator(
                 scope=self.scope,

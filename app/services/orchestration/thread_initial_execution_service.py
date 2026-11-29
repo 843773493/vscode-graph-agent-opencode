@@ -12,13 +12,14 @@ from boxteam_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
+from langchain_core.messages import HumanMessage
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.core.job_event_bus import EventType
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
-from app.domain.itemized.execution_admission import InternalExecutionIntent
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
@@ -62,7 +63,7 @@ class ThreadInitialExecutionService:
     def binder(self) -> InitialExecutionBinder:
         return self._bind
 
-    def _binding(self, target: InitialExecutionBindingTarget) -> tuple[InternalExecutionIntent, FrozenThreadSeed, ThreadSelection]:
+    def _binding(self, target: InitialExecutionBindingTarget) -> tuple[TurnExecutionIdentity, FrozenThreadSeed, ThreadSelection]:
         intent = target.intent
         if (target.execution_binding_id, target.job_id) != (intent.execution_binding_id, intent.job_id):
             raise RuntimeError("initial execution binder target 与冻结 identity 不一致")
@@ -71,26 +72,31 @@ class ThreadInitialExecutionService:
             control.validate_initial_execution_readiness(intent)
             record = control.get_thread_creation_record(intent.creation_idempotency_key)
             frozen = frozen_thread_seed(record)
-            binding = InternalExecutionIntent(
-                message_id=f"seed-{intent.execution_binding_id}", execution_id=intent.execution_binding_id,
+            binding = TurnExecutionIdentity(
+                job_id=intent.job_id, turn_id=f"turn-{intent.execution_binding_id}",
                 admission_idempotency_key=intent.admission_idempotency_key,
-                input_reference_json=json.dumps(frozen.reference, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
             )
             return binding, frozen, ThreadSelection(record.initial_agent_id, record.initial_model_plan_id)
 
     def _bind(self, target: InitialExecutionBindingTarget) -> InitialExecutionBindOutcome:
         binding, frozen, selection = self._binding(target)
+        intent = target.intent
+        message_id = f"seed-{intent.execution_binding_id}"
         queue_input = ExecutionQueueInput(
-            execution_binding=binding, message_id=binding.message_id,
+            execution_binding=binding, message_id=message_id,
             agent_id=selection.agent_id, model_plan_id=selection.model_plan_id,
             queue_dispatch_policy="after_execution", gateway_id=frozen.gateway_id,
-            request_id=frozen.request_id, created_at=target.intent.intent_created_at,
+            request_id=frozen.request_id, created_at=intent.intent_created_at,
         )
-        self._saver.admit_internal_execution(
-            target.intent.session_id, thread_id=target.intent.thread_id,
-            job_id=target.job_id, intent=binding, message=None, queue_input=queue_input,
+        self._saver.accept_seed_turn(
+            intent.session_id, thread_id=intent.thread_id, execution_id=intent.execution_binding_id,
+            queue_input=queue_input, reference=frozen.reference,
+            message=HumanMessage(
+                id=message_id, content=frozen.message.content,
+                response_metadata={**frozen.message.metadata, "message_id": message_id, "created_at": intent.intent_created_at},
+            ),
         )
-        return InitialExecutionBindOutcome(execution_binding_id=binding.execution_id, job_id=target.job_id)
+        return InitialExecutionBindOutcome(execution_binding_id=intent.execution_binding_id, job_id=intent.job_id)
 
     async def bind_owner(self, session_id: str) -> None:
         async with self._locks.lock_for(session_id):
@@ -120,8 +126,8 @@ class ThreadInitialExecutionService:
                 try:
                     await self._jobs.start_job(
                         session_id, frozen.message.content, thread_id=intent.thread_id,
-                        execution_binding=binding, reserved_job_id=intent.job_id,
-                        message_id=binding.message_id, message_created_at=intent.intent_created_at,
+                        execution_binding=binding,
+                        message_id=f"seed-{intent.execution_binding_id}", message_created_at=intent.intent_created_at,
                         message_metadata={**frozen.message.metadata, "boxteam_model_plan_id": selection.model_plan_id},
                         agent_id=selection.agent_id,
                     )
@@ -183,6 +189,7 @@ class ThreadInitialExecutionService:
                     session_id, parent["parent_thread_id"], message,
                     source_id=f"subagent:{record.delegation_id}:result",
                     idempotency_key=f"subagent-result:{intent.admission_idempotency_key}",
+                    task_trigger="follow_up",
                 )
             finally:
                 reset_current_request_id(request_token)

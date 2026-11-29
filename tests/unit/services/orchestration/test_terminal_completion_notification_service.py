@@ -4,13 +4,16 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import ResourceAssociationMissing
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.services.orchestration import terminal_completion_notification_service as steering_module
+from app.services.orchestration import (
+    terminal_completion_notification_service as steering_module,
+)
 from app.services.orchestration.terminal_completion_notification_service import (
     TerminalCompletionNotificationService,
 )
@@ -148,7 +151,9 @@ class _FakeSessionMessageOrchestrator:
         idempotency_key: str,
         queue_dispatch_policy: str = "after_execution",
         thread_id: str,
+        task_trigger: str,
     ) -> None:
+        assert task_trigger == "follow_up"
         if self.terminal_client is not None:
             assert not self.terminal_client.operation_active
         if self.error is not None:
@@ -215,6 +220,7 @@ def terminal_completion_notification_service(
     return TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
+        saver=Mock(),
     )
 
 
@@ -246,6 +252,7 @@ async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
+        saver=Mock(),
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
     )
     await service.start()
@@ -438,6 +445,7 @@ async def test_monitor_retries_when_terminal_manager_is_temporarily_unavailable(
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=_FakeSessionMessageOrchestrator(),  # type: ignore[arg-type]
+        saver=Mock(),
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
     )
 
@@ -508,6 +516,7 @@ def protected_scan_monitor(
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
+        saver=Mock(),
         reconcile_interval_seconds=3600,
     )
     return service, entered, release, calls
@@ -705,7 +714,7 @@ async def test_idle_monitor_waits_for_change_without_repeated_resource_queries(
 
     monkeypatch.setattr(terminal_client, "list_resources", read)
     service = TerminalCompletionNotificationService(terminal_client=terminal_client,
-        session_orchestrator=session_orchestrator, reconcile_interval_seconds=60)
+        session_orchestrator=session_orchestrator, saver=Mock(), reconcile_interval_seconds=60)
     await service.start()
     try:
         await asyncio.wait_for(scanned.get(), 0.5)

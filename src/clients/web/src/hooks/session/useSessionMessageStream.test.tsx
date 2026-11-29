@@ -370,6 +370,13 @@ describe("useSessionMessageStream 有界重连", () => {
     const requests: WorkspaceOwner[] = [];
     let resolveSecond!: (response: Response) => void;
     installGatewayFetch(({ path, init }) => {
+      if (path.endsWith("/child-threads/events")) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"children_changed","id":null,"data":{"resource_ids":null}}\n'));
+          },
+        }));
+      }
       if (!path.endsWith("/child-threads")) return undefined;
       const headers = new Headers(init?.headers);
       const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
@@ -460,7 +467,7 @@ describe("useSessionMessageStream 有界重连", () => {
 
     expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
     expect(streamOf(mirror)?.connectionStatus).toBe("retry_exhausted");
-    expect(streamOf(mirror)?.protocolError).toContain("请求失败 404");
+    expect(streamOf(mirror)?.protocolError).toBe("not found");
     streamSpy.mockRestore();
   });
 
@@ -575,6 +582,7 @@ describe("useSessionMessageStream 首次连接", () => {
     const mirror = createAppStateMirror(initial);
     function Harness({ threadId }: { threadId: string }): React.ReactNode {
       useSessionMessageStream({ apiPort: 49_883, sessionId, threadId, turnId,
+        executionId: threadId === child ? "execution-child" : null,
         workspaceId: "workspace_thread", sessionCacheKey: scope, setState: mirror.setState });
       return null;
     }
@@ -590,9 +598,9 @@ describe("useSessionMessageStream 首次连接", () => {
       mirror.setState((previous) => ({ ...previous,
         currentSession: { session_id: sessionId, thread_id: child } as NonNullable<AppState["currentSession"]>,
         currentSessionWorkspaceId: "workspace_thread", activeGatewayWorkspaceId: "workspace_thread", status: "child 正在运行",
-        activeJobIdsBySession: new Map([[scope, "same-job"]]),
+        activeJobIdsBySession: new Map([[scope, "another-job"]]),
         pendingConversations: new Map([[scope, [{ conversationId: "same-message", displayMode: "live", sessionId,
-          threadId: child, turnId, jobId: "same-job", userMessage: null, assistantMessages: [], events: [],
+          threadId: child, turnId, jobId: "child-job", executionId: "execution-child", userMessage: null, assistantMessages: [], events: [],
           status: "running", pending: true, source: "pending" }]]]),
       }));
       const before = mirror.current();
@@ -600,10 +608,11 @@ describe("useSessionMessageStream 首次连接", () => {
         code: "old-failure", message: "main 的迟到失败", resumable: false,
       }), thread_id: main }); });
       expect(mirror.current()).toBe(before);
-      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("same-job");
+      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
       expect(mirror.current().pendingConversations.get(scope)?.[0]?.pending).toBe(true);
       await act(async () => { callbacks.get(child)!({ ...streamEvent("same", sessionId, turnId, 1, "stream.completed", {}), thread_id: child }); });
-      expect(mirror.current().activeJobIdsBySession.has(scope)).toBe(false);
+      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
+      expect(mirror.current().pendingConversations.get(scope)?.[0]).toMatchObject({ jobId: "child-job", pending: false, status: "done" });
       expect(mirror.current().messageStreamsByTurnStream?.get(`${scope}::${child}::strm_same`)?.streamStatus).toBe("completed");
     } finally {
       if (renderer) act(() => renderer.unmount());
@@ -1050,7 +1059,7 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     // 「协议/恢复失败」与「单纯断线重连」，不能只标 disconnected 后静默重试。
     expect(snapshotRequests).toBeGreaterThan(0);
     expect(streamOf(mirror)?.connectionStatus).toBe("disconnected");
-    expect(streamOf(mirror)?.protocolError).toBe("请求失败 503 Service Unavailable: 快照服务不可用；请求=/api/v1/sessions/ses_gap/turns/turn_gap/message-stream/snapshot?thread_id=thr_00000000400070008000000000000002");
+    expect(streamOf(mirror)?.protocolError).toBe("快照服务不可用");
   });
 
   test("interrupted 终态归类为已取消而不是任务失败", async () => {

@@ -6,7 +6,8 @@ import ContextNotice from "../ContextNotice";
 import { contextNoticeGroups } from "../../../state/timeline/responseItems";
 import { MessageSearchLocation } from "../messageSearchLocation";
 import type { TurnHistoryInclude } from "../../../api/session/sessionTurnHistory";
-import type { AttachmentRef } from "../../../types/backend";
+import type { AttachmentRef, InternalDisplayProvenance } from "../../../types/backend";
+import InternalExecutionTranscriptItem from "../InternalExecutionTranscriptItem";
 import { isLiveConversationView } from "../../../state/trace/traceAggregation";
 import type { ConversationView } from "../../../types/frontend";
 import ChatTurnResponseBody from "./ChatTurnResponseBody";
@@ -41,6 +42,7 @@ export interface ChatTurnProps extends ChatTurnHandlers {
     selection?: ProcessDetailSelection,
   ) => Promise<void>;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
+  onOpenChildReport?: (source: InternalDisplayProvenance) => void;
 }
 
 function ChatTurn({
@@ -56,6 +58,7 @@ function ChatTurn({
   onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
+  onOpenChildReport,
 }: ChatTurnProps): React.ReactNode {
   const actions = useChatTurnActions({
     conversation,
@@ -65,6 +68,8 @@ function ChatTurn({
   return (
     <ChatItemOwnerContext.Provider value={conversation.threadId ? { sessionId: conversation.sessionId, threadId: conversation.threadId } : null}><article className="chat-turn" data-conversation-id={conversation.conversationId} data-turn-id={conversation.turnId} data-root-logical-item-ordinal={conversation.rootLogicalItemOrdinal}>
       <MessageSearchLocation turnId={conversation.turnId} />
+      {conversation.taskNotice && <InternalExecutionTranscriptItem displayPart={conversation.taskNotice}
+        sessionId={conversation.sessionId} threadId={conversation.threadId} onOpenReport={onOpenChildReport} />}
       {contextNoticeGroups(conversation.responseItems ?? [], "before_user_message")
         .map(group => <ContextNotice key={group.id} notices={group.notices} />)}
       <ChatTurnUserSection
@@ -183,6 +188,7 @@ export function areChatTurnPropsEqual(
     || previous.onChangePendingPolicy !== next.onChangePendingPolicy
     || previous.onOpenAttachment !== next.onOpenAttachment
     || previous.onForkConversation !== next.onForkConversation
+    || previous.onOpenChildReport !== next.onOpenChildReport
   ) {
     return false;
   }
@@ -201,6 +207,10 @@ export function areChatTurnPropsEqual(
     return false;
   }
   return left.turnId === right.turnId
+    && left.executionId === right.executionId
+    && left.turnStartedAt === right.turnStartedAt
+    && left.taskTrigger === right.taskTrigger
+    && left.taskNotice === right.taskNotice
     && left.turnRevision === right.turnRevision
     && left.turnStatus === right.turnStatus
     && left.turnFailure === right.turnFailure

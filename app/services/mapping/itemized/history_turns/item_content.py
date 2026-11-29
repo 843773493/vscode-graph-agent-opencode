@@ -5,7 +5,11 @@ import re
 from collections.abc import Mapping
 
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.records import (
+    CanonicalItemRecord,
+    RuntimeNoticePayload,
+    task_input_notice,
+)
 from app.schemas.internal_v2.turn_search import ThreadItemContentDTO
 from app.services.mapping.itemized.content_blocks import (
     iter_direct_content_blocks,
@@ -41,6 +45,10 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
     if (item.source_manifest is not None and item.source_manifest.protection != "public") or item.payload_kind == "opaque":
         raise ValueError("此 Item 的受保护正文不可打开")
     payload = item.payload
+    if item.semantic_kind == "task_input":
+        notice = task_input_notice(payload)
+        display = RuntimeNoticePayload.from_dict(notice).display_part if isinstance(notice, Mapping) else None
+        return [] if display is None else [_text_content("task", display.text)]
     if item.semantic_kind == "runtime_notice":
         # 保留控制提示原文；XML 标签不能被 Markdown 渲染吞掉。
         prompt = payload.get("prompt") if isinstance(payload, Mapping) else payload

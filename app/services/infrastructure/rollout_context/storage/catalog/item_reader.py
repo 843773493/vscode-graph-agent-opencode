@@ -211,7 +211,7 @@ def inspect_item_metadata(connection: sqlite3.Connection, view_id: str, *, item_
         "WHERE selection.included=1 AND call.dispatch_state IN ('dispatched','completed') ORDER BY call.rowid LIMIT 1) "
         "SELECT item.item_id,COALESCE(execution.turn_id,item.turn_id),execution.execution_id,execution.job_id,"
         "COALESCE(json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id'),"
-        "notice.model_call_id,CASE WHEN item.semantic_kind='user_input' THEN execution.first_model_call_id END),"
+        "notice.model_call_id,CASE WHEN item.semantic_kind IN ('user_input','task_input') THEN execution.first_model_call_id END),"
         "COALESCE(json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id'),"
         "(SELECT message_id FROM messages WHERE jsonl_offset=item.jsonl_offset AND jsonl_length=item.jsonl_length LIMIT 1)),"
         "item.semantic_kind,item.content_hash,item.jsonl_length "

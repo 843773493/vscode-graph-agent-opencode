@@ -213,11 +213,17 @@ class WorkspaceRuntimeLifecycleService:
                     queue_record=claim.record, queue_claim=claim,
                 )
                 paused = self._job_service.advancement_paused(admission.session_id, admission.thread_id)
-                if paused or not await self._execution_queue_service.before_dispatch(claim.record):
+                interrupted = await self._message_stream_store.has_requested_interrupt(admission)
+                if interrupted and paused:
+                    pause = await self._execution_queue_service.pause_state(admission.session_id, admission.thread_id)
+                    if pause is not None and pause.execution_id == admission.execution_id:
+                        # 已接受打断时保留排队输入的暂停门，撤销对原执行的继续资格。
+                        await self._execution_queue_service.pause(admission.session_id, admission.thread_id, execution_id=None)
+                if interrupted or paused or not await self._execution_queue_service.before_dispatch(claim.record):
                     loss_message = "工作区后端重启，无法安全续接原 AgentLoop 执行"
                     failure = None
                     try:
-                        if not paused:
+                        if not interrupted and not paused:
                             job.resume_checkpoint_id = await self._pending_tool_checkpoint_id(job)
                     except CheckpointRecoveryRejectedError as error:
                         failure = public_error(error, code="execution_lost", stage="agent_execution")

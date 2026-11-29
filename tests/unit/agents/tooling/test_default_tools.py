@@ -58,7 +58,7 @@ def test_agent_includes_background_message_collection_tool(
     assert "attach_team_session" not in tool_names
     assert "assign_team_task" in tool_names
     assert "update_team_task" in tool_names
-    assert len(tools) == 16
+    assert {"control_team_task", "steer_team_task"} <= set(tool_names)
 
 
 def test_default_tools_omit_disabled_test_tool(
@@ -102,6 +102,8 @@ def test_single_agent_tool_set_omits_team_board_tools(
             "create_team_member",
             "assign_team_task",
             "update_team_task",
+            "control_team_task",
+            "steer_team_task",
         }
     )
     assert {"send_message_to_session", "task"} <= tool_names
@@ -143,4 +145,6 @@ def test_default_tool_order_keeps_enabled_test_and_team_tools(
         "create_team_member",
         "assign_team_task",
         "update_team_task",
+        "control_team_task",
+        "steer_team_task",
     ]

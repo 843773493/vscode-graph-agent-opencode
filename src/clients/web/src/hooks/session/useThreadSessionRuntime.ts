@@ -135,7 +135,8 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   useSessionMessageStream({
     reloadNonce: streamReloadNonce,
     apiPort: active ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
-    turnId: messageStreamTurnIdForSession(owner.sessionId, state, scopeKey),
+    turnId: execution.liveTurn?.turnId ?? messageStreamTurnIdForSession(owner.sessionId, state, scopeKey),
+    executionId: execution.liveTurn?.executionId,
     workspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, setState,
   });
   const wasActive = useRef(active);

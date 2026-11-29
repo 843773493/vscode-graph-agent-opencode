@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 
 from app.abstractions.execution_queue import ExecutionQueueLoad, ExecutionQueueProtocol
 from app.abstractions.job_executor import JobInputOwnerProtocol
+from app.domain.itemized.execution_queue import ExecutionQueueSnapshot
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
@@ -53,10 +54,16 @@ class JobPendingRequestService:
         self._loaded_sessions.add(session_id)
 
     async def list(
-        self, session_id: str, *, thread_id: str | None = None,
+        self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
     ) -> PendingRequestListDTO:
-        await self.refresh_version(session_id)
-        return await self._controller.list(session_id, thread_id=thread_id)
+        if thread_id is None:
+            await self.refresh_version(session_id)
+        snapshot = await self._controller.list(session_id, thread_id=thread_id, selected=selected)
+        if snapshot.snapshot_version > self._pending_queue.snapshot_version(session_id):
+            self._pending_queue.set_snapshot_version(session_id, snapshot.snapshot_version)
+            if selected is None:
+                self._on_changed(session_id)
+        return snapshot
 
     async def list_summaries(
         self,

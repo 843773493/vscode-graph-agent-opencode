@@ -210,7 +210,7 @@ class InternalExecutionHistoryMixin:
                 "ON root.item_id = canonical_turn.root_input_item_id "
                 "WHERE cvt.view_id = ? AND cvt.logical_turn_ordinal IN (?, ?) "
                 "AND root.turn_id = canonical_turn.turn_id "
-                "AND root.semantic_kind = 'user_input' "
+                "AND root.semantic_kind IN ('user_input', 'task_input') "
                 "AND root.turn_scope = 'turn_root' AND root.status = 'completed' "
                 "AND EXISTS (SELECT 1 FROM context_view_items AS membership "
                 "WHERE membership.view_id = cvt.view_id "

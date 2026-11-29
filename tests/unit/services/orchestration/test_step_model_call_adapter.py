@@ -23,7 +23,7 @@ from app.services.orchestration.execution_step.model_call import StepModelCallAd
 
 @pytest.fixture(autouse=True)
 def admission_context(request: pytest.FixtureRequest):
-    origin = getattr(request, "param", "user_turn")
+    origin = getattr(request, "param", "turn")
     admission = ExecutionAdmission(
         session_id="session_1",
         thread_id="thread_1",
@@ -31,7 +31,7 @@ def admission_context(request: pytest.FixtureRequest):
         job_id="job_1",
         admission_idempotency_key="admission_1",
         execution_origin=origin,
-        turn_id="turn_1" if origin == "user_turn" else None,
+        turn_id="turn_1" if origin == "turn" else None,
     )
     owner = MutationIntentOwner(session_id="session_1", thread_id="thread_1")
     with (
@@ -124,7 +124,7 @@ async def test_final_checkpoint_requires_pre_persist_atomic_convergence(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("admission_context", ["user_turn", "internal"], indirect=True)
+@pytest.mark.parametrize("admission_context", ["turn", "internal"], indirect=True)
 @pytest.mark.parametrize("content", [
     [{"type": "text", "text": "第一段"},
      {"type": "image_url", "image_url": {"url": "https://example.invalid/image.png"}},
@@ -200,7 +200,7 @@ def test_missing_owner_port_fails_before_dispatch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("admission_context", ["user_turn", "internal"], indirect=True)
+@pytest.mark.parametrize("admission_context", ["turn", "internal"], indirect=True)
 async def test_registration_only_binds_prepared_assembly(
     adapter: StepModelCallAdapter, saver: MagicMock,
 ) -> None:
@@ -221,7 +221,7 @@ async def test_registration_only_binds_prepared_assembly(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("admission_context", ["user_turn", "internal"], indirect=True)
+@pytest.mark.parametrize("admission_context", ["turn", "internal"], indirect=True)
 @pytest.mark.parametrize("prepared", [
     None, {}, {"assembly_id": "assembly_1"},
     {"assembly_id": "", "execution_id": "execution_1"},

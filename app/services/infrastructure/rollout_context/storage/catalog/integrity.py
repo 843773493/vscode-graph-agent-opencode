@@ -341,7 +341,7 @@ def _validate_context_view_orders(connection: sqlite3.Connection) -> None:
         "LEFT JOIN context_view_items AS membership "
         "ON membership.view_id = cvt.view_id AND membership.item_id = root.item_id "
         "WHERE root.turn_id = canonical_turn.turn_id "
-        "AND root.semantic_kind = 'user_input' AND root.turn_scope = 'turn_root' "
+        "AND root.semantic_kind IN ('user_input', 'task_input') AND root.turn_scope = 'turn_root' "
         "AND root.status = 'completed' AND membership.item_id IS NULL LIMIT 1",
     ).fetchone()
     if missing_membership is not None:
@@ -357,7 +357,7 @@ def _validate_context_view_orders(connection: sqlite3.Connection) -> None:
         "JOIN context_view_items AS membership "
         "ON membership.view_id = cvt.view_id AND membership.item_id = root.item_id "
         "WHERE root.turn_id = canonical_turn.turn_id "
-        "AND root.semantic_kind = 'user_input' AND root.turn_scope = 'turn_root' "
+        "AND root.semantic_kind IN ('user_input', 'task_input') AND root.turn_scope = 'turn_root' "
         "AND root.status = 'completed' AND membership.source_kind != 'canonical' LIMIT 1",
     ).fetchone()
     if invalid_root_membership is not None:
@@ -376,7 +376,7 @@ def _validate_context_view_orders(connection: sqlite3.Connection) -> None:
         "JOIN context_view_items AS membership "
         "ON membership.view_id = cvt.view_id AND membership.item_id = root.item_id "
         "WHERE cvt.root_input_item_id = canonical_turn.root_input_item_id "
-        "AND root.turn_id = canonical_turn.turn_id AND root.semantic_kind = 'user_input' "
+        "AND root.turn_id = canonical_turn.turn_id AND root.semantic_kind IN ('user_input', 'task_input') "
         "AND root.turn_scope = 'turn_root' AND root.status = 'completed' "
         "AND membership.source_kind = 'canonical'"
         ") WHERE previous_root_ordinal IS NOT NULL AND root_ordinal <= previous_root_ordinal LIMIT 1",

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Protocol
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import require_current_session_thread_owner
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.records import CanonicalItemRecord
@@ -339,6 +341,11 @@ class RolloutStorage(
 
     def _commit_connection(self, connection: sqlite3.Connection) -> None:
         return self._maintenance_owner._commit_connection(connection)
+
+    def notify_thread_task_changed(self, session_id: str, thread_id: str) -> None:
+        if thread_id != self.main_thread_id(session_id):
+            control_path = self.fork_paths.session_node(session_id) / CONTROL_DATABASE_NAME
+            SessionControlStore.notify_change(control_path)
 
     def _is_removed_rollout_layout(self, root: Path) -> bool:
         return self._maintenance_owner._is_removed_rollout_layout(root)

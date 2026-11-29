@@ -20,6 +20,7 @@ import type { ComposerDraftController } from '../../../web/src/hooks/composer/us
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import { ComposerContext } from '../../../web/src/hooks/app/appContext.js';
 import { useThreadSessionRuntime, type ThreadSessionSeed } from '../../../web/src/hooks/session/useThreadSessionRuntime.js';
+import { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
 import { getSession } from '../../../web/src/api.js';
 import { getSessionTurnBootstrap } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { browserGatewayId, getBrowserUiSettings } from '../../../web/src/hooks/settings/browserUiSettings.js';
@@ -81,6 +82,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
   const requestLogNavigation = navigation?.kind === 'request' ? navigation.match : undefined;
   const traceNavigation = navigation?.kind === 'trace' ? navigation.match : undefined;
   const [reportRequest, setReportRequest] = useState<InternalDisplayProvenance | null>(null);
+  const [teamFilter, setTeamFilter] = useState('all');
   const [resourceRatio, setResourceRatio] = useState(input.resourceRatio);
   const stopResize = useRef<(() => void) | null>(null);
   useEffect(() => () => stopResize.current?.(), []);
@@ -96,6 +98,12 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     return () => subscription.dispose();
   }, [input, acceptSession]);
   const { timeline, history, actions, state, content } = runtime;
+  const threadsVisible = active && input.resourcesVisible && input.resourceTab === 'threads';
+  const children = useChildThreadLoader({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
+    enabled: active && !timeline?.restoredFromCache, teamsOnly: !threadsVisible });
+  const openThreadList = (filter: string) => {
+    setTeamFilter(filter); input.resourcesVisible = true; input.resourceTab = 'threads'; onUpdate();
+  };
   const requestNavigation = useRequestLogNavigation(0, owner.workspaceKey, owner.sessionId, requestLogNavigation);
   const traceLocation = useTraceNavigation(0, owner.workspaceKey, owner.sessionId, owner.threadId, traceNavigation);
   const [outlinePreview, setOutlinePreview] = useState(false);
@@ -177,8 +185,8 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
           fork(point);
         }}
         onOpenChildReport={source => {
-          if (source.source_session_id !== owner.sessionId || !source.source_thread_id || !source.source_execution_id) throw new Error(t('thread.host.reportOwnerMismatch'));
-          setReportRequest(source); input.resourcesVisible = true; input.resourceTab = 'threads'; onUpdate();
+          if (source.source_session_id !== owner.sessionId || !source.source_thread_id || !source.source_turn_id) throw new Error(t('thread.host.reportOwnerMismatch'));
+          setReportRequest(source); openThreadList('all');
         }}
         onOpenAttachment={(_sessionId, value) => {
           input.selectedAttachment = { file_id: value.file_id, directory_uri: value.directory_uri,
@@ -188,6 +196,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         onRemovePending={actions.removePendingRequest} onChangePendingPolicy={actions.updatePendingRequestPolicy} />
       <Composer threadId={owner.threadId} onDraftReady={onDraftReady} onPickModel={onPickModel}
         status={{ conversations: runtime.conversations, timeline,
+          teams: { items: children.teams, onOpen: openThreadList, error: threadsVisible ? null : children.error },
           tasks: { ...runtime.persistentTasks,
             onManage: () => { input.resourcesVisible = true; input.resourceTab = 'tasks'; onUpdate(); },
             onAction: (task, action) => commands.executeCommand(taskActionCommand(action), {
@@ -226,6 +235,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         }, () => { stopResize.current = null; });
       }} /> : null}
       <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} active={active} attachment={input.selectedAttachment ?? null} ratio={resourceRatio} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError}
+        childrenSnapshot={children} teamFilter={teamFilter} onTeamFilterChange={setTeamFilter}
         reportRequest={reportRequest} onForkThread={(threadId, point) => fork({ ...point, threadId })} /></div></div>
     </WorkspaceFileReferenceProvider>
   </ComposerContext.Provider></ContextNoticeContinuationContext.Provider></WarmConfirmProvider>;

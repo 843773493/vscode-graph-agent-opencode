@@ -69,7 +69,7 @@ async def test_idle_worker_retries_failed_owner_on_original_interval_and_shuts_d
         ExecutionAdmission(
             session_id="ses-a", thread_id="thread-a", execution_id="exec-unit",
             job_id="job-unit", admission_idempotency_key="adm-unit",
-            execution_origin="user_turn", turn_id="turn-unit",
+            execution_origin="turn", turn_id="turn-unit",
         ),
         "config-v1", build,
     )
@@ -371,7 +371,7 @@ async def test_shutdown_deadline_keeps_one_owner_until_scan_or_scope_settles(
             MutationIntentOwner("session", "thread"), ExecutionAdmission(
                 session_id="session", thread_id="thread", execution_id="execution",
                 job_id="job", admission_idempotency_key="admission",
-                execution_origin="user_turn", turn_id="turn",
+                execution_origin="turn", turn_id="turn",
             ), "v1", build,
         )
         lease.release()

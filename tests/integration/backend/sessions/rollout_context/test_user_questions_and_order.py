@@ -41,10 +41,13 @@ def schedule(notice_case: NoticeCase):
         message_id = "message-" + identity.job_id
         frozen = ExecutionQueueInput(identity, message_id, "default", "default", "after_execution", None, None,
             datetime.now(UTC).isoformat(), background=background)
-        accepted = case.saver.accept_turn(case.session, thread_id=case.thread, accepted_ingress_id=message_id,
+        accepted = case.saver.accept_turn(case.session, thread_id=case.thread,
+            accepted_ingress_id=None if background else message_id,
             acceptance_idempotency_key=identity.admission_idempotency_key, job_id=identity.job_id,
-            admission_idempotency_key=identity.admission_idempotency_key, payload=text,
-            turn_id=identity.turn_id, queue_input=frozen)
+            admission_idempotency_key=identity.admission_idempotency_key,
+            payload={"trigger": "goal", "source_id": "test-goal", "input": text} if background else text,
+            payload_kind="structured_content" if background else "text",
+            turn_id=identity.turn_id, root_item_id=f"item-{message_id}", queue_input=frozen)
         return case.saver.execution_queue_record(case.session, case.thread, identity.job_id), accepted["root_input_item_id"]
     return case, accept
 
@@ -76,12 +79,14 @@ def test_reorder_changes_consumption_context_without_mutating_acceptance(schedul
 
 def test_user_messages_precede_background_but_do_not_preempt_claim(schedule):
     case, accept = schedule
-    task, _ = accept("任务续跑", background=True)
+    task, task_root = accept("任务续跑", background=True)
     user, _ = accept("用户回答")
     current = case.saver.execution_queue_snapshot(case.session, case.thread)
     assert [record.input.message_id for record in current.records] == [user.input.message_id, task.input.message_id]
-    case.saver.claim_execution_queue(case.session, case.thread, job_id=user.cursor.admission.job_id,
+    assert task.task_trigger == "goal" and not task.reorderable
+    claimed = case.saver.claim_execution_queue(case.session, case.thread, job_id=user.cursor.admission.job_id,
         claim_owner="test", previous_generation=0)
+    assert task_root not in _wire_ids(case.prepare(claimed.cursor.admission, "user-before-goal"))
     late, _ = accept("稍后消息")
     assert [record.input.message_id for record in case.saver.execution_queue_snapshot(case.session, case.thread).records] == [user.input.message_id, late.input.message_id, task.input.message_id]
     with pytest.raises(QueueOrderConflictError):
@@ -160,7 +165,8 @@ def test_schema26_upgrade_preserves_history_and_requires_queue_drain(schedule, a
         migrate()
         storage.migrate_schema(case.thread, session_id=case.session, to_version=28,
             migration_name="team_observations_027_028", migration_sql=TEAM_OBSERVATIONS_MIGRATION_SQL)
-        case.restart()
-        assert case.saver.execution_queue_snapshot(case.session, case.thread).records == ()
-        assert case.saver.user_questions.summary(case.session, case.thread).count == 0
+        with storage._connect(case.thread, session_id=case.session) as connection:
+            assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (28,)
+            assert connection.execute("SELECT COUNT(*) FROM execution_queue WHERE phase<>'terminal'").fetchone() == (0,)
+            assert connection.execute("SELECT COUNT(*) FROM user_questions").fetchone() == (0,)
     assert storage.jsonl_path(case.session, thread_id=case.thread).read_bytes() == original

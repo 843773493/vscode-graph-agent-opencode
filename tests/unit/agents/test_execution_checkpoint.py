@@ -26,7 +26,7 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.hashing import sha256_jcs
@@ -135,7 +135,7 @@ def accept_previous_message():
 def accept_runtime_input():
     def accept(saver, sessions_dir, session_id, thread_id, message, job_id, key):
         turn_id = message.response_metadata["message_metadata"]["turn_id"]
-        binding = UserExecutionIdentity(job_id=job_id, turn_id=turn_id, admission_idempotency_key=key)
+        binding = TurnExecutionIdentity(job_id=job_id, turn_id=turn_id, admission_idempotency_key=key)
         workspace_root = sessions_dir.parent
         with workspace_context(
             load_or_create_workspace_id(workspace_root), workspace_root,
@@ -177,7 +177,7 @@ def test_user_metadata_does_not_authorize_channel_context_and_preserves_user_tex
     accepted = accept_runtime_input(saver, tmp_path, session_id, thread_id, human, "job-channel", "admission-channel")
     args = {
         "checkpointer": saver, "session_id": session_id, "thread_id": thread_id, "job_id": "job-channel",
-        "message_id": "channel-message", "execution_binding": UserExecutionIdentity(
+        "message_id": "channel-message", "execution_binding": TurnExecutionIdentity(
             job_id="job-channel", turn_id="turn-channel", admission_idempotency_key="admission-channel",
         ),
     }
@@ -232,7 +232,7 @@ async def test_checkpoint_accepted_execution_input_is_idempotent(
     arguments = {
         "checkpointer": saver, "session_id": session_id, "thread_id": thread_id,
         "job_id": "job_user_checkpoint", "message_id": message.response_metadata["message_id"],
-        "execution_binding": UserExecutionIdentity(
+        "execution_binding": TurnExecutionIdentity(
             job_id="job_user_checkpoint", turn_id="turn_user_checkpoint",
             admission_idempotency_key="admission-job-user-checkpoint",
         ),
@@ -432,7 +432,7 @@ async def test_checkpoint_accepted_execution_input_discards_stale_execution_task
                 thread_id=thread_id,
                 job_id="job_after_stale_task",
                 message_id=message.response_metadata["message_id"],
-                execution_binding=UserExecutionIdentity(job_id="job_after_stale_task", turn_id=message.response_metadata["message_metadata"]["turn_id"], admission_idempotency_key="admission-job-after-stale-task"),
+                execution_binding=TurnExecutionIdentity(job_id="job_after_stale_task", turn_id=message.response_metadata["message_metadata"]["turn_id"], admission_idempotency_key="admission-job-after-stale-task"),
             ).checkpointed
             is True
         )
@@ -442,7 +442,7 @@ async def test_checkpoint_accepted_execution_input_discards_stale_execution_task
                    thread_id=thread_id,
                    job_id="job_after_stale_task",
                    message_id=message.response_metadata["message_id"],
-                   execution_binding=UserExecutionIdentity(job_id="job_after_stale_task", turn_id=message.response_metadata["message_metadata"]["turn_id"], admission_idempotency_key="admission-job-after-stale-task"),
+                   execution_binding=TurnExecutionIdentity(job_id="job_after_stale_task", turn_id=message.response_metadata["message_metadata"]["turn_id"], admission_idempotency_key="admission-job-after-stale-task"),
                ).checkpointed is False
 
     with session_thread_owner_scope(

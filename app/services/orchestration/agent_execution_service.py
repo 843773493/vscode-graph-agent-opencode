@@ -46,7 +46,7 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
@@ -523,10 +523,10 @@ class AgentExecutionService(JobStepExecutor):
         except KeyError:
             return None
         binding = job.execution_binding
-        if isinstance(binding, UserExecutionIdentity):
+        if isinstance(binding, TurnExecutionIdentity):
             consistent = (binding.job_id, binding.turn_id, binding.admission_idempotency_key) == (
                 admission.job_id, admission.turn_id, admission.admission_idempotency_key,
-            ) and admission.execution_origin == "user_turn"
+            ) and admission.execution_origin == "turn"
         elif isinstance(binding, InternalExecutionIntent):
             consistent = (binding.execution_id, binding.admission_idempotency_key, binding.message_id) == (
                 admission.execution_id, admission.admission_idempotency_key, job.message_id,

@@ -871,7 +871,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
                 }}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
             ]
-        if admission.thread_id != main_thread_id and admission.execution_origin == "user_turn" and call == 1:
+        if admission.thread_id != main_thread_id and admission.execution_origin == "turn" and call == 1:
             return [
                 {"choices": [{"index": 0, "delta": {
                     "role": "assistant", "reasoning_content": "先核对工作区文件。", "tool_calls": [{

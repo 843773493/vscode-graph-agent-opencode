@@ -2,7 +2,7 @@
 
 ### Requirement: [Runtime] AgentLoop receives ordered control messages separately from cancellation
 
-系统 MUST 为每个 Turn 提供类型化、按序、可幂等去重的 `AgentControlInbox`，用于接收 interrupt、steer、approval.result、resume 和资源操作结果等重复控制输入。`CancellationSignal` MUST 只表达一次性取消广播；`AgentControlInbox` MUST 不承载 provider raw chunk、AIMessageChunk 或消息流输出事件。所有 provider delta、工具结果、控制命令和取消信号 MUST 由同一个 AgentLoop 协调器按线性化顺序处理。控制命令的 accepted/consumed/rejected 状态属于控制 API/控制日志；只有 interrupt 的用户可见请求/拒绝事实投影为 `interrupt.requested`/`interrupt.rejected`。Inbox 本身 MUST NOT 作为恢复权威；可接受的控制意图必须先提交到其领域的原持久 owner；steer 以 execution-steering 的 Thread 输入引用及首次封存关系为唯一接收／应用事实，Inbox 只投递类型化操作引用和唤醒，不再保存其正文或第二份 accepted/consumed 状态。其它控制的原持久合同保持。
+系统 MUST 为每个活动 execution 提供类型化、按序、可幂等去重的 `AgentControlInbox`，用于接收 interrupt、approval.result、resume 和资源操作结果等重复控制输入。控制输入按精确 `execution_id` 投递，同一 Turn 合法恢复成新 execution 后使用新 inbox。`CancellationSignal` MUST 只表达一次性取消广播；`AgentControlInbox` MUST 不承载 provider raw chunk、AIMessageChunk 或消息流输出事件。所有 provider delta、工具结果、控制命令和取消信号 MUST 由同一个 AgentLoop 协调器按线性化顺序处理。控制命令的 accepted/consumed/rejected 状态属于控制 API/控制日志；只有 interrupt 的用户可见请求/拒绝事实投影为 `interrupt.requested`/`interrupt.rejected`。Inbox 本身 MUST NOT 作为恢复权威；可接受的控制意图必须先提交到其领域的原持久 owner。steer 以 execution-steering 的 Thread 输入引用及首次封存关系为唯一接收／应用事实，持久接收后直接唤醒原执行，由模型边界确认待应用输入。
 
 #### Scenario: Interrupt has one linearized cancellation path
 
@@ -36,7 +36,7 @@
 
 #### Scenario: Steer 只结束当前模型调用
 
-- **WHEN** 活动普通执行在模型生成时接受可应用 steer
+- **WHEN** 活动任务 Turn 的执行在模型生成时接受可应用 steer
 - **THEN** 仅结束原 model call 及其 draft，保持原 TurnStream 和 execution 活动；不触发 Turn scope cancellation、不发送整轮 interrupted，不由 inbox 或重连重复插入该输入
 
 ## ADDED Requirements

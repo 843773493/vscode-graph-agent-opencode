@@ -17,44 +17,17 @@ const ACTIVITY_PART_KINDS = new Set([
 ]);
 
 // 消息流版本不可变；弱引用只复用展示派生值，不延长历史流的缓存生命周期。
-const streamProjections = new WeakMap<MessageStreamState, {
-  startedAt: string | undefined;
-  responseItems: TurnResponseItem[];
-  activityStats: NonNullable<ConversationView["activityStats"]>;
-}>();
+const streamProjections = new WeakMap<MessageStreamState, TurnResponseItem[]>();
 
 function messageStreamActivityStats(
-  stream: MessageStreamState,
   parts: TurnResponseItem[],
-  turnStartedAt?: string,
 ): NonNullable<ConversationView["activityStats"]> {
-  // live 展示计时从 turnStartedAt 到已收到 block/tool execution 的最晚时间，
-  // 单位为毫秒，负差为 0、任一端缺失/非法为 null；历史 DTO 使用后端投影的起止时间。
-  let latestAt = Number.NEGATIVE_INFINITY;
-  const includeTimestamp = (value: string | undefined) => {
-    if (value === undefined) return;
-    const timestamp = Date.parse(value);
-    if (Number.isFinite(timestamp) && timestamp > latestAt) latestAt = timestamp;
-  };
-  for (const block of stream.blocks) {
-    includeTimestamp(block.started_at);
-    includeTimestamp(block.updated_at);
-    includeTimestamp(block.completed_at);
-  }
-  for (const execution of stream.toolExecutions) {
-    includeTimestamp(execution.started_at);
-    includeTimestamp(execution.updated_at);
-    includeTimestamp(execution.completed_at);
-  }
-  const startedAt = turnStartedAt ? Date.parse(turnStartedAt) : Number.NaN;
   let itemCount = 0;
   for (const part of parts) {
     if (ACTIVITY_PART_KINDS.has(part.kind)) itemCount += 1;
   }
   return {
-    duration_ms: Number.isFinite(startedAt) && Number.isFinite(latestAt)
-      ? Math.max(0, latestAt - startedAt)
-      : null,
+    duration_ms: null,
     item_count: itemCount,
   };
 }
@@ -73,10 +46,13 @@ function compareMessageStreamCandidates(
 function preferredStreamsBySession(
   streams: Map<string, MessageStreamState>,
   sessionCacheKey: string,
+  executionIds?: ReadonlyMap<string, string>,
 ): Map<string, Map<string, Map<string, MessageStreamState>>> {
   const bySession = new Map<string, Map<string, Map<string, MessageStreamState>>>();
   for (const candidate of streams.values()) {
     if (candidate.sessionCacheKey !== sessionCacheKey) continue;
+    const executionId = executionIds?.get(candidate.turnId);
+    if (executionId && candidate.executionId !== executionId) continue;
     let byThread = bySession.get(candidate.sessionId);
     if (!byThread) {
       byThread = new Map();
@@ -95,29 +71,16 @@ function preferredStreamsBySession(
   return bySession;
 }
 
-function terminalActivityStatsError(
-  stream: MessageStreamState,
-  conversation: ConversationView,
-  liveItemCount: number,
-): string | null {
-  if (
-    conversation.displayMode !== "history"
-    || !isTerminalStatus(stream.streamStatus)
-    || conversation.activityStats === undefined
-    || conversation.activityStats.item_count === liveItemCount
-  ) {
-    return stream.protocolError;
-  }
-  const mismatch = `Turn Item 统计不一致: live=${liveItemCount} history=${conversation.activityStats.item_count}`;
-  return stream.protocolError ? `${stream.protocolError}; ${mismatch}` : mismatch;
-}
-
 export function applyMessageStreamProjection(
   conversations: ConversationView[],
   streams: Map<string, MessageStreamState>,
   sessionCacheKey: string,
 ): ConversationView[] {
-  const streamsBySession = preferredStreamsBySession(streams, sessionCacheKey);
+  const executionIds = new Map<string, string>();
+  for (const conversation of conversations) {
+    if (conversation.turnId && conversation.executionId) executionIds.set(conversation.turnId, conversation.executionId);
+  }
+  const streamsBySession = preferredStreamsBySession(streams, sessionCacheKey, executionIds);
   return conversations.map((conversation) => {
     if (conversation.threadId === undefined || conversation.turnId === undefined) {
       return conversation;
@@ -128,19 +91,19 @@ export function applyMessageStreamProjection(
     if (!stream) return conversation;
     const terminalTurn = conversation.turnStatus
       && TERMINAL_TURN_STATUSES.has(conversation.turnStatus);
-    const startedAt = conversation.userMessage?.created_at;
-    let projection = streamProjections.get(stream);
-    if (!projection || projection.startedAt !== startedAt) {
-      const responseItems = projection?.responseItems ?? messageStreamToResponseItems(stream);
-      projection = {
-        startedAt,
-        responseItems,
-        activityStats: messageStreamActivityStats(stream, responseItems, startedAt),
-      };
-      streamProjections.set(stream, projection);
+    const startedAt = stream.startedAt ?? conversation.turnStartedAt;
+    let liveResponseItems = streamProjections.get(stream);
+    if (!liveResponseItems) {
+      liveResponseItems = messageStreamToResponseItems(stream);
+      streamProjections.set(stream, liveResponseItems);
     }
-    const { responseItems: liveResponseItems, activityStats: liveActivityStats } = projection;
-    const responseItems = [...liveResponseItems, ...(conversation.responseItems ?? []).filter(part => part.kind === "context_notice")];
+    // 一次消息流只包含当前 attempt。此前已提交的过程继续使用原 canonical Item。
+    const historicalProcess = (conversation.responseItems ?? []).filter(part =>
+      part.kind !== "context_notice" && !part.final && part.source?.execution_id
+      && stream.executionId && part.source.execution_id !== stream.executionId);
+    const notices = (conversation.responseItems ?? []).filter(part => part.kind === "context_notice");
+    const responseItems = [...historicalProcess, ...liveResponseItems, ...notices];
+    const activityStats = messageStreamActivityStats(responseItems);
     if (terminalTurn) {
       // Job API/Turn projection 已经确认终态时，任何旧 stream（包括错误的
       // completed）只能作为诊断镜像保留，不能重新驱动聊天状态或活动遮罩。
@@ -155,7 +118,7 @@ export function applyMessageStreamProjection(
           && isTerminalStatus(stream.streamStatus)
           ? {
               responseItems,
-              activityStats: liveActivityStats,
+              activityStats,
             }
           : {}),
         status: terminalConversationStatus,
@@ -167,11 +130,7 @@ export function applyMessageStreamProjection(
           streamStatus: stream.streamStatus,
           lastEventSeq: stream.lastEventSeq,
           failure: stream.failure,
-          protocolError: terminalActivityStatsError(
-            stream,
-            conversation,
-            liveActivityStats.item_count,
-          ),
+          protocolError: stream.protocolError,
           recovery: stream.recovery,
           activeState: stream.activeState,
           activities: stream.activities,
@@ -186,8 +145,10 @@ export function applyMessageStreamProjection(
         : "running";
     return {
       ...conversation,
+      turnStartedAt: startedAt,
+      executionId: stream.executionId ?? conversation.executionId,
       responseItems,
-      activityStats: liveActivityStats,
+      activityStats,
       status: terminalStatus,
       activeJobOverlay: !isTerminalStatus(stream.streamStatus),
       activityItems: messageStreamActivityItems(stream),

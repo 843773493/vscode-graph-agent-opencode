@@ -9,7 +9,7 @@ import json
 import sqlite3
 import sys
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from threading import RLock
 from types import SimpleNamespace
@@ -20,6 +20,7 @@ from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.job_event_bus import JobEventBus
 from app.core.path_utils import (
     get_session_creation_service,
     get_session_path_resolver,
@@ -29,12 +30,16 @@ from app.core.session_control_store import CollaborationMemberInput, SessionCont
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
+from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import TeamBoardDTO, TeamEventDTO
+from app.services.business.job.service import JobService
+from app.services.business.message_service import MessageService
 from app.services.business.resource_derivations.team import (
     TEAM_EVENT_SOURCE_ID,
     TEAM_FACETS,
@@ -64,6 +69,7 @@ from app.services.infrastructure.rollout_context.storage.schema import (
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.team.store import TeamStore
+from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
@@ -238,6 +244,49 @@ def subscribe(case, *, thread=None, fanout=None):
     case.scopes.append(scope)
     (fanout or case.fanout).subscribe(SESSION, thread or case.main, registry, scope)
     return registry, scope
+
+
+@pytest.mark.asyncio
+async def test_leaving_team_withdraws_active_membership_without_changing_delegation(team_case):
+    case = team_case
+    service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
+        session_subagent_service=None, thread_creation_factory=case.factory,
+        saver=case.saver, jobs=None, controls=None, messages=None)
+    child = await create_member(case, "leaving")
+    membership = {"session_id": SESSION, "team_id": case.board.team_id, "child_thread_id": child}
+    with pytest.raises(ValueError, match="未结团队初始派发"):
+        await service.change_membership(**membership, join=False)
+    intent = case.control.claim_initial_execution_intent("delegate-leaving", claim_owner="leave-fixture", claim_generation=1)
+    case.control.mark_initial_execution_bound(intent.admission_idempotency_key,
+        execution_binding_id=intent.execution_binding_id, job_id=intent.job_id,
+        claim_owner=intent.claim_owner, claim_generation=intent.claim_generation)
+    await case.fanout.start()
+    registry, _scope = subscribe(case, thread=child)
+    requester = {"requester_session_id": SESSION, "requester_thread_id": case.main, "team_id": case.board.team_id}
+    assigned = await service.assign_task(**requester, assignee_thread_id=child, title="核对退出资格",
+        description="完成前阻挡退出", phase="test", cycle=1, depends_on_task_ids=[], start_assignee=False)
+    with pytest.raises(ValueError, match=assigned.task.task_id):
+        await service.change_membership(**membership, join=False)
+    await service.update_task(**requester, task_id=assigned.task.task_id, status="completed", summary="已结算")
+    original = case.control.get_collaboration_member("delegate-leaving")
+    previous = {snapshot.facet: snapshot.revision for snapshot in registry.snapshots()}
+    left = await service.change_membership(**membership, join=False)
+    assert all(member.thread_id != child for member in left.members)
+    with pytest.raises(PermissionError, match="不是团队成员"):
+        await service.get_board(**(requester | {"requester_thread_id": child}))
+    assert case.control.get_collaboration_member("delegate-leaving") == original
+    for snapshot in registry.snapshots():
+        assert snapshot.available and snapshot.revision != previous[snapshot.facet]
+        assert json.loads(snapshot.payload["content"])["withdrawn_team_id"] == case.board.team_id
+    assert (await service.change_membership(**membership, join=False)).version == left.version
+    joined = await service.change_membership(**membership, join=True)
+    member = next(member for member in joined.members if member.thread_id == child)
+    assert (member.source, member.delegation_id) == ("joined", None)
+    assert (await service.change_membership(**membership, join=True)).version == joined.version
+    events = await service.recent_membership_changes(SESSION, case.board.team_id)
+    assert [(event.type, event.payload["thread_id"]) for event in events] == [
+        ("member.left", child), ("member.joined", child),
+    ]
 
 
 def observation_rows(case, thread):
@@ -665,29 +714,33 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
         claim_owner=claimed.claim_owner, claim_generation=claimed.claim_generation)
     calls = []
 
-    async def start_job(session_id, _content, **kwargs):
-        calls.append(kwargs)
-        return JobDispatchSnapshotDTO(session_id=session_id, thread_id=kwargs["thread_id"], job_id=kwargs["reserved_job_id"],
+    async def start_job(session_id, content, **kwargs):
+        binding = kwargs["execution_binding"]
+        assert isinstance(binding, TurnExecutionIdentity)
+        calls.append({**kwargs, "content": content})
+        return JobDispatchSnapshotDTO(session_id=session_id, thread_id=kwargs["thread_id"], job_id=binding.job_id,
             job_status="queued", queued_jobs_ahead=0, queued_job_count=1, pending_job_count=1)
 
     dispatcher = RuntimeSourceDispatcher(saver=case.saver, session_service=case.sessions,
-        job_service=SimpleNamespace(start_job=start_job))
+        job_service=SimpleNamespace(start_job=start_job, thread_input_admission=lambda *args, **kwargs: nullcontext()))
     case.fanout._dispatcher = dispatcher
     await case.fanout.start()
     await case.fanout.stop()
     service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
-        session_subagent_service=None, thread_creation_factory=case.factory)
+        session_subagent_service=None, thread_creation_factory=case.factory,
+        saver=case.saver, jobs=None, controls=None, messages=None)
 
-    async def failed_finalize(record, job_id):
+    async def failed_finalize(record, receipt):
         if crash_point == "task_binding":
-            await service.finalize_wakeup(record, job_id)
+            await service.finalize_wakeup(record, receipt)
         raise native_team_failure
 
     case.fanout.bind_wakeup_finalizer(failed_finalize)
     with pytest.raises(RuntimeError, match="目标线程调度失败") as caught:
         await service.assign_task(requester_session_id=SESSION, requester_thread_id=case.main,
             team_id=case.board.team_id, assignee_thread_id=child, title="原始任务", description="恢复原通知回执",
-            phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True)
+            phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True,
+            plan_reference="./openspec/changes/example/tasks.md#L42-L48")
     original = next(record for record in case.control.list_collaboration_fanouts() if record.wakeup_json is not None)
     assert original.wakeup_receipt_json is not None and original.state == "pending"
     original_task = case.store.get(SESSION, case.board.team_id).tasks[0]
@@ -714,12 +767,14 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
         dispatcher=dispatcher, publication_lock=case.lock)
     fresh_store = TeamStore(factory=case.factory, write_admission=case.sessions.session_write_admission)
     fresh = TeamCoordinationService(store=fresh_store, session_service=case.sessions, fanout=recovered,
-        session_subagent_service=None, thread_creation_factory=case.factory)
+        session_subagent_service=None, thread_creation_factory=case.factory,
+        saver=case.saver, jobs=None, controls=None, messages=None)
     recovered.bind_wakeup_finalizer(fresh.finalize_wakeup)
     await recovered.start()
     try:
         finished = case.control.get_collaboration_fanout(original.ledger_revision)
-        job_id = json.loads(original.wakeup_receipt_json)["job_id"]
+        receipt = json.loads(original.wakeup_receipt_json)
+        job_id = receipt["job_id"]
         assert finished.state == "completed" and finished.wakeup_receipt_json == original.wakeup_receipt_json
         board = await fresh.get_board(requester_session_id=SESSION, requester_thread_id=case.main, team_id=case.board.team_id)
         restored = next(task for task in board.tasks if task.task_id == original_task.task_id)
@@ -727,12 +782,158 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
         assert await recovered.dispatch(SESSION, original.ledger_revision) == job_id
         assert fresh_store.get(SESSION, case.board.team_id).version == board.version
         assert len(calls) == 1 and calls[0]["thread_id"] == child
+        assert restored.assigned_turn_id == receipt["turn_id"] == calls[0]["execution_binding"].turn_id
+        assert restored.plan_reference == "openspec/changes/example/tasks.md#L42-L48"
+        assert restored.plan_reference in calls[0]["content"]
+        conflicting = MessageRunAccepted.model_validate(receipt).model_copy(update={"turn_id": "replacement-turn"})
         with pytest.raises(RuntimeError, match="其它 Job"):
-            await fresh.finalize_wakeup(finished, "replacement-job")
+            await fresh.finalize_wakeup(finished, conflicting)
         with sqlite3.connect(case.saver._storage.storage.index_path(SESSION, "", thread_id=child)) as connection:
             assert connection.execute("SELECT count(*) FROM executions").fetchone()[0] == 1
     finally:
         await recovered.stop()
+
+
+@pytest.mark.asyncio
+async def test_cancel_registered_assignment_withdraws_original_wakeup_on_recovery(team_case, monkeypatch):
+    case = team_case
+    child = await create_member(case, "cancel-before-dispatch")
+    intent = case.control.claim_initial_execution_intent("delegate-cancel-before-dispatch",
+        claim_owner="cancel-fixture", claim_generation=1)
+    case.control.mark_initial_execution_bound(intent.admission_idempotency_key,
+        execution_binding_id=intent.execution_binding_id, job_id=intent.job_id,
+        claim_owner=intent.claim_owner, claim_generation=intent.claim_generation)
+    case.fanout._dispatcher = RuntimeSourceDispatcher(saver=case.saver, session_service=case.sessions,
+        job_service=RejectDispatcher())
+    service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
+        session_subagent_service=None, thread_creation_factory=case.factory,
+        saver=case.saver, jobs=None, controls=None, messages=None)
+
+    _, task, revision = await service._boards.assign_task(
+        requester_session_id=SESSION, requester_thread_id=case.main, team_id=case.board.team_id,
+        assignee_thread_id=child, title="待恢复派发", description="这项工作在派发前撤销",
+        phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True, plan_reference=None,
+    )
+    await service._boards.set_task_dispatch_failure(session_id=SESSION, team_id=case.board.team_id,
+        task_id=task.task_id, actor_thread_id=case.main, error="派发尚待恢复")
+
+    def blocked_delivery(*args, **kwargs):
+        raise OSError(errno.EIO, "来源接收方写入不可用")
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(case.saver, "receive_team_source_observation", blocked_delivery)
+        cancelled = await service.control_task(
+            session_id=SESSION, thread_id=case.main, team_id=case.board.team_id, task_id=task.task_id,
+            action="cancel", expected_execution_id=None,
+        )
+    assert cancelled.status == "cancelled" and cancelled.assigned_turn_id is None
+    departed = await service.change_membership(session_id=SESSION, team_id=case.board.team_id, child_thread_id=child, join=False)
+    assert all(member.thread_id != child for member in departed.members)
+    assert await case.fanout.dispatch(SESSION, revision) is None
+    assert case.control.get_collaboration_fanout(revision).state == "cancelled"
+    assert case.fanout._dispatcher.submitted(SESSION, child,
+        idempotency_key=f"team-assignment:{task.task_id}") is None
+
+
+@pytest.mark.asyncio
+async def test_cancelling_queued_team_continuation_releases_original_pause(team_case, monkeypatch):
+    case = team_case
+    child = await create_member(case, "cancel-continuation")
+    intent = case.control.claim_initial_execution_intent("delegate-cancel-continuation",
+        claim_owner="fixture", claim_generation=1)
+    case.control.mark_initial_execution_bound(intent.admission_idempotency_key,
+        execution_binding_id=intent.execution_binding_id, job_id=intent.job_id,
+        claim_owner=intent.claim_owner, claim_generation=intent.claim_generation)
+    messages = MessageService(main_thread_resolver=case.sessions.path_resolver.main_thread_id,
+                              checkpointer=case.saver, workspace_root=case.workspace)
+    queue = ExecutionQueueService(sessions_dir=case.root, owner=case.saver, input_reader=messages.accepted_job_message)
+    started = asyncio.Queue()
+
+    async def run(job):
+        job.progress_reporter("agent_loop_ready")
+        started.put_nowait(job.job_id)
+        await asyncio.Future()
+
+    def build_jobs():
+        return JobService(job_event_bus=JobEventBus(), job_executor=SimpleNamespace(run=run), input_owner=messages,
+            execution_queue_service=queue, terminal_status_writer=case.saver,
+            session_lifecycle_guard=case.sessions.path_resolver.resolve_session_node_for_runtime)
+
+    jobs = build_jobs()
+    dispatcher = RuntimeSourceDispatcher(saver=case.saver, session_service=case.sessions, job_service=jobs)
+    case.fanout._dispatcher = dispatcher
+    service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
+        session_subagent_service=None, thread_creation_factory=case.factory,
+        saver=case.saver, jobs=jobs, controls=None, messages=None)
+    case.fanout.bind_wakeup_finalizer(service.finalize_wakeup)
+
+    # 先保留纯队列暂停，给原派发取得持久回执，再模拟运行后失联的暂停执行。
+    await jobs.control_thread_advancement(SESSION, child, action="pause", expected_execution_id=None)
+    assigned = await service.assign_task(requester_session_id=SESSION, requester_thread_id=case.main,
+        team_id=case.board.team_id, assignee_thread_id=child, title="继续后可取消", description="精确结算恢复任务",
+        phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True)
+    turn_id = assigned.task.assigned_turn_id
+    original_record = case.saver.execution_queue_record(SESSION, child, assigned.dispatched_job_id)
+    original = original_record.cursor.admission
+    # 原任务已领取并进入历史，模拟失联时只留下持久事实。
+    initial_pause = await queue.pause_state(SESSION, child)
+    await queue.resume(SESSION, child, pause_id=initial_pause.pause_id)
+    claim = await queue.claim(original_record)
+    assert claim is not None
+    await claim.start()
+    await claim.close()
+    pause = case.saver.pause_execution_queue(SESSION, child, execution_id=original.execution_id)
+    lost = case.saver.mark_execution_lost(SESSION, thread_id=child, turn_id=turn_id, execution_id=original.execution_id)
+    assert lost["outcome"] == "execution_lost"
+    jobs = build_jobs()
+    jobs.restore_paused_threads((pause,))
+    dispatcher = RuntimeSourceDispatcher(saver=case.saver, session_service=case.sessions, job_service=jobs)
+    case.fanout._dispatcher = dispatcher
+    service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
+        session_subagent_service=None, thread_creation_factory=case.factory,
+        saver=case.saver, jobs=jobs, controls=None, messages=None)
+    case.fanout.bind_wakeup_finalizer(service.finalize_wakeup)
+    # 另一条运行时通知此时进入派发；它和继续操作需要按同一顺序取得 Thread 与 Session 锁。
+    dispatch_entered = asyncio.Event()
+    dispatch = dispatcher.dispatch
+
+    async def observe_dispatch(wakeup):
+        dispatch_entered.set()
+        return await dispatch(wakeup)
+
+    monkeypatch.setattr(dispatcher, "dispatch", observe_dispatch)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks, jobs.thread_input_admission(SESSION, child):
+        following = tasks.create_task(dispatcher.submit(SESSION, child,
+            internal_message_factory.build(kind="checkpoint_reminder", control="同 Thread 的另一条运行时通知"),
+            source_id="other-notice", idempotency_key="other-notice"))
+        await dispatch_entered.wait()
+        # 只提交继续准入，复现进程退出时尚未打开暂停门的持久状态。
+        resumed_job_id = await dispatcher.resume_execution(await queue.pause_state(SESSION, child))
+    resumed = case.saver.execution_queue_record(SESSION, child, resumed_job_id)
+    assert resumed.phase == "queued" and (await queue.pause_state(SESSION, child)).pause_id == pause.pause_id
+    board, = await service.list_summaries(requester_session_id=SESSION, requester_thread_id=case.main)
+    task, = board.tasks
+    assert (task.execution_id, task.execution_state) == (resumed.cursor.admission.execution_id, "paused")
+
+    try:
+        result = await service.control_task(session_id=SESSION, thread_id=case.main, team_id=case.board.team_id,
+            task_id=assigned.task.task_id, action="cancel", expected_execution_id=resumed.cursor.admission.execution_id)
+        assert result.status == "cancelled"
+        assert case.saver.execution_queue_record(SESSION, child, resumed_job_id).outcome == "cancelled"
+        assert await queue.pause_state(SESSION, child) is None
+        assert await asyncio.wait_for(started.get(), 5) == following.result().job_id
+        next_execution = case.saver.execution_admission_for_job(SESSION, thread_id=child, job_id=following.result().job_id)
+        with (session_thread_owner_scope(MutationIntentOwner(SESSION, child), langgraph_thread_id=child),
+              execution_admission_scope(next_execution, langgraph_thread_id=child)):
+            plan = case.saver.compose_committed_context_plan(SESSION, child, plan_id="after-cancelled-continuation",
+                tool_set=ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()))
+        selected = {ref.ref_id for ref in plan.refs}
+        assert f"item-{original_record.input.message_id}" in selected
+        resume_hint = f"item-resume-{dispatcher._digest(SESSION, child, pause.pause_id)}"
+        assert resume_hint not in selected
+    finally:
+        await jobs.stop_session_jobs(SESSION, thread_id=child, delete_records=False)
+        await jobs.drain_finalizations()
 
 
 @pytest.mark.asyncio

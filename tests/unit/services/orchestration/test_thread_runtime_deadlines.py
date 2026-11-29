@@ -52,7 +52,7 @@ async def _acquire(
         ExecutionAdmission(
             session_id="session-a", thread_id=thread, execution_id="execution-unit",
             job_id="job-unit", admission_idempotency_key="admission-unit",
-            execution_origin="user_turn", turn_id="turn-unit",
+            execution_origin="turn", turn_id="turn-unit",
         ),
         revision, build,
     )

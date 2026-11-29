@@ -49,7 +49,7 @@ def _admission(session_id: str, thread_id: str) -> ExecutionAdmission:
         execution_id="exec-unit",
         job_id="job-unit",
         admission_idempotency_key="adm-unit",
-        execution_origin="user_turn",
+        execution_origin="turn",
         turn_id="turn-unit",
     )
 

@@ -1002,6 +1002,7 @@ def _build_app_container(
         job_timeout_seconds=config_service.get_agent_run_timeout_seconds(),
         job_timeout_seconds_provider=config_service.get_agent_run_timeout_seconds,
         terminal_status_writer=checkpointer,
+        publish_interrupt_terminal=message_stream_store.publish_interrupt_terminal,
         input_owner=message_service,
         dispatch_guard=partial(pending_task_dispatch_reason, store=persistent_task_store),
     )
@@ -1050,6 +1051,7 @@ def _build_app_container(
     terminal_completion_notification_service = TerminalCompletionNotificationService(
         terminal_client=terminal_resource_owner,
         session_orchestrator=session_orchestrator,
+        saver=checkpointer,
     )
     thread_initial_execution_service = ThreadInitialExecutionService(
         factory=thread_creation_factory, sessions=session_service, saver=checkpointer,
@@ -1067,15 +1069,6 @@ def _build_app_container(
         factory=thread_creation_factory, sessions=session_service, saver=checkpointer,
         dispatcher=runtime_source_dispatcher, publication_lock=mcp_catalog_owner.publication_lock,
     )
-    team_service = TeamCoordinationService(
-        store=TeamStore(factory=thread_creation_factory, write_admission=partial(session_service.session_write_admission, new_operation=True)),
-        session_service=session_service,
-        fanout=team_fanout_service,
-        session_subagent_service=session_subagent_service,
-        thread_creation_factory=thread_creation_factory,
-    )
-    team_fanout_service.bind_wakeup_finalizer(team_service.finalize_wakeup)
-    dependency_provider.set_team_service(team_service)
     session_turn_replay_service = SessionTurnReplayService(
         attachment_holder=attachment_blob_store.deletion_holder,
         checkpointer=checkpointer,
@@ -1142,6 +1135,16 @@ def _build_app_container(
         pause_automations=persistent_task_runtime.pause_for_stop,
         resume_execution=runtime_source_dispatcher.resume_execution,
     )
+    team_service = TeamCoordinationService(
+        store=TeamStore(factory=thread_creation_factory, write_admission=partial(session_service.session_write_admission, new_operation=True)),
+        session_service=session_service,
+        fanout=team_fanout_service,
+        session_subagent_service=session_subagent_service,
+        thread_creation_factory=thread_creation_factory,
+        saver=checkpointer, jobs=job_service, controls=session_stop_service, messages=session_orchestrator,
+    )
+    team_fanout_service.bind_wakeup_finalizer(team_service.finalize_wakeup)
+    dependency_provider.set_team_service(team_service)
     if isinstance(session_path_resolver, SessionCatalogPathResolver):
         # catalog deleting 已关闭准入；先在 gate 外排空运行，再短时结算原
         # 控制事实，全部成功后删除 owner 才能关闭 fence 并物理隔离。

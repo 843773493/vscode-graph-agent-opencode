@@ -19,7 +19,7 @@ const HISTORY_FIELDS = ["user", "metadata", "reasoning_summary", "tool_summary",
 const CHILDREN: ChildThreadSummary[] = [1, 2].map((index) => ({
   thread_id: `thr_019fca6474007000800000000000000${index}`,
   created_at: "2026-10-08T00:00:00Z", status: "completed",
-  report_execution_id: `execution-${index}`, report_status: "completed",
+  report_execution_id: `execution-${index}`, report_turn_id: `report-turn-${index}`, report_status: "completed",
 }));
 let current: ReturnType<typeof useChildThreadConversation>;
 let renderer: ReactTestRenderer | null = null;
@@ -28,6 +28,14 @@ const response = (data: unknown) => Response.json({ code: 0, message: "ok", requ
 const history = (threadId: string) => ({
   thread_id: threadId, source_view_id: `view-${threadId}`, source_view_revision: 1,
   items: [], internal_executions: [], projection_epoch: 1, has_before: false,
+});
+const reportTurn = (turnId: string) => ({
+  turn_id: turnId, session_id: SESSION, job_id: "job-report", ordinal: 1,
+  status: "completed", created_at: "2026-10-08T00:00:00Z", updated_at: "2026-10-08T00:00:01Z",
+  revision: 1, root_logical_item_ordinal: 0,
+});
+const reportPage = (threadId: string, turnId: string) => ({
+  ...history(threadId), items: [reportTurn(turnId)],
 });
 const acceptedMessage = (threadId: string, operationId: string, jobId: string, messageId: string): MessageRunAccepted => ({
   operation_id: operationId, message_id: messageId, job_id: jobId, turn_id: `turn-${jobId}`,
@@ -175,13 +183,7 @@ test("冷历史和报告请求冻结 child owner，草稿和未读按 child 独�
     const threadId = path.split("/").slice(-2)[0]!;
     const headers = new Headers(init?.headers);
     requests.push({ path, body, owner: { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! } });
-    return response(body.execution_id ? {
-      ...history(threadId), internal_executions: [{
-        execution_id: body.execution_id, job_id: "job-internal", session_id: SESSION, thread_id: threadId,
-        status: "completed", created_at: "2026-10-08T00:00:00Z", updated_at: "2026-10-08T00:00:01Z",
-        display_items: [], response_items: [],
-      }],
-    } : history(threadId));
+    return response(body.turn_ids ? reportPage(threadId, body.turn_ids[0]) : history(threadId));
   });
   act(() => { renderer = create(<Harness />); });
   act(() => current.selectThread(CHILDREN[0]!.thread_id));
@@ -212,7 +214,7 @@ test("冷历史和报告请求冻结 child owner，草稿和未读按 child 独�
   } finally { act(() => mirror.unmount()); }
   expect(requests.every((request) => request.owner.gatewayId === OWNER_A.gatewayId
     && request.owner.workspaceId === OWNER_A.workspaceId && request.path.includes("/threads/thr_"))).toBe(true);
-  expect(requests[requests.length - 1]!.body).toEqual({ direction: "tail", execution_id: "execution-1", include: HISTORY_FIELDS });
+  expect(requests[requests.length - 1]!.body).toEqual({ direction: "tail", turn_ids: ["report-turn-1"], include: HISTORY_FIELDS });
 });
 
 test("历史变化通知先确认版本，失败恢复和手动刷新读取完整摘要", async () => {
@@ -330,43 +332,39 @@ test("子 Thread 合并同一详情请求，迟到正文不会覆盖已刷新的
   expect(current.snapshot.error).toBeNull();
 });
 
-test("来源报告固定历史 execution，新报告发布后不改投或误标已读", async () => {
-  const executionIds: string[] = [];
+test("来源报告固定历史 Turn，新报告发布后不改投或误标已读", async () => {
+  const turnIds: string[] = [];
   installSessionApiFetchMock(({ init }) => {
     const body = JSON.parse(String(init?.body));
-    executionIds.push(body.execution_id);
-    return response({ ...history(CHILDREN[0]!.thread_id), internal_executions: [{
-      execution_id: body.execution_id, job_id: "job-report", session_id: SESSION, thread_id: CHILDREN[0]!.thread_id,
-      status: "completed", created_at: "2026-10-08T00:00:00Z", updated_at: "2026-10-08T00:00:01Z",
-      display_items: [], response_items: [],
-    }] });
+    turnIds.push(body.turn_ids[0]);
+    return response(reportPage(CHILDREN[0]!.thread_id, body.turn_ids[0]));
   });
   act(() => { renderer = create(<Harness />); });
   act(() => current.selectThreadForOwner(
-    { workspaceId: WORKSPACE_A, sessionId: SESSION }, CHILDREN[0]!.thread_id, "report", "historical-execution",
+    { workspaceId: WORKSPACE_A, sessionId: SESSION }, CHILDREN[0]!.thread_id, "report", "historical-turn",
   ));
   await until(() => current.snapshot.report !== null && !current.snapshot.loading);
-  expect(executionIds).toEqual(["historical-execution"]);
+  expect(turnIds).toEqual(["historical-turn"]);
   expect(current.isUnread(CHILDREN[0]!)).toBe(true);
 
-  const latest = { ...CHILDREN[0]!, report_execution_id: "newer-execution" };
+  const latest = { ...CHILDREN[0]!, report_turn_id: "newer-turn" };
   act(() => renderer!.update(<Harness threads={[latest, CHILDREN[1]!]} />));
-  await until(() => executionIds.length === 2 && !current.snapshot.loading);
-  expect(executionIds).toEqual(["historical-execution", "historical-execution"]);
-  expect(current.snapshot.report?.internal_executions?.[0]?.execution_id).toBe("historical-execution");
+  await until(() => turnIds.length === 2 && !current.snapshot.loading);
+  expect(turnIds).toEqual(["historical-turn", "historical-turn"]);
+  expect(current.snapshot.report?.items[0]?.turn_id).toBe("historical-turn");
   expect(current.isUnread(latest)).toBe(true);
 
   act(() => current.selectThread(latest.thread_id, "report"));
-  await until(() => executionIds.length === 3 && !current.snapshot.loading);
-  expect(executionIds[2]).toBe("newer-execution");
+  await until(() => turnIds.length === 3 && !current.snapshot.loading);
+  expect(turnIds[2]).toBe("newer-turn");
   expect(current.isUnread(latest)).toBe(false);
 });
 
-test("同一 child 快速切换报告，旧成功和错误都不能覆盖新 execution", async () => {
+test("同一 child 快速切换报告，旧成功和错误都不能覆盖新 Turn", async () => {
   const replies = new Map<string, (response: Response) => void>();
   installSessionApiFetchMock(({ init }) => {
-    const executionId = JSON.parse(String(init?.body)).execution_id as string;
-    return new Promise<Response>((resolve) => { replies.set(executionId, resolve); });
+    const turnId = JSON.parse(String(init?.body)).turn_ids[0] as string;
+    return new Promise<Response>((resolve) => { replies.set(turnId, resolve); });
   });
   const select = (execution: string) => act(() => current.selectThreadForOwner(
     { workspaceId: WORKSPACE_A, sessionId: SESSION }, CHILDREN[0]!.thread_id, "report", execution,
@@ -376,20 +374,16 @@ test("同一 child 快速切换报告，旧成功和错误都不能覆盖新 exe
   await until(() => replies.has("old-success"));
   select("old-error");
   await until(() => replies.has("old-error"));
-  select("selected-execution");
-  await until(() => replies.has("selected-execution"));
-  const report = (execution: string) => response({ ...history(CHILDREN[0]!.thread_id), internal_executions: [{
-    execution_id: execution, job_id: "job-report", session_id: SESSION, thread_id: CHILDREN[0]!.thread_id,
-    status: "completed", created_at: "2026-10-08T00:00:00Z", updated_at: "2026-10-08T00:00:01Z",
-    display_items: [], response_items: [],
-  }] });
-  await act(async () => { replies.get("selected-execution")!(report("selected-execution")); });
+  select("selected-turn");
+  await until(() => replies.has("selected-turn"));
+  const report = (turnId: string) => response(reportPage(CHILDREN[0]!.thread_id, turnId));
+  await act(async () => { replies.get("selected-turn")!(report("selected-turn")); });
   await until(() => current.snapshot.report !== null && !current.snapshot.loading);
   await act(async () => {
     replies.get("old-success")!(report("old-success"));
     replies.get("old-error")!(Response.json({ detail: "过期报告读取失败" }, { status: 409 }));
   });
-  expect(current.snapshot.report?.internal_executions?.map((execution) => execution.execution_id)).toEqual(["selected-execution"]);
+  expect(current.snapshot.report?.items.map((turn) => turn.turn_id)).toEqual(["selected-turn"]);
   expect(current.snapshot.error).toBeNull();
   expect(current.isUnread(CHILDREN[0]!)).toBe(true);
 });
@@ -407,13 +401,9 @@ test("报告选择已提交但 passive effect 尚未取消旧请求时，旧正�
   await until(() => signal !== null);
   // 刻意不包 act：观察 render 已更新选择、passive effect 尚未 abort 的真实窗口。
   current.selectThreadForOwner(owner, CHILDREN[0]!.thread_id, "report", "new-execution");
-  expect(current.selectionIntent?.reportExecutionId).toBe("new-execution");
+  expect(current.selectionIntent?.reportTurnId).toBe("new-execution");
   expect((signal as AbortSignal | null)?.aborted).toBe(false);
-  reply(response({ ...history(CHILDREN[0]!.thread_id), internal_executions: [{
-    execution_id: "old-execution", job_id: "job-report", session_id: SESSION, thread_id: CHILDREN[0]!.thread_id,
-    status: "completed", created_at: "2026-10-08T00:00:00Z", updated_at: "2026-10-08T00:00:01Z",
-    display_items: [], response_items: [],
-  }] }));
+  reply(response(reportPage(CHILDREN[0]!.thread_id, "old-execution")));
   for (let microtask = 0; microtask < 20; microtask += 1) await Promise.resolve();
   expect(current.snapshot.report).toBeNull();
   await act(async () => {});
@@ -435,18 +425,14 @@ test("报告请求在途时重复点击同一 child 报告保留唯一读取并�
   expect(requests).toBe(1);
   expect((signal as AbortSignal | null)?.aborted).toBe(false);
   await act(async () => {
-    complete(response({ ...history(CHILDREN[0]!.thread_id), internal_executions: [{
-      execution_id: "execution-1", job_id: "job-report", session_id: SESSION, thread_id: CHILDREN[0]!.thread_id,
-      status: "completed", created_at: "2026-10-08T00:00:00Z", updated_at: "2026-10-08T00:00:01Z",
-      display_items: [], response_items: [],
-    }] }));
+    complete(response(reportPage(CHILDREN[0]!.thread_id, "report-turn-1")));
   });
   await until(() => !current.snapshot.loading);
   expect(current.snapshot.report?.thread_id).toBe(CHILDREN[0]!.thread_id);
   expect(current.snapshot.error).toBeNull();
 });
 
-test("报告续页合并同一 execution 的 300 个独立 Item 并按成员坐标排序", async () => {
+test("报告续页合并同一 Turn 的 300 个独立 Item 并按成员坐标排序", async () => {
   const threadId = CHILDREN[0]!.thread_id;
   const part = (
     logicalItemOrdinal: number,
@@ -478,51 +464,31 @@ test("报告续页合并同一 execution 的 300 个独立 Item 并按成员坐�
     const isTail = body.direction === "tail";
     return response({
       ...history(thread),
-      has_before: isTail,
-      before_cursor: isTail ? "cursor-before-256" : null,
-      internal_executions: [{
-        execution_id: body.execution_id,
-        job_id: "job-report",
-        session_id: SESSION,
-        thread_id: thread,
-        status: "completed",
-        created_at: "2026-10-08T00:00:00Z",
-        updated_at: "2026-10-08T00:00:01Z",
-        display_items: [],
-        response_items: isTail ? tailParts : olderParts,
-      }],
+      before_cursor: body.include instanceof Array && body.include.includes("activity_outline") && isTail ? "cursor-before-256" : null,
+      items: [{ ...reportTurn("report-turn-1"), response_items: body.include instanceof Array
+        && body.include.includes("activity_outline") ? isTail ? tailParts : olderParts : [] }],
     });
   });
 
   act(() => { renderer = create(<Harness />); });
   act(() => current.selectThread(threadId, "report"));
-  await until(() => !current.snapshot.loading && current.snapshot.report?.before_cursor === "cursor-before-256");
-  expect(current.snapshot.report?.internal_executions?.[0]?.response_items).toHaveLength(256);
-  expect(new Set(current.snapshot.report?.internal_executions?.[0]?.response_items.map(({ source }) => source.item_id)).size).toBe(256);
-
-  act(() => { void current.loadEarlier(); });
-  await until(() => !current.snapshot.loading && current.snapshot.report?.before_cursor === null);
-
-  const loaded = current.snapshot.report?.internal_executions?.[0];
-  expect(requests.map(({ path, body }) => ({ path, body }))).toEqual([
-    {
-      path: `/api/v1/sessions/${SESSION}/threads/${threadId}/history`,
-      body: {
-        direction: "tail",
-        execution_id: "execution-1",
-        include: HISTORY_FIELDS,
-      },
-    },
-    {
-      path: `/api/v1/sessions/${SESSION}/threads/${threadId}/history`,
-      body: {
-        direction: "before",
-        cursor: "cursor-before-256",
-        execution_id: "execution-1",
-        include: HISTORY_FIELDS,
-      },
-    },
+  await until(() => !current.snapshot.loading && current.snapshot.report !== null);
+  const outline = (beforeCursor?: string) => current.loadProcessDetails(["report-turn-1"], null, false, ["activity_outline"],
+    undefined, {sourceViewId: `view-${threadId}`, sourceViewRevision: 1, beforeCursor});
+  await act(async () => { await outline(); });
+  expect(current.snapshot.report?.items[0]?.activityOutline?.beforeCursor).toBe("cursor-before-256");
+  expect(current.snapshot.report?.items[0]?.response_items).toHaveLength(256);
+  await act(async () => { await outline("cursor-before-256"); });
+  const loaded = current.snapshot.report?.items[0];
+  expect(requests.map(({ body }) => body)).toEqual([
+    {direction: "tail", turn_ids: ["report-turn-1"], include: HISTORY_FIELDS},
+    {direction: "tail", turn_ids: ["report-turn-1"], source_view_id: `view-${threadId}`,
+      source_view_revision: 1, include: ["activity_outline"]},
+    {direction: "before", turn_ids: ["report-turn-1"], cursor: "cursor-before-256", source_view_id: `view-${threadId}`,
+      source_view_revision: 1, include: ["activity_outline"]},
   ]);
+  expect(requests.every(({ path }) => path === `/api/v1/sessions/${SESSION}/threads/${threadId}/history`)).toBe(true);
+  expect(loaded?.activityOutline?.beforeCursor).toBeNull();
   expect(loaded?.response_items).toHaveLength(300);
   expect(new Set(loaded?.response_items.map(({ id }) => id)).size).toBe(300);
   expect(loaded?.response_items.map((entry) => entry.source.logical_item_ordinal))

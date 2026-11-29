@@ -239,6 +239,7 @@ class SessionCommunicationService:
                 inbox.session_id, inbox.target_thread_id, message,
                 source_id=inbox.communication_id, idempotency_key=inbox.admission_id,
                 queue_dispatch_policy=cast(QueueDispatchPolicy, inbox.queue_dispatch_policy),
+                task_trigger="communication",
             )
             admission = self._saver.execution_admission_for_job(inbox.session_id, thread_id=inbox.target_thread_id, job_id=accepted.job_id)
             return InboxExecutionBinding(accepted.job_id, admission.execution_id, admission.turn_id)

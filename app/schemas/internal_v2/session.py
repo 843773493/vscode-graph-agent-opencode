@@ -310,6 +310,7 @@ class ChildThreadSummaryDTO(BaseModel):
     runtime: ChildThreadRuntimeDTO | None = None
     report_execution_id: str | None = None
     report_status: str | None = None
+    report_turn_id: str | None = None
 
 
 class ChildThreadListDTO(BaseModel):

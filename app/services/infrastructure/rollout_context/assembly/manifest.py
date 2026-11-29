@@ -214,7 +214,9 @@ class ContextAssemblyManifestMixin:
                 admission_root is None
                 or not isinstance(admission_root[0], str)
                 or not admission_root[0]
-                or admission_root[1:] != (snapshot.turn_id, "user_input", "turn_root")
+                or admission_root[1] != snapshot.turn_id
+                or admission_root[2] not in {"user_input", "task_input"}
+                or admission_root[3] != "turn_root"
                 or not any(
                     item_id == admission_root[0] and source_kind == "canonical"
                     for item_id, source_kind in view_rows

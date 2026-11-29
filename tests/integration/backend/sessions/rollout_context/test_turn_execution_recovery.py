@@ -60,6 +60,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 from app.services.mapping.itemized.canonical_langchain import project_canonical_items
+from app.services.mapping.itemized.history_turns.item_content import item_contents
 from app.services.orchestration.execution_step.failures import handle_step_failure
 from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
 from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
@@ -1922,27 +1923,39 @@ def test_terminal_turn_rejects_resume_and_original_dispatch_without_mutation(
     assert after_execution_count == before_execution_count == 1
 
 
+@pytest.mark.parametrize("task_root", [False, True], ids=["user", "task"])
 def test_replay_as_new_turn_is_idempotent_after_saver_restart(
     tmp_path: Path,
     session_bundle_factory,
+    task_root: bool,
 ) -> None:
     sessions_dir = tmp_path / "sessions"
     session_bundle_factory(sessions_dir, SESSION_ID)
     saver = RolloutCheckpointSaver(sessions_dir)
     thread_id = saver._storage.storage.main_thread_id(SESSION_ID)
-    _accept(saver, SESSION_ID)
+    if task_root:
+        source = saver.accept_turn(
+            SESSION_ID, thread_id=thread_id, accepted_ingress_id=None,
+            acceptance_idempotency_key="acceptance-task", job_id="job-task",
+            admission_idempotency_key="admission-task",
+            payload={"trigger": "goal", "source_id": "goal-replay-test", "input": "私有任务提示"},
+            payload_kind=PayloadKind.STRUCTURED_CONTENT,
+        )
+    else:
+        source = _accept(saver, SESSION_ID)
+    source_turn_id = str(source["turn_id"])
 
     first = saver.replay_as_new_turn(
         SESSION_ID,
         thread_id=thread_id,
-        source_turn_id="turn-user-1",
+        source_turn_id=source_turn_id,
         acceptance_idempotency_key="replay-acceptance-restart-1",
     )
     restarted = RolloutCheckpointSaver(sessions_dir)
     second = restarted.replay_as_new_turn(
         SESSION_ID,
         thread_id=restarted._storage.storage.main_thread_id(SESSION_ID),
-        source_turn_id="turn-user-1",
+        source_turn_id=source_turn_id,
         acceptance_idempotency_key="replay-acceptance-restart-1",
     )
 
@@ -1957,15 +1970,32 @@ def test_replay_as_new_turn_is_idempotent_after_saver_restart(
     ):
         assert second[field] == first[field]
 
+    replay, = restarted._storage.storage.read_items(
+        SESSION_ID, thread_id, item_ids=(str(first["root_input_item_id"]),),
+    )
+    original, = restarted._storage.storage.read_items(
+        SESSION_ID, thread_id, item_ids=(str(source["root_input_item_id"]),),
+    )
+    assert (replay.semantic_kind, replay.payload) == (original.semantic_kind, original.payload)
+    assert replay.item_id != original.item_id
     with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
         turn_count, root_count, acceptance_count, lineage_count = connection.execute(
             "SELECT "
             "(SELECT COUNT(*) FROM turn_records), "
-            "(SELECT COUNT(*) FROM item_catalog WHERE semantic_kind = 'user_input'), "
+            "(SELECT COUNT(*) FROM item_catalog WHERE semantic_kind = ?), "
             "(SELECT COUNT(*) FROM turn_acceptances), "
-            "(SELECT COUNT(*) FROM item_relations WHERE relation = 'replay_input')"
+            "(SELECT COUNT(*) FROM item_relations WHERE relation = 'replay_input')",
+            (original.semantic_kind,),
+        ).fetchone()
+        ingress, trigger = connection.execute(
+            "SELECT accepted_ingress_id,task_trigger FROM turn_acceptances WHERE turn_id=?", (first["turn_id"],),
         ).fetchone()
     assert (turn_count, root_count, acceptance_count, lineage_count) == (2, 2, 2, 1)
+    if task_root:
+        assert (ingress, trigger) == (None, "goal")
+        assert item_contents(replay) == []
+    else:
+        assert ingress is not None and trigger is None
 
 
 def test_item_reference_survives_restart_and_rejects_corrupt_canonical_line(
@@ -2569,11 +2599,7 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
             try:
                 await handle_step_failure(
                     error=error,
-                    interrupt_state=SimpleNamespace(
-                        interrupt_request_id=None,
-                        cancellation_reason=None,
-                        tool_name="read_fixture",
-                    ),
+                    interrupt_state=SimpleNamespace(tool_name="read_fixture"),
                     message_stream_runtime=runtime,
                     message_stream_writer=writer,
                     checkpointer=saver,

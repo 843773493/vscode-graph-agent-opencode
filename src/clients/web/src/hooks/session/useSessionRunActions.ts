@@ -114,39 +114,38 @@ export function useSessionRunActions({
         return next;
       });
     };
-    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
-    const confirm = async () => {
-      if (!observing || document.visibilityState === "hidden") return;
+    const refreshStoredSubmissions = async (signal?: AbortSignal) => {
+      const records = await loadMessageSubmissions(owner);
+      signal?.throwIfAborted();
+      if (!canPublish()) return;
+      setState(previous => {
+        if (!canPublish() || signal?.aborted) return previous;
+        const pending = previous.pendingConversations.get(currentSessionCacheKey) ?? [];
+        const ids = new Set(records.map(record => record.request.operation_id));
+        const retained = pending.filter(item => !item.pendingSubmissionId || item.jobId
+          || !tracked.has(item.pendingSubmissionId) || ids.has(item.pendingSubmissionId));
+        for (const id of ids) tracked.add(id);
+        return { ...previous, pendingConversations: new Map(previous.pendingConversations).set(currentSessionCacheKey, retained) };
+      });
+      apply(records.map(record => ({ record, accepted: null })));
+    };
+    const confirm = async (reconcile: boolean) => {
+      if (!canPublish()) return;
       try {
-        const results = await reads.read(storageKey, async signal => {
-          const records = await loadMessageSubmissions(owner);
-          signal.throwIfAborted();
-          if (canPublish()) setState(previous => {
-            if (!canPublish() || signal.aborted) return previous;
-            const pending = previous.pendingConversations.get(currentSessionCacheKey) ?? [];
-            const ids = new Set(records.map(record => record.request.operation_id));
-            const retained = pending.filter(item => !item.pendingSubmissionId || item.jobId
-              || !tracked.has(item.pendingSubmissionId) || ids.has(item.pendingSubmissionId));
-            for (const id of ids) tracked.add(id);
-            return { ...previous, pendingConversations: new Map(previous.pendingConversations).set(currentSessionCacheKey, retained) };
-          });
-          apply(records.map(record => ({ record, accepted: null })));
+        if (!reconcile) await refreshStoredSubmissions();
+        else apply(await reads.read(storageKey, async signal => {
+          await refreshStoredSubmissions(signal);
           return reconcileMessageSubmissions(apiPort, owner, signal);
-        });
-        apply(results);
-        globalThis.clearTimeout(timer);
-        timer = results.some(({ record, accepted, steer }) => !accepted && !steer && record.state !== "rejected")
-          ? globalThis.setTimeout(() => { timer = undefined; void confirm(); }, 30_000) : undefined;
+        }));
       } catch (error) {
         if (error instanceof SnapshotReadSupersededError) return;
         if (canPublish()) setState(previous => canPublish() && isCurrentSessionOwner(previous, submissionSession, owner.workspaceKey)
           ? { ...previous, status: `消息接收状态未确认: ${errorMessage(error)}` } : previous);
       }
     };
-    const refresh = () => { void confirm(); };
+    const refresh = () => { void confirm(true); };
     const visibilityChanged = () => {
       if (document.visibilityState === "hidden") {
-        globalThis.clearTimeout(timer); timer = undefined;
         reads.invalidate(storageKey);
       } else {
         refresh();
@@ -156,9 +155,9 @@ export function useSessionRunActions({
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", visibilityChanged);
-    const unsubscribe = subscribeBrowserViews(key => { if (key === storageKey) refresh(); });
+    const unsubscribe = subscribeBrowserViews(key => { if (key === storageKey) void confirm(false); });
     return () => {
-      observing = false; reads.dispose(); globalThis.clearTimeout(timer); unsubscribe();
+      observing = false; reads.dispose(); unsubscribe();
       window.removeEventListener("focus", refresh); window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };

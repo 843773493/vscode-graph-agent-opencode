@@ -17,6 +17,7 @@ from app.core.identifier import create_uuid_hex
 from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.enums import CanonicalItemStatus, PayloadKind, SemanticKind
 from app.domain.itemized.errors import FormatDispatchError
+from app.domain.itemized.execution_admission import turn_admission_payload_hash
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
 )
@@ -342,21 +343,36 @@ def _seed_rollout(
         for spec in turns:
             root_item_id = f"root-{spec.turn_id}"
             execution_id = f"execution-{spec.turn_id}"
+            ingress_id = f"ingress-{spec.turn_id}"
+            acceptance_key = f"acceptance-{spec.turn_id}"
+            admission_key = f"idempotency-{spec.turn_id}"
+            job_id = f"history-job:{spec.turn_id}"
+            payload_hash = items[spec.item_sequence - 1][0].content_hash
+            connection.execute(
+                "INSERT INTO turn_acceptances "
+                "(accepted_ingress_id, acceptance_idempotency_key, session_id, thread_id, "
+                "turn_id, payload_hash, identity_origin, created_at) VALUES (?, ?, ?, ?, ?, ?, 'runtime', ?)",
+                (ingress_id, acceptance_key, session_id, thread_id, spec.turn_id, payload_hash, _CREATED_AT),
+            )
             connection.execute(
                 "INSERT INTO executions "
                 "(execution_id, session_id, thread_id, turn_id, execution_origin, job_id, "
                 "admission_idempotency_key, admission_payload_hash, attempt, accepted_ingress_id, "
                 "outcome, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, 'user_turn', ?, ?, ?, 1, ?, 'completed', ?, ?)",
+                "VALUES (?, ?, ?, ?, 'turn', ?, ?, ?, 1, ?, 'completed', ?, ?)",
                 (
                     execution_id,
                     session_id,
                     thread_id,
                     spec.turn_id,
-                    f"history-job:{spec.turn_id}",
-                    f"idempotency-{spec.turn_id}",
-                    "sha256:jcs:v1:" + "a" * 64,
-                    f"ingress-{spec.turn_id}",
+                    job_id,
+                    admission_key,
+                    turn_admission_payload_hash(
+                        session_id=session_id, thread_id=thread_id, turn_id=spec.turn_id,
+                        execution_id=execution_id, job_id=job_id, accepted_ingress_id=ingress_id,
+                        admission_idempotency_key=admission_key, payload_hash=payload_hash,
+                    ),
+                    ingress_id,
                     _CREATED_AT,
                     _UPDATED_AT,
                 ),
@@ -391,8 +407,8 @@ def _seed_rollout(
                     _BRANCH_ID,
                     root_item_id,
                     spec.item_sequence,
-                    f"ingress-{spec.turn_id}",
-                    f"acceptance-{spec.turn_id}",
+                    ingress_id,
+                    acceptance_key,
                     execution_id,
                     execution_id,
                     _CREATED_AT,
@@ -1104,7 +1120,10 @@ def test_internal_history_rejects_snapshot_from_another_owner(
             )
 
 
-@pytest.mark.parametrize("format_version", [None, 1, 2, 4], ids=["missing", "v1", "v2", "unknown"])
+@pytest.mark.parametrize(
+    "format_version", [None, 1, 2, 3, ROLLOUT_FORMAT_VERSION + 1],
+    ids=["missing", "v1", "v2", "v3", "unknown"],
+)
 def test_old_or_unknown_rollout_is_rejected_by_the_real_context_reader(
     history_environment: Callable[..., HistoryEnvironment],
     format_version: int | None,

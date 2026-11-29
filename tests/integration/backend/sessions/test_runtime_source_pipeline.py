@@ -36,7 +36,6 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
-from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
     content_hash,
@@ -494,6 +493,27 @@ async def test_execution_steer_replaces_only_unfinished_model_response(
     old_call = planned[0]
     next_call = planned[1] if stage != "provider_failure" else None
     boundary = "model.response_frame/1"
+    if stage == "reasoning":
+        from app.core.turn_execution_scope import AgentLoopControlCoordinator
+
+        async def wait_without_consuming_controls(instance, stop_event):
+            # 保持控制命令消费者不可用，验证模型不依赖它转发 steer 唤醒。
+            await stop_event.wait()
+
+        monkeypatch.setattr(AgentLoopControlCoordinator, "run", wait_without_consuming_controls)
+        registry = case.container.agent_execution_service.execution_scope_registry
+        lookup = registry.execution_scope
+        missed = False
+
+        def miss_scope_before_acceptance(*args):
+            # 模拟接收跨过 scope 登记，但让真实模型流保持打开。
+            nonlocal missed
+            if not missed:
+                missed = True
+                return None
+            return lookup(*args)
+
+        monkeypatch.setattr(registry, "execution_scope", miss_scope_before_acceptance)
     if stage == "selection_omitted":
         from app.domain.itemized.identity.refs import selection_ref_identity
         from app.services.infrastructure.rollout_context.runtime.composer import (
@@ -729,7 +749,7 @@ def _tool_reply(name: str, arguments: dict[str, object], call_id: str) -> dict[s
 
 async def _team_child(case: RuntimeSourceCase) -> tuple[dict[str, object], dict[str, object], ThreadExecutionIntent]:
     session_id = await create_session(case.client, "H1-team-core")
-    case.control.arm_match("h1-child", "thread.runtime.acquired", {"session_id": session_id, "execution_origin": "internal"})
+    case.control.arm_match("h1-child", "thread.runtime.acquired", {"session_id": session_id, "task_trigger": "seed"})
     first_call, = await case.plan(session_id, [
         _tool_reply("create_team", {"name": "H1 同会话团队"}, "call_h1_team"),
     ])
@@ -767,20 +787,26 @@ async def _team_child(case: RuntimeSourceCase) -> tuple[dict[str, object], dict[
         assert "private-seed-h1" in _wire_text(case.request(child_call)["messages"])
         await _wait_until(lambda: case.sql(
             session_id, parent_job["thread_id"],
-            "SELECT COUNT(*) FROM executions WHERE execution_origin='internal' AND outcome='completed'",
+            "SELECT COUNT(*) FROM executions e JOIN turn_acceptances a ON a.turn_id=e.turn_id "
+            "WHERE a.task_trigger='follow_up' AND e.outcome='completed'",
         )[0][0] == 1)
         return parent_job, child_job, intent
 
 
 def _assert_generated_notice(
     case: RuntimeSourceCase, session_id: str, thread_id: str, item_id: str,
-    *, expected_provenance: dict[str, str], private_result: str,
+    *, expected_provenance: dict[str, str], private_result: str, task_root: bool = False,
 ) -> dict[str, object]:
     storage = case.container.checkpointer._storage
     (notice,) = storage.storage.read_items(session_id, thread_id, item_ids=(item_id,))
-    payload = RuntimeNoticePayload.from_dict(notice.payload)
-    assert notice.semantic_kind == "runtime_notice" and notice.payload_kind == "structured_content"
-    assert notice.turn_id is None and notice.turn_scope == "pending_next_turn"
+    if task_root:
+        assert notice.semantic_kind == "task_input" and notice.turn_id and notice.turn_scope == "turn_root"
+        assert notice.payload["trigger"] == "follow_up"
+        payload = RuntimeNoticePayload.from_dict(notice.payload["input"])
+    else:
+        assert notice.semantic_kind == "runtime_notice" and notice.turn_id is None and notice.turn_scope == "pending_next_turn"
+        payload = RuntimeNoticePayload.from_dict(notice.payload)
+    assert notice.payload_kind == "structured_content"
     assert payload.display_part.provenance.to_dict() == expected_provenance
     assert payload.prompt.count(private_result) == 1
     assert private_result not in canonical_json_bytes(payload.display_part.to_dict()).decode()
@@ -1052,14 +1078,14 @@ async def test_h1_http_team_child_seed_binder_and_exact_parent_report(source_cas
     session_id = parent_job["session_id"]
     child_executions = case.sql(session_id, intent.thread_id,
         "SELECT execution_id,execution_origin,turn_id,outcome FROM executions")
-    assert child_executions == [(intent.execution_binding_id, "internal", None, "completed")]
-    assert case.sql(session_id, intent.thread_id, "SELECT COUNT(*) FROM turn_records")[0][0] == 0
+    child_turn_id, root_item_id = case.sql(session_id, intent.thread_id, "SELECT turn_id,root_input_item_id FROM turn_records")[0]
+    assert child_executions == [(intent.execution_binding_id, "turn", child_turn_id, "completed")]
     assert case.sql(session_id, intent.thread_id,
         "SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='runtime_notice'")[0][0] == 0
-    request = case.container.checkpointer._storage.executions.internal_execution_request_input(
-        session_id, intent.thread_id, intent.execution_binding_id,
-    )
-    assert request["kind"] == "seed_reference"
+    root = case.container.checkpointer.get_canonical_item(session_id, thread_id=intent.thread_id, item_id=root_item_id)
+    assert root is not None and root.semantic_kind == "task_input"
+    request = root.payload
+    assert request["trigger"] == "seed" and request["reference"]
     board_list = await case.container.team_service.list_teams(
         requester_session_id=session_id, requester_thread_id=parent_job["thread_id"],
     )
@@ -1080,7 +1106,7 @@ async def test_h1_http_team_child_seed_binder_and_exact_parent_report(source_cas
         )]
         assert seed_wire
         parent_inputs = case.sql(session_id, parent_job["thread_id"],
-            "SELECT item_id FROM item_catalog WHERE semantic_kind='runtime_notice'")
+            "SELECT item_id FROM item_catalog WHERE semantic_kind='task_input'")
         assert len(parent_inputs) == 1
         child_outputs = case.sql(session_id, intent.thread_id,
             "SELECT item_id FROM item_catalog WHERE semantic_kind='assistant_output' AND execution_id=? ORDER BY item_sequence",
@@ -1091,8 +1117,18 @@ async def test_h1_http_team_child_seed_binder_and_exact_parent_report(source_cas
             case, session_id, parent_job["thread_id"], parent_inputs[0][0],
             expected_provenance={"source_session_id": session_id, "source_thread_id": intent.thread_id,
                 "delegation_id": record.delegation_id, "source_execution_id": intent.execution_binding_id,
-                "source_item_id": child_outputs[-1][0]}, private_result="child-result-h1",
+                "source_turn_id": child_turn_id,
+                "source_item_id": child_outputs[-1][0]}, private_result="child-result-h1", task_root=True,
         )
+        child_history = await case.client.post(
+            f"/api/v1/sessions/{session_id}/threads/{intent.thread_id}/history",
+            json={"turn_ids": [child_turn_id], "include": ["final_response", "metadata"]},
+        )
+        assert child_history.status_code == 200, child_history.text
+        (child_turn,) = child_history.json()["data"]["items"]
+        assert child_turn["turn_id"] == child_turn_id
+        assert "child-result-h1" in child_turn["final_response"]
+        assert "private-seed-h1" not in child_history.text
         case.write_actual("h1", {"parent_job": parent_job, "child_job": child_job,
             "request_input": request, "child_executions": child_executions, "team": board.model_dump(mode="json"),
             "parent_runtime_inputs": parent_inputs, "canonical_report": canonical_report,
@@ -1100,7 +1136,7 @@ async def test_h1_http_team_child_seed_binder_and_exact_parent_report(source_cas
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source_case", [{"terminal": True}], indirect=True)
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "terminal": True}], indirect=True)
 async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id = await create_session(case.client, "H2-source-core")
@@ -1116,7 +1152,12 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
     goal_job = await _job(case, goal_job_id)
     tracker = case.container.agent_execution_service._residency_tracker
     source_generation = tracker.snapshot(session_id, thread_id).generation
-    assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions") == [("internal", None)]
+    goal_turn = case.container.checkpointer.execution_admission_for_job(
+        session_id, thread_id=thread_id, job_id=goal_job_id,
+    ).turn_id
+    assert goal_turn
+    assert case.sql(session_id, thread_id,
+        "SELECT execution_origin,turn_id,accepted_ingress_id FROM executions") == [("turn", goal_turn, None)]
     assert (await case.client.get(f"/api/v1/sessions/{session_id}/goal")).json()["data"]["goal"]["status"] == "complete"
 
     terminal_call, = await case.plan(session_id, [
@@ -1137,10 +1178,18 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
         case.control.release(terminal_tool, "test.tool_result.committed")
     terminal_job = await _job(case, terminal_accepted["job_id"])
     await _wait_until(lambda: case.sql(session_id, thread_id,
-        "SELECT COUNT(*) FROM executions WHERE execution_origin='internal'")[0][0] == 2, seconds=45)
+        "SELECT COUNT(*) FROM runtime_execution_wakeups WHERE source_id LIKE 'terminal:%'")[0][0] == 1, seconds=45)
     terminal_completion_job_id = case.sql(session_id, thread_id,
         "SELECT e.job_id FROM runtime_execution_wakeups w JOIN executions e ON e.execution_id=w.execution_id WHERE w.source_id LIKE 'terminal:%'")[0][0]
     terminal_completion_job = await _job(case, terminal_completion_job_id)
+    source_input = case.container.checkpointer.execution_queue_record(
+        session_id, thread_id, terminal_accepted["job_id"],
+    ).input
+    follow_up_input = case.container.checkpointer.execution_queue_record(
+        session_id, thread_id, terminal_completion_job_id,
+    ).input
+    assert source_input.gateway_id and source_input.request_id
+    assert (follow_up_input.gateway_id, follow_up_input.request_id) == (source_input.gateway_id, source_input.request_id)
     assert tracker.snapshot(session_id, thread_id).generation == source_generation
     before_repeat = case.sql(session_id, thread_id, "SELECT source_id,execution_id FROM runtime_execution_wakeups ORDER BY source_id")
     await case.container.terminal_completion_notification_service.scan_once()
@@ -1168,7 +1217,7 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
     assert len(notices) == 2 and all(row[1] == admission.execution_id for row in notices)
     assert sum("h2-stable-event" in row[0] for row in notices) == 1
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM executions")[0][0] == 4
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records")[0][0] == 2
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records")[0][0] == 4
     assert len(await case.container.job_service.list(session_id=session_id)) == 4
     case.write_actual("h2", {"goal_job": goal_job, "terminal_job": terminal_job,
         "terminal_completion_job": terminal_completion_job,
@@ -1210,7 +1259,9 @@ async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSour
                 metadata={"source": "send_message_to_session", "kind": "question", "reply_required": True,
                           "source_address": source_address, "communication_id": "h3-question"})
         accepted_internal = await case.container.session_orchestrator.submit_runtime_event(
-            session_id, prepared, thread_id=thread_id, source_id=f"h3:{retry_kind}", idempotency_key=f"h3:{retry_kind}")
+            session_id, prepared, thread_id=thread_id, source_id=f"h3:{retry_kind}", idempotency_key=f"h3:{retry_kind}",
+            task_trigger="delegation" if retry_kind == "delegated" else "communication",
+        )
         job_id = accepted_internal.job_id
     result = await _job(case, job_id, "failed" if retry_kind in {"delegated", "question"} else "completed")
     executions = case.sql(session_id, thread_id, "SELECT execution_id,execution_origin,turn_id,outcome FROM executions")
@@ -1218,8 +1269,7 @@ async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSour
     execution_id, origin, turn_id, outcome = executions[0]
     expected_outcome = "failed" if retry_kind in {"delegated", "question"} else "completed"
     assert outcome == expected_outcome
-    assert origin == ("internal" if retry_kind in {"delegated", "question"} else "user_turn")
-    assert (turn_id is None) == (origin == "internal")
+    assert origin == "turn" and turn_id is not None
     assert len(await case.container.job_service.list(session_id=session_id)) == 1
     assert len(case.requests()) == calls
     retry_items = case.sql(session_id, thread_id,
@@ -1261,7 +1311,7 @@ async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSour
         for snapshot in sealed:
             restored = cold.get_context_assembly(session_id, thread_id, assembly_id=snapshot.assembly_id)
             assert canonical_json_bytes(restored.to_dict()) == canonical_json_bytes(snapshot.to_dict())
-    if origin == "user_turn":
+    if retry_kind in {"empty", "custom"}:
         previous_wire = case.requests()[-1]
         await case.plan(session_id, [{"content": f"H3-{retry_kind}-final"}])
         continued = await _send(case, session_id, "H3 后续用户输入：直接完成。")
@@ -1386,7 +1436,7 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
             assert isinstance(job_id, str) and isinstance(turn_id, str)
             await asyncio.to_thread(case.control.acknowledged, timeout_call, "model.response_ready", 20)
             admission = saver.execution_admission_for_job(session_id, thread_id=thread_id, job_id=job_id)
-            assert admission.turn_id == turn_id and admission.execution_origin == "user_turn"
+            assert admission.turn_id == turn_id and admission.execution_origin == "turn"
             timeout_wire = case.request(timeout_call)
             timeout_wire_bytes = canonical_json_bytes(timeout_wire)
             assembly_id, = case.sql(session_id, thread_id,
@@ -1520,8 +1570,9 @@ async def test_e05_terminal_completion_rehydrates_exact_cold_child_owner(source_
     assert not tracker.is_current_generation(session_id, thread_id, original.generation)
     assert case.sql(session_id, main_thread, "SELECT COUNT(*) FROM executions")[0][0] == main_count
     notices = case.container.checkpointer._storage.storage.read_items(session_id, thread_id, item_ids=(wakeups[0][1],))
-    assert len(notices) == 1 and notices[0].turn_id is None
-    assert notices[0].semantic_kind == "runtime_notice" and notices[0].turn_scope == "pending_next_turn"
+    admission = case.container.checkpointer.execution_admission_for_job(session_id, thread_id=thread_id, job_id=result["job_id"])
+    assert len(notices) == 1 and admission.turn_id and notices[0].turn_id == admission.turn_id
+    assert notices[0].semantic_kind == "task_input" and notices[0].turn_scope == "turn_root"
     await steering.scan_once()
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups WHERE source_id=?",
                     (f"terminal:{terminal_id}:completion",))[0][0] == 1
@@ -1539,7 +1590,7 @@ async def test_h4_generated_branch_returns_to_frozen_child_thread(source_case: R
     main_thread_id = parent_job["thread_id"]
     assert isinstance(session_id, str) and isinstance(main_thread_id, str)
     report_call, = await case.plan(session_id, [{"content": "H4-exact-child-origin-ack"}], thread_id=child_thread_id)
-    case.control.arm_match("h4-generated", "thread.runtime.acquired", {"execution_origin": "user_turn"})
+    case.control.arm_match("h4-generated", "thread.runtime.acquired", {"task_trigger": "automation"})
     workspace_id = case.client.headers["X-BoxTeam-Workspace-Id"]
     configuration = _generation_configuration(
         mode="fork_new_and_report_back", workspace_id=workspace_id,
@@ -1580,14 +1631,15 @@ async def test_h4_generated_branch_returns_to_frozen_child_thread(source_case: R
     report_job_id = result["report_back_job_id"]
     report_job = await _job(case, report_job_id)
     assert report_job["session_id"] == session_id and report_job["thread_id"] == child_thread_id
-    assert case.sql(session_id, child_thread_id, "SELECT COUNT(*) FROM turn_records")[0][0] == 0
-    assert case.sql(session_id, main_thread_id, "SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='runtime_notice'")[0][0] == 1
-    child_notices = case.sql(session_id, child_thread_id, "SELECT item_id FROM item_catalog WHERE semantic_kind='runtime_notice'")
+    assert case.sql(session_id, main_thread_id, "SELECT COUNT(*) FROM turn_acceptances WHERE task_trigger='follow_up'") == [(1,)]
+    child_notices = case.sql(session_id, child_thread_id,
+        "SELECT turn.root_input_item_id FROM turn_records turn JOIN turn_acceptances accepted USING(turn_id) "
+        "WHERE accepted.task_trigger='follow_up'")
     assert len(child_notices) == 1
     generated_thread_id = generated_job["thread_id"]
     assert isinstance(generated_thread_id, str)
     generated_execution = case.sql(generated_session_id, generated_thread_id,
-        "SELECT execution.execution_id, turn.final_item_id FROM executions AS execution "
+        "SELECT execution.execution_id, turn.final_item_id, turn.turn_id FROM executions AS execution "
         "JOIN turn_records AS turn ON turn.turn_id=execution.turn_id WHERE execution.job_id=?",
         (generated_job["job_id"],))
     assert len(generated_execution) == 1
@@ -1617,8 +1669,9 @@ async def test_h4_generated_branch_returns_to_frozen_child_thread(source_case: R
     canonical_report = _assert_generated_notice(
         case, session_id, child_thread_id, child_notices[0][0],
         expected_provenance={"source_session_id": generated_session_id, "source_thread_id": generated_thread_id,
-            "source_execution_id": generated_execution[0][0], "source_item_id": generated_execution[0][1]},
-        private_result="H4-generated-result",
+            "source_execution_id": generated_execution[0][0], "source_item_id": generated_execution[0][1],
+            "source_turn_id": generated_execution[0][2]},
+        private_result="H4-generated-result", task_root=True,
     )
     generated_contexts = [_wire_text(case.request(generated_call)["messages"])]
     assert "H4-private-generator-prompt" in generated_contexts[0]
@@ -1632,13 +1685,14 @@ async def test_h4_generated_branch_returns_to_frozen_child_thread(source_case: R
     )
     history_response = await case.client.post(
         f"/api/v1/sessions/{session_id}/threads/{child_thread_id}/history",
-        json={"execution_id": report_admission.execution_id, "include": ["internal"]},
+        json={"turn_ids": [report_admission.turn_id], "include": ["user", "final_response", "metadata"]},
     )
     assert history_response.status_code == 200, history_response.text
     history = history_response.json()["data"]
-    report_history = next(entry for entry in history["internal_executions"]
-                          if entry["execution_id"] == report_admission.execution_id)
-    assert [part["text"] for part in report_history["display_items"]] == ["生成分支已结束，主会话正在处理返回结果。"]
+    (report_history,) = history["items"]
+    assert report_history["turn_id"] == report_admission.turn_id
+    assert report_history["task_notice"]["text"] == "生成分支已结束，主会话正在处理返回结果。"
+    assert report_history["task_notice"]["provenance"]["source_turn_id"] == generated_execution[0][2]
     assert all(private not in canonical_json_bytes(history).decode()
                for private in ("H4-generated-result", "H4-private-generator-prompt"))
     current_task_response = await case.client.get(f"/api/v1/persistent-tasks/{task['task_id']}")
@@ -1677,7 +1731,6 @@ import os
 import sys
 import pytest
 from app.core.resource_uri import thread_resource_uri
-from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.saver import RolloutCheckpointSaver
 from tests.support.session_catalog_owner import fixture_catalog_scope
@@ -1831,10 +1884,8 @@ with fixture_catalog_scope(), RolloutCheckpointSaver(sessions) as saver:
     execution_scope = None
     historical_execution_rejected = False
     if executions:
-        assert len(executions) == 1 and executions[0][1:3] == ('internal', None)
+        assert len(executions) == 1 and executions[0][1] == 'turn' and executions[0][2]
         assert executions[0][3] in {'completed', 'completed_empty'}
-        request = storage.executions.internal_execution_request_input(session, thread, executions[0][0])
-        seed = saver.internal_seed_source(session, thread, executions[0][0]).content
         with storage.storage.open_read_snapshot(session, thread) as snapshot:
             execution_scope = snapshot.connection.execute(
                 'SELECT session_id,thread_id FROM executions WHERE execution_id=?', (executions[0][0],),
@@ -1854,17 +1905,20 @@ with fixture_catalog_scope(), RolloutCheckpointSaver(sessions) as saver:
                 'SELECT admission_payload_hash FROM executions WHERE execution_id=?',
                 (admission.execution_id,),
             ).fetchone()[0]
+            root_id = snapshot.connection.execute(
+                'SELECT root_input_item_id FROM turn_records WHERE turn_id=?', (admission.turn_id,),
+            ).fetchone()[0]
+        root, = [item for item in items if item.item_id == root_id]
+        assert root.semantic_kind == 'task_input' and root.payload['trigger'] == 'seed'
+        request = root.payload
+        codec = storage.storage._codec()
+        seed = codec.from_dict(codec.project_message((root,))).content
         cursor_fact = {'commit_id': cursor.commit_id, 'commit_kind': cursor.commit_kind,
                        'commit_mode': commit[0], 'jsonl_record_count': commit[1]}
-        binding = InternalExecutionIntent(
-            message_id=f'seed-{admission.execution_id}', execution_id=admission.execution_id,
-            admission_idempotency_key=admission.admission_idempotency_key,
-            input_reference_json=json.dumps(request['reference']),
-        )
         if execution_scope == (session, thread):
-            _admission, message = saver.accepted_internal_message(
+            _admission, message = saver.accepted_user_message(
                 session, thread_id=thread, job_id=admission.job_id,
-                message_id=binding.message_id, intent=binding,
+                message_id=f'seed-{admission.execution_id}',
             )
             accepted_seed = {'id': message.id, 'content': message.content,
                              'metadata': message.response_metadata['message_metadata']}
@@ -1872,9 +1926,9 @@ with fixture_catalog_scope(), RolloutCheckpointSaver(sessions) as saver:
             with pytest.raises(KeyError, match='execution admission 不存在'):
                 storage.executions.execution_admission(session, thread_id=thread, execution_id=admission.execution_id)
             with pytest.raises(KeyError, match='Job execution admission 不存在'):
-                saver.accepted_internal_message(
+                saver.accepted_user_message(
                     session, thread_id=thread, job_id=admission.job_id,
-                    message_id=binding.message_id, intent=binding,
+                    message_id=f'seed-{admission.execution_id}',
                 )
             historical_execution_rejected = True
     detail_owners = []
@@ -2042,17 +2096,12 @@ async def test_h5_cold_refork_and_hard_exit_recovery(source_case: RuntimeSourceC
         admission = case.container.checkpointer._storage.executions.execution_admission(
             source_session, thread_id=source_thread, execution_id=intent.execution_binding_id,
         )
-        request = case.container.checkpointer._storage.executions.internal_execution_request_input(
-            source_session, source_thread, admission.execution_id,
-        )
-        binding = InternalExecutionIntent(
-            message_id=f"seed-{admission.execution_id}", execution_id=admission.execution_id,
-            admission_idempotency_key=admission.admission_idempotency_key,
-            input_reference_json=json.dumps(request["reference"]),
-        )
-        source_message = case.container.checkpointer.accepted_internal_message(
+        request = case.container.checkpointer.accepted_user_input(
             source_session, thread_id=source_thread, job_id=admission.job_id,
-            message_id=binding.message_id, intent=binding,
+        ).payload
+        source_message = case.container.checkpointer.accepted_user_message(
+            source_session, thread_id=source_thread, job_id=admission.job_id,
+            message_id=f"seed-{admission.execution_id}",
         )[1]
         source_admission_hash = case.sql(
             source_session, source_thread,
@@ -2061,30 +2110,29 @@ async def test_h5_cold_refork_and_hard_exit_recovery(source_case: RuntimeSourceC
         )[0][0]
         source = await cold_fork_process(source_session, source_thread)
         assert source["checkpoints"]
-        assert all(fact["metadata"]["boxteam_execution_binding"]["execution_id"] == admission.execution_id
-                   and fact["metadata"]["boxteam_execution_binding"]["admission_payload_hash"] == source_admission_hash
-                   for fact in source["checkpoints"])
+        root, = [item for item in source["items"] if item["turn_scope"] == "turn_root"]
+        assert root["semantic_kind"] == "task_input" and root["turn_id"] == admission.turn_id
+        assert root["producer_ref"]["invocation_id"] == admission.execution_id
+        assert source["admission_payload_hash"] == source_admission_hash
         first_session = await create_session(case.client, "H5 冷 fork")
         first = await cold_fork_process(source_session, source_thread, first_session, phase="fork", mode=mode)
         first_thread = first["thread_id"]
         second_session = await create_session(case.client, "H5 再次 fork")
         second = await cold_fork_process(first_session, first_thread, second_session, phase="fork", mode=mode)
         for actual in (first, second):
-            assert actual["request"]["kind"] == "seed_reference"
+            assert actual["request"]["trigger"] == "seed"
             assert actual["request"] == request
             assert actual["admission_payload_hash"] == source_admission_hash
-            assert actual["admission_cursor"]["commit_kind"] == "execution_admission"
-            assert actual["admission_cursor"]["commit_mode"] == "metadata_only"
-            assert actual["admission_cursor"]["jsonl_record_count"] == 0
+            assert actual["admission_cursor"]["commit_kind"] == "acceptance"
+            assert actual["admission_cursor"]["jsonl_record_count"] == 1
             assert actual["accepted_seed"] is None
             assert actual["historical_execution_rejected"] is True
             assert actual["execution_scope"] == [source_session, source_thread]
             assert actual["executions"][0][0] == admission.execution_id
             assert actual["seed"] == source_message.content
             assert "private-seed-h1" in actual["seed"]
-            assert "private-seed-h1" in _wire_text(actual["prefixes"])
             assert "child-result-h1" in _wire_text(actual["items"])
-            assert actual["counts"]["turn_records"] == 0
+            assert actual["counts"]["turn_records"] == 1
             assert actual["journals"] == [["committed"]]
             assert actual["detail_owners"]
         _assert_cold_fork_checkpoints(source, first)
@@ -2111,7 +2159,7 @@ async def test_h5_cold_refork_and_hard_exit_recovery(source_case: RuntimeSourceC
         assert recovered["journals"] == [["committed"]]
         assert recovered["seed"] == source_message.content
         assert recovered["request"] == request and recovered["admission_payload_hash"] == source_admission_hash
-        assert recovered["counts"]["turn_records"] == 0 and recovered["detail_owners"] == source["detail_owners"]
+        assert recovered["counts"]["turn_records"] == 1 and recovered["detail_owners"] == source["detail_owners"]
         assert recovered["historical_execution_rejected"] is True
         assert recovered["items"] == source["items"]
         _assert_cold_fork_checkpoints(source, recovered)
@@ -2127,7 +2175,7 @@ async def test_h5_cold_refork_and_hard_exit_recovery(source_case: RuntimeSourceC
         assert case.sql(finish_session, finish_thread, "SELECT status FROM fork_materializations") == [("target_committed",)]
         finished = await cold_fork_process(source_session, source_thread, finish_session, phase="resume", mode=mode)
         assert finished["journals"] == [["committed"]]
-        assert "private-seed-h1" in finished["seed"] and finished["counts"]["turn_records"] == 0
+        assert "private-seed-h1" in finished["seed"] and finished["counts"]["turn_records"] == 1
         assert finished["historical_execution_rejected"] is True
         _assert_cold_fork_checkpoints(source, finished)
         repeated = await cold_fork_process(source_session, source_thread, finish_session, phase="resume", mode=mode)
@@ -2175,8 +2223,9 @@ async def completed_empty_seed_source(
         admission = saver._storage.executions.execution_admission(
             session_id, thread_id=thread_id, execution_id=intent.execution_binding_id,
         )
-        seed = saver.internal_seed_source(session_id, thread_id, admission.execution_id)
-        assert seed is not None
+        _, seed = saver.accepted_user_message(
+            session_id, thread_id=thread_id, job_id=admission.job_id, message_id=f"seed-{admission.execution_id}",
+        )
         manager = ContextSourceManager(
             owner=ContextSourceOwnerKey(session_id, thread_id), control_state_port=saver,
         )
@@ -2188,9 +2237,9 @@ async def completed_empty_seed_source(
             )
             creation_key = "h5-completed-empty-plan-create"
             prepared = saver.prepare_context_for_provider(
-                session_id, thread_id, turn_id=None, execution_id=admission.execution_id,
+                session_id, thread_id, turn_id=admission.turn_id, execution_id=admission.execution_id,
                 plan_creation_idempotency_key=creation_key,
-                seal_idempotency_key="h5-completed-empty-seal", request_messages=(),
+                seal_idempotency_key="h5-completed-empty-seal", request_messages=(seed,),
                 context_source_manager=manager,
                 tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
                 **frozen_provider_wire("e2e-stub-model", "chat_completions"),
@@ -2204,51 +2253,52 @@ async def completed_empty_seed_source(
                 attempt=1, provider="e2e-stub-model", dispatch_state="dispatched",
             )
             await saver.aput(build_checkpoint_config(thread_id), {
-                "id": "h5-completed-empty-checkpoint", "channel_values": {"messages": []},
+                "id": "h5-completed-empty-checkpoint", "channel_values": {"messages": [seed]},
                 "channel_versions": {"messages": "1"}, "updated_channels": ["messages"], "pending_sends": [],
             }, {"source": "input", "step": 1, "parents": {}}, {"messages": "1"})
         saver.converge_execution(
-            session_id, thread_id=thread_id, turn_id=None, execution_id=admission.execution_id,
-            outcome="completed_empty", turn_status=None,
+            session_id, thread_id=thread_id, turn_id=admission.turn_id, execution_id=admission.execution_id,
+            outcome="completed_empty", turn_status="completed_empty",
         )
         return session_id, thread_id
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["last_completed_turn_fork", "full_rollout_copy"])
-async def test_h5_completed_empty_seed_preserves_metadata_only_admission(
+async def test_h5_completed_empty_seed_preserves_task_root(
     source_case: RuntimeSourceCase, completed_empty_seed_source, cold_fork_process, mode: str,
 ) -> None:
     case = source_case
     session_id, thread_id = completed_empty_seed_source
     source = await cold_fork_process(session_id, thread_id)
     assert source["checkpoints"]
-    assert all(fact["metadata"]["boxteam_execution_binding"]["execution_id"] == source["executions"][0][0]
-               and fact["metadata"]["boxteam_execution_binding"]["admission_payload_hash"] == source["admission_payload_hash"]
-               for fact in source["checkpoints"])
+    root, = source["items"]
+    execution_id, _, turn_id, _ = source["executions"][0]
+    assert root["turn_scope"] == "turn_root" and root["turn_id"] == turn_id
+    assert root["producer_ref"]["invocation_id"] == execution_id
     first_session = await create_session(case.client, "H5 无输出冷 fork")
     first = await cold_fork_process(session_id, thread_id, first_session, phase="fork", mode=mode)
     second_session = await create_session(case.client, "H5 无输出再次 fork")
     second = await cold_fork_process(first_session, first["thread_id"], second_session, phase="fork", mode=mode)
     for actual in (source, first, second):
-        assert actual["items"] == [] and actual["block_sources"] == []
-        assert actual["counts"]["turn_records"] == 0
-        assert actual["executions"][0][1:] == ["internal", None, "completed_empty"]
+        assert [item["semantic_kind"] for item in actual["items"]] == ["task_input"]
+        assert actual["block_sources"] == []
+        assert actual["counts"]["turn_records"] == 1
+        assert actual["executions"][0][1:] == ["turn", source["executions"][0][2], "completed_empty"]
         assert len(actual["model_calls"]) == 1
         assert actual["model_calls"][0][1] == actual["executions"][0][0]
         assert actual["model_calls"][0][3:] == ["completed_empty", "completed"]
         assert actual["model_calls"][0][2] == actual["prefixes"][0]["prefix"]["assembly_id"]
         assert actual["request"] == source["request"]
         assert actual["admission_payload_hash"] == source["admission_payload_hash"]
-        assert actual["admission_cursor"]["commit_kind"] == "execution_admission"
-        assert actual["admission_cursor"]["commit_mode"] == "metadata_only"
-        assert actual["admission_cursor"]["jsonl_record_count"] == 0
+        assert actual["admission_cursor"]["commit_kind"] == "acceptance"
+        assert actual["admission_cursor"]["jsonl_record_count"] == 1
         assert actual["seed"] == source["seed"] == source["accepted_seed"]["content"]
         assert actual["execution_scope"] == [session_id, thread_id]
     _assert_cold_fork_checkpoints(source, first)
     _assert_cold_fork_checkpoints(first, second)
     for actual in (first, second):
-        assert actual["head_checkpoint"]["head_message_sequence"] == 0
+        assert actual["head_checkpoint"]["head_message_sequence"] == 1
     for actual in (first, second):
         assert actual["accepted_seed"] is None and actual["historical_execution_rejected"] is True
         assert actual["executions"] == source["executions"]
@@ -2259,7 +2309,7 @@ async def test_h5_completed_empty_seed_preserves_metadata_only_admission(
         second_session, second["thread_id"], third_session, phase="fork", mode="last_completed_turn_fork",
     )
     _assert_cold_fork_checkpoints(second, third)
-    assert third["head_checkpoint"]["head_message_sequence"] == 0
+    assert third["head_checkpoint"]["head_message_sequence"] == 1
     assert third["executions"] == source["executions"]
     assert third["seed"] == source["seed"] and third["detail_owners"] == source["detail_owners"]
     assert third["historical_execution_rejected"] is True

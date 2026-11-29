@@ -24,8 +24,10 @@ import { TaskView } from './taskView.js';
 import NodeDebugWorkbench from '../../../web/src/components/nodeDebug/NodeDebugWorkbench.js';
 import { useNodeDebugController } from '../../../web/src/hooks/nodeDebug/useNodeDebugController.js';
 import { revealWorkspaceFileEntry } from '../../../web/src/api/workspaceFilesystem.js';
+import { sendExecutionSteer } from '../../../web/src/api/session/sessionMessages.js';
 import ChildThreadPanel from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
-import { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
+import type { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
+import { changeChildThreadMembership, controlTeamTask, listTeamMembershipChanges } from '../../../web/src/api/session/sessions.js';
 import { useChildThreadConversation } from '../../../web/src/hooks/sessionTurnHistory/useChildThreadConversation.js';
 import WorkspaceFilePreviewArea from '../../../web/src/components/workspace/WorkspaceFilePreviewArea.js';
 import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
@@ -38,12 +40,16 @@ const resourceTab: Record<ThreadInput['resourceTab'], WorkspaceAuxiliaryTab> = {
 function reportResourceStatus(message: string): void { console.info('会话资源：', message); }
 
 /** 文件树、变更审阅和资源操作均使用旧前端完整组件。 */
-export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, ratio, onUpdate, onFileOpenMenu, reportRequest, onForkThread, onError }: {
+export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, ratio, onUpdate, onFileOpenMenu, reportRequest, onForkThread, onError,
+  childrenSnapshot: children, teamFilter, onTeamFilterChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   onFileOpenMenu: FileOpenMenuHandler;
   reportRequest: InternalDisplayProvenance | null;
   onForkThread: (threadId: string, point: ChildThreadForkPoint) => void;
   onError: (message: string) => void;
+  childrenSnapshot: ReturnType<typeof useChildThreadLoader>;
+  teamFilter: string;
+  onTeamFilterChange: (filter: string) => void;
 }) {
   const owner = input.owner;
   const { state, content } = runtime;
@@ -66,14 +72,15 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const debug = useNodeDebugController({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
     threadId: owner.threadId, enabled: visible && tab === 'debug', onStatusChange: reportResourceStatus });
   const threadsVisible = visible && tab === 'threads';
-  const children = useChildThreadLoader({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId, enabled: threadsVisible });
+  const loadMembershipChanges = useCallback((teamId: string, signal: AbortSignal) =>
+    listTeamMembershipChanges(0, owner.workspaceKey, owner.sessionId, teamId, signal), [owner.workspaceKey, owner.sessionId]);
   const childConversation = useChildThreadConversation({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
     threads: children.threads, enabled: threadsVisible });
   const { selectThreadForOwner } = childConversation;
   useEffect(() => {
     if (!reportRequest) return;
-    if (reportRequest.source_session_id !== owner.sessionId || !reportRequest.source_thread_id || !reportRequest.source_execution_id) throw new Error(t('thread.resources.reportOwnerMismatch'));
-    selectThreadForOwner({ workspaceId: owner.workspaceKey, sessionId: owner.sessionId }, reportRequest.source_thread_id, 'report', reportRequest.source_execution_id);
+    if (reportRequest.source_session_id !== owner.sessionId || !reportRequest.source_thread_id || !reportRequest.source_turn_id) throw new Error(t('thread.resources.reportOwnerMismatch'));
+    selectThreadForOwner({ workspaceId: owner.workspaceKey, sessionId: owner.sessionId }, reportRequest.source_thread_id, 'report', reportRequest.source_turn_id);
   }, [reportRequest, owner.workspaceKey, owner.sessionId, selectThreadForOwner]);
   useEffect(() => {
     if (!visible) return;
@@ -161,6 +168,32 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
           await editors.openEditor({ resource: workspaceFileUri(owner, file.path, root), options: { sourceGroup: groupId } });
         }} onStatusChange={reportResourceStatus} />}
       threadPanel={<ChildThreadPanel {...children} sessionId={owner.sessionId}
+        teamFilter={teamFilter} onTeamFilterChange={onTeamFilterChange}
+        loadMembershipChanges={threadsVisible ? loadMembershipChanges : undefined}
+        submissionScope={threadsVisible ? { port: 0, owner: { workspaceKey: owner.workspaceKey, sessionId: owner.sessionId },
+          onAccepted: () => { void children.refresh({ silent: true }); } } : undefined}
+        onTaskControl={async (teamId, taskId, action, executionId) => {
+          try {
+            await controlTeamTask(0, owner.workspaceKey, owner.sessionId, teamId, taskId, action, executionId);
+          } finally {
+            await children.refresh({ silent: true });
+          }
+        }}
+        onTaskSteer={async (teamId, threadId, executionId, text) => {
+          try {
+            await sendExecutionSteer(0, { workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId }, executionId, text, [], teamId);
+          } catch (error: unknown) {
+            await children.refresh({ silent: true });
+            throw error;
+          }
+        }}
+        onMembershipChange={async (threadId, teamId, action) => {
+          try {
+            await changeChildThreadMembership(0, owner.workspaceKey, owner.sessionId, threadId, teamId, action);
+          } finally {
+            await children.refresh({ silent: true });
+          }
+        }}
         mainThreadId={state.currentSession?.thread_id ?? null} activeThreadId={owner.threadId}
         conversation={childConversation} onRefresh={() => { void children.refresh(); }}
         onOpenMainThread={() => { if (state.currentSession?.thread_id) openThread(state.currentSession.thread_id, state.currentSession.title); }}

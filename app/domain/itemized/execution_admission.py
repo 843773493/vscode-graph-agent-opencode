@@ -9,12 +9,13 @@ from typing import Literal, TypeAlias
 
 from app.domain.itemized.hashing import sha256_jcs
 
-ExecutionOrigin = Literal["user_turn", "internal"]
+ExecutionOrigin = Literal["turn", "internal"]
+TaskTrigger = Literal["goal", "automation", "seed", "delegation", "communication", "follow_up"]
 
 
 @dataclass(frozen=True, slots=True)
-class UserExecutionIdentity:
-    """普通用户 Job 在 admission 前冻结的独立 Job、Turn 与准入身份。"""
+class TurnExecutionIdentity:
+    """独立 Thread 任务的 Job、Turn 与执行准入身份。"""
 
     job_id: str
     turn_id: str
@@ -24,7 +25,7 @@ class UserExecutionIdentity:
         for name in ("job_id", "turn_id", "admission_idempotency_key"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"UserExecutionIdentity.{name} 必须是非空字符串")
+                raise ValueError(f"TurnExecutionIdentity.{name} 必须是非空字符串")
         if len({self.job_id, self.turn_id, self.admission_idempotency_key}) != 3:
             raise ValueError("Job、Turn 与 admission identity 必须彼此独立")
 
@@ -88,7 +89,7 @@ class InternalExecutionIntent:
         return f"item-{self.message_id}"
 
 
-ExecutionBinding: TypeAlias = UserExecutionIdentity | InternalExecutionIntent
+ExecutionBinding: TypeAlias = TurnExecutionIdentity | InternalExecutionIntent
 
 
 def internal_execution_request_preimage(
@@ -128,18 +129,18 @@ def internal_execution_request_preimage(
     return preimage
 
 
-def user_turn_admission_payload_hash(
+def turn_admission_payload_hash(
     *,
     session_id: str,
     thread_id: str,
     turn_id: str,
     execution_id: str,
     job_id: str,
-    accepted_ingress_id: str,
+    accepted_ingress_id: str | None,
     admission_idempotency_key: str,
     payload_hash: str,
 ) -> str:
-    """计算绑定 acceptance 与 owner 的 user-turn admission preimage hash。"""
+    """计算绑定任务接收与 Thread owner 的执行 preimage hash。"""
     return sha256_jcs(
         {
             "session_id": session_id,
@@ -177,7 +178,7 @@ class ExecutionAdmission:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"ExecutionAdmission.{name} 必须是非空字符串")
-        if self.execution_origin == "user_turn":
+        if self.execution_origin == "turn":
             if not isinstance(self.turn_id, str) or not self.turn_id.strip():
                 raise ValueError("user_turn execution admission 必须绑定真实 turn_id")
         elif self.execution_origin == "internal":
@@ -202,8 +203,7 @@ class ExecutionAdmissionCursor:
             raise TypeError("准入游标必须绑定完整 ExecutionAdmission")
         if not isinstance(self.commit_id, int) or isinstance(self.commit_id, bool) or self.commit_id < 1:
             raise ValueError("准入游标必须引用真实 storage commit")
-        expected = "acceptance" if self.admission.execution_origin == "user_turn" else "execution_admission"
-        if self.commit_kind != expected:
+        if self.commit_kind == "acceptance" and self.admission.execution_origin != "turn":
             raise ValueError("准入游标 commit kind 与 execution origin 不一致")
 
 
@@ -234,9 +234,9 @@ __all__ = [
     "ExecutionOrigin",
     "InternalExecutionIntent",
     "InternalExecutionInterrupt",
-    "UserExecutionIdentity",
+    "TurnExecutionIdentity",
     "internal_execution_request_preimage",
-    "user_turn_admission_payload_hash",
+    "turn_admission_payload_hash",
 ]
 
 

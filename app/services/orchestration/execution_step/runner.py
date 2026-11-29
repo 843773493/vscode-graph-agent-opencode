@@ -30,6 +30,7 @@ from app.core.execution_admission_context import (
     reset_current_execution_admission,
     set_current_execution_admission,
 )
+from app.core.failures import execution_failure_message, report_failure
 from app.core.job_context import (
     reset_active_tool_name,
     reset_current_agent_id,
@@ -49,7 +50,11 @@ from app.core.model_delta_context import (
     set_current_model_delta_sink,
 )
 from app.core.phase_observer import observe_phase
-from app.core.session_interrupt_state import SessionInterruptState
+from app.core.session_interrupt_state import (
+    JobInterrupt,
+    SessionInterruptState,
+    current_job_interrupt,
+)
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import get_current_gateway_id
@@ -65,7 +70,7 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -244,7 +249,7 @@ class StepRunner:
             raise ValueError(
                 f"run_step 缺少 job_id: session_id={session_id} agent_id={agent_id}"
             )
-        if isinstance(execution_binding, UserExecutionIdentity):
+        if isinstance(execution_binding, TurnExecutionIdentity):
             if execution_binding.job_id != job_id:
                 raise ValueError(
                     "user execution identity 的 job_id 与当前 Job 不一致: "
@@ -340,7 +345,7 @@ class StepRunner:
 
         resolved_message_metadata = dict(message_metadata or {})
         resolved_message_metadata.pop("boxteam_model_plan_id", None)
-        if isinstance(execution_binding, UserExecutionIdentity):
+        if isinstance(execution_binding, TurnExecutionIdentity):
             resolved_message_metadata.pop(DISPLAY_CONTENT_METADATA_KEY, None)
         next_input_messages: list[HumanMessage] = []
         message_source = resolved_message_metadata.get("source")
@@ -385,7 +390,7 @@ class StepRunner:
         expected_origin = (
             "internal"
             if isinstance(execution_binding, InternalExecutionIntent)
-            else "user_turn"
+            else "turn"
         )
         settled = protected_operations_settled or asyncio.Event()
         admission: ExecutionAdmission | None = None
@@ -494,7 +499,8 @@ class StepRunner:
                 )
             queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
             plan_binding = None
-            if queue_record.claim_generation > 1 or resume_checkpoint_id is not None:
+            if (queue_record.claim_generation > 1 or resume_checkpoint_id is not None
+                    or (admission.turn_id is not None and queue_record.cursor.commit_kind == "execution_admission")):
                 plan_binding = await asyncio.to_thread(
                     checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
                 )
@@ -556,6 +562,8 @@ class StepRunner:
                     thread_id=admission.thread_id,
                     turn_id=turn_id,
                     job_id=job_id,
+                    execution_id=admission.execution_id,
+                    started_at=queue_record.turn_started_at,
                 ))
                 message_stream_writer = await asyncio.shield(stream_open_task)
             message_stream_trace_observer = MessageStreamTraceObserver(
@@ -662,6 +670,7 @@ class StepRunner:
                 "agent_object_id": id(runtime_lease.runtime.agent),
                 "execution_id": admission.execution_id, "job_id": admission.job_id,
                 "turn_id": admission.turn_id, "execution_origin": admission.execution_origin,
+                "task_trigger": queue_record.task_trigger,
             })
             # root 冻结属于实际 active slot；取消时与已启动准入/建图一起排空。
             activation_freeze_task = asyncio.create_task(
@@ -783,70 +792,46 @@ class StepRunner:
             )
             return final_text
 
-        except (asyncio.CancelledError, InternalExecutionInterruptedError) as caught_error:
-            cancellation_error = caught_error
+        except (asyncio.CancelledError, Exception) as error:
             settled.clear()
-            if isinstance(cancellation_error, InternalExecutionInterruptedError):
-                SessionInterruptState.set(
-                    session_id, thread_id=thread_id,
-                    interrupt_request_id=cancellation_error.interrupt_request_id,
-                    cancellation_reason="user_requested", user_interrupt_reminder_injected=True,
-                )
-                cancellation_error = asyncio.CancelledError("user_requested")
+            interrupt = current_job_interrupt.get()
+            outcome = error
+            if isinstance(error, InternalExecutionInterruptedError):
+                interrupt = JobInterrupt(error.interrupt_request_id, reminder_persisted=True)
+                outcome = asyncio.CancelledError("user_requested")
+            elif (isinstance(error, Exception) and admission is not None and admission.turn_id is not None
+                  and interrupt is not None and interrupt.request_id is not None):
+                report_failure(error, detail=execution_failure_message(error), diagnostic_logger=logger,
+                               extra={"job_id": job_id, "execution_id": admission.execution_id})
+                outcome = asyncio.CancelledError("user_requested")
 
-            async def converge_cancellation(
-                cancellation: asyncio.CancelledError = cancellation_error,
-            ) -> None:
+            async def settle_execution() -> None:
                 operation_error = await settle_started_operations()
-                await handle_step_cancelled(
-                    cancellation_error=cancellation,
-                    state=SessionInterruptState.get(session_id, thread_id=thread_id),
-                    message_stream_runtime=message_stream_runtime,
-                    message_stream_writer=message_stream_writer,
-                    checkpointer=checkpointer,
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    job_id=job_id,
-                    admission=admission,
-                    checkpoint_ns=rollout_checkpoint_ns,
-                    logger=logger,
-                )
-                if operation_error is not None:
+                state = SessionInterruptState.get(session_id, thread_id=thread_id)
+                if isinstance(outcome, asyncio.CancelledError):
+                    await handle_step_cancelled(
+                        cancellation_error=outcome, interrupt=interrupt, state=state,
+                        message_stream_runtime=message_stream_runtime, message_stream_writer=message_stream_writer,
+                        checkpointer=checkpointer, session_id=session_id, thread_id=thread_id, job_id=job_id,
+                        admission=admission, checkpoint_ns=rollout_checkpoint_ns, logger=logger,
+                    )
+                else:
+                    await handle_step_failure(
+                        error=outcome, interrupt_state=state,
+                        message_stream_runtime=message_stream_runtime, message_stream_writer=message_stream_writer,
+                        checkpointer=checkpointer, session_id=session_id, thread_id=thread_id, job_id=job_id,
+                        admission=admission, checkpoint_ns=rollout_checkpoint_ns,
+                        publish=event_publisher.publish, logger=logger,
+                    )
+                if operation_error is not None and operation_error is not outcome:
                     raise operation_error
 
             try:
-                await run_cleanup_shielded(converge_cancellation)
+                await run_cleanup_shielded(settle_execution)
             except Exception as cleanup_error:
-                raise cancellation_error from cleanup_error
-            if isinstance(caught_error, InternalExecutionInterruptedError):
-                raise cancellation_error from caught_error
-            raise
-        except Exception as error:
-            settled.clear()
-
-            async def converge_failure(failure: Exception = error) -> None:
-                operation_error = await settle_started_operations()
-                await handle_step_failure(
-                    error=failure,
-                    interrupt_state=SessionInterruptState.get(session_id, thread_id=thread_id),
-                    message_stream_runtime=message_stream_runtime,
-                    message_stream_writer=message_stream_writer,
-                    checkpointer=checkpointer,
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    job_id=job_id,
-                    admission=admission,
-                    checkpoint_ns=rollout_checkpoint_ns,
-                    publish=event_publisher.publish,
-                    logger=logger,
-                )
-                if operation_error is not None and operation_error is not failure:
-                    raise operation_error
-
-            try:
-                await run_cleanup_shielded(converge_failure)
-            except Exception as cleanup_error:
-                raise error from cleanup_error
+                raise outcome from cleanup_error
+            if outcome is not error:
+                raise outcome from error
             raise
         finally:
             settled.clear()

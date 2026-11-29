@@ -147,6 +147,7 @@ async def _advance(runtime: PersistentTaskRuntime, configuration: PersistentTask
             await observe_phase(run.run_id, "task.generation.prepared_before_accept", details={"task_id": run.task_id})
             receipt = await runtime._orchestrator.dispatch_existing_message(
                 session.session_id, state.prepared_message, execution_binding=state.execution_identity, background=True,
+                automation_source_id=f"generation:{run.task_id}:{run.run_id}",
                 selection=None if definition.session_strategy.mode == "continue_existing"
                 else await runtime._sessions.initial_main_thread_selection(session.session_id),
             )
@@ -209,6 +210,7 @@ async def _advance(runtime: PersistentTaskRuntime, configuration: PersistentTask
                 await runtime._orchestrator.submit_runtime_event(
                     target.session_id, message, thread_id=target.thread_id,
                     source_id=f"generation:{run.task_id}:{run.run_id}:result", idempotency_key=key,
+                    task_trigger="follow_up",
                 )
                 await observe_phase(run.run_id, "task.generation.report_accepted_before_record", details={"task_id": run.task_id})
                 wakeup = runtime._dispatcher.submitted(target.session_id, target.thread_id, idempotency_key=key)

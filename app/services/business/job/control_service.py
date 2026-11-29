@@ -7,6 +7,7 @@ from typing import Literal, Protocol
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.execution_pause import ExecutionPause
+from app.core.session_interrupt_state import JobInterrupt
 from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
     ExecutionQueueRecord,
@@ -35,7 +36,7 @@ class JobControlTarget(PendingJob, Protocol):
     task: asyncio.Task | None
     execution_pause: ExecutionPause
     queue_record: ExecutionQueueRecord | None
-    interrupt_request_id: str | None
+    user_interrupt: JobInterrupt
 
 
 class JobControlValueError(ValueError):
@@ -234,9 +235,13 @@ class JobControlService:
             if job is None:
                 raise JobControlValueError(f"Job {job_id} not found")
             if interrupt_request_id is not None:
-                if action != ControlAction.cancel or self._current(job.session_id, job.thread_id) is not job:
-                    raise JobControlValueError("用户打断身份只适用于精确当前执行的取消")
-                job.interrupt_request_id = interrupt_request_id
+                if action != ControlAction.cancel or job.user_interrupt.request_id != interrupt_request_id:
+                    raise JobControlValueError("用户中断身份与原 Job 已接受的请求不一致")
+                if job.status in TERMINAL_JOB_STATUSES:
+                    return JobControlResponseDTO(
+                        job_id=job_id, session_id=job.session_id, thread_id=job.thread_id,
+                        status=job.status, control_state=job.execution_pause.state,
+                    )
             if action in {ControlAction.pause, ControlAction.resume}:
                 if job.status in TERMINAL_JOB_STATUSES:
                     raise JobControlValueError(f"终态 Job 不能暂停或继续: job_id={job_id} status={job.status.value}")

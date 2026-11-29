@@ -25,6 +25,7 @@ class PayloadKind(StrEnum):
 
 class SemanticKind(StrEnum):
     USER_INPUT = "user_input"
+    TASK_INPUT = "task_input"
     ASSISTANT_OUTPUT = "assistant_output"
     REASONING = "reasoning"
     TOOL_CALL = "tool_call"

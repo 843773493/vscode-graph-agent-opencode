@@ -13,10 +13,11 @@ from langchain_core.messages import AIMessageChunk
 from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.failures import public_error
 from app.core.job_event_bus import EventType
+from app.core.session_interrupt_state import JobInterrupt
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.services.orchestration.execution_step.failures import (
     handle_step_cancelled,
@@ -32,7 +33,7 @@ def user_admission() -> ExecutionAdmission:
     return ExecutionAdmission(
         session_id="session", thread_id="thread", job_id="job", turn_id="turn",
         execution_id="execution", admission_idempotency_key="admission",
-        execution_origin="user_turn",
+        execution_origin="turn",
     )
 
 
@@ -93,6 +94,7 @@ async def test_failure_before_execution_is_logged_and_publishes_only_system_reas
 @pytest.mark.parametrize("boundary", ["before-execution", "execution", "interrupted"])
 async def test_diagnostic_failure_does_not_interrupt_original_step_settlement(
     diagnostic_sink: DiagnosticFailure, boundary: str, user_admission: ExecutionAdmission,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original = OSError(errno.EIO, "执行读取失败", "/private/execution-secret")
     diagnostic_sink.primary = original
@@ -101,26 +103,32 @@ async def test_diagnostic_failure_does_not_interrupt_original_step_settlement(
     checkpointer = MagicMock()
     publish = AsyncMock()
     execution_id = None if boundary == "before-execution" else "execution"
-    await handle_step_failure(
-        error=original, interrupt_state=SimpleNamespace(
-            interrupt_request_id="interrupt" if boundary == "interrupted" else None,
-            cancellation_reason=None, tool_name=None,
-        ), message_stream_runtime=runtime, message_stream_writer=writer,
-        checkpointer=checkpointer, session_id="session", thread_id="thread", job_id="job",
-        admission=user_admission if execution_id is not None else None, checkpoint_ns="", publish=publish,
-        logger=logging.getLogger(__name__),
-    )
+    if boundary == "interrupted":
+        monkeypatch.setattr(
+            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
+            MagicMock(side_effect=original),
+        )
+        await handle_step_cancelled(
+            cancellation_error=asyncio.CancelledError(), interrupt=JobInterrupt("interrupt"),
+            state=SimpleNamespace(tool_name=None), message_stream_runtime=runtime, message_stream_writer=writer,
+            checkpointer=checkpointer, session_id="session", thread_id="thread", job_id="job",
+            admission=user_admission, checkpoint_ns="", logger=logging.getLogger(__name__),
+        )
+    else:
+        await handle_step_failure(
+            error=original, interrupt_state=SimpleNamespace(tool_name=None), message_stream_runtime=runtime,
+            message_stream_writer=writer, checkpointer=checkpointer, session_id="session", thread_id="thread", job_id="job",
+            admission=user_admission if execution_id is not None else None, checkpoint_ns="", publish=publish,
+            logger=logging.getLogger(__name__),
+        )
     assert len(diagnostic_sink.errors) == 1 and diagnostic_sink.errors[0].errno == errno.ENOTDIR
     assert any(str(diagnostic_sink.errors[0]) in note for note in original.__notes__)
     message = "执行系统 I/O 失败: error=OSError, errno=5, reason=执行读取失败, filename='/private/execution-secret', diagnostic_sink_error=NotADirectoryError"
     if boundary == "interrupted":
         runtime.finalize_interruption_facts.assert_awaited_once_with()
-        writer.close_from_execution.assert_awaited_once_with(checkpointer, user_admission)
+        writer.close_from_execution.assert_not_awaited()
         publish.assert_not_awaited()
-        checkpointer.converge_execution.assert_called_once_with(
-            "session", thread_id="thread", turn_id="turn", execution_id="execution",
-            outcome="cancelled", turn_status="cancelled", checkpoint_ns="",
-        )
+        checkpointer.converge_execution.assert_not_called()
     else:
         publish.assert_awaited_once_with(EventType.ERROR, {"error": message, "phase": "agent_execution"})
         if execution_id is None:
@@ -220,7 +228,7 @@ def writerless_runtime(tool_result_sink: AsyncMock) -> tuple[
     ("binding", "job_id", "message_id"),
     [
         (
-            UserExecutionIdentity(
+            TurnExecutionIdentity(
                 job_id="job_user",
                 turn_id="turn_user",
                 admission_idempotency_key="admission_user",
@@ -241,7 +249,7 @@ def writerless_runtime(tool_result_sink: AsyncMock) -> tuple[
 )
 async def test_step_runner_forwards_execution_binding_without_collapsing_identity(
     step_runner: tuple[StepRunner, AsyncMock],
-    binding: UserExecutionIdentity | InternalExecutionIntent,
+    binding: TurnExecutionIdentity | InternalExecutionIntent,
     job_id: str,
     message_id: str,
 ) -> None:
@@ -263,7 +271,7 @@ async def test_step_runner_forwards_execution_binding_without_collapsing_identit
     assert call.kwargs["job_id"] == job_id
     assert call.kwargs["message_id"] == message_id
     assert call.kwargs["execution_binding"] is binding
-    if isinstance(binding, UserExecutionIdentity):
+    if isinstance(binding, TurnExecutionIdentity):
         assert binding.job_id != binding.turn_id
 
 
@@ -335,7 +343,7 @@ async def test_writerless_internal_failure_converges_canonical_model_and_executi
 
 
 @pytest.mark.asyncio
-async def test_writerless_internal_user_cancel_converges_tool_result_and_execution(
+async def test_writerless_internal_user_cancel_settles_tool_before_job_terminal(
     writerless_runtime: tuple[
         MessageStreamRuntime,
         AsyncMock,
@@ -371,11 +379,8 @@ async def test_writerless_internal_user_cancel_converges_tool_result_and_executi
     checkpointer = MagicMock()
     await handle_step_cancelled(
         cancellation_error=asyncio.CancelledError(),
-        state=SimpleNamespace(
-            interrupt_request_id="interrupt_internal",
-            user_interrupt_reminder_injected=True,
-            tool_name="read_file",
-        ),
+        interrupt=JobInterrupt("interrupt_internal", reminder_persisted=True),
+        state=SimpleNamespace(tool_name="read_file"),
         message_stream_runtime=runtime,
         message_stream_writer=None,
         checkpointer=checkpointer,
@@ -407,33 +412,7 @@ async def test_writerless_internal_user_cancel_converges_tool_result_and_executi
     assert completion.tool_name == "read_file"
     assert completion.tool_outcome == "unknown"
     outcome_sink.assert_awaited_with("model_internal_cancel", "cancelled")
-    checkpointer.converge_execution.assert_called_once_with(
-        "session",
-        thread_id="thread",
-        turn_id=None,
-        execution_id="execution_internal",
-        outcome="cancelled",
-        turn_status=None,
-        checkpoint_ns="",
-    )
-
-
-@pytest.mark.asyncio
-async def test_user_interrupt_with_exception_closes_original_turn_stream(user_admission: ExecutionAdmission) -> None:
-    runtime, writer = AsyncMock(), AsyncMock()
-    checkpointer, publish = MagicMock(), AsyncMock()
-    await handle_step_failure(
-        error=RuntimeError("工具取消后抛出异常"),
-        interrupt_state=SimpleNamespace(interrupt_request_id="interrupt-original"),
-        message_stream_runtime=runtime, message_stream_writer=writer,
-        checkpointer=checkpointer, session_id="session", thread_id="thread",
-        job_id="job", admission=user_admission, checkpoint_ns="",
-        publish=publish, logger=MagicMock(spec=logging.Logger),
-    )
-    runtime.finalize_interruption_facts.assert_awaited_once_with()
-    writer.close_from_execution.assert_awaited_once_with(checkpointer, user_admission)
-    checkpointer.execution_admission.assert_not_called()
-    publish.assert_not_awaited()
+    checkpointer.converge_execution.assert_not_called()
 
 
 @pytest.mark.parametrize("field", ["session_id", "thread_id", "job_id"])
@@ -447,7 +426,7 @@ async def test_settlement_rejects_admission_owner_conflict_before_writing(
     with pytest.raises(ValueError, match="admission 归属冲突"):
         if cancelled:
             await handle_step_cancelled(
-                cancellation_error=asyncio.CancelledError(), state=SimpleNamespace(),
+                cancellation_error=asyncio.CancelledError(), interrupt=None, state=SimpleNamespace(),
                 message_stream_runtime=None, message_stream_writer=writer,
                 checkpointer=checkpointer, admission=user_admission,
                 checkpoint_ns="", logger=MagicMock(spec=logging.Logger), **owner,

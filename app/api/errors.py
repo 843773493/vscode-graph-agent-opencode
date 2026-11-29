@@ -24,12 +24,16 @@ from __future__ import annotations
 from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
 from fastapi import HTTPException
 
-from app.abstractions.session_context import ForkTargetAgentUnavailableError, SessionContextRevisionChangedError
+from app.abstractions.session_context import (
+    ForkTargetAgentUnavailableError,
+    SessionContextRevisionChangedError,
+)
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.exceptions import BaseAPIException, NotFoundError
 from app.core.failures import public_failure_message
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.domain.itemized.execution_steering import SteerTargetExpiredError
 
 __all__ = [
     "client_error_message",
@@ -99,6 +103,8 @@ def _state_conflict_http_exception(error: Exception) -> HTTPException:
         return HTTPException(status_code=409, detail={"code": "session_deletion_pending", "message": message})
     if isinstance(error, ThreadSelectionChangedError):
         return HTTPException(status_code=409, detail={"code": "thread_selection_changed", "message": message})
+    if isinstance(error, SteerTargetExpiredError):
+        return HTTPException(status_code=409, detail={"code": "steer_target_expired", "reason": error.reason, "message": message})
     if isinstance(error, ForkTargetAgentUnavailableError):
         return HTTPException(status_code=409, detail={"owner": error.owner, "code": error.code, "message": message})
     return HTTPException(status_code=409, detail=message)

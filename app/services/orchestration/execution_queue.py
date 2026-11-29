@@ -18,8 +18,9 @@ from app.core.session_lifecycle_gate import (
     ThreadExecutionHolderGate,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import (
+    ExecutionQueueDispatch,
     ExecutionQueueInput,
     ExecutionQueuePause,
     ExecutionQueueRecord,
@@ -129,6 +130,13 @@ class ExecutionQueueService:
     async def record(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueRecord:
         return await asyncio.to_thread(self._owner.execution_queue_record, session_id, thread_id, job_id)
 
+    async def dispatch(self, session_id: str, thread_id: str, job_id: str) -> tuple[ExecutionQueueDispatch, int]:
+        def read() -> tuple[ExecutionQueueDispatch, int]:
+            target = self._owner.execution_queue_dispatch(session_id, thread_id, job_id)
+            return target, target.revision + self._revision_sum(session_id, exclude_thread=thread_id)
+
+        return await run_sync_shielded(read)
+
     async def _workspace_snapshots(self) -> tuple[tuple[MutationIntentOwner, ExecutionQueueSnapshot], ...]:
         snapshots = []
         nodes = await run_sync_shielded(self._path_resolver.list_nodes)
@@ -168,14 +176,16 @@ class ExecutionQueueService:
                                 pause_id=pause_id, continuation_job_id=continuation_job_id)
 
     async def snapshot_version(self, session_id: str) -> int:
-        def read() -> int:
-            revision = 0
-            for owner in self._owners(session_id):
-                with self._access(owner.session_id, owner.thread_id, "read_revision"):
-                    revision += self._owner.execution_queue_revision(owner.session_id, owner.thread_id)
-            return revision
+        return await asyncio.to_thread(self._revision_sum, session_id)
 
-        return await asyncio.to_thread(read)
+    def _revision_sum(self, session_id: str, *, exclude_thread: str | None = None) -> int:
+        revision = 0
+        for owner in self._owners(session_id):
+            if owner.thread_id == exclude_thread:
+                continue
+            with self._access(owner.session_id, owner.thread_id, "read_revision"):
+                revision += self._owner.execution_queue_revision(owner.session_id, owner.thread_id)
+        return revision
 
     @staticmethod
     def _control(record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestControl:
@@ -185,7 +195,7 @@ class ExecutionQueueService:
         return PendingRequestControl(
             job_id=admission.job_id, execution_binding=binding, message_id=frozen.message_id,
             session_id=admission.session_id, thread_id=admission.thread_id,
-            turn_id=binding.turn_id if isinstance(binding, UserExecutionIdentity) else None,
+            turn_id=binding.turn_id if isinstance(binding, TurnExecutionIdentity) else None,
             agent_id=frozen.agent_id, gateway_id=frozen.gateway_id, request_id=frozen.request_id,
             queue_dispatch_policy=record.queue_dispatch_policy, enqueue_sequence=record.cursor.commit_id,
             position=position, status="queued", snapshot_version=snapshot_version,
@@ -202,7 +212,8 @@ class ExecutionQueueService:
             raise RuntimeError("canonical 输入与执行队列 owner 不一致")
         return PendingRequestDTO(
             **reference.model_dump(), content=message.content, attachments=message.attachments,
-            reorderable=record.priority == 0 and record.cursor.admission.execution_origin == "user_turn",
+            reorderable=record.reorderable, execution_id=record.cursor.admission.execution_id,
+            task_trigger=record.task_trigger,
             message_created_at=message.created_at.isoformat(),
             message_metadata={**message.metadata, "boxteam_model_plan_id": record.input.model_plan_id},
         )
@@ -210,7 +221,11 @@ class ExecutionQueueService:
     async def project(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
         request = await self.read_input(record, position=position, snapshot_version=snapshot_version)
         display = project_message_for_display(request.content, request.message_metadata)
-        return request.model_copy(update={"content": display.content, "message_metadata": display.metadata})
+        return request.model_copy(update={
+            "content": display.content,
+            "attachments": request.attachments if display.visible else [],
+            "message_metadata": display.metadata,
+        })
 
     async def load(self, session_id: str) -> ExecutionQueueLoad:
         snapshots = await run_sync_shielded(self._snapshots, session_id)
@@ -244,10 +259,16 @@ class ExecutionQueueService:
                                 session_id, thread_id, job_id=job_id,
                                 policy=policy, expected_revision=expected_thread_revision)
 
-    async def snapshot(self, session_id: str, thread_id: str) -> PendingRequestListDTO:
-        snapshots = await asyncio.to_thread(self._snapshots, session_id)
-        version = sum(snapshot.revision for _owner, snapshot in snapshots)
-        selected = next((snapshot for owner, snapshot in snapshots if owner.thread_id == thread_id), ExecutionQueueSnapshot((), 0))
+    async def snapshot(self, session_id: str, thread_id: str, *,
+                       selected: ExecutionQueueSnapshot | None = None) -> PendingRequestListDTO:
+        def read() -> tuple[ExecutionQueueSnapshot, int]:
+            target = selected
+            if target is None:
+                with self._access(session_id, thread_id, "read_control"):
+                    target = self._owner.execution_queue_snapshot(session_id, thread_id, validate_inputs=True)
+            return target, target.revision + self._revision_sum(session_id, exclude_thread=thread_id)
+
+        selected, version = await run_sync_shielded(read)
         queued = [record for record in selected.records if record.phase == "queued"]
         return PendingRequestListDTO(
             session_id=session_id, thread_id=thread_id, thread_revision=selected.revision, snapshot_version=version,
@@ -255,8 +276,10 @@ class ExecutionQueueService:
             requests=[await self.project(record, position=position, snapshot_version=version) for position, record in enumerate(queued)],
         )
 
-    async def reorder(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], expected_revision: int) -> None:
-        await asyncio.to_thread(self._owner.reorder_execution_queue, session_id, thread_id, message_ids=message_ids, expected_revision=expected_revision)
+    async def reorder(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
+                      expected_revision: int) -> ExecutionQueueSnapshot:
+        return await run_sync_shielded(self._owner.reorder_execution_queue, session_id, thread_id,
+                                      message_ids=message_ids, expected_revision=expected_revision)
 
     async def before_dispatch(self, record: ExecutionQueueRecord) -> bool:
         return await asyncio.to_thread(self._owner.execution_queue_before_dispatch, record)

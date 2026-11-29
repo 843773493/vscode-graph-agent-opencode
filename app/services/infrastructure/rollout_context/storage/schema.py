@@ -27,7 +27,7 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.version:rollout.schema",
     "boxteam.contract-files:schema_*.py",
     "boxteam.contract-files:migrations/*.sql",
-] = 36
+] = 37
 COMPACTION_CANDIDATES_SCHEMA_SQL = load_sql(__package__, "migrations/context_sources/compaction_candidates.sql")
 ITEM_CATALOG_LOCATOR_INDEX_SQL = load_sql(__package__, "migrations/catalog/item_catalog_locator_index.sql")
 COMMIT_IDEMPOTENCY_INDEX_SQL = load_sql(__package__, "migrations/catalog/commit_idempotency_index.sql")

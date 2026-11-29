@@ -152,7 +152,7 @@ async def _accepted_generation(client: httpx.AsyncClient, task: dict, run: dict)
 
 
 async def _execute_new_owner(client: httpx.AsyncClient, replay: ModelStreamReplay, configuration: dict, key: str) -> tuple[dict, dict, str]:
-    replay.control.arm_match(key, "thread.runtime.acquired", {"execution_origin": "user_turn"})
+    replay.control.arm_match(key, "thread.runtime.acquired", {"execution_origin": "turn"})
     try:
         task, run = await _create_generation(client, configuration, key)
         current = await _accepted_generation(client, task, run)

@@ -214,6 +214,7 @@ async def stream_message_events(
     turn_id: str,
     request: Request,
     turn_stream_id: str | None = Query(default=None),
+    execution_id: str | None = Query(default=None),
     after_seq: int | None = Query(default=None, ge=0),
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
     _: str = Depends(verify_local_token),
@@ -227,7 +228,7 @@ async def stream_message_events(
             session_id=session_id,
             turn_id=turn_id,
             thread_id=thread_id,
-            turn_stream_id=turn_stream_id,
+            turn_stream_id=turn_stream_id, execution_id=execution_id,
         )
     except (KeyError, NotFoundError) as error:
         # 会话不存在由 catalog 解析器抛 KeyError，不能落成无上下文 500。
@@ -283,6 +284,7 @@ async def get_message_stream_snapshot(
     session_id: CanonicalSessionId,
     turn_id: str,
     turn_stream_id: str | None = Query(default=None),
+    execution_id: str | None = Query(default=None),
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
     thread_id: str = Depends(_message_stream_thread),
@@ -293,7 +295,7 @@ async def get_message_stream_snapshot(
             session_id=session_id,
             turn_id=turn_id,
             thread_id=thread_id,
-            turn_stream_id=turn_stream_id,
+            turn_stream_id=turn_stream_id, execution_id=execution_id,
         )
         snapshot = await store.get_state(writer.turn_stream_id)
     except (KeyError, NotFoundError) as error:

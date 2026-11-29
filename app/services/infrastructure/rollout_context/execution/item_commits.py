@@ -235,11 +235,11 @@ class CanonicalItemCommitMixin:
             execution_origin = _strict_db_text(
                 admission_row[1], field="executions.execution_origin"
             )
-            if execution_origin not in {"user_turn", "internal"}:
+            if execution_origin not in {"turn", "internal"}:
                 raise RuntimeError(
                     f"canonical append execution_origin 非法: {execution_origin!r}"
                 )
-            if execution_origin == "user_turn" and admitted_turn_id is None:
+            if execution_origin == "turn" and admitted_turn_id is None:
                 raise RuntimeError("user_turn append admission 缺少真实 Turn")
             if execution_origin == "internal" and admitted_turn_id is not None:
                 raise RuntimeError("internal append admission 不得绑定 Turn")

@@ -404,6 +404,8 @@ export function activityOutcomeToJSON(object: ActivityOutcome): string {
 
 export interface StreamOpened {
   status: StreamStatus;
+  execution_id?: string | undefined;
+  started_at?: string | undefined;
 }
 
 export interface ModelStarted {
@@ -719,6 +721,8 @@ export interface StreamSnapshot {
   workspace_id?: string | undefined;
   terminal_commit_id?: number | undefined;
   terminal_outcome?: string | undefined;
+  execution_id?: string | undefined;
+  started_at?: string | undefined;
 }
 
 export interface MessageStreamEvent {
@@ -738,6 +742,7 @@ export interface MessageStreamEvent {
   tool_invocation_id?: string | undefined;
   tool_attempt_id?: string | undefined;
   thread_id: string;
+  execution_id?: string | undefined;
   payload:
     | { $case: "stream_opened"; stream_opened: StreamOpened }
     | { $case: "model_started"; model_started: ModelStarted }
@@ -763,18 +768,28 @@ export interface MessageStreamEvent {
 }
 
 function createBaseStreamOpened(): StreamOpened {
-  return { status: 0 };
+  return { status: 0, execution_id: undefined, started_at: undefined };
 }
 
 export const StreamOpened: MessageFns<StreamOpened> = {
   fromJSON(object: any): StreamOpened {
-    return { status: isSet(object.status) ? streamStatusFromJSON(object.status) : 0 };
+    return {
+      status: isSet(object.status) ? streamStatusFromJSON(object.status) : 0,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+    };
   },
 
   toJSON(message: StreamOpened): unknown {
     const obj: any = {};
     if (message.status !== 0) {
       obj.status = streamStatusToJSON(message.status);
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
     }
     return obj;
   },
@@ -785,6 +800,8 @@ export const StreamOpened: MessageFns<StreamOpened> = {
   fromPartial<I extends Exact<DeepPartial<StreamOpened>, I>>(object: I): StreamOpened {
     const message = createBaseStreamOpened();
     message.status = object.status ?? 0;
+    message.execution_id = object.execution_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
     return message;
   },
 };
@@ -2645,6 +2662,8 @@ function createBaseStreamSnapshot(): StreamSnapshot {
     workspace_id: undefined,
     terminal_commit_id: undefined,
     terminal_outcome: undefined,
+    execution_id: undefined,
+    started_at: undefined,
   };
 }
 
@@ -2688,6 +2707,8 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
       terminal_commit_id: isSet(object.terminal_commit_id) ? globalThis.Number(object.terminal_commit_id) : undefined,
       terminal_outcome: isSet(object.terminal_outcome) ? globalThis.String(object.terminal_outcome) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
     };
   },
 
@@ -2756,6 +2777,12 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
     if (message.terminal_outcome !== undefined) {
       obj.terminal_outcome = message.terminal_outcome;
     }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
     return obj;
   },
 
@@ -2793,6 +2820,8 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
     message.workspace_id = object.workspace_id ?? undefined;
     message.terminal_commit_id = object.terminal_commit_id ?? undefined;
     message.terminal_outcome = object.terminal_outcome ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
     return message;
   },
 };
@@ -2815,6 +2844,7 @@ function createBaseMessageStreamEvent(): MessageStreamEvent {
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
     thread_id: "",
+    execution_id: undefined,
     payload: undefined,
   };
 }
@@ -2838,6 +2868,7 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       payload: isSet(object.stream_opened)
         ? { $case: "stream_opened", stream_opened: StreamOpened.fromJSON(object.stream_opened) }
         : isSet(object.model_started)
@@ -2932,6 +2963,9 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
     }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
     if (message.payload?.$case === "stream_opened") {
       obj.stream_opened = StreamOpened.toJSON(message.payload.stream_opened);
     } else if (message.payload?.$case === "model_started") {
@@ -2997,6 +3031,7 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.thread_id = object.thread_id ?? "";
+    message.execution_id = object.execution_id ?? undefined;
     switch (object.payload?.$case) {
       case "stream_opened": {
         if (object.payload?.stream_opened !== undefined && object.payload?.stream_opened !== null) {

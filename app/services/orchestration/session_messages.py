@@ -18,12 +18,10 @@ from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import get_current_gateway_id
-from app.core.turn_execution_scope import (
-    ExecutionSteerWakeup,
-    TurnExecutionScopeRegistry,
-)
+from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.domain.itemized.execution_admission import (
-    UserExecutionIdentity,
+    TaskTrigger,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
@@ -100,16 +98,17 @@ class SessionMessageOrchestrator:
         queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
+        task_trigger: TaskTrigger | None = None,
     ) -> MessageRunAccepted:
         if self._runtime_source_dispatcher is None:
             raise RuntimeError("runtime source dispatcher unavailable")
         return await self._runtime_source_dispatcher.submit(
             session_id, thread_id, message, source_id=source_id,
             idempotency_key=idempotency_key, queue_dispatch_policy=queue_dispatch_policy, context_mode=context_mode,
-            background=background,
+            background=background, task_trigger=task_trigger,
         )
 
-    def reserve_user_execution_identity(self) -> UserExecutionIdentity:
+    def reserve_user_execution_identity(self) -> TurnExecutionIdentity:
         return self._job_service.reserve_user_execution_identity()
 
     async def prepare_user_message(
@@ -152,9 +151,10 @@ class SessionMessageOrchestrator:
         session_id: str,
         message: MessageDTO,
         *,
-        execution_binding: UserExecutionIdentity,
+        execution_binding: TurnExecutionIdentity,
         selection: ThreadSelection | None = None,
         background: bool = False,
+        automation_source_id: str | None = None,
     ) -> MessageRunAccepted:
         """派发已经持久化的消息；重启恢复时保持同一个 message_id。"""
         async def dispatch() -> MessageRunAccepted:
@@ -164,6 +164,7 @@ class SessionMessageOrchestrator:
                 execution_binding=execution_binding,
                 selection=selection,
                 background=background,
+                automation_source_id=automation_source_id,
             )
 
         return await self._job_service.run_session_preparation(
@@ -209,17 +210,43 @@ class SessionMessageOrchestrator:
             "request": payload.model_dump(mode="json", by_alias=True),
         })
 
+        return await self._submit_steer(
+            session_id, thread_id, execution_id, payload.operation_id, submission_hash, payload.message,
+        )
+
+    async def submit_collaboration_steer(
+        self, session_id: str, thread_id: str, execution_id: str, *, operation_id: str,
+        source_execution_id: str, message: PreparedInternalMessage,
+    ) -> ExecutionSteerReceiptDTO:
+        submission_hash = sha256_jcs({
+            "schema": "execution-steer-submission:v1", "operation": "collaboration_steer",
+            "session_id": session_id, "thread_id": thread_id, "execution_id": execution_id,
+            "source_execution_id": source_execution_id, "content": message.content, "metadata": message.metadata,
+        })
+        return await self._submit_steer(
+            session_id, thread_id, execution_id, operation_id, submission_hash, message,
+            source_execution_id=source_execution_id,
+        )
+
+    async def _submit_steer(
+        self, session_id: str, thread_id: str, execution_id: str, operation_id: str, submission_hash: str,
+        input_message: MessageCreateRequest | PreparedInternalMessage, *, source_execution_id: str | None = None,
+    ) -> ExecutionSteerReceiptDTO:
         async def submit() -> ExecutionSteerReceipt:
             self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
-            async with (self._attachment_holder.lock_for(session_id, exclusive=False),
-                        self._job_service.thread_input_admission(session_id, thread_id)):
+            user_input = isinstance(input_message, MessageCreateRequest)
+            async with (
+                self._attachment_holder.lock_for(session_id, exclusive=False) if user_input else nullcontext(),
+                self._job_service.thread_input_admission(session_id, thread_id),
+            ):
                 original = await run_sync_shielded(
                     self._message_service.execution_steer, session_id, thread_id, execution_id,
-                    payload.operation_id, submission_hash=submission_hash,
+                    operation_id, submission_hash=submission_hash,
                 )
                 if original is not None:
                     return original
-                message = await self._message_service.create(session_id, payload.message, thread_id=thread_id)
+                message = (await self._message_service.create(session_id, input_message, thread_id=thread_id)
+                           if isinstance(input_message, MessageCreateRequest) else input_message)
                 # 附件准备后由原 SQLite 接受事务重新核对精确目标，不能改投后继执行。
                 scope = self._execution_scope_registry.execution_scope(session_id, thread_id, execution_id)
                 inbox = None if scope is None else scope.control_inbox
@@ -230,17 +257,22 @@ class SessionMessageOrchestrator:
                         # 接收提交后 pin 结算失败或调用方取消，也必须唤醒原执行。
                         committed = receipt or await run_sync_shielded(
                             self._message_service.execution_steer, session_id, thread_id, execution_id,
-                            payload.operation_id, submission_hash=submission_hash,
+                            operation_id, submission_hash=submission_hash,
                         )
                         if committed is not None:
+                            target_scope = scope or self._execution_scope_registry.execution_scope(
+                                session_id, thread_id, execution_id,
+                            )
+                            if target_scope is not None:
+                                target_scope.model_steer_changed.set()
                             self._job_service.notify_execution_input_changed(session_id)
-                            if inbox is not None and not inbox.is_closed:
-                                inbox.wake_steer(ExecutionSteerWakeup(committed.operation_id, committed.execution_id))
 
                     try:
-                        receipt = await run_sync_shielded(self._message_service.accept_execution_steer,
-                            message, execution_id=execution_id, operation_id=payload.operation_id,
-                            submission_hash=submission_hash)
+                        receipt = await run_sync_shielded(
+                            self._message_service.accept_execution_steer, session_id, thread_id, message,
+                            execution_id=execution_id, operation_id=operation_id,
+                            submission_hash=submission_hash, source_execution_id=source_execution_id,
+                        )
                         return receipt
                     finally:
                         await run_cleanup_shielded(notify_committed)
@@ -260,7 +292,7 @@ class SessionMessageOrchestrator:
 
     async def _accepted_submission(self, record: ExecutionQueueRecord) -> MessageRunAccepted:
         identity = record.input.execution_binding
-        if not isinstance(identity, UserExecutionIdentity):
+        if not isinstance(identity, TurnExecutionIdentity):
             raise TypeError("普通消息操作不能引用内部执行")
         dispatch = await self._job_service.submission_dispatch(record)
         return MessageRunAccepted(
@@ -286,10 +318,11 @@ class SessionMessageOrchestrator:
         *,
         selection: ThreadSelection | None = None,
         queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
-        execution_binding: UserExecutionIdentity | None = None,
+        execution_binding: TurnExecutionIdentity | None = None,
         thread_id: str | None = None,
         submission_hash: str | None = None,
         background: bool = False,
+        automation_source_id: str | None = None,
     ) -> MessageRunAccepted:
         """调度一条已生成稳定 message_id 的用户消息。"""
         import logging
@@ -319,6 +352,8 @@ class SessionMessageOrchestrator:
                 **message.metadata,
                 "boxteam_model_plan_id": selection.model_plan_id,
             }
+            if automation_source_id is not None:
+                job_message_metadata["internal"] = True
             if execution_binding is None:
                 execution_binding = self._job_service.reserve_user_execution_identity()
             record = await run_sync_shielded(
@@ -332,6 +367,7 @@ class SessionMessageOrchestrator:
                     request_id=get_current_request_id(), created_at=message.created_at.isoformat(),
                     submission_hash=submission_hash, background=background,
                 ),
+                automation_source_id=automation_source_id,
             )
             if submission_hash is not None and record.input.message_id != message.message_id:
                 return await self._accepted_submission(record)
@@ -351,7 +387,7 @@ class SessionMessageOrchestrator:
             logger.info("[session_orchestrator] start_job returned: session_id=%s job_id=%s", session_id, job_id)
             display_projection = project_message_for_display(
                 message.content,
-                message.metadata,
+                job_message_metadata if automation_source_id is not None else message.metadata,
             )
             await self._job_event_bus.publish(
                 job_id=job_id,
@@ -364,7 +400,7 @@ class SessionMessageOrchestrator:
                     "content": display_projection.content,
                     "attachments": [
                         a.model_dump(mode="json", exclude={"data_url"})
-                        for a in message.attachments
+                        for a in message.attachments if display_projection.visible
                     ],
                     "metadata": display_projection.metadata,
                     "created_at": message.created_at,

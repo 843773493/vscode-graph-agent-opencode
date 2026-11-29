@@ -224,7 +224,7 @@ class RolloutModelCallsMixin:
             execution_origin = strict_text(
                 execution[1], field=f"executions.execution_origin: {execution_id}"
             )
-            if execution_origin == "user_turn":
+            if execution_origin == "turn":
                 if execution_turn_id is None:
                     raise RuntimeError(
                         f"user_turn execution 缺少 Turn: {execution_id}"
@@ -382,7 +382,7 @@ class RolloutModelCallsMixin:
             )
             if assembly_update.rowcount != 1:
                 raise RuntimeError("assembly 的 model-call 指针更新失败")
-            if execution_origin == "user_turn":
+            if execution_origin == "turn":
                 connection.execute(
                     "UPDATE turn_records SET status='active', updated_at=? "
                     "WHERE session_id=? AND thread_id=? AND turn_id=? AND status='open'",

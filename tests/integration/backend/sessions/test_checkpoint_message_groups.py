@@ -53,7 +53,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_line,
 )
-from app.services.infrastructure.rollout_history.errors import InvalidTurnCursorError
+from app.services.infrastructure.rollout_history.errors import StaleTurnCursorError
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from app.services.mapping.itemized.canonical_langchain import project_canonical_items
 from app.services.mapping.itemized.prefix_frames import project_canonical_prefix_frames
@@ -1492,12 +1492,14 @@ def test_activity_continuation_rejects_new_view_after_result_append(tmp_path, gr
     ), thread_id=thread)
 
     with RolloutCheckpointSaver(tmp_path) as cold:
-        with pytest.raises(InvalidTurnCursorError, match="详情来源不属于当前 context view"):
+        with pytest.raises(StaleTurnCursorError) as failure:
             cold.load_history(session_id, thread, TurnHistoryLoadRequest(
                 direction="before", cursor=first.before_cursor,
                 turn_ids=["turn-tool-result"], include=["activity_outline"], **binding,
             ))
         current = cold.load_history(session_id, thread, TurnHistoryLoadRequest())
+        assert failure.value.detail.cursor_history_view_revision == first.source_view_revision
+        assert failure.value.detail.current_history_view_revision == current.source_view_revision
         assert current.source_view_id != first.source_view_id
         # 新请求可见新回执；旧游标沿原不可变view边界明确失效，不静默换成新视图。
         fresh = cold.load_history(session_id, thread, TurnHistoryLoadRequest(

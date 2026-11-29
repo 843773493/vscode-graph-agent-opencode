@@ -121,6 +121,7 @@ export function applyMessageStreamEvent(
   state.lastEventSeq = event.event_seq;
   state.workspaceId = event.workspace_id ?? state.workspaceId;
   state.turnStreamId = event.turn_stream_id;
+  state.executionId = event.execution_id ?? state.executionId;
   // 连接镜像同样只由终态决定：上一步放行的 interrupt.rejected 落在已终态的消息流上
   // 时，不得把连接状态重开。
   state.connectionStatus = isTerminalStatus(state.streamStatus) || isTerminalEvent(event.type)
@@ -131,6 +132,7 @@ export function applyMessageStreamEvent(
   switch (event.type) {
     case "stream.opened":
       state.streamStatus = "open";
+      state.startedAt = stringValue(payload.started_at) ?? undefined;
       break;
     case "model.started":
       state.currentModelCallId = stringValue(payload.model_call_id) ?? event.model_call_id ?? null;

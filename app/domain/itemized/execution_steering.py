@@ -10,6 +10,14 @@ class SteerConflictError(ValueError):
     """操作身份或精确目标与已提交事实冲突。"""
 
 
+class SteerTargetExpiredError(SteerConflictError):
+    """原执行已经离开活动槽，调用方可明确把原输入发送为新任务。"""
+
+    def __init__(self, reason: Literal["ended", "replaced"]) -> None:
+        self.reason = reason
+        super().__init__("执行已切换" if reason == "replaced" else "上一轮已结束")
+
+
 class SteerPendingError(RuntimeError):
     """准备的请求尚未包含原 owner 等待采用的队首输入。"""
 

@@ -169,7 +169,7 @@ async def test_generation_hard_restart_reuses_session_message_and_execution(
     task = await _create(case, configuration)
     barrier = "generation-crash"
     case.control.arm_match(barrier, phase, {"task_id": task["task_id"]})
-    case.control.arm_match("generation-model", "thread.runtime.acquired", {"execution_origin": "user_turn"})
+    case.control.arm_match("generation-model", "thread.runtime.acquired", {"execution_origin": "turn"})
     run = await _check(case, task)
     await asyncio.to_thread(case.control.acknowledged_match, barrier)
     before = generation_state(case, run)

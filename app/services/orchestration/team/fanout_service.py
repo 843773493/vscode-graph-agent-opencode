@@ -25,6 +25,8 @@ from app.core.session_lifecycle_gate import (
     SessionOperationLease,
 )
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
+from app.schemas.internal_v2.message import MessageRunAccepted
 from app.services.business.resource_derivations.team import (
     TEAM_EVENT_SOURCE_ID,
     TEAM_FACETS,
@@ -102,10 +104,12 @@ class TeamFanoutService:
         self._changed = asyncio.Event()
         self._dirty_sessions: set[str] = set()
         self._worker: asyncio.Task[None] | None = None
-        self._finalizer: Callable[[CollaborationFanoutRecord, str], Awaitable[None]] | None = None
+        self._finalizer: Callable[[CollaborationFanoutRecord, MessageRunAccepted], Awaitable[None]] | None = None
         factory.bind_collaboration_publication(self.observe_commit, publication_lock)
 
-    def bind_wakeup_finalizer(self, callback: Callable[[CollaborationFanoutRecord, str], Awaitable[None]]) -> None:
+    def bind_wakeup_finalizer(
+        self, callback: Callable[[CollaborationFanoutRecord, MessageRunAccepted], Awaitable[None]],
+    ) -> None:
         self._finalizer = callback
 
     def observe_commit(self, record: CollaborationFanoutRecord) -> None:
@@ -289,6 +293,15 @@ class TeamFanoutService:
                 if record.wakeup_json is None:
                     return None
                 wakeup = json.loads(record.wakeup_json)
+                if wakeup["metadata"]["source"] == "team_task_assignment":
+                    latest = control.collaboration_latest_task_event(
+                        wakeup["metadata"]["team_id"], wakeup["metadata"]["team_task_id"],
+                    )
+                    if latest is not None and json.loads(latest)["type"] == "task.cancelled":
+                        if record.state == "pending":
+                            lease = control.get_lease(record.lease_id)
+                            control.finish_collaboration_fanout(revision, fencing_token=lease.fencing_token, cancelled=True)
+                        return None
                 if record.state == "cancelled" or any(item.thread_id == wakeup["target_thread_id"] and item.state != "delivered" for item in record.recipients):
                     raise RuntimeError("collaboration 显式 wakeup 的原 recipient/lifecycle 已终结")
                 if record.state == "completed":
@@ -299,17 +312,38 @@ class TeamFanoutService:
                     receipt = await self._dispatcher.submit(
                         session_id, wakeup["target_thread_id"], PreparedInternalMessage(wakeup["content"], wakeup["metadata"]),
                         source_id=wakeup["source_id"], idempotency_key=wakeup["idempotency_key"],
+                        task_trigger="delegation",
                     )
                     async with self._sessions.session_write_admission(session_id):
                         control.record_collaboration_wakeup_receipt(revision, fencing_token=fencing_token,
                                                                     receipt_json=receipt.model_dump_json())
                     record = control.get_collaboration_fanout(revision)
-                job_id = str(json.loads(record.wakeup_receipt_json)["job_id"])
+                else:
+                    receipt = MessageRunAccepted.model_validate_json(record.wakeup_receipt_json)
                 if self._finalizer is None:
                     raise RuntimeError("collaboration wakeup 未绑定业务 finalizer")
-                await self._finalizer(record, job_id)
+                await self._finalizer(record, receipt)
                 control.finish_collaboration_fanout(revision, fencing_token=fencing_token)
-                return job_id
+                return receipt.job_id
+
+    async def cancel_assignment(
+        self, session_id: str, team_id: str, task_id: str,
+        cancel: Callable[[CollaborationFanoutRecord, RuntimeExecutionWakeup | None], Awaitable[None]],
+    ) -> None:
+        async with self._locks.lock_for(session_id), self._holder.lock_for(session_id):
+            with self._factory.for_owner_session(session_id) as owner:
+                control = owner.control_store
+                revision = control.collaboration_assignment_revision(team_id, task_id)
+                record = control.get_collaboration_fanout(revision)
+                submitted = None
+                if record.wakeup_json is not None and record.wakeup_receipt_json is None:
+                    wakeup = json.loads(record.wakeup_json)
+                    submitted = await run_sync_shielded(
+                        self._dispatcher.submitted, session_id, wakeup["target_thread_id"],
+                        idempotency_key=wakeup["idempotency_key"],
+                    )
+                # 只发起原任务的取消。原 outbox 由 dispatch 根据已提交的任务结论收尾。
+                await cancel(record, submitted)
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()

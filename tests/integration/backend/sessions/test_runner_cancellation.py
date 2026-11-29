@@ -41,7 +41,7 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.hashing import sha256_jcs
@@ -161,7 +161,7 @@ async def _start_job(case: RunnerCase, origin: str, session_id: str, thread_id: 
     message_id, content, metadata, intent = _message(origin)
     binding = intent or case.container.job_service.reserve_user_execution_identity()
     created_at = datetime.now(UTC)
-    if isinstance(binding, UserExecutionIdentity):
+    if isinstance(binding, TurnExecutionIdentity):
         queued_message = MessageDTO(
                 message_id=message_id, session_id=session_id, thread_id=thread_id,
                 role=MessageRole.user, content=content, metadata=metadata,
@@ -360,18 +360,18 @@ def _admit(
     case: RunnerCase, session_id: str, thread_id: str, origin: str
 ) -> ExecutionAdmission:
     message_id, content, metadata, intent = _message(origin)
-    binding = intent or UserExecutionIdentity(
+    binding = intent or TurnExecutionIdentity(
         job_id=create_prefixed_id("job"),
         turn_id=create_prefixed_id("turn"),
         admission_idempotency_key=create_prefixed_id("adm"),
     )
     job_id = (
         binding.job_id
-        if isinstance(binding, UserExecutionIdentity)
+        if isinstance(binding, TurnExecutionIdentity)
         else create_prefixed_id("job")
     )
     created_at = datetime.now(UTC)
-    if isinstance(binding, UserExecutionIdentity):
+    if isinstance(binding, TurnExecutionIdentity):
         queued_message = MessageDTO(
                 message_id=message_id, session_id=session_id, thread_id=thread_id,
                 role=MessageRole.user, content=content, metadata=metadata,

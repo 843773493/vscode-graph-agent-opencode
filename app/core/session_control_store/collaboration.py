@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TypedDict, cast
 
-from app.core.identifier import validate_session_id
+from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.session_control_primitives import validate_thread_creation_key
 from app.core.session_control_store.sql import (
     SELECT_COLLABORATION_LEDGER_REVISION,
@@ -317,3 +317,70 @@ class CollaborationMixin:
         return tuple(
             self._collaboration_member_from_row(row) for row in rows
         )
+
+    def list_team_memberships(self) -> tuple[dict[str, object], ...]:
+        """只投影当前资格；委派的初始准入状态继续来自原 intent。"""
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT q.*, 'published' AS state, "
+            "json_extract(b.board_json,'$.session_id') AS coordinator_session_id, "
+            "json_extract(b.board_json,'$.coordinator_thread_id') AS coordinator_thread_id, "
+            "i.state AS admission_state "
+            "FROM collaboration_team_memberships q "
+            "JOIN collaboration_boards b ON b.team_id=q.team_id "
+            "LEFT JOIN thread_execution_intents i ON i.thread_id=q.child_thread_id AND q.delegation_id IS NOT NULL "
+            "ORDER BY q.registered_revision"
+        ).fetchall()
+        return tuple(dict(row) for row in rows)
+
+    def _change_team_membership(
+        self, connection: sqlite3.Connection, board: dict[str, object], event: dict[str, object],
+    ) -> str | None:
+        """在原 board CAS 事务里改变资格，并为离开者保留一次撤回投递。"""
+        thread_id = cast(dict[str, str], event["payload"])["thread_id"]
+        validate_thread_id(thread_id)
+        coordinator = board["coordinator_thread_id"]
+        if event["actor_thread_id"] != coordinator or thread_id == coordinator:
+            raise PermissionError("只有团队协调者可以管理子 Thread 的成员资格")
+        if connection.execute(
+            "SELECT 1 FROM thread_catalog WHERE thread_id=? AND kind='child'", (thread_id,),
+        ).fetchone() is None:
+            raise KeyError(f"当前 Session 未发布此子 Thread: {thread_id}")
+        current = connection.execute(
+            "SELECT q.team_id, i.state AS admission_state FROM collaboration_team_memberships q "
+            "LEFT JOIN thread_execution_intents i ON i.thread_id=q.child_thread_id AND q.delegation_id IS NOT NULL "
+            "WHERE q.child_thread_id=?",
+            (thread_id,),
+        ).fetchone()
+        revision = self.get_collaboration_ledger_revision() + 1
+        if event["type"] == "member.joined":
+            if current is not None:
+                raise ValueError(f"Thread 已加入团队: {current['team_id']}")
+            connection.execute(
+                "INSERT INTO collaboration_team_memberships VALUES (?,?,?,NULL,'member','write',?)",
+                (thread_id, board["team_id"], revision, event["created_at"]),
+            )
+            return None
+        if current is None or current["team_id"] != board["team_id"]:
+            raise ValueError(f"Thread 当前没有此团队的资格: {thread_id}")
+        if current["admission_state"] == "pending":
+            raise ValueError(f"Thread 仍有未结团队初始派发: {thread_id}")
+        tasks = cast(list[dict[str, object]], board["tasks"])
+        blockers = [str(task["task_id"]) for task in tasks if task["assignee_thread_id"] == thread_id and (
+            task["status"] in {"queued", "in_progress", "blocked"}
+            or (task["status"] == "failed" and task.get("error") is not None)
+        )]
+        if blockers:
+            raise ValueError(f"Thread 仍有未结团队任务: {', '.join(blockers)}")
+        cancelled = {task["task_id"] for task in tasks if task["status"] == "cancelled"}
+        pending = next((row[0] for row in connection.execute(
+            "SELECT json_extract(wakeup_json,'$.metadata.team_task_id') FROM collaboration_fanouts "
+            "WHERE state='pending' AND json_extract(wakeup_json,'$.target_thread_id')=? "
+            "AND json_extract(wakeup_json,'$.metadata.team_id')=? "
+            "AND json_extract(wakeup_json,'$.metadata.source')='team_task_assignment'",
+            (thread_id, board["team_id"]),
+        ) if row[0] not in cancelled), None)
+        if pending is not None:
+            raise ValueError(f"Thread 仍有未结团队派发: {pending}")
+        connection.execute("DELETE FROM collaboration_team_memberships WHERE child_thread_id=?", (thread_id,))
+        return thread_id

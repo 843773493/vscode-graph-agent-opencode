@@ -97,6 +97,10 @@ def apply_event(
     else:
         next_state = _clone_json_tree(dict(source_state))
     if event_type == "stream.opened":
+        if "execution_id" in payload:
+            next_state["execution_id"] = payload["execution_id"]
+        if "started_at" in payload:
+            next_state["started_at"] = payload["started_at"]
         next_state["stream_status"] = "open"
         next_state["active_state"] = None
     elif event_type == "model.started":

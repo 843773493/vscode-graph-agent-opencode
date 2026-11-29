@@ -9,6 +9,24 @@
 .auxiliary-threads-body .child-thread-list { gap: 0; margin: 0; }
 .auxiliary-threads-body .child-thread-item { border: 0; border-radius: 0; background: transparent; }
 .auxiliary-threads-body .child-thread-copy strong { font-weight: normal; }
+.child-thread-team-filter {
+  flex: 0 0 auto;
+  margin: 4px 8px;
+  padding: 3px 4px;
+  border: var(--bt-surface-border);
+  background: var(--bt-input-background);
+  color: var(--bt-text-primary);
+  font: inherit;
+}
+.child-thread-team-filter:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+.child-thread-list .child-thread-owner-item {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bt-panel-background);
+}
 .child-thread-main[aria-current="page"] {
   background: var(--vscode-list-inactiveSelectionBackground);
   color: var(--vscode-list-inactiveSelectionForeground);

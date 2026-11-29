@@ -1155,6 +1155,8 @@ class MessageStreamStore:
         turn_id: str,
         turn_stream_id: str | None = None,
         job_id: str | None = None,
+        execution_id: str | None = None,
+        started_at: str | None = None,
     ) -> MessageStreamWriter:
         validate_thread_id(thread_id)
         self._path_resolver.resolve_thread_node(session_id, thread_id)
@@ -1163,6 +1165,12 @@ class MessageStreamStore:
         async with self._index_lock_for(session_id):
             index = self._read_index(session_id)
             resolved_stream_id = turn_stream_id if turn_stream_id is not None else index.get(thread_id, {}).get(turn_id)
+            if resolved_stream_id is not None and execution_id is not None:
+                previous = await self._load_state(session_id, resolved_stream_id)
+                if previous.get("execution_id") != execution_id:
+                    if turn_stream_id is not None or previous["stream_status"] not in TERMINAL_STREAM_STATUSES:
+                        raise MessageStreamError("前序消息流尚未结束或指定流属于其它 execution")
+                    resolved_stream_id = None
             if resolved_stream_id is None:
                 resolved_stream_id = create_prefixed_id("strm")
                 self._validate_stream_id(resolved_stream_id, context=f"session_id={session_id} artifact=generated")
@@ -1174,8 +1182,6 @@ class MessageStreamStore:
                     job_id=job_id,
                 )
                 self._states[resolved_stream_id] = state
-                index.setdefault(thread_id, {})[turn_id] = resolved_stream_id
-                self._write_index(session_id, index)
                 writer = MessageStreamWriter(
                     self,
                     session_id=session_id,
@@ -1184,7 +1190,14 @@ class MessageStreamStore:
                     turn_stream_id=resolved_stream_id,
                     job_id=job_id,
                 )
-                await writer.commit("stream.opened", {"status": "open"})
+                opened = {"status": "open"}
+                if execution_id is not None:
+                    opened["execution_id"] = execution_id
+                if started_at is not None:
+                    opened["started_at"] = started_at
+                await writer.commit("stream.opened", opened)
+                index.setdefault(thread_id, {})[turn_id] = resolved_stream_id
+                self._write_index(session_id, index)
                 return writer
         state = await self._load_state(session_id, resolved_stream_id)
         if (state["session_id"], state["thread_id"], state["turn_id"]) != (session_id, thread_id, turn_id):
@@ -1209,6 +1222,7 @@ class MessageStreamStore:
         thread_id: str,
         turn_id: str,
         turn_stream_id: str | None = None,
+        execution_id: str | None = None,
     ) -> MessageStreamWriter:
         """只读取已持久化的消息流，不为历史查询创建空流。"""
         validate_thread_id(thread_id)
@@ -1223,6 +1237,8 @@ class MessageStreamStore:
                 f"消息流不存在: session_id={session_id} turn_id={turn_id}"
             )
         state = await self._load_state(session_id, resolved_stream_id)
+        if execution_id is not None and state.get("execution_id") != execution_id:
+            raise MessageStreamNotFoundError(f"execution 消息流尚未建立: execution_id={execution_id}")
         if (state["session_id"], state["thread_id"], state["turn_id"]) != (session_id, thread_id, turn_id):
             raise MessageStreamError(
                 "消息流关联键不匹配: "
@@ -1237,6 +1253,32 @@ class MessageStreamStore:
             turn_stream_id=resolved_stream_id,
             job_id=state.get("job_id"),
         )
+
+    async def has_requested_interrupt(self, admission: ExecutionAdmission) -> bool:
+        """冷恢复读取原 execution 的中断请求，无流时不创建记录。"""
+        if admission.turn_id is None:
+            return False
+        try:
+            stream = await self.open_existing(
+                session_id=admission.session_id, thread_id=admission.thread_id,
+                turn_id=admission.turn_id, execution_id=admission.execution_id,
+            )
+        except MessageStreamNotFoundError:
+            return False
+        state = await self.get_state(stream.turn_stream_id)
+        return state["stream_status"] == "interrupting"
+
+    async def publish_interrupt_terminal(
+        self, owner: TurnTerminalStatusWriter, admission: ExecutionAdmission,
+    ) -> None:
+        turn_id = admission.turn_id
+        if turn_id is None:
+            raise ValueError("中断终态消息流需要真实 Turn")
+        stream = await self.open_existing(
+            session_id=admission.session_id, thread_id=admission.thread_id,
+            turn_id=turn_id, execution_id=admission.execution_id,
+        )
+        await stream.close_from_execution(owner, admission)
 
     async def existing_stream_ids(
         self,
@@ -1481,6 +1523,9 @@ class MessageStreamStore:
         resolved_job_id = job_id or state.get("job_id")
         if resolved_job_id is not None:
             event["job_id"] = resolved_job_id
+        execution_id = state.get("execution_id") or (payload.get("execution_id") if event_type == "stream.opened" else None)
+        if execution_id is not None:
+            event["execution_id"] = execution_id
         next_state = apply_event(state, event)
         if event_type == "stream.completed":
             self._validate_completed_state(next_state)
@@ -1620,6 +1665,7 @@ class MessageStreamStore:
                 else {}
             ),
             **({"job_id": state["job_id"]} if state.get("job_id") else {}),
+            **({"execution_id": state["execution_id"]} if state.get("execution_id") else {}),
         }
 
     @staticmethod
@@ -1781,6 +1827,8 @@ class MessageStreamStore:
             admission.session_id, admission.thread_id, admission.job_id,
         ):
             raise MessageStreamError("消息流与 terminal execution admission 归属冲突")
+        if state.get("execution_id") not in (None, admission.execution_id):
+            raise MessageStreamError("消息流与 terminal execution identity 不一致")
         if admission.turn_id is not None and state["turn_id"] != admission.turn_id:
             raise MessageStreamError("消息流与 terminal Turn 归属冲突")
         payload: dict[str, Any] = {

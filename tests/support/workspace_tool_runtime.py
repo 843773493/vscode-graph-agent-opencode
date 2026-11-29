@@ -85,7 +85,8 @@ async def workspace_tool_runtime(
                         execution_identity=identity,
                         queue_input=ExecutionQueueInput(
                             execution_binding=identity, message_id=message_id,
-                            agent_id=session.current_agent_id, model_plan_id=session.current_model_plan_id,
+                            agent_id=session.initial_thread_selection.agent_id,
+                            model_plan_id=session.initial_thread_selection.model_plan_id,
                             queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
                             created_at=now.isoformat(),
                         ),

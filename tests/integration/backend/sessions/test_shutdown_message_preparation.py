@@ -14,7 +14,7 @@ import pytest
 
 from app import backend_lifecycle, main
 from app.core.sqlite_state import sqlite_file_uri
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import MessageDTO
 from app.services.business.job.service import JobService
@@ -40,7 +40,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
     entered, release_async = asyncio.Event(), asyncio.Event()
     release_sync = threading.Event()
     loop = asyncio.get_running_loop()
-    committed: list[tuple[MessageDTO, UserExecutionIdentity]] = []
+    committed: list[tuple[MessageDTO, TurnExecutionIdentity]] = []
     body = b"shutdown must retain the original attachment and accepted input\n"
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()

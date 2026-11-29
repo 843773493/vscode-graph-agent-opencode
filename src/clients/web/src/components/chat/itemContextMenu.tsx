@@ -37,6 +37,7 @@ export interface ChatItemMenuRequest {
   target?: ChatItemTarget & { sessionId: string; threadId: string };
   anchor: HTMLElement | { x: number; y: number };
   actions: readonly ChatItemMenuAction[];
+  onVisibilityChange?: (visible: boolean) => void;
 }
 
 export const ChatItemMenuContext = React.createContext<((request: ChatItemMenuRequest) => void) | null>(null);
@@ -60,7 +61,10 @@ export function copyItemAction(text: string, tooltip = t("chat.itemMenu.copyHint
 }
 
 /** 在现有根节点接线；动作及选区只在打开菜单时读取，不为每项挂载浮层。 */
-export function useChatItemMenu(getActions: () => ChatItemMenuAction[], enabled = true, getTarget?: () => ChatItemTarget | undefined): ChatItemMenuHandlers {
+export function useChatItemMenu(
+  getActions: () => ChatItemMenuAction[], enabled = true, getTarget?: () => ChatItemTarget | undefined,
+  onVisibilityChange?: ChatItemMenuRequest["onVisibilityChange"],
+): ChatItemMenuHandlers {
   const showMenu = React.useContext(ChatItemMenuContext);
   const owner = React.useContext(ChatItemOwnerContext);
   const open = (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, keyboard: boolean) => {
@@ -86,7 +90,8 @@ export function useChatItemMenu(getActions: () => ChatItemMenuAction[], enabled 
     event.stopPropagation();
     const pointer = event as React.MouseEvent<HTMLElement>;
     const targetItem = getTarget?.();
-    showMenu({ source, target: targetItem && owner ? { ...targetItem, ...owner } : undefined, anchor: keyboard ? source : { x: pointer.clientX, y: pointer.clientY }, actions });
+    showMenu({ source, target: targetItem && owner ? { ...targetItem, ...owner } : undefined,
+      anchor: keyboard ? source : { x: pointer.clientX, y: pointer.clientY }, actions, onVisibilityChange });
   };
   return !showMenu || !enabled ? {} : {
     tabIndex: 0,

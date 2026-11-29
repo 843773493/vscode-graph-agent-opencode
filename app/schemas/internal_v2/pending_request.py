@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.domain.itemized.execution_admission import (
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
     QueueDispatchBoundary,
@@ -31,7 +31,7 @@ class PendingRequestControl(BaseModel):
     message_id: str
     session_id: str
     thread_id: str
-    # 用户执行关联真实 turn_id；内部执行显式为 None。必填以区分缺失和空值。
+    # 独立对话任务关联真实 turn_id；无 Turn 的内部执行显式为 None。
     turn_id: str | None
     queue_dispatch_policy: QueueDispatchPolicy
     enqueue_sequence: int = Field(ge=1)
@@ -61,12 +61,12 @@ class PendingRequestControl(BaseModel):
             if self.turn_id is not None:
                 raise ValueError("internal pending 不得绑定 Turn")
         else:
-            if not isinstance(binding, UserExecutionIdentity):
+            if not isinstance(binding, TurnExecutionIdentity):
                 raise TypeError("pending execution_binding 必须是已知的 typed binding")
             if binding.job_id != self.job_id:
-                raise ValueError("pending Job ID 与 user execution binding 不一致")
+                raise ValueError("pending Job ID 与任务执行绑定不一致")
             if binding.turn_id != self.turn_id:
-                raise ValueError("pending Turn ID 与 user execution binding 不一致")
+                raise ValueError("pending Turn ID 与任务执行绑定不一致")
         return self
 
 
@@ -74,6 +74,8 @@ class PendingRequestDTO(PendingRequestControl):
     """正文与附件只由已提交输入的展示投影提供，不是队列存储事实。"""
 
     reorderable: bool = False
+    execution_id: str | None = None
+    task_trigger: str | None = None
     content: str
     attachments: list[AttachmentRef] = Field(default_factory=list)
     message_created_at: str

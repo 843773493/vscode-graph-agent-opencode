@@ -40,6 +40,7 @@ export function useSessionMessageStream({
   sessionCacheKey,
   setState,
   reloadNonce = 0,
+  executionId = null,
 }: {
   apiPort: number | null;
   sessionId: string | null;
@@ -49,6 +50,7 @@ export function useSessionMessageStream({
   sessionCacheKey: string | null;
   setState: SetAppState;
   reloadNonce?: number;
+  executionId?: string | null;
 }) {
   const observationState = useWorkspaceObservationState(workspaceId);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -66,7 +68,7 @@ export function useSessionMessageStream({
     const targetTurnId = turnId;
     const targetWorkspaceId = workspaceId;
     const streamCacheKey = (streamId: string) => `${sessionCacheKey}::${targetThreadId}::${streamId}`;
-    const pendingStreamKey = streamCacheKey(`pending:${targetTurnId}`);
+    const pendingStreamKey = streamCacheKey(executionId === null ? `pending:${targetTurnId}` : `pending:${targetTurnId}:${executionId}`);
     let lastEventSeq = 0;
     let turnStreamId: string | null = null;
     let terminalSeen = false;
@@ -88,7 +90,8 @@ export function useSessionMessageStream({
           if (
             value.sessionCacheKey === sessionCacheKey
             && value.threadId === targetThreadId
-            && (key === currentKey || value.turnId === targetTurnId)
+            && (key === currentKey || value.turnId === targetTurnId
+              && (executionId === null || value.executionId === executionId))
           ) {
             existing = value;
             break;
@@ -97,7 +100,7 @@ export function useSessionMessageStream({
         const current = existing && existing.turnId === targetTurnId
           ? existing
           : createMessageStreamState(targetSessionId, targetTurnId, "", sessionCacheKey, targetThreadId);
-        const updated = update(current);
+        const updated = update(executionId && !current.executionId ? { ...current, executionId } : current);
         const resolvedKey = updated.turnStreamId ? streamCacheKey(updated.turnStreamId) : currentKey;
         next.messageStreamsByTurnStream = writeMessageStreamCache(
           messageStreams,
@@ -126,9 +129,11 @@ export function useSessionMessageStream({
           && sessionScopeKey(currentWorkspaceId, currentSessionId)
             === sessionScopeKey(targetWorkspaceId, targetSessionId);
         const conversation = previous.pendingConversations.get(sessionCacheKey)?.find((item) =>
-          item.turnId === targetTurnId && item.threadId === targetThreadId);
+          item.turnId === targetTurnId && item.threadId === targetThreadId
+          && (executionId === null || item.executionId === executionId));
+        const activeJobId = previous.activeJobIdsBySession.get(sessionCacheKey);
         const terminalJobId = conversation?.jobId;
-        if (terminalJobId && previous.activeJobIdsBySession.get(sessionCacheKey) === terminalJobId) {
+        if (terminalJobId && activeJobId === terminalJobId) {
           next.activeJobIdsBySession.delete(sessionCacheKey);
         }
         if (terminalJobId) completePendingForJob(
@@ -143,9 +148,11 @@ export function useSessionMessageStream({
           sessionCacheKey,
           targetThreadId,
         );
-        if (ownsGlobalStatus && terminalStatus === "failed" && terminalFailure?.message) {
+        const canUpdateGlobalStatus = ownsGlobalStatus
+          && (executionId === null || !activeJobId || activeJobId === terminalJobId);
+        if (canUpdateGlobalStatus && terminalStatus === "failed" && terminalFailure?.message) {
           next.status = `任务失败: ${terminalFailure.message}`;
-        } else if (ownsGlobalStatus && terminalStatus === "interrupted") {
+        } else if (canUpdateGlobalStatus && terminalStatus === "interrupted") {
           next.status = "任务已取消";
         }
         return next;
@@ -167,6 +174,7 @@ export function useSessionMessageStream({
           workspaceId: targetWorkspaceId,
           threadId: targetThreadId,
           turnStreamId,
+          executionId,
           signal: controller.signal,
         },
       );
@@ -272,6 +280,7 @@ export function useSessionMessageStream({
               workspaceId: targetWorkspaceId,
               threadId: targetThreadId,
               turnStreamId,
+              executionId,
               afterSeq: lastEventSeq,
               signal: controller.signal,
               onActivity: () => {
@@ -371,7 +380,7 @@ export function useSessionMessageStream({
       controller.abort();
       if (streamAbortRef.current === controller) streamAbortRef.current = null;
     };
-  }, [apiPort, sessionId, threadId, turnId, workspaceId, sessionCacheKey, observationState, setState, reloadNonce]);
+  }, [apiPort, sessionId, threadId, turnId, workspaceId, sessionCacheKey, observationState, setState, reloadNonce, executionId]);
 }
 
 type TerminalStreamStatus = Extract<
