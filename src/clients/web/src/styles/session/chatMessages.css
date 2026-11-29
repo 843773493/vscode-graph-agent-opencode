@@ -1098,7 +1098,7 @@
   min-width: 0;
 }
 
-.chat-turn-activity > .chat-thinking-toggle:disabled {
+.chat-turn-activity > .chat-thinking-toggle:not([aria-expanded]) {
   grid-template-columns: auto minmax(0, 1fr);
 }
 
