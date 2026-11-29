@@ -5,6 +5,7 @@ import sqlite3
 from dataclasses import replace
 from hashlib import sha256
 
+from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.config.snapshot import build_config_snapshot
 from app.services.infrastructure.config.state import (
     build_snapshot_secret_binding_summary,
@@ -50,11 +51,33 @@ def upgrade_workspace_snapshot(connection: sqlite3.Connection, service: ConfigSe
     if prepare_config_for_persistence(payload, resolve_environment=False) != prepare_config_for_persistence(expected, resolve_environment=False):
         raise ValueError("转换后有效快照与旧有效配置不一致，保留原件")
     validate_config_payload(payload, schema=service._load_schema())
-    # 保留历史来源修订。正常启动比较文件字节，沿原 source owner 观测新一代。
+    converted_revisions = {}
+    for source in connection.execute("SELECT * FROM config_source_layers WHERE config_version=4").fetchall():
+        migrated = (migrate_workspace_document(json.loads(source["payload_json"]), default_plan)
+                    if source["payload_json"] is not None else None)
+        digest = sha256(document_bytes(migrated)).hexdigest() if migrated is not None else None
+        changed = digest != source["layer_digest"]
+        revision = source["layer_revision"] + changed
+        connection.execute(
+            "UPDATE config_source_layers SET config_version=5, payload_json=?, layer_digest=?, layer_revision=?, "
+            "previous_digest=?, previous_payload_json=?, updated_at=? WHERE config_key=?",
+            (json.dumps(migrated) if migrated is not None else None, digest, revision,
+             source["layer_digest"] if changed else source["previous_digest"],
+             source["payload_json"] if changed else source["previous_payload_json"], utc_now_text(), source["config_key"]),
+        )
+        converted_revisions[source["config_key"], source["layer_revision"], source["layer_digest"], digest] = revision
+
+    # 冻结来源与物化层吻合时绑定新修订。运行时仍通过原 owner 观测新代次。
+    converted_details = []
+    for source in details:
+        if source.uri in documents:
+            digest = sha256(document_bytes(documents[source.uri])).hexdigest()
+            source = replace(source, layer_digest=digest, layer_revision=converted_revisions.get(
+                (source.source_key, source.layer_revision, source.layer_digest, digest)
+            ))
+        converted_details.append(source)
     snapshot = build_config_snapshot(
-        payload, source_paths=(), graph=graph, source_details=tuple(replace(
-            source, layer_digest=sha256(document_bytes(documents[source.uri])).hexdigest()
-        ) if source.uri in documents else source for source in details),
+        payload, source_paths=(), graph=graph, source_details=tuple(converted_details),
         origins=service._graph_origins(graph),
     )
     service._validate_agent_tool_policies(payload)
@@ -67,11 +90,3 @@ def upgrade_workspace_snapshot(connection: sqlite3.Connection, service: ConfigSe
         (json.dumps(persisted), json.dumps(baseline), json.dumps(revisions), json.dumps(digests),
          snapshot.revision, json.dumps(build_snapshot_secret_binding_summary(persisted, baseline))),
     )
-    for source in connection.execute("SELECT * FROM config_source_layers WHERE config_version=4").fetchall():
-        migrated = (migrate_workspace_document(json.loads(source["payload_json"]), default_plan)
-                    if source["payload_json"] is not None else None)
-        digest = sha256(document_bytes(migrated)).hexdigest() if migrated is not None else None
-        connection.execute(
-            "UPDATE config_source_layers SET config_version=5,payload_json=?,layer_digest=? WHERE config_key=?",
-            (json.dumps(migrated) if migrated is not None else None, digest, source["config_key"]),
-        )

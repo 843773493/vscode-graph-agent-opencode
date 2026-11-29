@@ -37,6 +37,7 @@ from app.services.infrastructure.config.source_uri import (
     inline_config_source_uri,
 )
 from app.services.infrastructure.config.state import (
+    ConfigSourceLayerRecord,
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.config.workspace_plugins import (
@@ -224,14 +225,15 @@ class ConfigSourceLayersMixin:
             if import_sources and self._workspace_state_store is not None and layer != "inline":
                 verify_stable_config_file(file)
                 previous_generation = record.source_generation if record is not None else 0
+                shared_key = self._shared_source_key(key)
                 record = self._workspace_state_store.sync_config_source(
                     config_key=key, uri=uri, config_version=WORKSPACE_CONFIG_VERSION, presence="present", payload=document,
                     layer_digest=file.digest, expected_layer_revision=record.layer_revision if record else None,
                     expected_layer_digest=record.layer_digest if record else None,
-                    journal_origin=None if self._shared_source_key(key) is not None else "file-watcher",
+                    journal_origin=None if shared_key is not None else "file-watcher",
                 )
-                self._record_source_journal(record, origin="file-watcher", previous_source_generation=previous_generation)
-                record = self._workspace_state_store.get_source_layer(key)
+                if shared_key is not None:
+                    record = self._observe_shared_source(record, shared_key=shared_key, previous_generation=previous_generation)
             details.append(ConfigSource(uri=uri, layer=layer, precedence=precedence, loaded=True,
                 source_key=key, presence="present", layer_revision=record.layer_revision if record else None,
                 layer_digest=record.layer_digest if record else file.digest,
@@ -385,20 +387,6 @@ class ConfigSourceLayersMixin:
             enforce_active_cas=True,
         )
         self._runtime_config_overrides = dict(record.payload or {})
-        self._workspace_state_store.append_config_source_journal(
-            source_key=source_key,
-            source_event_id=f"{source_key}:layer:{record.layer_revision}",
-            uri=record.uri,
-            presence=record.presence,
-            layer_revision=record.layer_revision,
-            layer_digest=record.layer_digest,
-            previous_digest=record.previous_digest,
-            origin="api",
-            fanout_id=f"fanout:{source_key}:event:{source_key}:layer:{record.layer_revision}",
-            expected_source_generation=self._workspace_state_store.source_generation_high_water_mark(
-                source_key=source_key
-            ),
-        )
 
     def _inline_source_uri(self) -> str:
         """构造发行包内 inline 层配置来源的 URI（唯一可寻址的 config 层）。"""
@@ -427,92 +415,69 @@ class ConfigSourceLayersMixin:
             release_config_name="workspace_schema.jsonc",
         )
 
-    def _record_source_journal(
+    def _observe_shared_source(
         self,
-        source_record,
+        source_record: ConfigSourceLayerRecord,
         *,
-        origin: str,
-        previous_source_generation: int = 0,
-    ) -> None:
-        if self._workspace_state_store is None:
-            return
-        source_key = source_record.config_key
-        shared_key = self._shared_source_key(source_key)
-        if shared_key is not None:
-            source_owner = self._source_owner
-            workspace_id = self._source_owner_workspace_id
-            if source_owner is None or workspace_id is None:
-                raise RuntimeError("共享 Workspace source 缺少 source owner 身份")
-            owner_record = source_owner.observe(
-                uri=source_record.uri,
-                presence=source_record.presence,
-                layer_digest=source_record.layer_digest,
-                origin=origin,
-                source_key=shared_key,
-            )
-            materialized = self._workspace_state_store.update_source_generation(
-                config_key=source_key,
-                source_generation=owner_record.source_generation,
-                expected_layer_revision=source_record.layer_revision,
-                expected_layer_digest=source_record.layer_digest,
-                expected_source_generation=source_record.source_generation,
-            )
-            source_owner.prepare_fanout(
-                workspace_id=workspace_id,
-                source_key=shared_key,
-                after_generation=previous_source_generation,
-            )
-            for prior in source_owner.list_journal(
-                source_key=shared_key,
-                after_generation=previous_source_generation,
-            ):
-                is_current = prior.source_generation == owner_record.source_generation
-                source_owner.record_fanout(
-                    source_key=shared_key,
-                    source_generation=prior.source_generation,
-                    workspace_id=workspace_id,
-                    status="applying" if is_current else "superseded",
-                    layer_revision=(materialized.layer_revision if is_current else None),
-                    layer_digest=(materialized.layer_digest if is_current else None),
-                    result="materialized" if is_current else "superseded",
-                )
-            if owner_record.source_generation <= previous_source_generation:
-                observed = next(
-                    (item for item in source_owner.list_fanout(
-                        source_generation=owner_record.source_generation, source_key=shared_key,
-                    ) if item.workspace_id == workspace_id),
-                    None,
-                )
-                if observed is None or observed.status in {"pending", "unobserved"}:
-                    source_owner.record_fanout(
-                        source_key=shared_key,
-                        source_generation=owner_record.source_generation,
-                        workspace_id=workspace_id,
-                        status="applying",
-                        layer_revision=materialized.layer_revision,
-                        layer_digest=materialized.layer_digest,
-                        result="materialized",
-                    )
-            return
-        self._workspace_state_store.append_config_source_journal(
-            source_key=source_key,
-            source_event_id=f"{source_key}:layer:{source_record.layer_revision}",
+        shared_key: str,
+        previous_generation: int,
+    ) -> ConfigSourceLayerRecord:
+        assert self._workspace_state_store is not None
+        source_owner = self._source_owner
+        workspace_id = self._source_owner_workspace_id
+        if source_owner is None or workspace_id is None:
+            raise RuntimeError("共享 Workspace source 缺少 source owner 身份")
+        owner_record = source_owner.observe(
             uri=source_record.uri,
             presence=source_record.presence,
-            layer_revision=source_record.layer_revision,
             layer_digest=source_record.layer_digest,
-            previous_digest=source_record.previous_digest,
-            origin=origin,
-            fanout_id=(
-                f"fanout:{source_key}:event:{source_key}:"
-                f"layer:{source_record.layer_revision}"
-            ),
-            expected_source_generation=(
-                self._workspace_state_store.source_generation_high_water_mark(
-                    source_key=source_key
-                )
-            ),
+            origin="file-watcher",
+            source_key=shared_key,
         )
+        materialized = self._workspace_state_store.update_source_generation(
+            config_key=source_record.config_key,
+            source_generation=owner_record.source_generation,
+            expected_layer_revision=source_record.layer_revision,
+            expected_layer_digest=source_record.layer_digest,
+            expected_source_generation=source_record.source_generation,
+        )
+        source_owner.prepare_fanout(
+            workspace_id=workspace_id,
+            source_key=shared_key,
+            after_generation=previous_generation,
+        )
+        for prior in source_owner.list_journal(
+            source_key=shared_key,
+            after_generation=previous_generation,
+        ):
+            is_current = prior.source_generation == owner_record.source_generation
+            source_owner.record_fanout(
+                source_key=shared_key,
+                source_generation=prior.source_generation,
+                workspace_id=workspace_id,
+                status="applying" if is_current else "superseded",
+                layer_revision=(materialized.layer_revision if is_current else None),
+                layer_digest=(materialized.layer_digest if is_current else None),
+                result="materialized" if is_current else "superseded",
+            )
+        if owner_record.source_generation <= previous_generation:
+            observed = next(
+                (item for item in source_owner.list_fanout(
+                    source_generation=owner_record.source_generation, source_key=shared_key,
+                ) if item.workspace_id == workspace_id),
+                None,
+            )
+            if observed is None or observed.status in {"pending", "unobserved"}:
+                source_owner.record_fanout(
+                    source_key=shared_key,
+                    source_generation=owner_record.source_generation,
+                    workspace_id=workspace_id,
+                    status="applying",
+                    layer_revision=materialized.layer_revision,
+                    layer_digest=materialized.layer_digest,
+                    result="materialized",
+                )
+        return materialized
 
     def _record_shared_source_application(
         self,

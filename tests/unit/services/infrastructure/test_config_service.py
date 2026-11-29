@@ -18,6 +18,7 @@ from watchfiles import Change
 import app.services.infrastructure.config_service.config_reload as config_reload_module
 import app.services.infrastructure.config_service.config_source_layers as config_source_layers_module
 from app.agents.policy import ToolMetadata
+from app.core.config_sources import read_stable_config_file
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import get_workspace_config_path
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -2574,6 +2575,43 @@ async def test_sqlite_migrated_source_change_is_imported_on_reload(
         assert source.source_generation == 2
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_reload_publishes_source_digest_rewritten_at_an_existing_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_API_KEY", "test-key")
+    config_path = _write_workspace_config(tmp_path, _base_config())
+    workspace_root = tmp_path / "workspace"
+    source_path = _initialize_workspace_config(workspace_root)
+    source_key = "workspace_root_mutable_override"
+    with WorkspaceStateStore(workspace_root=workspace_root) as store:
+        service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path,
+                                workspace_root=workspace_root, workspace_state_store=store)
+        service.get_snapshot()
+        original, = store.list_config_source_journal(source_key=source_key)
+        converted = json.loads(source_path.read_text())
+        converted["settings"]["workspace"] = {"agents": {"default": {"instructions": {"system_prompt": "已转换"}}}}
+        source_path.write_text(json.dumps(converted), encoding="utf-8")
+        converted_digest = read_stable_config_file(source_path).digest
+        # 复现原离线转换改写物化摘要、保留既有修订和历史事件的状态。
+        with closing(store.connection()) as connection, connection:
+            connection.execute(
+                "UPDATE config_source_layers SET payload_json=?, layer_digest=? WHERE config_key=?",
+                (json.dumps(converted), converted_digest, source_key),
+            )
+
+        assert await service.reload() is True
+        assert service.get_agent_runtime_config("default")["system_prompt"] == "已转换"
+        assert await service.reload() is False
+        old, published = store.list_config_source_journal(source_key=source_key)
+        assert old == original
+        assert published.layer_revision == original.layer_revision + 1
+        assert published.source_generation == original.source_generation + 1
+        assert (published.previous_digest, published.layer_digest) == (original.layer_digest, converted_digest)
+        active = store.get_active_config_snapshot("workspace")
+        assert active is not None and active.layer_revisions[source_key] == published.layer_revision
 
 
 @pytest.mark.asyncio
