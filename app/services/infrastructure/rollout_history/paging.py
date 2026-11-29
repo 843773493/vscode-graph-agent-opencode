@@ -124,6 +124,7 @@ class HistoryPageReadMixin(HistoryCursorMixin):
             return page
 
         if binding.execution_id is not None:
+            item_ids = tuple(request.item_ids) if request.item_ids is not None else None
             internal_page = self._read_internal_page(
                 snapshot, indexed.chain, include=include, direction="before",
                 anchor_logical_item_ordinal=decoded_cursor.logical_item_ordinal if decoded_cursor else None,
@@ -131,7 +132,7 @@ class HistoryPageReadMixin(HistoryCursorMixin):
                 upper_logical_item_ordinal=binding.logical_item_read_upper_bound,
                 snapshot_upper_logical_item_ordinal=binding.logical_item_read_upper_bound,
                 execution_id=binding.execution_id,
-                **({"item_ids": tuple(request.item_ids)} if request.item_ids is not None else {}),
+                item_ids=item_ids,
             )
             before_cursor = self._indexed_before_cursor(
                 session_id, indexed, binding=binding, stage=0, turn_ordinal=None,
@@ -143,6 +144,7 @@ class HistoryPageReadMixin(HistoryCursorMixin):
                 has_before=internal_page.has_more, projection_epoch=projection_epoch,
                 snapshot=snapshot, chain=indexed.chain,
                 internal_entries=internal_page.entries,
+                item_ids=item_ids,
                 anchor_context=request.anchor_context,
             )
 

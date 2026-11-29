@@ -77,6 +77,7 @@ def _notice_query(scope: str) -> str:
     # contribution 的 binding manifest 是封存元数据，不读取 snapshot_json/DAG。
     # overlay 通过 selection.contribution_id 唯一绑定 backing，不另行枚举来源。
     # 对 context_view_items 使用相关定点子查询；LEFT JOIN 会让 SQLite 物化整个历史 view。
+    # 只有本页仍有标记的请求才查输入、输出锚点。
     return """
     WITH bounds AS (
         SELECT COALESCE(:call_upper_bound, (SELECT MAX(rowid) FROM model_calls
@@ -144,9 +145,13 @@ def _notice_query(scope: str) -> str:
               AND later.base_delta_role=candidate.base_delta_role
               AND later.plan_ordinal>candidate.plan_ordinal
         )
-    ), changes AS (
+    ), changes AS MATERIALIZED (
         SELECT candidate.* FROM effective candidate
         WHERE kind NOT IN ('delegated_task','generated_session_result')
+          AND (candidate.call_order,candidate.plan_ordinal)>(:after_call,:after_plan)
+          AND (candidate.item_id IS NULL OR EXISTS (
+              SELECT 1 FROM context_view_items member
+              WHERE member.view_id=:view_id AND member.item_id=candidate.item_id AND member.visible=1))
           AND NOT EXISTS (
             SELECT 1 FROM context_assembly_selections prior
             LEFT JOIN context_assembly_contributions source
@@ -192,7 +197,8 @@ def _notice_query(scope: str) -> str:
              WHERE input.assembly_id=call.assembly_id AND input.included=1
                AND input.ref_type='canonical_item' AND position.item_id=input.ref_id
                AND position.view_id=:view_id AND position.visible=1) AS input_end
-        FROM page_calls call
+        FROM (SELECT DISTINCT model_call_id FROM changes) changed
+        JOIN page_calls call ON call.model_call_id=changed.model_call_id
         LEFT JOIN context_view_turns root ON root.view_id=:view_id AND root.turn_id=call.turn_id
     )
     SELECT candidate.item_id,candidate.item_sequence,
@@ -215,10 +221,6 @@ def _notice_query(scope: str) -> str:
                   AND position.item_id=carrier.item_id AND position.view_id=:view_id AND position.visible=1)) END,
         candidate.plan_ordinal,candidate.call_order,candidate.call_upper_bound
     FROM changes candidate JOIN anchors anchor ON anchor.model_call_id=candidate.model_call_id
-    WHERE (candidate.item_id IS NULL OR EXISTS (
-        SELECT 1 FROM context_view_items member
-        WHERE member.view_id=:view_id AND member.item_id=candidate.item_id AND member.visible=1))
-      AND (candidate.call_order,candidate.plan_ordinal)>(:after_call,:after_plan)
-      AND (:anchor IS NULL OR notice_anchor=:anchor)
+    WHERE (:anchor IS NULL OR notice_anchor=:anchor)
     ORDER BY candidate.call_order,candidate.plan_ordinal LIMIT :limit
     """

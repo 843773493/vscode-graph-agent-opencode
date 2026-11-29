@@ -146,7 +146,6 @@ export function useSessionTurnHistory({
       selection,
     );
   }, [loadTurnDetailsRaw]);
-  const executionLoads = useRef(new Map<string, Promise<void>>());
   const executionBodyWindow = useRef<readonly string[]>([]);
   const retainTurnBodies = useCallback(async (turnIds: string[], executionItems: ExecutionItemReference[] = []) => {
     if (!sessionCacheKey) return;
@@ -177,24 +176,15 @@ export function useSessionTurnHistory({
       if (!ids.includes(reference.itemId)) ids.push(reference.itemId);
       byExecution.set(reference.executionId, ids);
     }
-    const generation = generationRef.current;
     for (const [executionId, ids] of byExecution) for (let index = 0; index < ids.length; index += 4) {
       if (requestScopeController.signal.aborted) return;
       const execution = timeline?.internalExecutions.find(entry => entry.execution_id === executionId);
       if (!execution?.sourceViewId || execution.sourceViewRevision === undefined) continue;
       const selected = ids.slice(index, index + 4).filter(id => executionBodyWindow.current.includes(id));
       if (!selected.length) continue;
-      const key = JSON.stringify([generation, executionId, selected]);
-      let request = executionLoads.current.get(key);
-      if (!request) {
-        request = loadTurnDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
-          undefined, {executionId, itemIds: selected,
-            sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision});
-        executionLoads.current.set(key, request);
-      }
-      try { await request; }
-      catch (error) { if (!requestScopeController.signal.aborted) throw error; }
-      finally { executionLoads.current.delete(key); }
+      await loadTurnDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
+        undefined, {executionId, itemIds: selected,
+          sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision});
     }
   }, [getCurrentTimeline, loadTurnDetails, requestScopeController, sessionCacheKey, setState]);
   const loadInitialTurns = useInitialTurnLoader({

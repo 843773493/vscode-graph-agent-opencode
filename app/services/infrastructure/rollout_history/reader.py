@@ -565,7 +565,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             records_by_turn = {}
         items: list[TurnDetailDTO] = []
         summaries: list[TurnSummaryDTO] = []
-        notices = read_notice_parts(self._context_reader, snapshot, chain,
+        notices = {} if item_ids is not None else read_notice_parts(self._context_reader, snapshot, chain,
             turn_ids=[context_turn_id] if context_turn_id else [span.turn_id for span in spans],
             execution_ids=[] if context_turn_id else list(dict.fromkeys(entry.execution_id for entry in internal_entries)),
             anchor_context=anchor_context)

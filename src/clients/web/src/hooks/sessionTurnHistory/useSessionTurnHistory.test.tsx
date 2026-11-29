@@ -31,6 +31,60 @@ afterEach(() => {
   restoreTurnHistoryTestGlobals();
 });
 
+test("并发展开普通 Turn 的同一旧快照只发一次补读，保留主历史游标", async () => {
+  installWindow(0);
+  let current = appState();
+  let history!: ReturnType<typeof useSessionTurnHistory>;
+  let revision = 1;
+  const reads: Array<{turn_ids?: string[]; source_view_revision?: number; cursor?: string}> = [];
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), "http://127.0.0.1").pathname;
+    if (path.endsWith("/local-credential")) return Response.json({data: {token: "turn-binding"}});
+    if (path.endsWith("/pending-requests")) return emptyPendingResponse();
+    if (path.endsWith("/bootstrap")) return Response.json({
+      code: 0, message: "ok", request_id: "turn-binding-bootstrap", data: bootstrap("ready", 1),
+    });
+    if (!path.endsWith("/history")) throw new Error(`未声明的请求: ${path}`);
+    const request = JSON.parse(String(args[1]?.body));
+    reads.push(request);
+    if (request.source_view_revision && request.source_view_revision !== revision) {
+      return Response.json({detail: {code: "stale_turn_cursor", session_id: SESSION_ID,
+        cursor_epoch: 1, current_epoch: 1, message: "视图已改变"}}, {status: 409});
+    }
+    const binding = {source_view_id: `view-${revision}`, source_view_revision: revision};
+    return Response.json({code: 0, message: "ok", request_id: "turn-binding-history",
+      data: {thread_id: THREAD_ID, ...binding, projection_epoch: 1,
+        items: [{...turnDetail(revision), ...binding, revision}], before_cursor: "main-older", has_before: true}});
+  }, {preconnect: originalFetch.preconnect});
+  const timeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
+  function Harness() {
+    const [state, updateState] = React.useState(appState);
+    current = state;
+    history = useSessionTurnHistory({apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID,
+      workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, reloadNonce: 0,
+      getCurrentTimeline: timeline, setState: updateState});
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness />); await wait(60); });
+    expect(timeline()?.beforeCursor).toBe("main-older");
+    reads.length = 0;
+    revision = 2;
+    const loadOutline = () => history.loadTurnDetails(["job_latest"], null, false, ["activity_outline"],
+      undefined, {sourceViewId: "view-1", sourceViewRevision: 1, beforeCursor: "outline-older"});
+    await act(async () => { await Promise.all([loadOutline(), loadOutline()]); });
+    expect(reads).toEqual([
+      {direction: "before", turn_ids: ["job_latest"], cursor: "outline-older",
+        source_view_id: "view-1", source_view_revision: 1, include: ["activity_outline"]},
+      {direction: "around", turn_ids: ["job_latest"]},
+    ]);
+    expect(timeline()?.turnsById.job_latest.source_view_revision).toBe(2);
+    expect(timeline()?.beforeCursor).toBe("main-older");
+    expect(timeline()?.error).toBeNull();
+  } finally { act(() => renderer?.unmount()); }
+});
+
 test("execution 正文按最多四项补读，旧绑定从同一 execution 恢复", async () => {
   installWindow(0);
   let current = appState();
