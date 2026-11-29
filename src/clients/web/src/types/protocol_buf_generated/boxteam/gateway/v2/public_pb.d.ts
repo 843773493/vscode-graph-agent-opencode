@@ -1442,6 +1442,11 @@ export declare type GatewayDiagnosticLogDTO = Message<"boxteam.gateway.v2.Gatewa
    * @generated from field: optional string error = 13;
    */
   error?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO position = 14;
+   */
+  position?: GatewayDiagnosticLogPositionDTO | undefined;
 };
 
 /**
@@ -1449,6 +1454,171 @@ export declare type GatewayDiagnosticLogDTO = Message<"boxteam.gateway.v2.Gatewa
  * Use `create(GatewayDiagnosticLogDTOSchema)` to create a new message.
  */
 export declare const GatewayDiagnosticLogDTOSchema: GenMessage<GatewayDiagnosticLogDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO
+ */
+export declare type GatewayDiagnosticLogRangeDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO"> & {
+  /**
+   * @generated from field: string file_id = 1;
+   */
+  fileId: string;
+
+  /**
+   * @generated from field: int64 start_offset = 2;
+   */
+  startOffset: bigint;
+
+  /**
+   * @generated from field: int64 end_offset = 3;
+   */
+  endOffset: bigint;
+
+  /**
+   * @generated from field: string start_cursor = 4;
+   */
+  startCursor: string;
+
+  /**
+   * @generated from field: string end_cursor = 5;
+   */
+  endCursor: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO.
+ * Use `create(GatewayDiagnosticLogRangeDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogRangeDTOSchema: GenMessage<GatewayDiagnosticLogRangeDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogCutDTO
+ */
+export declare type GatewayDiagnosticLogCutDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogCutDTO"> & {
+  /**
+   * @generated from field: int64 offset = 1;
+   */
+  offset: bigint;
+
+  /**
+   * @generated from field: int64 codepoint = 2;
+   */
+  codepoint: bigint;
+
+  /**
+   * @generated from field: string cursor = 3;
+   */
+  cursor: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogCutDTO.
+ * Use `create(GatewayDiagnosticLogCutDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogCutDTOSchema: GenMessage<GatewayDiagnosticLogCutDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO
+ */
+export declare type GatewayDiagnosticLogPositionDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO range = 1;
+   */
+  range?: GatewayDiagnosticLogRangeDTO | undefined;
+
+  /**
+   * @generated from field: string observation_id = 2;
+   */
+  observationId: string;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.GatewayDiagnosticLogCutDTO cuts = 3;
+   */
+  cuts: GatewayDiagnosticLogCutDTO[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO.
+ * Use `create(GatewayDiagnosticLogPositionDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogPositionDTOSchema: GenMessage<GatewayDiagnosticLogPositionDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogHistoryRequest
+ */
+export declare type GatewayDiagnosticLogHistoryRequest = Message<"boxteam.gateway.v2.GatewayDiagnosticLogHistoryRequest"> & {
+  /**
+   * @generated from field: string log_id = 1;
+   */
+  logId: string;
+
+  /**
+   * @generated from field: optional string workspace_id = 2;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string cursor = 3;
+   */
+  cursor: string;
+
+  /**
+   * @generated from field: string direction = 4;
+   */
+  direction: string;
+
+  /**
+   * @generated from field: optional int64 floor_offset = 5;
+   */
+  floorOffset?: bigint | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogHistoryRequest.
+ * Use `create(GatewayDiagnosticLogHistoryRequestSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogHistoryRequestSchema: GenMessage<GatewayDiagnosticLogHistoryRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO
+ */
+export declare type GatewayDiagnosticLogWindowDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string log_id = 2;
+   */
+  logId: string;
+
+  /**
+   * @generated from field: optional string workspace_id = 3;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string text = 4;
+   */
+  text: string;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO range = 5;
+   */
+  range?: GatewayDiagnosticLogRangeDTO | undefined;
+
+  /**
+   * @generated from field: bool has_newer = 6;
+   */
+  hasNewer: boolean;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO.
+ * Use `create(GatewayDiagnosticLogWindowDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogWindowDTOSchema: GenMessage<GatewayDiagnosticLogWindowDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.GatewayDiagnosticWorkspaceDTO
@@ -2252,6 +2422,11 @@ export declare type GatewayDiagnosticLogLocateRequest = Message<"boxteam.gateway
    * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogReferenceDTO reference = 2;
    */
   reference?: GatewayDiagnosticLogReferenceDTO | undefined;
+
+  /**
+   * @generated from field: optional bool include_context = 3;
+   */
+  includeContext?: boolean | undefined;
 };
 
 /**
@@ -2275,9 +2450,19 @@ export declare type GatewayDiagnosticLogLocationDTO = Message<"boxteam.gateway.v
   reference?: GatewayDiagnosticLogReferenceDTO | undefined;
 
   /**
-   * @generated from field: string text = 3;
+   * @generated from field: optional string text = 3;
    */
-  text: string;
+  text?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO window = 4;
+   */
+  window?: GatewayDiagnosticLogWindowDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO selection = 5;
+   */
+  selection?: GatewayDiagnosticLogSelectionDTO | undefined;
 };
 
 /**
@@ -2285,6 +2470,27 @@ export declare type GatewayDiagnosticLogLocationDTO = Message<"boxteam.gateway.v
  * Use `create(GatewayDiagnosticLogLocationDTOSchema)` to create a new message.
  */
 export declare const GatewayDiagnosticLogLocationDTOSchema: GenMessage<GatewayDiagnosticLogLocationDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO
+ */
+export declare type GatewayDiagnosticLogSelectionDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO"> & {
+  /**
+   * @generated from field: int64 start_codepoint = 1;
+   */
+  startCodepoint: bigint;
+
+  /**
+   * @generated from field: int64 end_codepoint = 2;
+   */
+  endCodepoint: bigint;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO.
+ * Use `create(GatewayDiagnosticLogSelectionDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogSelectionDTOSchema: GenMessage<GatewayDiagnosticLogSelectionDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.GatewayDirectoryEntryDTO

@@ -1,5 +1,6 @@
 import { useTranscriptDisclosure, useDisclosureFocus } from "./TranscriptViewContext";
-import { contextNode, nodeAttributes } from "../../state/timeline/transcriptNodes";
+import { contextNoticeGroups } from "../../state/timeline/responseItems";
+import { contextNode, nodeAttributes, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import React from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import type { TurnResponseItem } from "../../types/backend";
@@ -34,8 +35,15 @@ function noticeLabel(notice: TurnResponseItem): string {
     ? notice.context_kind : notice.context_source_id ?? t("chat.contextNotice.title");
 }
 
+export function TurnLeadingContext({ parts }: { parts?: readonly TurnResponseItem[] }): React.ReactNode {
+  return contextNoticeGroups(parts ?? [], "before_user_message")
+    .map(group => <ContextNotice key={group.id} notices={group.notices} />);
+}
+
 /** 悬停、菜单及展开仅消费元数据；只有明确复制／查看动作读取冻结正文。 */
-export default function ContextNotice({ notices }: { notices: readonly TurnResponseItem[] }): React.ReactNode {
+export default function ContextNotice({ notices, parentNode }: {
+  notices: readonly TurnResponseItem[]; parentNode?: TranscriptNodeKey;
+}): React.ReactNode {
   const first = notices[0];
   const key = contextNode(first);
   const [expanded, setExpanded] = useTranscriptDisclosure(key);
@@ -55,7 +63,7 @@ export default function ContextNotice({ notices }: { notices: readonly TurnRespo
   const label = t("chat.contextNotice.hint", [...new Set(sources.map(source => source.name))].join(" · "), formatNumber(sources.length));
   return <section ref={focus.root} className={`chat-context-notice${expanded ? " is-expanded" : ""}`} {...menu}
     data-context-marker={notices.map(notice => notice.id).join(" ")}>
-    <button ref={focus.header} type="button" className="chat-context-marker" {...menu} {...nodeAttributes(key)} aria-label={label} title={label}
+    <button ref={focus.header} type="button" className="chat-context-marker" {...menu} {...nodeAttributes(key, parentNode)} aria-label={label} title={label}
       aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <span className="chat-context-rule" aria-hidden="true" />
     </button>

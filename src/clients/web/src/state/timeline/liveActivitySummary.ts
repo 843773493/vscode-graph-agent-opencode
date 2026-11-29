@@ -23,16 +23,17 @@ export function activityItemsForConversation(conversation: ConversationView): Li
 export function activityItemForGroup(group: Extract<RenderGroup, {kind: "work"}>,
   groups: RenderGroup[], candidates: LiveActivityItem[]): LiveActivityItem | undefined {
   const belongs = (candidate: LiveActivityItem) => {
-    if (candidate.groupId) return group.id === `group:${candidate.groupId}`;
     const matching = groups.filter(entry => entry.kind === "work" && entry.items.some(item =>
       item.id === candidate.id || item.responseSources?.some(part => part.id === candidate.id
         || candidate.callId && part.tool_call_id === candidate.callId
           && part.source.model_call_id === candidate.modelCall)));
     if (matching.length) return matching.length === 1 && matching[0] === group;
-    if (!candidate.modelCall) return false;
-    const byModel = groups.filter(entry => entry.kind === "work" && entry.items.some(item =>
-      item.responseSources?.some(part => part.source.model_call_id === candidate.modelCall)));
-    return byModel.length === 1 && byModel[0] === group;
+    if (candidate.modelCall) {
+      const byModel = groups.filter(entry => entry.kind === "work" && entry.items.some(item =>
+        item.responseSources?.some(part => part.source.model_call_id === candidate.modelCall)));
+      if (byModel.length) return byModel.length === 1 && byModel[0] === group;
+    }
+    return Boolean(candidate.groupId && group.id === `group:${candidate.groupId}`);
   };
   return earliestActivityItem(candidates.filter(belongs));
 }

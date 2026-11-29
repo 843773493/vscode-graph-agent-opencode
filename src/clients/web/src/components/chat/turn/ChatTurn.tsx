@@ -1,9 +1,7 @@
 import type { ProcessDetailSelection } from "../../../api/session/sessionTurnHistory";
 import { ChatItemOwnerContext } from "../itemContextMenu";
 import React from "react";
-import { activityItemsForConversation } from "../../../state/timeline/liveActivitySummary";
-import ContextNotice from "../ContextNotice";
-import { contextNoticeGroups } from "../../../state/timeline/responseItems";
+import { TurnLeadingContext } from "../ContextNotice";
 import { MessageSearchLocation } from "../messageSearchLocation";
 import type { TurnHistoryInclude } from "../../../api/session/sessionTurnHistory";
 import type { AttachmentRef, InternalDisplayProvenance } from "../../../types/backend";
@@ -11,9 +9,6 @@ import InternalExecutionTranscriptItem from "../InternalExecutionTranscriptItem"
 import { isLiveConversationView } from "../../../state/trace/traceAggregation";
 import type { ConversationView } from "../../../types/frontend";
 import ChatTurnResponseBody from "./ChatTurnResponseBody";
-import ProgressiveUserMessage from "./ProgressiveUserMessage";
-import MessageAttachments from "./MessageAttachments";
-import { t } from "../../../../../shared/core/i18n/index.js";
 import {
   ChatTurnUserSection,
 } from "./ChatTurnUserActions";
@@ -54,8 +49,6 @@ function ChatTurn({
   onLoadAgentStateMessageRawContent,
   onLoadTurnDetails,
   onReplayTurn,
-  onRemovePending,
-  onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
   onOpenChildReport,
@@ -67,11 +60,10 @@ function ChatTurn({
   });
   return (
     <ChatItemOwnerContext.Provider value={conversation.threadId ? { sessionId: conversation.sessionId, threadId: conversation.threadId } : null}><article className="chat-turn" data-conversation-id={conversation.conversationId} data-turn-id={conversation.turnId} data-root-logical-item-ordinal={conversation.rootLogicalItemOrdinal}>
-      <MessageSearchLocation turnId={conversation.turnId} />
+      <MessageSearchLocation turnId={conversation.turnId} supplementalInputs={conversation.supplementalInputs} />
       {conversation.taskNotice && <InternalExecutionTranscriptItem displayPart={conversation.taskNotice}
         sessionId={conversation.sessionId} threadId={conversation.threadId} onOpenReport={onOpenChildReport} />}
-      {contextNoticeGroups(conversation.responseItems ?? [], "before_user_message")
-        .map(group => <ContextNotice key={group.id} notices={group.notices} />)}
+      <TurnLeadingContext parts={conversation.responseItems} />
       <ChatTurnUserSection
         apiPort={apiPort}
         workspaceId={workspaceId}
@@ -79,31 +71,18 @@ function ChatTurn({
         sessionBusy={sessionBusy}
         actions={actions}
         onLoadAgentStateMessageRawContent={onLoadAgentStateMessageRawContent}
-        onRemovePending={onRemovePending}
-        onChangePendingPolicy={onChangePendingPolicy}
         onOpenAttachment={onOpenAttachment}
         onForkConversation={onForkConversation}
       />
-      {(conversation.supplementalInputs ?? []).map(input => (
-        <div key={input.message_id} className="chat-user-row" data-chat-item-id={input.message_id}>
-          <div className="chat-user-bubble">
-            <div className="composer-hint" role="status">{t(`composer.steer.${input.steer!.status === "pending"
-              && activityItemsForConversation(conversation).some(item => item.kind === "tool")
-              ? "waiting_tools" : input.steer!.status}`)}</div>
-            <ProgressiveUserMessage content={"content" in input ? input.content : input.preview ?? ""} internalLabel={null} />
-            {"attachments" in input && <MessageAttachments apiPort={apiPort} workspaceId={workspaceId}
-              sessionId={conversation.sessionId} attachments={input.attachments ?? []}
-              onOpenAttachment={onOpenAttachment ? attachment => onOpenAttachment(conversation.sessionId, attachment) : undefined} />}
-          </div>
-        </div>
-      ))}
       <div className="chat-assistant-row chat-assistant-content">
         <ChatTurnResponseBody
+          apiPort={apiPort}
           conversation={conversation}
           workspaceId={workspaceId}
           showRawDetails={showRawDetails}
           actions={actions}
           onLoadTurnDetails={onLoadTurnDetails}
+          onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
         />
       </div>
@@ -184,8 +163,6 @@ export function areChatTurnPropsEqual(
     || previous.onLoadAgentStateMessageRawContent !== next.onLoadAgentStateMessageRawContent
     || previous.onLoadTurnDetails !== next.onLoadTurnDetails
     || previous.onReplayTurn !== next.onReplayTurn
-    || previous.onRemovePending !== next.onRemovePending
-    || previous.onChangePendingPolicy !== next.onChangePendingPolicy
     || previous.onOpenAttachment !== next.onOpenAttachment
     || previous.onForkConversation !== next.onForkConversation
     || previous.onOpenChildReport !== next.onOpenChildReport

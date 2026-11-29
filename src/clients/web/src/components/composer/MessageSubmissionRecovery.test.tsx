@@ -154,19 +154,21 @@ test("状态摘要使用原提交存储，关闭详情后保留失败输入，�
   restoreComposerGlobals = installComposerTestGlobals({ port: PORT });
   const record = await freezeMessageSubmission(OWNER_A, input("原始输入", "op_status_recovery"));
   await rejectMessageSubmission(record, "后端拒绝");
-  let summary: { count: number; attention: boolean } | undefined;
+  let summary: Parameters<NonNullable<React.ComponentProps<typeof MessageSubmissionRecovery>["render"]>>[0] | undefined;
   const draw = (open: boolean, owner = OWNER_A) => <MessageSubmissionRecovery owner={owner} port={PORT} onAccepted={() => {}}
     render={state => { summary = state; return open ? state.content : <span>已折叠</span>; }} />;
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(draw(true)); await settle(); await settle(); });
   expect(summary?.count).toBe(1);
   expect(summary?.attention).toBe(true);
+  expect(summary?.rejection).toEqual({ kind: "submission", message: "后端拒绝" });
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "重新编辑但不发送" } }));
   act(() => renderer.update(draw(false)));
   act(() => renderer.update(draw(true)));
   expect(renderer.root.findByType("textarea").props.value).toBe("重新编辑但不发送");
   await act(async () => { renderer.update(draw(true, OWNER_B)); await settle(); await settle(); });
   expect(summary?.count).toBe(0);
+  expect(summary?.rejection).toBeUndefined();
   expect(renderer.root.findAllByType("textarea")).toHaveLength(0);
   act(() => renderer.unmount());
 });

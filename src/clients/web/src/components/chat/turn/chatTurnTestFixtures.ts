@@ -1,11 +1,6 @@
 import type { ConversationView } from "../../../types/frontend";
 import type { ChatTurnProps } from "./ChatTurn";
 
-export const pendingActionProps = {
-  onRemovePending: async () => {},
-  onChangePendingPolicy: async () => {},
-};
-
 export const mediaProps = {
   apiPort: 8014,
   workspaceId: "gw_test",
@@ -84,6 +79,5 @@ export function chatTurnProps(value: ConversationView): ChatTurnProps {
     sessionBusy: false,
     onLoadAgentStateMessageRawContent: loadAgentStateMessageRawContent,
     onReplayTurn: replayTurn,
-    ...pendingActionProps,
   };
 }

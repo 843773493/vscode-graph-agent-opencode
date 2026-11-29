@@ -24,7 +24,7 @@ import type { QueueDispatchPolicy } from "../../types/backend";
 import {
   fileToSelectedAttachment,
   MEDIA_ONLY_PROMPT,
-  mediaFilesFromClipboard,
+  attachmentFilesFromClipboard,
   type SelectedAttachment,
 } from "../../utils/media/mediaAttachments";
 import ComposerActionButtons from "./ComposerActionButtons";
@@ -55,6 +55,7 @@ import {
 import { errorMessage } from "../../utils/errorMessage";
 import ThreadStatusBar, { type ThreadStatusBarProps } from "./ThreadStatusBar";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
+import { latestThreadExecutionNotice, type ThreadSystemNotice } from "../../state/threadStatus";
 
 function resizeTextarea(textarea: HTMLTextAreaElement | null) {
   if (!textarea) {
@@ -100,6 +101,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     BrowserElementSelection[]
   >([]);
   const [attachmentError, setAttachmentError] = useState("");
+  const [sendFailure, setSendFailure] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
   const [composerNotice, setComposerNotice] = useState("");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -146,10 +148,17 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   // 否则用户在发送在途期间切走会话后，失败回填会把上一个会话的输入写进新会话。
   const currentScopeKeyRef = useRef(currentSessionCacheKey);
   currentScopeKeyRef.current = currentSessionCacheKey;
-  const attachmentScope = useMemo(() => ({ active: false, pending: new Map<string, AbortController>() }), [currentSessionCacheKey]);
+  const attachmentScope = useMemo(() => ({
+    active: false, preparing: new Set<symbol>(), pending: new Map<string, AbortController>(),
+  }), [currentSessionCacheKey]);
   useEffect(() => {
     attachmentScope.active = true;
-    return () => { attachmentScope.active = false; for (const controller of attachmentScope.pending.values()) controller.abort(); attachmentScope.pending.clear(); };
+    return () => {
+      attachmentScope.active = false;
+      attachmentScope.preparing.clear();
+      for (const controller of attachmentScope.pending.values()) controller.abort();
+      attachmentScope.pending.clear();
+    };
   }, [attachmentScope]);
   const previousSessionIdRef = useRef<string | null>(currentSessionCacheKey);
   const visibleGoal = state.currentGoalSessionId === currentSessionId
@@ -207,6 +216,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     setSelectedBrowserElements([]);
     setAttachmentError("");
     setComposerNotice("");
+    setSendFailure(undefined);
     setAgentMenuOpen(false);
     setViewMenuOpen(false);
     setSlashCommandIndex(0);
@@ -451,7 +461,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     compactLoading: state.compactLoading,
     getLatestAssistantContent,
     setInput,
-    clearAttachments: () => { for (const attachment of attachments) handleRemoveAttachment(attachment.file_id); },
+    clearAttachments,
     setAttachmentError,
     setComposerNotice,
     setAgentMenuOpen,
@@ -476,7 +486,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
       return;
     }
     if (executionId === undefined && (planSelectionStatus(selectionKey) || selectionBlocked)) return;
-    if (attachments.some(attachment => attachment.uploadState)) {
+    if (attachmentScope.preparing.size > 0 || attachments.some(attachment => attachment.uploadState)) {
       setAttachmentError(t("composer.attachments.waitForUpload"));
       return;
     }
@@ -516,6 +526,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     setSelectedBrowserElements([]);
     setAttachmentError("");
     setComposerNotice("");
+    setSendFailure(undefined);
     void sendMessage(
       content,
       sentAttachments.map((attachment) => ({
@@ -529,11 +540,11 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
       executionId,
       currentSessionId ? undefined : currentAgent,
     ).catch((error: unknown) => {
-      if (inFlightSubmissionRef.current === submission) {
+      const latestSubmission = inFlightSubmissionRef.current === submission;
+      if (latestSubmission) {
         inFlightSubmissionRef.current = null;
       }
       if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) {
-        if (currentScopeKeyRef.current === submission.scopeKey) setAttachmentError(error.message);
         return;
       }
       if (currentScopeKeyRef.current === submission.scopeKey) {
@@ -544,9 +555,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
         setSelectedBrowserElements((currentSelections) => (
           currentSelections.length > 0 ? currentSelections : sentBrowserElementSelections
         ));
-        setAttachmentError(
-          t("composer.sendFailed", errorMessage(error)),
-        );
+        if (latestSubmission) setSendFailure({ scope: submission.scopeKey, notice: { kind: "submission", message: errorMessage(error) } });
         return;
       }
       // 用户已切走会话：把未发出的输入写回发起会话自己的持久草稿，避免把它
@@ -607,11 +616,13 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
       return;
     }
 
+    const batch = Symbol();
+    attachmentScope.preparing.add(batch);
     const results = await Promise.allSettled(files.map(async (file, index) => {
       if (file.size > 30 * 1024 * 1024) throw new Error(t("composer.attachments.tooLarge"));
       return { file, attachment: { ...await fileToSelectedAttachment(file, attachments.length + index), uploadState: "uploading" as const } };
     }));
-    if (!attachmentScope.active) return;
+    if (!attachmentScope.preparing.delete(batch) || !attachmentScope.active) return;
     const nextAttachments = results.flatMap((result) =>
       result.status === "fulfilled" ? [result.value.attachment] : [],
     );
@@ -639,14 +650,11 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     void appendFilesToAttachments(files);
   };
 
-  const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const mediaFiles = mediaFilesFromClipboard(event.clipboardData);
-    if (mediaFiles.length === 0) {
-      return;
-    }
-
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = attachmentFilesFromClipboard(event.clipboardData);
+    if (files.length === 0) return;
     event.preventDefault();
-    await appendFilesToAttachments(mediaFiles);
+    void appendFilesToAttachments(files);
   };
 
   const handleRemoveAttachment = (fileId: string) => {
@@ -665,9 +673,14 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     setComposerNotice("");
   };
 
+  function clearAttachments() {
+    attachmentScope.preparing.clear();
+    for (const attachment of attachments) handleRemoveAttachment(attachment.file_id);
+  }
+
   const handleClear = () => {
     setInput("");
-    for (const attachment of attachments) handleRemoveAttachment(attachment.file_id);
+    clearAttachments();
     setAttachments([]);
     setSelectedBrowserElements([]);
     setAttachmentError("");
@@ -785,7 +798,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     }
 
     e.preventDefault();
-    if (!hasContent) {
+    if (!hasContent && attachmentScope.preparing.size === 0) {
       if (executionControls.snapshot?.can_resume && !executionControls.pending) void executionControls.control("resume");
       return;
     }
@@ -802,10 +815,18 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT}
           owner={currentWorkspaceId && currentSessionId && (threadId ?? state.currentSession?.thread_id)
             ? { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: (threadId ?? state.currentSession!.thread_id)! } : null}
-          onAccepted={refreshTurnHistory} render={submission => <ThreadStatusBar key={currentSessionCacheKey} {...status}
-            conversations={status?.conversations ?? []} timeline={status?.timeline ?? null}
-            active={status?.active ?? true} activeJobId={state.currentActiveJobId}
-            syncError={state.sessionExecutionSyncError} submission={submission} />} />
+          onAccepted={refreshTurnHistory} render={submission => {
+            const conversations = status?.conversations ?? [];
+            const failure = (sendFailure?.scope === currentSessionCacheKey ? sendFailure.notice : undefined) ?? submission.rejection;
+            const execution = status?.systemNotices?.selected ?? latestThreadExecutionNotice(conversations, Boolean(status?.timeline?.hasAfter));
+            return <ThreadStatusBar key={currentSessionCacheKey} {...status}
+              conversations={conversations} timeline={status?.timeline ?? null}
+              active={status?.active ?? true} activeJobId={state.currentActiveJobId}
+              syncError={state.sessionExecutionSyncError} submission={submission}
+              systemNotices={{ ...status?.systemNotices, notices: [failure, execution].filter((notice): notice is ThreadSystemNotice => Boolean(notice)),
+                onInspectContext: currentSessionId ? status?.systemNotices?.onInspectContext : undefined,
+                onPickModel: onPickModel && directory && selection && !selectionBlocked ? handleModelPicker : undefined }} />;
+          }} />
         <div className="composer-surface new-chat-input-container">
           <div className="new-chat-input-area">
             <span className="composer-ornament" aria-hidden="true">

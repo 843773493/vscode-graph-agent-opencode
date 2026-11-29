@@ -59,9 +59,8 @@ def context_notice_metadata(
     deadline = thread_time() + 1.0
     connection.set_progress_handler(lambda: int(thread_time() >= deadline), 1000)
     try:
-        rows = connection.execute(_notice_query("(" + " OR ".join(scope) + ") AND (:model_call_id IS NULL OR call.model_call_id=:model_call_id)"),
-            parameters,
-        ).fetchall()
+        model_filter = " AND call.model_call_id=:model_call_id" if model_call_id is not None else ""
+        rows = connection.execute(_notice_query(f"({' OR '.join(scope)}){model_filter}"), parameters).fetchall()
         result = [ContextNoticeMetadata(*row) for row in rows[:limit]]
         if len(rows) > limit:
             result[-1] = result[-1]._replace(truncated=True)
@@ -119,7 +118,7 @@ def _notice_query(scope: str) -> str:
             selected.ref_thread_id, selected.contribution_id, selected.source_revision,
             COALESCE(selected.content_length, item.payload_length) AS content_length,
             selected.content_hash, selected.availability, selected.base_delta_role,
-            item.item_id, item.item_sequence, item.created_at AS item_created_at,
+            item.item_id, item.item_sequence,
             CASE WHEN selected.ref_type='canonical_item'
                  THEN json_extract(item.producer_ref_json,'$.producer_id')
                  ELSE COALESCE(json_extract(source.binding_manifest_json,'$.source_binding.source_ref'),
@@ -205,15 +204,15 @@ def _notice_query(scope: str) -> str:
     SELECT candidate.item_id,candidate.item_sequence,
         (SELECT member.logical_item_ordinal FROM context_view_items member
          WHERE member.view_id=:view_id AND member.item_id=candidate.item_id),
-        COALESCE(candidate.item_created_at,candidate.created_at),candidate.source_id,candidate.kind,
+        candidate.created_at,candidate.source_id,candidate.kind,
         candidate.model_call_id,candidate.turn_id,candidate.execution_id,
-        CASE WHEN anchor.root_visible=1 AND (candidate.kind='checkpoint_reminder' OR anchor.first_in_turn)
+        CASE WHEN anchor.root_visible=1 AND anchor.first_in_turn
              THEN anchor.root_input_item_id ELSE anchor.output_id END,
         candidate.assembly_id,candidate.contribution_id,candidate.session_id,candidate.thread_id,
         candidate.source_revision,candidate.content_length,candidate.availability,
-        CASE WHEN anchor.root_visible=1 AND (candidate.kind='checkpoint_reminder' OR anchor.first_in_turn)
+        CASE WHEN anchor.root_visible=1 AND anchor.first_in_turn
              THEN 'before_user_message' ELSE 'before_model_call' END AS notice_anchor,
-        CASE WHEN anchor.root_visible=1 AND (candidate.kind='checkpoint_reminder' OR anchor.first_in_turn)
+        CASE WHEN anchor.root_visible=1 AND anchor.first_in_turn
              THEN anchor.root_ordinal ELSE COALESCE(
                (SELECT output.logical_item_ordinal FROM context_view_items output
                 WHERE output.view_id=:view_id AND output.item_id=anchor.output_id),anchor.input_end,

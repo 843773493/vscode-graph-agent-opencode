@@ -119,7 +119,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             if row is None:
                 raise NotFoundError("Item 不存在或已不在当前 Thread 的可见历史中")
             location = ThreadItemLocationDTO(**dict(zip(("item_id", "turn_id", "execution_id", "job_id",
-                "model_call_id", "message_id", "semantic_kind", "content_hash", "byte_length"), row, strict=True)))
+                "model_call_id", "message_id", "semantic_kind", "content_hash", "byte_length", "turn_scope"), row, strict=True)))
             result = ThreadItemInspectionDTO(location=location)
             if request.operation in {"content_metadata", "content", "raw_content"}:
                 if location.byte_length > 8 * 1024 * 1024:
@@ -293,7 +293,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 if row is None:
                     raise HistoryItemUnavailableError(session_id=session_id, thread_id=thread_id, item_id=item_id)
                 location = ThreadItemLocationDTO(**dict(zip(("item_id", "turn_id", "execution_id", "job_id",
-                    "model_call_id", "message_id", "semantic_kind", "content_hash", "byte_length"), row, strict=True)))
+                    "model_call_id", "message_id", "semantic_kind", "content_hash", "byte_length", "turn_scope"), row, strict=True)))
                 if request.item_ids is not None and (location.turn_id != (request.turn_ids[0] if request.turn_ids else None)
                     or request.execution_id is not None and location.execution_id != request.execution_id):
                     raise InvalidTurnCursorError("所选 Item 不属于请求过程")

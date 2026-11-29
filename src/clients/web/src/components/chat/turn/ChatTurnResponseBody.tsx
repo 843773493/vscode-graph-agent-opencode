@@ -4,25 +4,32 @@ import { conversationModelUsage, conversationTokenUsage } from "../../../state/t
 import { isLiveConversationView } from "../../../state/trace/traceAggregation";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
 import type { ConversationView } from "../../../types/frontend";
+import type { AttachmentRef } from "../../../types/backend";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { LoadTurnDetails } from "./types";
 import { RewindStatusPart, MessageStreamStatusPart, ExecutionLostRecoveryPart } from "./responseStatusParts";
 import { TurnActivitySummary } from "./TurnActivitySummary";
 import type { ChatTurnHandlers } from "./types";
+import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
+import { threadExecutionNotice } from "../../../state/threadStatus";
 
 export default function ChatTurnResponseBody({
+  apiPort,
   conversation,
   workspaceId,
   showRawDetails,
   actions,
   onLoadTurnDetails,
+  onOpenAttachment,
   onForkConversation,
 }: {
+  apiPort: number;
   conversation: ConversationView;
   workspaceId?: string | null;
   showRawDetails: boolean;
   actions: ChatTurnActions;
   onLoadTurnDetails?: LoadTurnDetails;
+  onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
   onForkConversation?: ChatTurnHandlers["onForkConversation"];
 }): React.ReactNode {
   const running = isLiveConversationView(conversation)
@@ -39,16 +46,17 @@ export default function ChatTurnResponseBody({
   const hasSessionInterrupted = parts.some((item) =>
     item.kind === "trace" && item.eventType === "session_interrupted"
   );
+  const usesSystemNotice = React.useContext(ThreadSystemNoticeContext) && threadExecutionNotice(conversation);
   const visibleParts = parts.filter((item) =>
     item.kind === "aggregated_text"
     || item.kind === "aggregated_tool"
     || item.kind === "context_event"
     || (item.kind === "trace"
-      && ["error", "job_failed", "job_cancelled", "session_interrupted"]
-        .includes(item.eventType)
+      && (["job_cancelled", "session_interrupted"].includes(item.eventType)
+        || (!usesSystemNotice && ["error", "job_failed"].includes(item.eventType)))
       && !(hasSessionInterrupted && item.eventType === "job_cancelled")),
   );
-  const renderGroups = buildRenderGroups(visibleParts);
+  const renderGroups = buildRenderGroups(visibleParts, conversation);
   const hasConnectionOperation = renderGroups.some((group) => group.kind === "work"
     && group.items.some((item) => item.kind === "aggregated_tool" && item.toolName === "connections.manage"));
   const historyTurn = conversation.displayMode === "history" && Boolean(conversation.turnId);
@@ -73,6 +81,7 @@ export default function ChatTurnResponseBody({
       {workspaceId && hasConnectionOperation ? <a target="_blank" rel="noopener noreferrer"
         href={`/?mcp_workspace=${encodeURIComponent(workspaceId)}`}>{t("chat.turn.mcpStatus")}</a> : null}
       <TurnActivitySummary
+          supplementalMedia={{ apiPort, workspaceId, onOpenAttachment }}
           conversation={conversation}
           groups={renderGroups}
           usage={usage}

@@ -341,6 +341,44 @@ message GatewayDiagnosticLogDTO {
   optional int64 size_bytes = 11;
   optional string updated_at = 12;
   optional string error = 13;
+  GatewayDiagnosticLogPositionDTO position = 14;
+}
+
+message GatewayDiagnosticLogRangeDTO {
+  string file_id = 1;
+  int64 start_offset = 2;
+  int64 end_offset = 3;
+  string start_cursor = 4;
+  string end_cursor = 5;
+}
+
+message GatewayDiagnosticLogCutDTO {
+  int64 offset = 1;
+  int64 codepoint = 2;
+  string cursor = 3;
+}
+
+message GatewayDiagnosticLogPositionDTO {
+  GatewayDiagnosticLogRangeDTO range = 1;
+  string observation_id = 2;
+  repeated GatewayDiagnosticLogCutDTO cuts = 3;
+}
+
+message GatewayDiagnosticLogHistoryRequest {
+  string log_id = 1;
+  optional string workspace_id = 2;
+  string cursor = 3;
+  string direction = 4;
+  optional int64 floor_offset = 5;
+}
+
+message GatewayDiagnosticLogWindowDTO {
+  string gateway_id = 1;
+  string log_id = 2;
+  optional string workspace_id = 3;
+  string text = 4;
+  GatewayDiagnosticLogRangeDTO range = 5;
+  bool has_newer = 6;
 }
 
 message GatewayDiagnosticWorkspaceDTO {
@@ -524,12 +562,20 @@ message GatewayDiagnosticLogQueryResultDTO {
 message GatewayDiagnosticLogLocateRequest {
   GatewayDiagnosticLogQueryScopeDTO scope = 1;
   GatewayDiagnosticLogReferenceDTO reference = 2;
+  optional bool include_context = 3;
 }
 
 message GatewayDiagnosticLogLocationDTO {
   GatewayDiagnosticLogQuerySourceDTO source = 1;
   GatewayDiagnosticLogReferenceDTO reference = 2;
-  string text = 3;
+  optional string text = 3;
+  GatewayDiagnosticLogWindowDTO window = 4;
+  GatewayDiagnosticLogSelectionDTO selection = 5;
+}
+
+message GatewayDiagnosticLogSelectionDTO {
+  int64 start_codepoint = 1;
+  int64 end_codepoint = 2;
 }
 
 message GatewayDirectoryEntryDTO {

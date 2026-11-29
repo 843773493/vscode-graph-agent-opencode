@@ -8,7 +8,7 @@ import { getSessionMainThread } from "../../../api/session/sessions";
 import { getWorkspace } from "../../../api/workspace";
 import { useGenerationActivity } from "../../../hooks/persistentTasks/useGenerationActivity";
 import { usePersistentTasks } from "../../../hooks/persistentTasks/usePersistentTasks";
-import type { DispatchPersistentTaskAction, PersistentTaskAction, PersistentTaskActionSource } from "../../../hooks/persistentTasks/taskActions";
+import { availableTaskActions, type DispatchPersistentTaskAction, type PersistentTaskAction, type PersistentTaskActionSource, type TaskMutation } from "../../../hooks/persistentTasks/taskActions";
 import { errorMessage } from "../../../utils/errorMessage";
 import TaskEditor, { configurationProblem, type TaskTemplate } from "./TaskEditor";
 import TaskGoalDetail from "./TaskGoalDetail";
@@ -18,13 +18,16 @@ import { taskLabel as label, taskName, taskSchedule, taskType } from "./taskPres
 
 const time = (value: string | null | undefined) => value ? formatLocalTimestamp(value) : "—";
 type Editor = { task: PersistentTaskDTO | null; key: string; template: TaskTemplate | "goal" | null; targetUri?: string; saveFailed?: boolean };
+export type TaskViewIntent = { sequence: number } & (
+  { action: "list" } | { action: Exclude<PersistentTaskAction, TaskMutation>; task: PersistentTaskDTO }
+);
 export default function PersistentTasks({ apiPort, target, sessionId, goalSessionId, onStatusChange, onOpenSession, onOpenThread, onAction, intent, active = true }: {
   apiPort: number; target: GatewayWorkspaceRequestTarget; sessionId?: string; goalSessionId: string | null;
   onOpenThread: (target: TaskThreadTargetDTO) => Promise<void>;
   onStatusChange: (message: string) => void; onOpenSession: (sessionId: string) => Promise<void>;
   active?: boolean;
   onAction: DispatchPersistentTaskAction;
-  intent?: { task: PersistentTaskDTO; action: "details" | "history" | "edit"; sequence: number };
+  intent?: TaskViewIntent;
 }) {
   // 工作区入口负责生成动作的通知策略；会话视图只观察，避免双重通知或导航。
   const activity = useGenerationActivity(apiPort, target, active && !sessionId && !intent, { onStatusChange, onOpenSession });
@@ -69,18 +72,28 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
     try { return await onAction(action, source(value), configuration); }
     catch (cause) { setNavigationError(errorMessage(cause)); return false; }
   };
+  const back = () => { setEditor(null); state.select(""); };
   useEffect(() => {
     if (!intent || !state.loaded) return;
-    if (!state.items.some(item => item.task_id === intent.task.task_id)) { setNavigationError(t("tasks.list.missing")); return; }
+    setNavigationError(null);
+    if (intent.action === "list") { back(); return; }
+    const current = state.items.find(item => item.task_id === intent.task.task_id);
+    if (!current) { setNavigationError(t("tasks.list.missing")); return; }
+    if (intent.action === "edit") {
+      const problem = intent.task.configuration && configurationProblem(intent.task.configuration);
+      if (problem || !availableTaskActions(current).includes("edit")) {
+        setNavigationError(problem || t("tasks.action.unavailable", t("tasks.action.edit"), current.lifecycle));
+        return;
+      }
+    }
     // 打开意图仅应用展示态；编辑保存仍使用用户接受时的原 revision。
     void source(intent.task).run(intent.action);
-  }, [intent?.sequence, intent?.task.task_id, state.loaded]);
+  }, [intent?.sequence, state.loaded]);
   useEffect(() => {
     if (intent?.action !== "history" || task?.task_id !== intent.task.task_id || focusedHistory.current === intent.sequence) return;
     focusedHistory.current = intent.sequence;
     historyHeading.current?.focus();
   }, [intent?.sequence, task?.task_id]);
-  const back = () => { setEditor(null); state.select(""); };
 
   return <section className={`persistent-tasks panel-feedback-host${sessionId ? " persistent-tasks-session" : ""}${detailOpen ? " has-detail" : ""}`} aria-label={sessionId ? t("tasks.list.sessionAria") : t("tasks.list.workspaceAria")}>
     <header className="persistent-task-heading" aria-busy={!state.loaded || preparing}>

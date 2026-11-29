@@ -4,7 +4,6 @@ import type { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
 
 export default function ComposerQuestions(questions: ReturnType<typeof useUserQuestions>) {
   return <div className="composer-questions" aria-busy={questions.loading}>
-    <p className="composer-questions-hint">{t("composer.questions.hint")}</p>
     <div role="list">
       {questions.items.map(item => <article role="listitem" className="composer-question" key={item.question_id}>
         <div className="composer-question-heading"><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time>

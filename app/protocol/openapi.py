@@ -191,6 +191,7 @@ GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "GatewayHealthDTO", "GatewayDiagnosticsDTO", "DevelopmentRuntimeRestartDTO", "GatewayClientRecoveryDTO",
         "GatewayDiagnosticLogQueryRequest", "GatewayDiagnosticLogQueryResultDTO",
         "GatewayDiagnosticLogLocateRequest", "GatewayDiagnosticLogLocationDTO",
+        "GatewayDiagnosticLogHistoryRequest", "GatewayDiagnosticLogWindowDTO",
         "GatewayServiceStatusDTO", "GatewayRuntimeBlockerDTO",
         "GatewayConfigSourcesDTO", "GatewayConfigReloadStatusDTO", "GatewayConfigEventsDTO",
         "GatewayConfigPendingHealthProofRequest", "GatewayConfigPendingDiscardRequest",

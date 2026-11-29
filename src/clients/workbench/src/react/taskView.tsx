@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
-import PersistentTasks from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
+import PersistentTasks, { type TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { TaskThreadTargetDTO } from '../../../web/src/api/persistentTasks.js';
@@ -9,14 +9,12 @@ import { ThreadInput } from '../threadInput.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { commands } from '../../upstream/src/vs/workbench/browser/web.factory.js';
 import { taskActionCommand } from '../automation/actions.js';
-import type { PersistentTaskDTO } from '../../../web/src/api/persistentTasks.js';
 import { workspaceContext } from '../workspaceContext.js';
-import type { TaskPresentationAction } from '../automation/input.js';
 
 export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, editors, active, intent }: {
   owner: Pick<ThreadOwner, 'workspaceKey' | 'workspaceId'>; sessionId?: string; goalSessionId?: string | null;
   editors: IEditorService; active: boolean;
-  intent?: { task: PersistentTaskDTO; action: TaskPresentationAction; sequence: number };
+  intent?: TaskViewIntent;
 }) {
   const snapshot = useSyncExternalStore(workspaceContext.subscribe, workspaceContext.getSnapshot);
   const [notice, setNotice] = useState('');

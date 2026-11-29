@@ -82,6 +82,7 @@ function panelProps(overrides: {
     conversation: {
       selectedThread: null,
       owner: null,
+      media: { apiPort: 0, workspaceId: "workspace" },
       selectionIntent: null,
       submissionRecovery: null,
       snapshot: { history: null, report: null, view: "history" as const, draft: "", loading: false, sending: false, error: null, accepted: null, paged: false },
@@ -170,6 +171,10 @@ describe("子会话线程面板", () => {
           source: { message_sequence: 3, item_id: "child_item_after", logical_item_ordinal: 3 }, text: "压缩后思考" },
         { id: "child_final", kind: "final_text", projection: "detail", status: "completed", final: true,
           source: { message_sequence: 4, item_id: "child_item_final", logical_item_ordinal: 4 }, text: "最终响应" },
+        { id: "child_context", kind: "context_notice", projection: "summary", context_kind: "agent_instructions",
+          source: { message_sequence: 0, turn_id: "turn_child_order" }, context_model_call_id: "child_call",
+          context_anchor: "before_user_message", context_anchor_ordinal: 0,
+          context_content_ref: { kind: "item", item_id: "child_source" } },
       ],
     };
     const props = panelProps();
@@ -205,6 +210,9 @@ describe("子会话线程面板", () => {
         getBoundingClientRect: () => ({ width: 400, height: 420 }),
       }) });
     });
+    const html = JSON.stringify(renderer!.toJSON());
+    expect(html).toContain("child_context");
+    expect(html.indexOf("child_context")).toBeLessThan(html.indexOf("子线程输入"));
     const sources = () => renderer!.root.findAll((node) =>
       typeof node.type === "string" && typeof node.props["data-response-sources"] === "string",
     ).flatMap((node) => (JSON.parse(node.props["data-response-sources"]) as NonNullable<TurnDetail["response_items"]>)

@@ -1182,7 +1182,7 @@ class ModelCallExecution:
                     retained = frozen.project_retained_input().budget(context.capacity)
                     if retained.exceeds_capacity or retained.input_fraction is not None and retained.input_fraction >= policy.apply_fraction:
                         # 连历史全部省去都不能适配时，生成摘要也无助于本次请求。
-                        raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction)
+                        raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction, retained_only=True)
                     if ready is not None:
                         require_provider_capabilities(request.model, replacement.semantic_messages)
                         sufficient = not simulated.exceeds_capacity and (

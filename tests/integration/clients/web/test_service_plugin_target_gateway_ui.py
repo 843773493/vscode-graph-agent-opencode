@@ -36,6 +36,10 @@ from tests.integration.gateway.test_target_gateway_routing import (
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin, native_plugin_target
+from tests.support.workspaces import (
+    install_test_workspace_config,
+    prepare_test_workspace,
+)
 
 pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
 
@@ -261,12 +265,40 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     )
     assert remote_log_path.is_file()
     assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    client_b = network.clients[1]
+    remote_workspace = prepare_test_workspace(
+        workspace_root=network.workspace_roots[1] / "managed-log-scope",
+        template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", template_items=(),
+    )
+    install_test_workspace_config(
+        workspace_root=remote_workspace, config_path=network.workspace_roots[1] / ".boxteam/workspace.jsonc",
+        schema_path=network.workspace_roots[1] / ".boxteam/workspace_schema.jsonc",
+    )
+    workspace_name = "联邦工作区日志验证"
+    registered = client_b.post("/api/gateway/workspaces/local", json={
+        "root_path": str(remote_workspace), "name": workspace_name,
+    }).raise_for_status().json()["data"]
+    target_workspace, = [item for item in registered["items"] if item["name"] == workspace_name]
+    client_a.post(f"/api/gateway/remote-gateways/{connection['gateway_connection_id']}/reconnect").raise_for_status()
+    projected = client_a.get("/api/gateway/workspaces").raise_for_status().json()["data"]
+    assert any(item["gateway_id"] == gateway_b and item["workspace_id"] == target_workspace["workspace_id"]
+               for item in projected["items"])
+    config_source = "/api/gateway/config/sources/gateway_mutable_override"
+    document = client_b.get(config_source).raise_for_status().json()["data"]
+    config = commentjson.loads(document["jsonc"])
+    federation = config["settings"]["gateway"]["permissions"]["federation"]
+    federation["rules"] = [rule for rule in federation["rules"] if rule["capability"] != "read"]
     environment = os.environ | {
         "BOXTEAM_PLUGIN_LOG_UI_FIXTURE": json.dumps({
             "baseUrl": str(client_a.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
             "workspaceId": network.workspace_id, "remoteName": "日志目标 Gateway B",
             "connectionId": connection["gateway_connection_id"], "packageId": _PACKAGE_ID, "pluginId": _PLUGIN_ID,
-            "remoteLogPath": str(remote_log_path),
+            "remoteLogPath": str(remote_log_path), "managedWorkspaceId": target_workspace["workspace_id"],
+            "revokeRead": {"url": str(client_b.base_url.join(config_source)), "token": client_b.headers["X-Local-Token"],
+                "body": {"gateway_id": gateway_b, "source_key": "gateway_mutable_override", "jsonc": json.dumps(config),
+                    "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
+                    "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
+                    "expected_active_digest": document["active_digest"], "idempotency_key": "log-ui-revoke-read"}},
             "remoteRegistration": {"host": "127.0.0.1", "port": 22, "username": "log-ui-second",
                 "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3]},
             "slots": slots, "resultPath": str(result_path), "artifacts": str(context.artifacts_dir),
@@ -305,6 +337,9 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     assert connections["deleted_connection_rejected"] is True
     assert result["replacement"]["original_log_id"] != result["replacement"]["replacement"]["log_id"]
     assert result["replacement"]["historic_reference"] == result["coordinates"]["reference"]
+    assert result["remoteWorkspaceHistory"]["workspace_id"] == target_workspace["workspace_id"]
+    assert result["revocation"]["stream_status"] == 403
+    assert result["revocation"]["history_request_id"] and result["revocation"]["late_locate_rejected"] is True
     assert result["localWindow"] == {"channel": "窗口", "gateway_reads": 0}
     startup = result["startupFailure"]
     assert startup["blocked_main"] == "/out/main.js"

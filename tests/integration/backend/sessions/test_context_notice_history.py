@@ -378,22 +378,27 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
         original = response.json()["data"]
         markers = [part for turn in original["items"] for part in turn["response_items"] if part["kind"] == "context_notice"]
         assert len(markers) == 128 and markers[-1]["context_cursor"]
-        assert all(part["context_model_call_id"] == calls[0] for part in markers)
+        assert all(part["context_model_call_id"] == calls[0] and part["context_anchor"] == "before_user_message"
+                   for part in markers)
 
-        # checkpoint_reminder 沿既有规则挂到本轮用户消息之前；model_call_id 区分两个消费边界。
-        reference = {"model_call_id": calls[1], "anchor": "before_user_message"}
+        # 同一 Turn 中后来采纳的提醒位于消费它的请求前。
+        reference = {"model_call_id": calls[1], "anchor": "before_model_call"}
         response = await notice_client.post(base + "/history", json={**window, "anchor_context": reference})
         assert response.status_code == 200, response.text
         located = response.json()["data"]
         target = [part for turn in located["items"] for part in turn["response_items"] if part["kind"] == "context_notice"]
         assert len(target) == 1
         assert target[0]["context_model_call_id"] == calls[1]
-        assert target[0]["context_anchor"] == "before_user_message"
+        assert target[0]["context_anchor"] == "before_model_call"
+        turn = located["items"][0]
+        final = next(part for part in turn["response_items"] if part["kind"] == "final_text")
+        # 首个可见的调用输出也可能是最终消息之前封存的流式 Item。
         assert target[0]["context_before_item_id"]
+        assert turn["root_logical_item_ordinal"] < target[0]["context_anchor_ordinal"] <= final["source"]["logical_item_ordinal"]
         assert target[0]["text"] == "" and target[0]["context_cursor"] is None
         assert located["before_cursor"] == original["before_cursor"]
         assert located["after_cursor"] == original["after_cursor"]
-        for missing in ({**reference, "anchor": "before_model_call"},
+        for missing in ({**reference, "anchor": "before_user_message"},
                         {**reference, "model_call_id": case.model_dispatches[0].snapshot.model_call_id}):
             response = await notice_client.post(base + "/history", json={**window, "anchor_context": missing})
             assert response.status_code == 404, response.text

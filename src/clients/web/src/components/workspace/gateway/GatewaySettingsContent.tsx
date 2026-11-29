@@ -23,6 +23,7 @@ export interface GatewaySettingsContentProps extends GatewayBackendRuntimeAction
   workspaces: GatewayWorkspace[];
   revision: number;
   target: GatewayRequestTarget;
+  revealConnection?: { id: string };
   dialog?: 'ssh' | 'external-device';
   onCloseDialog: () => void;
   onChanged: () => void;
@@ -59,7 +60,7 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
           <span>{health?.error ? t('gateway.control.errorStatus') : health?.data ? t('gateway.control.available') : t('gateway.control.loadingPage')}</span>
         </div>
         {health?.error ? <p className="failure-summary" role="alert">{errorSummary(health.error)}</p> : null}
-        <Connections apiPort={0} gatewayId={props.entryGatewayId} workspaces={props.workspaces} revision={props.revision}
+        <Connections apiPort={0} gatewayId={props.entryGatewayId} workspaces={props.workspaces} revision={props.revision} reveal={props.revealConnection}
           adding={props.dialog === 'ssh'} onCloseAdd={props.onCloseDialog} onShowActions={props.onShowConnectionActions}
           onAddRemoteGatewayConnection={props.onAddRemoteGatewayConnection} onRefresh={props.onRefresh} onRemoteGatewayReconnected={props.onRemoteGatewayReconnected}
           onOpenConfiguration={props.onOpenConfiguration} onOpenLogs={props.onOpenLogs} />

@@ -30,8 +30,6 @@ function emptyPanelProps(onRetryHistory: () => void) {
     onLoadAgentStateMessageRawContent: async () => "",
     onRetryHistory,
     onReplayTurn: async () => {},
-    onRemovePending: async () => {},
-    onChangePendingPolicy: async () => {},
   };
 }
 

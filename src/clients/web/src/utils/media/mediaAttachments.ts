@@ -10,6 +10,9 @@ export type SelectedAttachment = AttachmentRef & {
 
 export const MEDIA_ONLY_PROMPT = "请查看这个附件并根据附件内容回应。";
 
+// 与 Codex CLI 一致，按单次粘贴的 Unicode 码点计数。
+const LARGE_PASTE_CHAR_THRESHOLD = 1000;
+
 const VIDEO_EXTENSION_CONTENT_TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
   ".webm": "video/webm",
@@ -165,7 +168,7 @@ export async function fileToSelectedAttachment(
   };
 }
 
-export function mediaFilesFromClipboard(data: DataTransfer): File[] {
+export function attachmentFilesFromClipboard(data: DataTransfer): File[] {
   const filesFromFileList = Array.from(data.files);
   if (filesFromFileList.length > 0) {
     return filesFromFileList;
@@ -177,5 +180,14 @@ export function mediaFilesFromClipboard(data: DataTransfer): File[] {
     const file = item.getAsFile();
     if (file !== null) filesFromItems.push(file);
   }
-  return filesFromItems;
+  if (filesFromItems.length > 0) return filesFromItems;
+
+  const text = data.getData("text/plain");
+  let charCount = 0;
+  for (const _character of text.replaceAll("\r\n", "\n")) {
+    if (++charCount > LARGE_PASTE_CHAR_THRESHOLD) {
+      return [new File([text], "pasted-text.txt", { type: "text/plain" })];
+    }
+  }
+  return [];
 }

@@ -78,6 +78,18 @@ test("同请求同锚点合成一条标记，在历史和实时模型输出前�
   }
   const failed = responseItemsToTimelineItems([earlier, { ...notice, context_before_item_id: undefined, context_anchor_ordinal: 2 }]);
   expect(failed.map(item => item.kind)).toEqual(["aggregated_text", "context_event"]);
+  const first = { ...notice, context_before_item_id: undefined, context_anchor_ordinal: 2, context_plan_ordinal: 1 };
+  const latePage = { ...first, id: "source-2", context_plan_ordinal: 2 };
+  const last = { ...first, id: "notice:call-3", context_model_call_id: "call-3", context_anchor_ordinal: 3 };
+  const merged = responseItemsToTimelineItems([earlier, last, latePage, first]);
+  expect(merged.flatMap(item => item.kind === "context_event" ? item.notices.map(source => source.id) : [item.id]))
+    .toEqual([earlier.id, first.id, latePage.id, last.id]);
+  const streamed: TurnResponseItem = { ...earlier, id: "stream-after-retry", projection: "streaming",
+    source: { message_sequence: 0, model_call_id: "call-3" } };
+  const retryOrder = responseItemsToTimelineItems([earlier, streamed, first], {
+    modelCalls: { "call-2": { attempt: 2 }, "call-3": { attempt: 3 } },
+  });
+  expect(retryOrder.map(item => item.kind)).toEqual(["aggregated_text", "context_event", "aggregated_text"]);
   const beforeUser = responseItemsToTimelineItems([earlier, { ...notice, context_anchor: "before_user_message" }]);
   expect(beforeUser.map(item => item.kind)).toEqual(["aggregated_text"]);
 });

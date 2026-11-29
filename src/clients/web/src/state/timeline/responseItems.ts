@@ -1,4 +1,5 @@
 import type { InternalExecutionHistory, TurnResponseItem } from "../../types/backend";
+import type { MessageStreamState } from "../messageStream/types";
 import type { TimelineItem } from "./timelineTypes";
 import { isRecord } from "../../utils/jsonDisplay";
 import { contextNode, encodeNode } from "./transcriptNodes";
@@ -6,6 +7,7 @@ import { contextNode, encodeNode } from "./transcriptNodes";
 export interface ResponseItemsProjectionOptions {
   terminalFailure?: boolean;
   terminalCancellation?: boolean;
+  modelCalls?: MessageStreamState["modelCalls"];
 }
 
 function internalResponseItemOrder(
@@ -231,21 +233,31 @@ export function responseItemsToTimelineItems(
       });
     }
   }
-  for (const { id, notices } of contextNoticeGroups(parts, "before_model_call")) {
-    // 补页可能还携带输出产生前的坐标；已有真实输出的成员决定展示位置。
-    const position = notices.find(notice => notice.context_before_item_id) ?? notices[0];
+  const markersByPosition = new Map<number, Array<Extract<TimelineItem, { kind: "context_event" }>>>();
+  for (const { id, notices, position } of contextNoticeGroups(parts, "before_model_call")) {
     const call = position.context_model_call_id;
     const beforeId = position.context_before_item_id;
     let index = beforeId ? items.findIndex(item => item.responseSources?.some(source => source.source.item_id === beforeId)) : -1;
     if (index < 0) index = items.findIndex(item => item.responseSources?.some(source => source.source.model_call_id === call));
     if (index < 0) {
       const ordinal = position.context_anchor_ordinal;
-      index = items.findIndex(item => item.responseSources?.some(source => ordinal != null
-        && source.source.logical_item_ordinal != null && source.source.logical_item_ordinal >= ordinal));
+      const attempt = call ? options.modelCalls?.[call]?.attempt : undefined;
+      index = items.findIndex(item => {
+        const source = item.responseSources?.[0]?.source;
+        const itemOrdinal = source?.logical_item_ordinal;
+        if (ordinal != null && itemOrdinal != null) return itemOrdinal >= ordinal;
+        const itemAttempt = source?.model_call_id ? options.modelCalls?.[source.model_call_id]?.attempt : undefined;
+        return typeof attempt === "number" && typeof itemAttempt === "number" && itemAttempt > attempt;
+      });
     }
-    items.splice(index < 0 ? items.length : index, 0, { kind: "context_event", id, notices });
+    const slot = index < 0 ? items.length : index;
+    const markers = markersByPosition.get(slot) ?? [];
+    markers.push({ kind: "context_event", id, notices, position });
+    markersByPosition.set(slot, markers);
   }
-  return items;
+  if (!markersByPosition.size) return items;
+  return items.flatMap((item, index) => [...(markersByPosition.get(index) ?? []), item])
+    .concat(markersByPosition.get(items.length) ?? []);
 }
 
 /** 分组与阅读锚点使用同一来源身份，插入位置变化不拆分标记。 */
@@ -257,7 +269,13 @@ export function contextNoticeGroups(parts: readonly TurnResponseItem[], anchor: 
     const group = groups.get(key);
     if (group) group.push(part); else groups.set(key, [part]);
   }
-  return [...groups].map(([key, notices]) => ({ id: `context:${key}`, notices }));
+  return [...groups].map(([key, notices]) => {
+    // 补页可能还携带输出产生前的坐标；已有真实输出的成员决定展示位置。
+    notices.sort((a, b) => (a.context_plan_ordinal ?? 0) - (b.context_plan_ordinal ?? 0));
+    const position = notices.find(notice => notice.context_before_item_id) ?? notices[0];
+    return { id: `context:${key}`, notices, position };
+  }).sort((a, b) => (a.position.context_anchor_ordinal ?? Infinity) - (b.position.context_anchor_ordinal ?? Infinity)
+    || (a.position.source.created_at ?? "").localeCompare(b.position.source.created_at ?? ""));
 }
 
 /** 调用方已核验同一view绑定；正文保留与执行元数据更新使用同一合并入口。 */

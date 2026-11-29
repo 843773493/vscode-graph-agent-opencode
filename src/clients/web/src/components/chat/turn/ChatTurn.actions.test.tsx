@@ -8,7 +8,6 @@ import {
   conversation,
   loadAgentStateMessageRawContent,
   mediaProps,
-  pendingActionProps,
 } from "./chatTurnTestFixtures";
 
 describe("ChatTurn 用户动作", () => {
@@ -65,7 +64,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -86,7 +84,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -104,7 +101,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -141,7 +137,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -149,7 +144,7 @@ describe("ChatTurn 用户动作", () => {
     expect(html).not.toContain("已查看团队面板");
   });
 
-  test("待处理消息展示策略、编辑和撤回操作", () => {
+  test("会话轮次不重复提供队列操作", () => {
     const value = conversation("queued");
     value.pending = true;
     value.queueDispatchPolicy = "after_execution_interrupt";
@@ -166,13 +161,13 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
-    expect(html).toContain("中断边界后投递");
+    expect(html).toContain("原始问题");
+    expect(html).not.toContain("中断边界后投递");
     expect(html).not.toContain('title="编辑待处理消息"');
-    expect(html).toContain('title="从 FIFO 队列撤回"');
+    expect(html).not.toContain('title="从 FIFO 队列撤回"');
   });
 
   test("内部委派任务使用专用展示且不允许编辑或重新生成", () => {
@@ -192,7 +187,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -219,7 +213,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 

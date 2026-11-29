@@ -1,10 +1,10 @@
 import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget } from "./api/workspaceIdentity";
 import { consumeRealtimeSubscription } from './api/stream/realtime';
-import { defineRealtimeEvent, type RealtimeFrame } from "../../../shared/realtime.js";
+import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
 import { validateGatewayDiagnosticLogDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
-import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
+import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
   AddRemoteGatewayConnectionRequest,
@@ -111,9 +111,11 @@ export async function listGatewayDiagnosticLogs(port: number, target: GatewayLog
 }
 
 export async function watchGatewayDiagnosticLog(port: number, target: GatewayLogTarget & { log_id: string },
-  onUpdate: (log: GatewayDiagnosticLog, append: boolean) => void, signal: AbortSignal): Promise<void> {
+  onUpdate: (log: GatewayDiagnosticLog, append: boolean, baseline: boolean) => void, signal: AbortSignal,
+  onDisconnected?: () => void): Promise<void> {
   const request = logRequest(target);
-  const decode = (data: unknown, frame: RealtimeFrame): GatewayDiagnosticLog => {
+  let baseline = true;
+  const decode = (data: unknown): GatewayDiagnosticLog => {
     const value = data;
     if (!validateGatewayDiagnosticLogDTO(value)) throw new Error('日志事件不符合公开合同');
     const log = value as GatewayDiagnosticLog;
@@ -122,12 +124,23 @@ export async function watchGatewayDiagnosticLog(port: number, target: GatewayLog
     return log;
   };
   await consumeRealtimeSubscription(port, () => ({ ...request, path: request.path.replace('/logs?', '/logs/stream?') }), {
-    signal, events: {
-      snapshot: defineRealtimeEvent(decode, log => onUpdate(log, false)),
-      append: defineRealtimeEvent(decode, log => onUpdate(log, true)),
+    signal, onConnected: () => { baseline = true; }, onDisconnected, events: {
+      snapshot: defineRealtimeEvent(decode, log => { onUpdate(log, false, baseline); baseline = false; }),
+      append: defineRealtimeEvent(decode, log => { onUpdate(log, true, baseline); baseline = false; }),
     },
   });
   if (!signal.aborted) throw new Error('日志观察流已结束');
+}
+
+export async function readGatewayDiagnosticLogHistory(
+  port: number, target: GatewayLogTarget, body: GatewayDiagnosticLogHistoryRequest, signal: AbortSignal,
+): Promise<GatewayDiagnosticLogWindowDTO> {
+  const params = new URLSearchParams();
+  if (target.gateway_connection_id) params.set('gateway_connection_id', target.gateway_connection_id);
+  return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogWindowDTO>>(
+    port, `/api/gateway/diagnostics/logs/history${params.size ? `?${params}` : ''}`,
+    { method: 'POST', body: JSON.stringify(body), headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id }, signal },
+  ));
 }
 
 export async function getGatewayDiagnostics(

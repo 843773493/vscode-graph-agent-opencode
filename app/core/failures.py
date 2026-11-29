@@ -20,6 +20,8 @@ from boxteam_plugin_sdk.failures import (
     public_error as build_public_error,
 )
 
+from app.domain.context_compaction import ContextCapacityError
+
 logger = logging.getLogger(__name__)
 _PROVIDER_FAILURE_ATTRIBUTE = "_boxteam_provider_failure"
 _PUBLIC_FAILURE_ATTRIBUTE = "_boxteam_public_failure"
@@ -93,7 +95,10 @@ def public_error(
     """Provider 只消费原来源已脱敏的原因树，其余异常复用 SDK 出口。"""
     fact: PublicError | None = getattr(error, _PROVIDER_FAILURE_ATTRIBUTE, None)
     if fact is None:
-        return build_public_error(error, code=code, stage=stage)
+        result = build_public_error(error, code=code, stage=stage)
+        if isinstance(error, ContextCapacityError):
+            result["details"]["context_budget"] = error.public_budget_details()
+        return result
     result = deepcopy(fact)
     result["message"] = public_failure_message(error) or result["message"]
     result["code"] = bounded_failure_text(code, max_bytes=256)

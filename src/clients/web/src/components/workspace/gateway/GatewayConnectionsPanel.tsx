@@ -14,6 +14,7 @@ import { GatewayConnectionEditor } from './GatewayConnectionEditor';
 export interface ConnectionMenuAction { id: string; label: string; enabled: boolean; run: () => void; }
 interface GatewayConnectionsPanelProps {
   apiPort: number; gatewayId: string; workspaces: GatewayWorkspace[]; revision: number;
+  reveal?: { id: string };
   adding: boolean; onCloseAdd: () => void;
   onAddRemoteGatewayConnection: (payload: AddRemoteGatewayConnectionRequest) => Promise<void>;
   onRefresh: () => Promise<void>; onRemoteGatewayReconnected: (id: string) => void;
@@ -22,17 +23,17 @@ interface GatewayConnectionsPanelProps {
 }
 
 /** 编辑草稿属于当前 Pane；业务目录只消费原 registry 的完整快照。 */
-export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces, revision, adding, onCloseAdd,
+export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces, revision, reveal, adding, onCloseAdd,
   onAddRemoteGatewayConnection, onRefresh, onRemoteGatewayReconnected, onOpenConfiguration, onOpenLogs, onShowActions,
 }: GatewayConnectionsPanelProps) {
   const confirm = useWarmConfirm(), diagnostics = useContext(ComposerDiagnosticsContext);
   const [directory, setDirectory] = useState<GatewayManagementDirectoryDTO>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(reveal?.id);
   const [editing, setEditing] = useState(false);
   const [formVersion, setFormVersion] = useState(0);
-  const [compactDetail, setCompactDetail] = useState(false);
+  const [compactDetail, setCompactDetail] = useState(Boolean(reveal));
   const [scope, setScope] = useState<AbortController>();
   const report = useRef(diagnostics); report.current = diagnostics;
   const latestRevision = useRef(-1);
@@ -56,6 +57,12 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
     return () => { release(); controller.abort(); };
   }, [apiPort, accept]);
   const previousRevision = useRef(revision);
+  useEffect(() => {
+    if (!reveal) return;
+    setSelected(reveal.id);
+    setCompactDetail(true);
+    setEditing(false);
+  }, [reveal]);
   useEffect(() => {
     if (previousRevision.current === revision) return;
     previousRevision.current = revision; setError(undefined);
@@ -170,7 +177,10 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
               <div><dt>{t('gateway.connections.source')}</dt><dd>{t(target.source_owner === 'manual' ? 'gateway.connections.manualOwner' : 'gateway.connections.configOwner')}</dd></div>
             </dl></details>
           </> : null}
-        </> : directory ? <p>{t('gateway.connections.chooseOrAdd')}</p> : null}
+        </> : directory ? selected
+          ? <><p role="alert">{t('gateway.connections.ownerUnavailable')}</p>
+            <button type="button" className="gateway-connections-back" onClick={() => setCompactDetail(false)}>{t('gateway.connection.back')}</button></>
+          : <p>{t('gateway.connections.chooseOrAdd')}</p> : null}
       </div>
     </div>
   </section>;

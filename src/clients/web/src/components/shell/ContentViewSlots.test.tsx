@@ -61,8 +61,6 @@ function slotProps(overrides: SlotOverrides = {}): Parameters<typeof ContentView
     onLoadAgentStateMessageRawContent: async () => "",
     onRetryHistory: () => {},
     onReplayTurn: async () => {},
-    onRemovePending: async () => {},
-    onChangePendingPolicy: async () => {},
     onViewStateChange: () => {},
     onViewStateRestoreStatus: () => {},
   };

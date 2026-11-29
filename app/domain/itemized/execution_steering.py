@@ -43,6 +43,7 @@ class ExecutionSteerReceipt:
     reason: str | None = None
     assembly_id: str | None = None
     model_call_id: str | None = None
+    after_model_call_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

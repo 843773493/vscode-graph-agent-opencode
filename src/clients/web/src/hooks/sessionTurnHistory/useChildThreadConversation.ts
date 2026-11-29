@@ -105,6 +105,7 @@ export function useChildThreadConversation({
   threads: ChildThreadSummary[]; enabled: boolean;
 }) {
   const scope = JSON.stringify([workspaceId, sessionId]);
+  const media = useMemo(() => ({ apiPort, workspaceId }), [apiPort, workspaceId]);
   const [selection, setSelection] = useState<(Omit<ChildThreadSelectionIntent, "workspaceId" | "sessionId"> & { scope: string }) | null>(null);
   const [snapshots, setSnapshots] = useState<Record<string, ChildThreadConversationSnapshot>>({});
   const seen = useSyncExternalStore(subscribeReportReads, reportReadSnapshot, reportReadSnapshot);
@@ -359,6 +360,7 @@ export function useChildThreadConversation({
 
   return {
     selectedThread, selectionIntent, snapshot, retainExecutionBodies, reportHistoryError, loadProcessDetails,
+    media,
     owner: sessionId && threadId ? { sessionId, threadId } : null,
     submissionRecovery: enabled && workspaceId && sessionId && threadId
       ? { port: apiPort, owner: { workspaceKey: workspaceId, sessionId, threadId } } : null,

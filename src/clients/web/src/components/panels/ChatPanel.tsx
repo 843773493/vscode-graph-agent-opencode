@@ -13,7 +13,6 @@ import type {
 } from "react-virtuoso";
 import type {
   AttachmentRef,
-  QueueDispatchPolicy,
   SessionChangesSummary,
   InternalDisplayProvenance,
 } from "../../types/backend";
@@ -57,7 +56,7 @@ interface ChatPanelRenderState extends ChatTurnHandlers {
   loadingOlderMessages: boolean;
   historyError: string | null;
   onRetryHistory: () => void;
-  pendingActionError: string | null;
+  turnBodyError: string | null;
   bodyHeights: Map<string, number>;
 }
 
@@ -98,10 +97,10 @@ function ChatPanelFooter({
 }: {
   context: ChatPanelVirtuosoContext;
 }): React.ReactNode {
-  const { pendingActionError } = currentChatPanelRenderState(context);
-  return <div className="chat-history-page-footer">{pendingActionError ? (
+  const { turnBodyError } = currentChatPanelRenderState(context);
+  return <div className="chat-history-page-footer">{turnBodyError ? (
     <div className="chat-turn-action-error failure-summary" role="alert">
-      {failureSummary(pendingActionError)}
+      {failureSummary(turnBodyError)}
     </div>
   ) : null}</div>;
 }
@@ -176,8 +175,6 @@ const renderChatPanelItem: ItemContent<
             onLoadAgentStateMessageRawContent={state.onLoadAgentStateMessageRawContent}
             onLoadTurnDetails={state.onLoadTurnDetails}
             onReplayTurn={state.onReplayTurn}
-            onRemovePending={state.onRemovePending}
-            onChangePendingPolicy={state.onChangePendingPolicy}
             onOpenAttachment={state.onOpenAttachment}
             onForkConversation={state.onForkConversation}
             onOpenChildReport={state.onOpenChildReport}
@@ -224,8 +221,6 @@ export default function ChatPanel({
   sessionChangesLoading,
   onOpenChanges,
   onReplayTurn,
-  onRemovePending,
-  onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
   onOpenChildReport,
@@ -281,8 +276,7 @@ export default function ChatPanel({
   const connectViewport = React.useCallback((controller: TranscriptViewportController | undefined) => {
     viewportRef.current = controller; onViewportReady?.(controller);
   }, [onViewportReady]);
-  const [pendingActionError, setPendingActionError] = React.useState<string | null>(null);
-  const [pendingActionRunning, setPendingActionRunning] = React.useState(false);
+  const [turnBodyError, setTurnBodyError] = React.useState<string | null>(null);
   const transcriptConversations = React.useMemo(
     () => transcriptConversationsForDisplay(conversations),
     [conversations],
@@ -345,7 +339,7 @@ export default function ChatPanel({
   );
   const { heights: bodyHeights, itemsRendered } = useTurnBodyWindow({
     items: transcriptItems, scopeKey, retain: onRetainTurnBodies,
-    onRendered: scheduleAnchorAlignment, onError: error => setPendingActionError(errorMessage(error)),
+    onRendered: scheduleAnchorAlignment, onError: error => setTurnBodyError(errorMessage(error)),
   });
   // 等待事件及其恢复快照是入口；普通会话不查询工具确认。
   const approvalWaits = conversations.flatMap((conversation) =>
@@ -357,57 +351,6 @@ export default function ChatPanel({
         .map((activity) => [conversation.jobId, activity.activity_id])
       : [],
   );
-  const pendingRequests = conversations
-    .filter((conversation) =>
-      conversation.pending
-      && !conversation.activeJobOverlay
-      && conversation.userMessage
-      && conversation.queueDispatchPolicy,
-    )
-    .map((conversation) => ({
-      message_id: conversation.userMessage!.message_id,
-      queueDispatchPolicy: conversation.queueDispatchPolicy!,
-      enqueueSequence: conversation.enqueueSequence ?? Number.MAX_SAFE_INTEGER,
-      waitingReason: conversation.waitingReason,
-      threadRevision: conversation.queueThreadRevision,
-    }))
-    .sort((left, right) => left.enqueueSequence - right.enqueueSequence);
-
-  const runPendingAction = React.useCallback(async (
-    action: () => Promise<void>,
-  ) => {
-    if (pendingActionRunning) {
-      return;
-    }
-    setPendingActionRunning(true);
-    setPendingActionError(null);
-    try {
-      await action();
-    } catch (error) {
-      setPendingActionError(errorMessage(error));
-      throw error;
-    } finally {
-      setPendingActionRunning(false);
-    }
-  }, [pendingActionRunning]);
-
-  const changePendingPolicy = React.useCallback(async (
-    messageId: string,
-    policy: QueueDispatchPolicy,
-  ) => {
-    const request = pendingRequests.find((item) => item.message_id === messageId);
-    await onChangePendingPolicy(messageId, policy, request?.threadRevision);
-  }, [onChangePendingPolicy, pendingRequests]);
-
-  const removePending = React.useCallback((messageId: string) => runPendingAction(
-    () => onRemovePending(messageId),
-  ), [onRemovePending, runPendingAction]);
-  const updatePendingPolicy = React.useCallback((
-    messageId: string,
-    policy: QueueDispatchPolicy,
-  ) => runPendingAction(
-    () => changePendingPolicy(messageId, policy),
-  ), [changePendingPolicy, runPendingAction]);
   const retryHistory = React.useCallback(() => {
     onRetryHistory();
   }, [onRetryHistory]);
@@ -423,7 +366,7 @@ export default function ChatPanel({
       hasOlderMessages,
       loadingOlderMessages,
       historyError,
-      pendingActionError,
+      turnBodyError,
       navigation,
     ],
   );
@@ -440,14 +383,12 @@ export default function ChatPanel({
     internalExecutions,
     onLoadTurnDetails,
     onReplayTurn,
-    onRemovePending: removePending,
-    onChangePendingPolicy: updatePendingPolicy,
     onOpenAttachment,
     onForkConversation,
     loadingOlderMessages,
     historyError,
     onRetryHistory: retryHistory,
-    pendingActionError,
+    turnBodyError,
     bodyHeights,
   };
 

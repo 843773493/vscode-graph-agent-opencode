@@ -14,6 +14,7 @@ import type { ChatTurnActions } from "./useChatTurnActions";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
 import { errorMessage } from "../../../utils/errorMessage";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
 
 export function ErrorPart({ item }: { item: Extract<TimelineItem, { kind: "trace" }> }) {
   const message = [item.payload.error, item.payload.message, item.payload.detail]
@@ -113,6 +114,7 @@ export function ActivityHistory({
 
 export function MessageStreamStatusPart({ conversation }: { conversation: ConversationView }) {
   const stream = conversation.messageStream;
+  const showSystemNotice = React.useContext(ThreadSystemNoticeContext);
   const menu = useChatItemMenu(() => stream?.failure ? [copyItemAction(stream.failure.message)] : [], Boolean(stream?.failure));
   if (!stream) return null;
   const activityHistory = <ActivityHistory activities={stream.activities} />;
@@ -121,6 +123,7 @@ export function MessageStreamStatusPart({ conversation }: { conversation: Conver
       ? activityHistory
       : <>{activityHistory}<CancelledPart userInitiated /></>;
   }
+  if (stream.streamStatus === "failed" && showSystemNotice) return activityHistory;
   if (stream.streamStatus === "failed" && stream.failure) {
     if (stream.failure.code === "job_timeout" || conversation.turnStatus === "timed_out") {
       return (
@@ -236,7 +239,7 @@ export function ResponsePart({
   onForkItem?: (itemId: string) => void;
 }): React.ReactNode {
   const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
-  if (item.kind === "context_event") return <ContextNotice notices={item.notices} />;
+  if (item.kind === "context_event") return <ContextNotice notices={item.notices} parentNode={parentNode} />;
   if (item.kind === "aggregated_text" && item.partKind === "content") {
     return <OutputContentPart item={item} parentNode={parentNode} menu={menu} load={load} />;
   }

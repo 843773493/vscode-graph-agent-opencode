@@ -40,9 +40,17 @@ try {
   expect(owner.gateway_id).toBe(health.gateway_id);
   const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
   expect((await api('/api/v1/workspace', { headers })).workspace_id).toBe(owner.workspace_id);
-  const created = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/sessions');
-  await page.locator('.native-session-navigation .new-session-pill').click();
-  const createResponse = await created;
+  result.phase = 'create-session';
+  const sessionHeader = page.locator('.pane-header').filter({ hasText: /^(会话|Sessions)$/ });
+  await sessionHeader.hover();
+  await sessionHeader.getByRole('button', { name: /^(新建会话|New session)$/ }).click();
+  const agentPicker = page.locator('.quick-input-widget');
+  await expect(agentPicker).toContainText(/为新会话选择 Agent|Choose an Agent for the new session/);
+  await expect(agentPicker.locator('.monaco-list-row.focused')).toBeVisible();
+  const [createResponse] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/sessions'),
+    page.keyboard.press('Enter'),
+  ]);
   expect(createResponse.ok()).toBe(true);
   const session = (await createResponse.json()).data;
   result.owner = { ...owner, session_id: session.session_id, thread_id: session.thread_id };
@@ -191,9 +199,16 @@ try {
   result.toolResultIds = (await history()).items.flatMap(turn => turn.response_items.filter(part => part.kind === 'tool_result').map(part => part.source.item_id));
   expect(result.toolResultIds.length).toBeGreaterThan(0);
   result.phase = 'interrupt';
-  const interrupted = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === `${base}/interrupt`);
-  await surface().locator('#interruptButton').click();
-  expect((await interrupted).ok()).toBe(true);
+  await surface().locator('#interruptButton').click({ button: 'right' });
+  const [interrupted] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/api/v1/jobs/control'
+        && url.searchParams.get('thread_id') === session.thread_id && response.request().postDataJSON()?.action === 'interrupt';
+    }),
+    page.getByRole('menuitem', { name: /^(打断当前执行|Interrupt current execution)$/ }).click(),
+  ]);
+  expect(interrupted.ok()).toBe(true);
   await expect.poll(async () => (await api(`/api/v1/jobs/${first.job_id}`, { headers })).status,
     { timeout: 30_000 }).toBe('cancelled');
   await release(planned[1]);

@@ -8,6 +8,8 @@ import { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
 import type { UserQuestionOwner } from "../../api/userQuestions";
 import type { ChildThreadList } from "../../types/backend";
 import ComposerTaskList, { type ComposerTasks } from "./ComposerTaskList";
+import { ThreadSystemNotices } from "./ThreadSystemNotices";
+import type { ThreadSystemNotice } from "../../state/threadStatus";
 
 export interface ThreadStatusBarProps extends ThreadStatusInput {
   queueActions?: Pick<React.ComponentProps<typeof QueueDetails>, "onClear" | "onRemove" | "onChangePolicy" | "onReorder">;
@@ -15,15 +17,18 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   tasks?: ComposerTasks;
   teams?: { items: Pick<ChildThreadList["teams"][number], "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   questionOwner?: UserQuestionOwner;
+  systemNotices?: Omit<React.ComponentProps<typeof ThreadSystemNotices>, "notices"> & {
+    notices?: readonly ThreadSystemNotice[]; selected?: ThreadSystemNotice; onClearSelection?: () => void;
+  };
 }
 
-type Section = "tasks" | "queue" | "questions" | "teams";
+type Section = "tasks" | "queue" | "questions" | "teams" | "system";
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions, submission, tasks, teams, questionOwner, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions, submission, tasks, teams, questionOwner, systemNotices, ...input }: ThreadStatusBarProps) {
   const queued = queuedThreadMessages(input.conversations);
   const report = useContext(ComposerDiagnosticsContext);
-  const [presentation, setPresentation] = useState<{ ids: Section[]; open: Section[] }>({ ids: [], open: [] });
+  const [presentation, setPresentation] = useState<{ ids: Section[]; open: Section[]; selected?: ThreadSystemNotice }>({ ids: [], open: [] });
   const questions = useUserQuestions(questionOwner, presentation.open.includes("questions"), report);
   const syncError = threadStatusSyncError(input);
   useEffect(() => { if (syncError) report(`${t("thread.status.syncFailed")}: ${syncError}`); }, [report, syncError]);
@@ -33,12 +38,22 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
   const stack = useRef<HTMLDivElement>(null);
   const triggers = useRef<Partial<Record<Section, HTMLButtonElement | null>>>({});
   const items: { id: Section; title: string; label: string; icon: string; attention?: boolean; content: React.ReactNode }[] = [];
+  const notices = systemNotices?.notices;
+  if (notices?.length) items.push({ id: "system", title: t("thread.status.system"),
+    label: notices.some(notice => notice.kind === "submission") ? t("thread.status.sendBlocked")
+      : t("thread.status.systemCount", notices.length),
+    icon: "codicon-warning", attention: true,
+    content: <ThreadSystemNotices notices={notices} onLocate={systemNotices?.onLocate}
+      onPickModel={systemNotices?.onPickModel} onInspectContext={systemNotices?.onInspectContext} /> });
   if (tasks && tasks.items.length > 0) items.push({ id: "tasks", title: t("composer.tasks.title"), icon: "codicon-checklist",
     label: tasks.loaded ? t("composer.tasks.count", tasks.items.length) : t("composer.tasks.title"),
     attention: Boolean(tasks.error), content: <ComposerTaskList {...tasks} /> });
-  const queueCount = queued.length + (submission?.count ?? 0);
-  if (queueCount > 0) items.push({ id: "queue", title: t("thread.status.queue"),
-    label: t("thread.status.queueCount", queueCount), icon: "codicon-list-ordered", attention: submission?.attention,
+  const queueLabel = [
+    queued.length > 0 ? t("thread.status.queueCount", queued.length) : "",
+    submission?.count ? t("thread.status.pendingSubmissionCount", submission.count) : "",
+  ].filter(Boolean).join(" · ");
+  if (queueLabel) items.push({ id: "queue", title: t("thread.status.queue"),
+    label: queueLabel, icon: "codicon-list-ordered", attention: submission?.attention,
     content: <>{queued.length > 0 ? queueActions
       ? <QueueDetails conversations={queued} {...queueActions} /> : <p>{t("thread.status.queueCount", queued.length)}</p> : null}
       {submission?.content}</> });
@@ -55,20 +70,29 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
       </small> : null}</button>) });
   const ids = items.map(item => item.id);
   // 只在条目增删时协调展示态；普通状态更新保留手动折叠和首次出现顺序。
-  if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))) {
+  if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))
+    || systemNotices?.selected !== presentation.selected) {
     const added = ids.filter(id => !presentation.ids.includes(id));
-    setPresentation({ ids: [...presentation.ids.filter(id => ids.includes(id)), ...added],
-      open: [...presentation.open.filter(id => ids.includes(id)), ...added.filter(id => id === "queue")] });
+    const open = [...presentation.open.filter(id => ids.includes(id)), ...added.filter(id => id === "queue")];
+    if (systemNotices?.selected && systemNotices.selected !== presentation.selected && !open.includes("system")) open.push("system");
+    setPresentation({ ids: [...presentation.ids.filter(id => ids.includes(id)), ...added], open, selected: systemNotices?.selected });
   }
   const previousOpen = useRef(presentation.open);
   useLayoutEffect(() => {
     if (presentation.open.some(id => !previousOpen.current.includes(id)) && stack.current) stack.current.scrollTop = 0;
     previousOpen.current = presentation.open;
   }, [presentation.open]);
-  const toggle = (id: Section) => setPresentation(current => ({ ...current,
-    open: current.open.includes(id) ? current.open.filter(value => value !== id) : [...current.open, id] }));
+  useLayoutEffect(() => {
+    if (presentation.selected) triggers.current.system?.focus({ preventScroll: true });
+  }, [presentation.selected]);
+  const toggle = (id: Section) => {
+    if (id === "system" && presentation.open.includes(id)) systemNotices?.onClearSelection?.();
+    setPresentation(current => ({ ...current,
+      open: current.open.includes(id) ? current.open.filter(value => value !== id) : [...current.open, id] }));
+  };
   if (!items.length) return null;
-  const orderedItems = presentation.ids.flatMap(id => items.filter(item => item.id === id));
+  const orderedItems = (ids.includes("system") ? ["system", ...presentation.ids.filter(id => id !== "system")] : presentation.ids)
+    .flatMap(id => items.filter(item => item.id === id));
   const panelOrder = [...presentation.open].reverse().concat(presentation.ids.filter(id => !presentation.open.includes(id)));
   return <div className="thread-status-region" data-testid="thread-status" aria-label={t("thread.status.label")}>
     <div className="thread-status">
@@ -86,14 +110,11 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
     <div className={`thread-status-row${presentation.open.length ? " has-details" : ""}`} role="group" aria-label={t("thread.status.label")}>
       {orderedItems.map(item => <button key={item.id} ref={node => { triggers.current[item.id] = node; }} type="button"
         data-status-section={item.id} className={`thread-status-trigger${item.attention ? " needs-attention" : ""}`}
-        aria-label={item.label} title={item.label} aria-expanded={presentation.open.includes(item.id)} aria-controls={`${panelPrefix}-${item.id}`}
+        aria-label={item.label} title={item.id === "questions" ? `${item.label}\n${t("composer.questions.hint")}` : item.label}
+        aria-expanded={presentation.open.includes(item.id)} aria-controls={`${panelPrefix}-${item.id}`}
         onClick={() => toggle(item.id)}>
         <span className={`codicon ${item.icon}`} aria-hidden="true" /><span className="thread-status-label">{item.label}</span>
       </button>)}
-      {tasks && ids.includes("tasks") ? <button type="button" className="composer-task-manage composer-status-icon"
-        title={t("composer.tasks.manage")} aria-label={t("composer.tasks.manage")} onClick={tasks.onManage}>
-        <span className="codicon codicon-settings-gear" aria-hidden="true" />
-      </button> : null}
       </div>
       <span className="thread-status-announcement" role="status" aria-live="polite">{orderedItems.map(item => item.label).join(" · ")}</span>
     </div>

@@ -33,12 +33,27 @@ for (const [page, title] of [['connections', 'gateway.control.connections'], ['c
 
 registerAction2(class extends Action2 {
   constructor() { super({ id: 'boxteam.gateway.menu', title: { value: t('gateway.control.connections'), original: 'Remote Connections' }, f1: false }); }
-  async run(accessor: ServicesAccessor): Promise<void> {
+  async run(accessor: ServicesAccessor, connectionIds?: readonly string[]): Promise<void> {
     const quick = accessor.get(IQuickInputService), commands = accessor.get(ICommandService);
     await workspaceContext.ensureReady();
     const lifetime = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
     try {
       const targets = await listManagementTargets(lifetime.signal); lifetime.check();
+      if (connectionIds) {
+        const connections = targets.filter(target => target.gateway_connection_id && connectionIds.includes(target.gateway_connection_id));
+        if (!connections.length) throw new Error(t('gateway.connections.ownerUnavailable'));
+        const target = connections.length === 1 ? connections[0] : (await quick.pick(connections.map(connection => ({
+          label: connection.name, description: connection.ssh_config_host ?? connection.host,
+          detail: connection.connection_error, connection,
+        })), { title: t('statusbar.connectionRemoteHint') }, lifetime.token))?.connection;
+        lifetime.check();
+        if (target?.gateway_connection_id) {
+          await commands.executeCommand('boxteam.settings.openTarget', managementGateway('settings', lifetime.entryGatewayId),
+            { source_scope: 'gateway' }, { settingsCategory: 'connections', managementPage: 'connections',
+              revealConnection: { id: target.gateway_connection_id } });
+        }
+        return;
+      }
       const choices = [
         { label: '$(plug) ' + t('gateway.control.connections'), command: 'boxteam.gateway.connections', target: undefined as ManagementTarget | undefined },
         { label: '$(shield) ' + t('gateway.control.connectionsAndCredentials'), command: 'boxteam.gateway.credentials', target: undefined },

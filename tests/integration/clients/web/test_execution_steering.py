@@ -38,6 +38,8 @@ async def test_two_clients_steer_same_execution_and_reconnect(
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
 ) -> None:
     client, context, workspace, provider = metadata_case
+    # 两个浏览器同时进入产品页前，先等本次隔离工作区的冷启动完成。
+    (await client.get("/api/v1/workspace")).raise_for_status()
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "补充执行验收需要 Chromium"
     config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text())

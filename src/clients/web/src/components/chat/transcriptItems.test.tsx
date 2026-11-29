@@ -84,6 +84,9 @@ describe("standalone internal execution display", () => {
       display_items: [], response_items: [placeholder] }], true)
       .find(item => item.kind === "context_event");
     expect(initial).toBeDefined();
+    const sharedBoundary = chatTranscriptItems([turn("next-turn", 1, 2, 2, 2)], [{ ...internalExecution,
+      display_items: [], response_items: [placeholder] }], true);
+    expect(sharedBoundary.map(item => item.kind)).toEqual(["execution_header", "context_event", "turn"]);
     for (const notices of [[placeholder, positioned], [positioned, placeholder]]) {
       const items = chatTranscriptItems([turn("other-turn", 1, 5, 5, 5)], [{ ...internalExecution,
         display_items: [], response_items: [...notices, answer] }], true);

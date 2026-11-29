@@ -17,7 +17,7 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   await openWorkbench(page, fixture.baseUrl);
-  await selectThread(page, fixture.owner, 0);
+  const thread = await selectThread(page, fixture.owner, 0);
   const initialization = await page.evaluate(async (expectedOwner) => {
     const credential = await fetch("/api/gateway/auth/local-credential");
     assertResponse(credential);
@@ -58,7 +58,21 @@ try {
   await objective.fill("同一owner的编辑目标");
   await goalEditor.getByRole("button", { name: "保存 Goal", exact: true }).click();
   await panel.getByRole("button", { name: /同一owner的编辑目标/ }).waitFor();
-  let linked = await sessionTasks(page, fixture.owner, 0);
+  const editorTabs = page.locator(".editor-group-container .tab[role=tab]");
+  const initialTabCount = await editorTabs.count();
+  const status = thread.getByTestId("thread-status");
+  const manage = status.getByRole("button", { name: "管理任务", exact: true });
+  await expect(manage).toBeHidden();
+  await status.getByRole("button", { name: /^持续任务 \d+$/ }).click();
+  await status.locator(".composer-task-row").filter({ hasText: "同一owner的编辑目标" })
+    .getByRole("button", { name: "查看任务详情", exact: true }).click();
+  let linked = thread.getByRole("region", { name: "当前会话关联任务", exact: true });
+  await expect(thread.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(linked.getByRole("heading", { name: "同一owner的编辑目标", exact: true })).toBeVisible();
+  await expect(editorTabs).toHaveCount(initialTabCount);
+  await page.screenshot({ path: path.join(artifacts, "composer-task-details.png") });
+  await manage.click();
+  await expect(linked.getByRole("heading", { name: "同一owner的编辑目标", exact: true })).toHaveCount(0);
   await linked.getByRole("button", { name: "同一owner的编辑目标", exact: true }).waitFor();
   for (const [title, field] of [["脚本条件", "程序"], ["模型判断", "判断说明"], ["自定义", "触发方式"]]) {
     await panel.getByRole("button", { name: "新建持久任务", exact: true }).click();

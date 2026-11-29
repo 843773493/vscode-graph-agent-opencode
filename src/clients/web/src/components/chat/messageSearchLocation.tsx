@@ -1,5 +1,6 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
+import type { ConversationView } from "../../types/frontend";
 import type { TurnMessageLocationDTO, TurnToolResultDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 
 export const MessageSearchLocationContext = React.createContext<{
@@ -24,15 +25,19 @@ export function messageRangeOffsets(content: string, start: number, end: number)
 }
 
 /** 本次已核验的原文属于当前 Turn；关闭即释放，不进入时间线缓存或持久展示态。 */
-export function MessageSearchLocation({ turnId, itemId }: { turnId?: string; itemId?: string }): React.ReactNode {
+export function MessageSearchLocation({ turnId, itemId, role = "tool", supplementalInputs, children }: {
+  turnId?: string; itemId?: string; role?: "tool" | "user";
+  supplementalInputs?: ConversationView["supplementalInputs"];
+  children?: React.ReactNode;
+}): React.ReactNode {
   const { message, close, onMount } = React.useContext(MessageSearchLocationContext);
   // 工具原文要等嵌套详情展开后才挂载，不能只依赖外层 Turn 的挂载通知。
   const markRef = React.useCallback((element: HTMLElement | null) => {
     if (element) onMount();
   }, [onMount, message]);
-  if (!message) return null;
-  if (itemId ? message.role !== "tool" || message.reference?.item_id !== itemId
-    : message.role === "tool" || message.turn_id !== turnId) return null;
+  if (!message || (itemId ? message.role !== role || message.reference?.item_id !== itemId
+    : message.role === "tool" || message.turn_id !== turnId || supplementalInputs?.some(
+      input => input.steer?.item_id === message.reference?.item_id))) return children ?? null;
   const { reference, content } = message;
   if (!reference) throw new Error("消息原文缺少已核验的位置引用");
   const [start, end] = messageRangeOffsets(content, reference.start_codepoint, reference.end_codepoint);

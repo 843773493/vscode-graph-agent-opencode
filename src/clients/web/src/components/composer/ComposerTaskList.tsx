@@ -16,7 +16,7 @@ export interface ComposerTasks {
 }
 
 /** 复用会话已有订阅与任务命令；这里只管理展开、菜单和操作反馈。 */
-export default function ComposerTaskList({ items, loaded, error, onAction }: Omit<ComposerTasks, "onManage">) {
+export default function ComposerTaskList({ items, loaded, error, onAction, onManage }: ComposerTasks) {
   const report = useContext(ComposerDiagnosticsContext);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -60,6 +60,7 @@ export default function ComposerTaskList({ items, loaded, error, onAction }: Omi
         </div>;
       })}
     </div>
+    <button type="button" className="composer-task-manage" onClick={onManage}>{t("composer.tasks.manage")}</button>
     <AnchoredOverlay open={Boolean(menu)} anchorRef={anchor} placement="top-end" manageFocus onClose={() => setMenu(null)}>
       {menu ? <div className="composer-view-menu" role="menu" aria-label={t("composer.status.more")} onKeyDown={event => {
         if (event.key === "Escape") {

@@ -347,6 +347,44 @@ export interface GatewayDiagnosticLogDTO {
   size_bytes?: number | undefined;
   updated_at?: string | undefined;
   error?: string | undefined;
+  position: GatewayDiagnosticLogPositionDTO | undefined;
+}
+
+export interface GatewayDiagnosticLogRangeDTO {
+  file_id: string;
+  start_offset: number;
+  end_offset: number;
+  start_cursor: string;
+  end_cursor: string;
+}
+
+export interface GatewayDiagnosticLogCutDTO {
+  offset: number;
+  codepoint: number;
+  cursor: string;
+}
+
+export interface GatewayDiagnosticLogPositionDTO {
+  range: GatewayDiagnosticLogRangeDTO | undefined;
+  observation_id: string;
+  cuts: GatewayDiagnosticLogCutDTO[];
+}
+
+export interface GatewayDiagnosticLogHistoryRequest {
+  log_id: string;
+  workspace_id?: string | undefined;
+  cursor: string;
+  direction: string;
+  floor_offset?: number | undefined;
+}
+
+export interface GatewayDiagnosticLogWindowDTO {
+  gateway_id: string;
+  log_id: string;
+  workspace_id?: string | undefined;
+  text: string;
+  range: GatewayDiagnosticLogRangeDTO | undefined;
+  has_newer: boolean;
 }
 
 export interface GatewayDiagnosticWorkspaceDTO {
@@ -528,12 +566,20 @@ export interface GatewayDiagnosticLogQueryResultDTO {
 export interface GatewayDiagnosticLogLocateRequest {
   scope: GatewayDiagnosticLogQueryScopeDTO | undefined;
   reference: GatewayDiagnosticLogReferenceDTO | undefined;
+  include_context?: boolean | undefined;
 }
 
 export interface GatewayDiagnosticLogLocationDTO {
   source: GatewayDiagnosticLogQuerySourceDTO | undefined;
   reference: GatewayDiagnosticLogReferenceDTO | undefined;
-  text: string;
+  text?: string | undefined;
+  window: GatewayDiagnosticLogWindowDTO | undefined;
+  selection: GatewayDiagnosticLogSelectionDTO | undefined;
+}
+
+export interface GatewayDiagnosticLogSelectionDTO {
+  start_codepoint: number;
+  end_codepoint: number;
 }
 
 export interface GatewayDirectoryEntryDTO {
@@ -3164,6 +3210,7 @@ function createBaseGatewayDiagnosticLogDTO(): GatewayDiagnosticLogDTO {
     size_bytes: undefined,
     updated_at: undefined,
     error: undefined,
+    position: undefined,
   };
 }
 
@@ -3183,6 +3230,7 @@ export const GatewayDiagnosticLogDTO: MessageFns<GatewayDiagnosticLogDTO> = {
       size_bytes: isSet(object.size_bytes) ? globalThis.Number(object.size_bytes) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      position: isSet(object.position) ? GatewayDiagnosticLogPositionDTO.fromJSON(object.position) : undefined,
     };
   },
 
@@ -3227,6 +3275,9 @@ export const GatewayDiagnosticLogDTO: MessageFns<GatewayDiagnosticLogDTO> = {
     if (message.error !== undefined) {
       obj.error = message.error;
     }
+    if (message.position !== undefined) {
+      obj.position = GatewayDiagnosticLogPositionDTO.toJSON(message.position);
+    }
     return obj;
   },
 
@@ -3248,6 +3299,253 @@ export const GatewayDiagnosticLogDTO: MessageFns<GatewayDiagnosticLogDTO> = {
     message.size_bytes = object.size_bytes ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
     message.error = object.error ?? undefined;
+    message.position = (object.position !== undefined && object.position !== null)
+      ? GatewayDiagnosticLogPositionDTO.fromPartial(object.position)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayDiagnosticLogRangeDTO(): GatewayDiagnosticLogRangeDTO {
+  return { file_id: "", start_offset: 0, end_offset: 0, start_cursor: "", end_cursor: "" };
+}
+
+export const GatewayDiagnosticLogRangeDTO: MessageFns<GatewayDiagnosticLogRangeDTO> = {
+  fromJSON(object: any): GatewayDiagnosticLogRangeDTO {
+    return {
+      file_id: isSet(object.file_id) ? globalThis.String(object.file_id) : "",
+      start_offset: isSet(object.start_offset) ? globalThis.Number(object.start_offset) : 0,
+      end_offset: isSet(object.end_offset) ? globalThis.Number(object.end_offset) : 0,
+      start_cursor: isSet(object.start_cursor) ? globalThis.String(object.start_cursor) : "",
+      end_cursor: isSet(object.end_cursor) ? globalThis.String(object.end_cursor) : "",
+    };
+  },
+
+  toJSON(message: GatewayDiagnosticLogRangeDTO): unknown {
+    const obj: any = {};
+    if (message.file_id !== "") {
+      obj.file_id = message.file_id;
+    }
+    if (message.start_offset !== 0) {
+      obj.start_offset = Math.round(message.start_offset);
+    }
+    if (message.end_offset !== 0) {
+      obj.end_offset = Math.round(message.end_offset);
+    }
+    if (message.start_cursor !== "") {
+      obj.start_cursor = message.start_cursor;
+    }
+    if (message.end_cursor !== "") {
+      obj.end_cursor = message.end_cursor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayDiagnosticLogRangeDTO>, I>>(base?: I): GatewayDiagnosticLogRangeDTO {
+    return GatewayDiagnosticLogRangeDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayDiagnosticLogRangeDTO>, I>>(object: I): GatewayDiagnosticLogRangeDTO {
+    const message = createBaseGatewayDiagnosticLogRangeDTO();
+    message.file_id = object.file_id ?? "";
+    message.start_offset = object.start_offset ?? 0;
+    message.end_offset = object.end_offset ?? 0;
+    message.start_cursor = object.start_cursor ?? "";
+    message.end_cursor = object.end_cursor ?? "";
+    return message;
+  },
+};
+
+function createBaseGatewayDiagnosticLogCutDTO(): GatewayDiagnosticLogCutDTO {
+  return { offset: 0, codepoint: 0, cursor: "" };
+}
+
+export const GatewayDiagnosticLogCutDTO: MessageFns<GatewayDiagnosticLogCutDTO> = {
+  fromJSON(object: any): GatewayDiagnosticLogCutDTO {
+    return {
+      offset: isSet(object.offset) ? globalThis.Number(object.offset) : 0,
+      codepoint: isSet(object.codepoint) ? globalThis.Number(object.codepoint) : 0,
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : "",
+    };
+  },
+
+  toJSON(message: GatewayDiagnosticLogCutDTO): unknown {
+    const obj: any = {};
+    if (message.offset !== 0) {
+      obj.offset = Math.round(message.offset);
+    }
+    if (message.codepoint !== 0) {
+      obj.codepoint = Math.round(message.codepoint);
+    }
+    if (message.cursor !== "") {
+      obj.cursor = message.cursor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayDiagnosticLogCutDTO>, I>>(base?: I): GatewayDiagnosticLogCutDTO {
+    return GatewayDiagnosticLogCutDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayDiagnosticLogCutDTO>, I>>(object: I): GatewayDiagnosticLogCutDTO {
+    const message = createBaseGatewayDiagnosticLogCutDTO();
+    message.offset = object.offset ?? 0;
+    message.codepoint = object.codepoint ?? 0;
+    message.cursor = object.cursor ?? "";
+    return message;
+  },
+};
+
+function createBaseGatewayDiagnosticLogPositionDTO(): GatewayDiagnosticLogPositionDTO {
+  return { range: undefined, observation_id: "", cuts: [] };
+}
+
+export const GatewayDiagnosticLogPositionDTO: MessageFns<GatewayDiagnosticLogPositionDTO> = {
+  fromJSON(object: any): GatewayDiagnosticLogPositionDTO {
+    return {
+      range: isSet(object.range) ? GatewayDiagnosticLogRangeDTO.fromJSON(object.range) : undefined,
+      observation_id: isSet(object.observation_id) ? globalThis.String(object.observation_id) : "",
+      cuts: globalThis.Array.isArray(object?.cuts)
+        ? object.cuts.map((e: any) => GatewayDiagnosticLogCutDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: GatewayDiagnosticLogPositionDTO): unknown {
+    const obj: any = {};
+    if (message.range !== undefined) {
+      obj.range = GatewayDiagnosticLogRangeDTO.toJSON(message.range);
+    }
+    if (message.observation_id !== "") {
+      obj.observation_id = message.observation_id;
+    }
+    if (message.cuts?.length) {
+      obj.cuts = message.cuts.map((e) => GatewayDiagnosticLogCutDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayDiagnosticLogPositionDTO>, I>>(base?: I): GatewayDiagnosticLogPositionDTO {
+    return GatewayDiagnosticLogPositionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayDiagnosticLogPositionDTO>, I>>(
+    object: I,
+  ): GatewayDiagnosticLogPositionDTO {
+    const message = createBaseGatewayDiagnosticLogPositionDTO();
+    message.range = (object.range !== undefined && object.range !== null)
+      ? GatewayDiagnosticLogRangeDTO.fromPartial(object.range)
+      : undefined;
+    message.observation_id = object.observation_id ?? "";
+    message.cuts = object.cuts?.map((e) => GatewayDiagnosticLogCutDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseGatewayDiagnosticLogHistoryRequest(): GatewayDiagnosticLogHistoryRequest {
+  return { log_id: "", workspace_id: undefined, cursor: "", direction: "", floor_offset: undefined };
+}
+
+export const GatewayDiagnosticLogHistoryRequest: MessageFns<GatewayDiagnosticLogHistoryRequest> = {
+  fromJSON(object: any): GatewayDiagnosticLogHistoryRequest {
+    return {
+      log_id: isSet(object.log_id) ? globalThis.String(object.log_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : "",
+      direction: isSet(object.direction) ? globalThis.String(object.direction) : "",
+      floor_offset: isSet(object.floor_offset) ? globalThis.Number(object.floor_offset) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayDiagnosticLogHistoryRequest): unknown {
+    const obj: any = {};
+    if (message.log_id !== "") {
+      obj.log_id = message.log_id;
+    }
+    if (message.workspace_id !== undefined) {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.cursor !== "") {
+      obj.cursor = message.cursor;
+    }
+    if (message.direction !== "") {
+      obj.direction = message.direction;
+    }
+    if (message.floor_offset !== undefined) {
+      obj.floor_offset = Math.round(message.floor_offset);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayDiagnosticLogHistoryRequest>, I>>(
+    base?: I,
+  ): GatewayDiagnosticLogHistoryRequest {
+    return GatewayDiagnosticLogHistoryRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayDiagnosticLogHistoryRequest>, I>>(
+    object: I,
+  ): GatewayDiagnosticLogHistoryRequest {
+    const message = createBaseGatewayDiagnosticLogHistoryRequest();
+    message.log_id = object.log_id ?? "";
+    message.workspace_id = object.workspace_id ?? undefined;
+    message.cursor = object.cursor ?? "";
+    message.direction = object.direction ?? "";
+    message.floor_offset = object.floor_offset ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayDiagnosticLogWindowDTO(): GatewayDiagnosticLogWindowDTO {
+  return { gateway_id: "", log_id: "", workspace_id: undefined, text: "", range: undefined, has_newer: false };
+}
+
+export const GatewayDiagnosticLogWindowDTO: MessageFns<GatewayDiagnosticLogWindowDTO> = {
+  fromJSON(object: any): GatewayDiagnosticLogWindowDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      log_id: isSet(object.log_id) ? globalThis.String(object.log_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      text: isSet(object.text) ? globalThis.String(object.text) : "",
+      range: isSet(object.range) ? GatewayDiagnosticLogRangeDTO.fromJSON(object.range) : undefined,
+      has_newer: isSet(object.has_newer) ? globalThis.Boolean(object.has_newer) : false,
+    };
+  },
+
+  toJSON(message: GatewayDiagnosticLogWindowDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.log_id !== "") {
+      obj.log_id = message.log_id;
+    }
+    if (message.workspace_id !== undefined) {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.text !== "") {
+      obj.text = message.text;
+    }
+    if (message.range !== undefined) {
+      obj.range = GatewayDiagnosticLogRangeDTO.toJSON(message.range);
+    }
+    if (message.has_newer !== false) {
+      obj.has_newer = message.has_newer;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayDiagnosticLogWindowDTO>, I>>(base?: I): GatewayDiagnosticLogWindowDTO {
+    return GatewayDiagnosticLogWindowDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayDiagnosticLogWindowDTO>, I>>(
+    object: I,
+  ): GatewayDiagnosticLogWindowDTO {
+    const message = createBaseGatewayDiagnosticLogWindowDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.log_id = object.log_id ?? "";
+    message.workspace_id = object.workspace_id ?? undefined;
+    message.text = object.text ?? "";
+    message.range = (object.range !== undefined && object.range !== null)
+      ? GatewayDiagnosticLogRangeDTO.fromPartial(object.range)
+      : undefined;
+    message.has_newer = object.has_newer ?? false;
     return message;
   },
 };
@@ -4432,7 +4730,7 @@ export const GatewayDiagnosticLogQueryResultDTO: MessageFns<GatewayDiagnosticLog
 };
 
 function createBaseGatewayDiagnosticLogLocateRequest(): GatewayDiagnosticLogLocateRequest {
-  return { scope: undefined, reference: undefined };
+  return { scope: undefined, reference: undefined, include_context: undefined };
 }
 
 export const GatewayDiagnosticLogLocateRequest: MessageFns<GatewayDiagnosticLogLocateRequest> = {
@@ -4440,6 +4738,7 @@ export const GatewayDiagnosticLogLocateRequest: MessageFns<GatewayDiagnosticLogL
     return {
       scope: isSet(object.scope) ? GatewayDiagnosticLogQueryScopeDTO.fromJSON(object.scope) : undefined,
       reference: isSet(object.reference) ? GatewayDiagnosticLogReferenceDTO.fromJSON(object.reference) : undefined,
+      include_context: isSet(object.include_context) ? globalThis.Boolean(object.include_context) : undefined,
     };
   },
 
@@ -4450,6 +4749,9 @@ export const GatewayDiagnosticLogLocateRequest: MessageFns<GatewayDiagnosticLogL
     }
     if (message.reference !== undefined) {
       obj.reference = GatewayDiagnosticLogReferenceDTO.toJSON(message.reference);
+    }
+    if (message.include_context !== undefined) {
+      obj.include_context = message.include_context;
     }
     return obj;
   },
@@ -4469,12 +4771,13 @@ export const GatewayDiagnosticLogLocateRequest: MessageFns<GatewayDiagnosticLogL
     message.reference = (object.reference !== undefined && object.reference !== null)
       ? GatewayDiagnosticLogReferenceDTO.fromPartial(object.reference)
       : undefined;
+    message.include_context = object.include_context ?? undefined;
     return message;
   },
 };
 
 function createBaseGatewayDiagnosticLogLocationDTO(): GatewayDiagnosticLogLocationDTO {
-  return { source: undefined, reference: undefined, text: "" };
+  return { source: undefined, reference: undefined, text: undefined, window: undefined, selection: undefined };
 }
 
 export const GatewayDiagnosticLogLocationDTO: MessageFns<GatewayDiagnosticLogLocationDTO> = {
@@ -4482,7 +4785,9 @@ export const GatewayDiagnosticLogLocationDTO: MessageFns<GatewayDiagnosticLogLoc
     return {
       source: isSet(object.source) ? GatewayDiagnosticLogQuerySourceDTO.fromJSON(object.source) : undefined,
       reference: isSet(object.reference) ? GatewayDiagnosticLogReferenceDTO.fromJSON(object.reference) : undefined,
-      text: isSet(object.text) ? globalThis.String(object.text) : "",
+      text: isSet(object.text) ? globalThis.String(object.text) : undefined,
+      window: isSet(object.window) ? GatewayDiagnosticLogWindowDTO.fromJSON(object.window) : undefined,
+      selection: isSet(object.selection) ? GatewayDiagnosticLogSelectionDTO.fromJSON(object.selection) : undefined,
     };
   },
 
@@ -4494,8 +4799,14 @@ export const GatewayDiagnosticLogLocationDTO: MessageFns<GatewayDiagnosticLogLoc
     if (message.reference !== undefined) {
       obj.reference = GatewayDiagnosticLogReferenceDTO.toJSON(message.reference);
     }
-    if (message.text !== "") {
+    if (message.text !== undefined) {
       obj.text = message.text;
+    }
+    if (message.window !== undefined) {
+      obj.window = GatewayDiagnosticLogWindowDTO.toJSON(message.window);
+    }
+    if (message.selection !== undefined) {
+      obj.selection = GatewayDiagnosticLogSelectionDTO.toJSON(message.selection);
     }
     return obj;
   },
@@ -4513,7 +4824,51 @@ export const GatewayDiagnosticLogLocationDTO: MessageFns<GatewayDiagnosticLogLoc
     message.reference = (object.reference !== undefined && object.reference !== null)
       ? GatewayDiagnosticLogReferenceDTO.fromPartial(object.reference)
       : undefined;
-    message.text = object.text ?? "";
+    message.text = object.text ?? undefined;
+    message.window = (object.window !== undefined && object.window !== null)
+      ? GatewayDiagnosticLogWindowDTO.fromPartial(object.window)
+      : undefined;
+    message.selection = (object.selection !== undefined && object.selection !== null)
+      ? GatewayDiagnosticLogSelectionDTO.fromPartial(object.selection)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayDiagnosticLogSelectionDTO(): GatewayDiagnosticLogSelectionDTO {
+  return { start_codepoint: 0, end_codepoint: 0 };
+}
+
+export const GatewayDiagnosticLogSelectionDTO: MessageFns<GatewayDiagnosticLogSelectionDTO> = {
+  fromJSON(object: any): GatewayDiagnosticLogSelectionDTO {
+    return {
+      start_codepoint: isSet(object.start_codepoint) ? globalThis.Number(object.start_codepoint) : 0,
+      end_codepoint: isSet(object.end_codepoint) ? globalThis.Number(object.end_codepoint) : 0,
+    };
+  },
+
+  toJSON(message: GatewayDiagnosticLogSelectionDTO): unknown {
+    const obj: any = {};
+    if (message.start_codepoint !== 0) {
+      obj.start_codepoint = Math.round(message.start_codepoint);
+    }
+    if (message.end_codepoint !== 0) {
+      obj.end_codepoint = Math.round(message.end_codepoint);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayDiagnosticLogSelectionDTO>, I>>(
+    base?: I,
+  ): GatewayDiagnosticLogSelectionDTO {
+    return GatewayDiagnosticLogSelectionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayDiagnosticLogSelectionDTO>, I>>(
+    object: I,
+  ): GatewayDiagnosticLogSelectionDTO {
+    const message = createBaseGatewayDiagnosticLogSelectionDTO();
+    message.start_codepoint = object.start_codepoint ?? 0;
+    message.end_codepoint = object.end_codepoint ?? 0;
     return message;
   },
 };

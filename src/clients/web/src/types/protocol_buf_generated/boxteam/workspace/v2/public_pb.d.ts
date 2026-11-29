@@ -5048,6 +5048,13 @@ export declare type ExecutionSteerReceiptDTO = Message<"boxteam.workspace.v2.Exe
    * @generated from field: optional string model_call_id = 14;
    */
   modelCallId?: string | undefined;
+
+  /**
+   * 接收时已经登记的最后一次调用，区别于首次采用该补充输入的调用。
+   *
+   * @generated from field: optional string after_model_call_id = 15;
+   */
+  afterModelCallId?: string | undefined;
 };
 
 /**
@@ -14938,6 +14945,11 @@ export declare type TurnUserMessageDTO = Message<"boxteam.workspace.v2.TurnUserM
    * @generated from field: optional boxteam.workspace.v2.ExecutionSteerReceiptDTO steer = 7;
    */
   steer?: ExecutionSteerReceiptDTO | undefined;
+
+  /**
+   * @generated from field: optional int64 logical_item_ordinal = 8;
+   */
+  logicalItemOrdinal?: bigint | undefined;
 };
 
 /**
@@ -14981,6 +14993,11 @@ export declare type TurnUserMessageSummaryDTO = Message<"boxteam.workspace.v2.Tu
    * @generated from field: optional boxteam.workspace.v2.ExecutionSteerReceiptDTO steer = 6;
    */
   steer?: ExecutionSteerReceiptDTO | undefined;
+
+  /**
+   * @generated from field: optional int64 logical_item_ordinal = 7;
+   */
+  logicalItemOrdinal?: bigint | undefined;
 };
 
 /**
@@ -18065,6 +18082,11 @@ export declare type ThreadItemLocationDTO = Message<"boxteam.workspace.v2.Thread
    * @generated from field: int64 byte_length = 9;
    */
   byteLength: bigint;
+
+  /**
+   * @generated from field: optional string turn_scope = 10;
+   */
+  turnScope?: string | undefined;
 };
 
 /**

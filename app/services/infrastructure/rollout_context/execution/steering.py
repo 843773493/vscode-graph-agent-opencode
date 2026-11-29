@@ -28,8 +28,10 @@ from app.services.infrastructure.rollout_context.storage.transaction import stri
 
 _STEER_RECEIPT_SELECT = (
     "SELECT s.operation_id,e.session_id,e.thread_id,s.execution_id,e.job_id,e.turn_id,"
-    "s.message_id,s.item_id,s.submission_hash,s.status,s.revision,s.created_at,s.reason,s.assembly_id,s.model_call_id "
+    "s.message_id,s.item_id,s.submission_hash,s.status,s.revision,s.created_at,s.reason,s.assembly_id,s.model_call_id,"
+    "json_extract(accepted.metadata_json,'$.after_model_call_id') "
     "FROM execution_steers s JOIN executions e ON e.execution_id=s.execution_id "
+    "JOIN storage_commits accepted ON accepted.commit_id=s.accepted_commit_id "
     "WHERE s.checkpoint_ns=? AND e.session_id=? AND e.thread_id=? "
 )
 
@@ -195,11 +197,18 @@ class RolloutExecutionSteeringMixin:
                 projection_identity=ItemProjectionIdentity(projection_message_id=message_id),
                 turn_id=turn_id, turn_scope=TurnScope.TURN_MEMBER, wire_role="user", extensions=extensions,
             )
+            # 正在流出的内容可能在补充输入之后才封存。冻结实际调用边界，应用回执不改变它。
+            preceding_model = connection.execute(
+                "SELECT model_call_id FROM model_calls WHERE execution_id=? ORDER BY attempt DESC LIMIT 1",
+                (execution_id,),
+            ).fetchone()
+            after_model_call_id = preceding_model[0] if preceding_model else None
             commit_id, _ = self._storage._append_v2_records_transaction(
                 connection, thread_id, checkpoint_ns, (item,), session_id=session_id,
                 commit_kind=CommitKind.ITEM_CONVERGENCE.value, subject_id=item.item_id,
                 idempotency_key=f"steer:{operation_id}", begin_transaction=False,
-                metadata={"operation_id": operation_id, "execution_id": execution_id},
+                metadata={"operation_id": operation_id, "execution_id": execution_id,
+                          "after_model_call_id": after_model_call_id},
             )
             self._storage._bind_canonical_item_execution(connection, item_id=item.item_id, execution_id=execution_id)
             timestamp = utc_now_text()
@@ -231,7 +240,7 @@ class RolloutExecutionSteeringMixin:
             self._storage._commit_connection(connection)
             return ExecutionSteerReceipt(
                 operation_id, session_id, thread_id, execution_id, job_id, turn_id, message_id, item.item_id,
-                submission_hash, "pending", revision, timestamp,
+                submission_hash, "pending", revision, timestamp, after_model_call_id=after_model_call_id,
             )
 
     def bind_steer_in_assembly(self, connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot,

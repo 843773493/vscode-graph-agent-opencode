@@ -10,11 +10,12 @@ import {
 import { errorMessage } from "../../utils/errorMessage";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
+import type { ThreadSystemNotice } from "../../state/threadStatus";
 
 /** 失败输入独立编辑，不覆盖用户后来写下的 Composer 草稿。 */
 export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, teamId }: {
   owner: MessageSubmissionOwner | null; port: number; onAccepted: () => void;
-  render?: (state: { count: number; attention: boolean; content: React.ReactNode }) => React.ReactNode;
+  render?: (state: { count: number; attention: boolean; content: React.ReactNode; rejection?: ThreadSystemNotice }) => React.ReactNode;
   /** 团队面板观察本团队发出的补充输入，包括原执行结束后仍待处理的回执。 */
   teamId?: string;
 }) {
@@ -176,5 +177,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
       </div> : null}
     </AnchoredOverlay>
   </div>;
-  return render ? render({ count: records.length, attention, content }) : content;
+  const rejected = records.findLast(record => record.state === "rejected");
+  return render ? render({ count: records.length, attention, content,
+    rejection: rejected ? { kind: "submission", message: rejected.error ?? "" } : undefined }) : content;
 }

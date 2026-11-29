@@ -135,6 +135,7 @@ export interface ConversationView {
     failure: MessageStreamState["failure"];
     protocolError?: MessageStreamState["protocolError"];
     activeState?: MessageStreamState["activeState"];
+    modelCalls?: MessageStreamState["modelCalls"];
     recovery?: MessageStreamState["recovery"];
     activities?: MessageStreamState["activities"];
     resumable: boolean;

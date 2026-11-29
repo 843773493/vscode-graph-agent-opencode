@@ -3,7 +3,7 @@ import type { AttachmentRef, Message, TurnResponseItem } from "../../types/backe
 export type TimelineItem = {
   responseSources?: Array<{ id: string; kind: string; source: TurnResponseItem["source"]; projection?: TurnResponseItem["projection"]; final?: boolean; tool_call_id?: string | null }>;
 } & (
-  | { kind: "context_event"; id: string; notices: TurnResponseItem[] }
+  | { kind: "context_event"; id: string; notices: TurnResponseItem[]; position: TurnResponseItem }
   | {
       kind: "message";
       id: string;

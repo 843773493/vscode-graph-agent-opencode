@@ -26,7 +26,7 @@ test("统一展示 Goal 与条件任务；行内按钮仅图标，暂停和详�
   act(() => { renderer = create(<ComposerTaskList {...base} onAction={async (...args) => { calls.push(args); }} />); });
   expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(2);
   expect(row(renderer, "goal").findAllByProps({ "aria-label": "暂停任务" })).toHaveLength(0);
-  for (const control of renderer.root.findAllByType("button")) {
+  for (const control of [row(renderer, "goal"), row(renderer, "scheduled")].flatMap(item => item.findAllByType("button"))) {
     expect(control.props.title).toBe(control.props["aria-label"]);
     expect(control.children.filter(child => typeof child === "string")).toHaveLength(0);
   }

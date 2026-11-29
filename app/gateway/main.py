@@ -35,6 +35,8 @@ from app.schemas.search_federation import (
 )
 
 configure_application_logging(service="gateway")
+# 日志文件本身可能是 Gateway 的输出去向，观察通知不能写回被观察文件。
+logging.getLogger("watchfiles").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 

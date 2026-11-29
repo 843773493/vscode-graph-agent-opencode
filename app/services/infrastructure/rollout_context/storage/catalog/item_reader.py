@@ -26,7 +26,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     validate_stored_commit,
 )
 
-ItemInspectionMetadata = tuple[str, str | None, str | None, str | None, str | None, str | None, str, str, int]
+ItemInspectionMetadata = tuple[str, str | None, str | None, str | None, str | None, str | None, str, str, int, str | None]
 
 # 与正文 locator 同次查询提交和 owner；按 item 主键选集做索引连接，不扫描未消费历史。
 CATALOG_READ_COLUMNS = (
@@ -214,7 +214,7 @@ def inspect_item_metadata(connection: sqlite3.Connection, view_id: str, *, item_
         "notice.model_call_id,CASE WHEN item.semantic_kind IN ('user_input','task_input') THEN execution.first_model_call_id END),"
         "COALESCE(json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id'),"
         "(SELECT message_id FROM messages WHERE jsonl_offset=item.jsonl_offset AND jsonl_length=item.jsonl_length LIMIT 1)),"
-        "item.semantic_kind,item.content_hash,item.jsonl_length "
+        "item.semantic_kind,item.content_hash,item.jsonl_length,item.turn_scope "
         "FROM candidate JOIN item_catalog item ON item.item_id=candidate.item_id "
         "LEFT JOIN notice_call notice ON 1=1 "
         "LEFT JOIN executions execution ON execution.execution_id=COALESCE(notice.execution_id,item.execution_id) "

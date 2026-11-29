@@ -422,15 +422,18 @@ class TurnProjectionReadMixin:
         for row in connection.execute(
             "SELECT s.operation_id,e.session_id,e.thread_id,s.execution_id,e.job_id,e.turn_id,"
             "s.message_id,s.item_id,s.submission_hash,s.status,s.revision,s.created_at,"
-            "s.reason,s.assembly_id,s.model_call_id FROM execution_steers s "
+            "s.reason,s.assembly_id,s.model_call_id,json_extract(accepted.metadata_json,'$.after_model_call_id'),"
+            "member.logical_item_ordinal FROM execution_steers s "
             "JOIN executions e ON e.execution_id=s.execution_id "
+            "JOIN storage_commits accepted ON accepted.commit_id=s.accepted_commit_id "
+            "JOIN context_view_items member ON member.item_id=s.item_id AND member.view_id=? AND member.visible=1 "
             f"WHERE e.turn_id IN ({placeholders}) ORDER BY s.accepted_commit_id",
-            ids,
+            (view_id, *ids),
         ):
             require_historical_scope(connection, row[1], row[2],
                                      current_owner=(snapshot.session_id, snapshot.thread_id))
-            receipt = ExecutionSteerReceipt(*row)
-            result[receipt.turn_id]["steer_receipts"][receipt.message_id] = receipt
+            receipt = ExecutionSteerReceipt(*row[:-1])
+            result[receipt.turn_id]["steer_receipts"][receipt.message_id] = (receipt, row[-1])
         _merge_activity_items(result, tool_rows, activity_rows)
         tool_results = read_tool_result_summaries(connection, view_id, selected_ids)
         # 坐标来自相同轻索引，正文补读和任意分页均不重新猜组首或从页首计时。

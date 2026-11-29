@@ -1378,20 +1378,31 @@ test("上下文续页合并元数据且不改变正文、统计或 Turn 游标",
 });
 
 
-test("补充输入刷新不替换正文、阅读窗口和版本，旧回执不撤销已应用事实", () => {
+test("活动 Turn 增量合并补充输入和上下文标记，保留正文及阅读窗口", () => {
   const steer = { operation_id: "op-s1", session_id: SESSION_ID, thread_id: THREAD_ID,
     execution_id: "execution", job_id: "job", turn_id: "input", message_id: "supplement",
     item_id: "item-supplement", status: "applied", revision: 8, created_at: "2026-11-26T00:00:00Z" };
-  const original = { ...detail("input", 1), user_messages: [{ message_id: "root", content: "原要求", attachments: [], created_at: steer.created_at }] };
+  const response: TurnResponseItem = { id: "earlier-response", kind: "text", projection: "detail",
+    source: { message_sequence: 1 }, text: "上一段输出" };
+  const notice: TurnResponseItem = { id: "new-notice", kind: "context_notice", projection: "summary",
+    source: { message_sequence: 0 }, context_anchor: "before_model_call", context_model_call_id: "next-call",
+    context_anchor_ordinal: 5 };
+  const original = { ...detail("input", 1), response_items: [response],
+    user_messages: [{ message_id: "root", content: "原要求", attachments: [], created_at: steer.created_at }] };
   const page = { thread_id: THREAD_ID, source_view_id: original.source_view_id,
     source_view_revision: 1, projection_epoch: 1, items: [original], internal_executions: [],
     before_cursor: "older", after_cursor: "newer", has_before: true, has_after: true };
   const timeline = applyTurnHistoryPage(createSessionTurnTimeline(SCOPE_KEY), page, "around");
-  const incoming = { ...original, revision: 2, source_view_revision: 2, final_response: "",
+  const incoming = { ...original, revision: 2, source_view_revision: 2, final_response: "", response_items: [notice],
     user_messages: [...original.user_messages, { message_id: steer.message_id, content: "补充要求", attachments: [], created_at: steer.created_at, steer }] };
   const merged = applyTurnInputHistory(timeline, { ...page, items: [incoming], source_view_revision: 2 });
   expect(merged.turnsById.input.user_messages).toEqual(incoming.user_messages);
   expect(merged.turnsById.input).toMatchObject({ final_response: original.final_response });
+  expect(merged.turnsById.input.response_items).toEqual([response, notice]);
+  const updated = applyTurnInputHistory(merged, { ...page, items: [{ ...incoming, response_items: [
+    { ...notice, context_before_item_id: "next-output" },
+  ] }] });
+  expect(updated.turnsById.input.response_items).toEqual([response, { ...notice, context_before_item_id: "next-output" }]);
   expect([merged.beforeCursor, merged.afterCursor, merged.historyViewRevision, merged.turnsById.input.revision])
     .toEqual(["older", "newer", 1, 1]);
   const stale = { ...incoming, user_messages: incoming.user_messages.map(input => "steer" in input

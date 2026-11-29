@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { useState } from "react";

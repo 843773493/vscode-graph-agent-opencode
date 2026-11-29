@@ -24,11 +24,11 @@ function observe() {
   restores.push(() => watcher.mockRestore());
   return { publish: (data: GatewayManagementDirectoryDTO) => publish(data), watcher };
 }
-async function render(refresh = noop) {
+async function render(refresh = noop, reveal?: { id: string }) {
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(<WarmConfirmProvider><GatewayConnectionsPanel apiPort={8014} gatewayId="gateway_local" workspaces={[]}
-      revision={0} adding={false} onCloseAdd={() => {}} onAddRemoteGatewayConnection={noop} onRefresh={refresh}
+      revision={0} reveal={reveal} adding={false} onCloseAdd={() => {}} onAddRemoteGatewayConnection={noop} onRefresh={refresh}
       onRemoteGatewayReconnected={() => {}} onOpenConfiguration={noop} onOpenLogs={() => {}} onShowActions={() => {}} /></WarmConfirmProvider>);
     await flush();
   });
@@ -38,6 +38,15 @@ function sshList(path: string) {
   if (path === "/api/gateway/ssh-connections") return apiSuccessResponse({ config_path: "/test/config", items: [{ connection_id: "ssh-config:dev", source: "ssh_config", label: "dev", ssh_config_host: "dev" }] });
   if (path === "/api/gateway/ssh-connections/resolve") return apiSuccessResponse({ connection_id: "ssh-config:dev", source: "ssh_config", label: "dev", host: "dev.invalid", port: 22, username: "developer", ssh_config_host: "dev" });
 }
+
+test("查看指定连接时打开该连接的详情", async () => {
+  observe();
+  const renderer = await render(noop, { id: "rgw_config" });
+  try {
+    expect(renderer.root.findByType("h3").children).toEqual(["配置连接"]);
+    expect(button(renderer, "打开 Gateway 来源设置")).toBeDefined();
+  } finally { await act(async () => renderer.unmount()); }
+});
 
 test("改名只提交原连接修订；成功不补读目录，配置来源不出现手工编辑", async () => {
   observe();

@@ -243,9 +243,13 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
         if (event.type === 'page' && (event.page || event.diagnostic_logs)) {
           const logs = event.diagnostic_logs;
           const items: ResourceSearchItem[] = logs ? logs.items.map(hit => {
-            if (!hit.source || !hit.reference || !logs.scope) throw new Error(t('quickAccess.error.logMissingLocation'));
+            const searchScope = logs.scope;
+            if (!hit.source || !hit.reference || !searchScope) throw new Error(t('quickAccess.error.logMissingLocation'));
             const workspaces = hit.source.workspace_ids.map(id => ownerLabel({ gatewayId: logs.gateway_id, workspaceId: id }));
-            return { kind: 'log', location: { scope: logs.scope, reference: hit.reference },
+            const workspaceId = hit.source.workspace_ids.find(id => searchScope.workspace_ids.includes(id));
+            if (hit.source.source === 'workspace' && !workspaceId) throw new Error(t('quickAccess.error.logMissingLocation'));
+            const scope = workspaceId ? { ...searchScope, workspace_ids: [workspaceId] } : searchScope;
+            return { kind: 'log', location: { scope, reference: hit.reference },
               gatewayConnectionId: branch.diagnostics?.gateway_connection_id, title: hit.source.label,
               description: hit.preview.replace(/\s+/g, ' '),
               detail: `${gatewayLabel(logs.gateway_id)} · ${hit.source.source === 'gateway' ? t('quickAccess.gatewayControl') : t('quickAccess.managedProcess', workspaces.join(t('quickAccess.listSeparator')), workspaces.length > 1 ? t('quickAccess.sharedSourceSuffix') : '')} · ${formatNumber(hit.reference.line_start)}` };

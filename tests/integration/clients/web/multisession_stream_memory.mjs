@@ -67,7 +67,7 @@ async function sample(label, samples = result.samples) {
     if (walker) for (let candidate = walker.nextNode(); candidate; candidate = walker.nextNode()) {
       if (candidate.textContent.trim()) node = candidate;
     }
-    let tailVisible = false;
+    let tailVisible = false, tailGeometry;
     if (node?.nodeType === Node.TEXT_NODE && node.textContent.length) {
       const range = document.createRange();
       range.setStart(node, Math.max(0,node.textContent.trimEnd().length - 8));
@@ -76,6 +76,10 @@ async function sample(label, samples = result.samples) {
       const clip = text.closest('.chat-markdown-bounded') ?? text;
       const bounds = clip.getBoundingClientRect();
       const outer = scroller?.getBoundingClientRect();
+      tailGeometry = { textTop: rect.top, textBottom: rect.bottom, clipTop: bounds.top, clipBottom: bounds.bottom,
+        viewportTop: outer?.top, viewportBottom: outer?.bottom, clipScroll: clip.scrollTop,
+        actionBottom: answer?.querySelector('.chat-markdown-show-full')?.getBoundingClientRect().bottom,
+        itemBottom: answer?.closest('[data-item-index]')?.getBoundingClientRect().bottom };
       tailVisible = rect.top >= bounds.top - 2 && rect.bottom <= bounds.bottom + 2
         && !!outer && rect.top >= outer.top && rect.bottom <= outer.bottom;
     }
@@ -104,7 +108,7 @@ async function sample(label, samples = result.samples) {
         turnStatus: item.turnStatus, queueVersion: item.queueSnapshotVersion })),
       streamStates: state && [...state.messageStreamsByTurnStream.values()].map(item => ({
         turnId: item.turnId, status: item.streamStatus, connection: item.connectionStatus, error: item.protocolError })),
-      tailVisible,
+      tailVisible, tailGeometry,
       renderedTextChars: text?.textContent.length };
   }));
   const row = { label, at: Date.now(), heapUsed: metrics.JSHeapUsedSize, heapTotal: metrics.JSHeapTotalSize,
@@ -203,7 +207,13 @@ try {
   for (const owner of result.owners.slice(0, 2)) {
     const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
     await pane.getByRole('button', {name:'跳到最新消息',exact:true}).click();
-    await expect(pane.getByTestId('composer-input')).toBeVisible();
+    const scroller = pane.locator('[data-virtuoso-scroller]');
+    await expect.poll(() => scroller.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(2);
+  }
+  if (!baseline) {
+    result.returnedToLatest = [];
+    const returned = await sample('returned-to-latest', result.returnedToLatest);
+    expect(returned.dom.every(item => item.tailVisible)).toBe(true);
   }
   const repeatRounds = Number(process.env.BOXTEAM_MEMORY_REPEAT_ROUNDS ?? 0);
   result.lifecycle = [];

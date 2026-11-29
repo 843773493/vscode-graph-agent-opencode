@@ -114,9 +114,8 @@ export function chatTranscriptItems(
     }
     for (const event of responseItemsToTimelineItems(execution.response_items)) {
       if (event.kind !== "context_event") continue;
-      const position = event.notices.find(notice => notice.context_before_item_id) ?? event.notices[0];
       orderedHistory.push({ item: { kind: "context_event", key: event.id, notices: event.notices },
-        ordinal: logicalItemOrdinal(position.context_anchor_ordinal, "context_notice.anchor_ordinal") });
+        ordinal: logicalItemOrdinal(event.position.context_anchor_ordinal, "context_notice.anchor_ordinal") });
     }
     for (const displayPart of execution.display_items) {
       if (!displayPart.item_id || !Number.isSafeInteger(displayPart.item_sequence)
@@ -174,7 +173,9 @@ export function chatTranscriptItems(
       }
     }
   }
-  orderedHistory.sort((left, right) => left.ordinal - right.ordinal);
+  const positionAtBoundary = (item: ChatTranscriptItem) => item.kind === "execution_header" ? 0 : item.kind === "context_event" ? 1 : 2;
+  orderedHistory.sort((left, right) => left.ordinal - right.ordinal
+    || positionAtBoundary(left.item) - positionAtBoundary(right.item));
   const segments: ChatTranscriptItem[] = [];
   const shownExecutions = new Set<string>();
   for (const {item} of orderedHistory) {

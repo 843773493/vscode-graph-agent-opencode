@@ -21,6 +21,7 @@ import type { IEditorService } from '../../upstream/src/vs/workbench/services/ed
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { resourceActionCommand } from '../resources/runtimeActions.js';
 import { TaskView } from './taskView.js';
+import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
 import NodeDebugWorkbench from '../../../web/src/components/nodeDebug/NodeDebugWorkbench.js';
 import { useNodeDebugController } from '../../../web/src/hooks/nodeDebug/useNodeDebugController.js';
 import { revealWorkspaceFileEntry } from '../../../web/src/api/workspaceFilesystem.js';
@@ -40,11 +41,12 @@ const resourceTab: Record<ThreadInput['resourceTab'], WorkspaceAuxiliaryTab> = {
 function reportResourceStatus(message: string): void { console.info('会话资源：', message); }
 
 /** 文件树、变更审阅和资源操作均使用旧前端完整组件。 */
-export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, ratio, onUpdate, onFileOpenMenu, reportRequest, onForkThread, onError,
+export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
   childrenSnapshot: children, teamFilter, onTeamFilterChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   onFileOpenMenu: FileOpenMenuHandler;
   reportRequest: InternalDisplayProvenance | null;
+  taskIntent?: TaskViewIntent;
   onForkThread: (threadId: string, point: ChildThreadForkPoint) => void;
   onError: (message: string) => void;
   childrenSnapshot: ReturnType<typeof useChildThreadLoader>;
@@ -155,7 +157,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       onOpenFile={filePreview.openWorkspaceFilePreview} onFileOpenMenu={onFileOpenMenu} onStatusChange={reportResourceStatus}
       attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
-      taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'goal'} />}
+      taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'goal'} intent={taskIntent} />}
       runtimePreview={preview ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}
       debugPanel={<NodeDebugWorkbench apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId}
         threadId={owner.threadId} mainThreadId={state.currentSession?.thread_id ?? null} activeFilePath={null}

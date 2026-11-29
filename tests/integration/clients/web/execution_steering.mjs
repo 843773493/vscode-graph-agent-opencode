@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
+import { confirmContentCategories } from './quick_access/default_interactions.mjs';
 
 const required = name => { if (!process.env[name]) throw new Error(`缺少 ${name}`); return process.env[name]; };
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_execution_steering.py');
@@ -55,11 +56,22 @@ try {
   }
   const section = target => target.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread}"]`);
   const composer = target => section(target).locator('[data-testid="composer-input"]');
+  const turnFor = (target, receipt) => section(target).locator(`.chat-turn[data-turn-id="${receipt.turn_id}"]`);
+  const steerBubble = (target, receipt) => turnFor(target, receipt)
+    .locator(`.chat-turn-activity .chat-user-bubble[data-chat-item-id="${receipt.item_id}"]`);
+  const processHeader = (target, receipt) => turnFor(target, receipt)
+    .locator('.chat-turn-activity .chat-thinking-toggle').first();
+  const openProcess = async (target, receipt) => {
+    const header = processHeader(target, receipt);
+    await expect(header).toHaveAttribute('aria-expanded', /^(true|false)$/, { timeout: 30_000 });
+    if (await header.getAttribute('aria-expanded') === 'false') await header.click();
+    await expect(steerBubble(target, receipt)).toBeVisible({ timeout: 30_000 });
+  };
   for (const target of pages) await expect(composer(target)).toBeEnabled({ timeout: 30_000 });
   await composer(pages[1]).fill('观察端独立草稿');
   const finalText = '第一补充完成\n' + Array.from({ length: 80 }, (_, index) => `阅读锚点 ${index}\n\n`).join('');
   const calls = await planChatCalls(session.session_id, thread,
-    [{ label: 'old-first', text: '旧响应尚未结束' }, { label: 'new-first', text: finalText },
+    [{ label: 'old-first', reasoning: '补充之前的模型思考', text: '旧响应尚未结束' }, { label: 'new-first', text: finalText },
       { label: 'old-offline', text: '第二次旧响应' }, { label: 'new-offline', text: '离线补充完成' },
       { label: 'late-steer', text: '原轮已经结束' }, { label: 'new-turn', text: '按用户确认单独发送' },
       { label: 'old-goal', text: '旧目标响应' },
@@ -99,9 +111,18 @@ try {
   await section(page).locator('[data-testid="composer-send"]').click();
   await testControl({ action: 'acknowledged', operation_id: calls[0], phase: 'model.response_frame/1' });
   const firstStarted = await submitSupplement('第一条补充输入');
+  const first = result.receipts.at(-1).data;
+  expect(first.after_model_call_id).toBeTruthy();
   for (const target of pages) {
-    await expect(section(target).locator('.chat-user-bubble').filter({ hasText: '第一条补充输入' })).toBeVisible({ timeout: 30_000 });
     await expect(section(target)).toContainText('第一补充完成', { timeout: 30_000 });
+    await expect(section(target).getByRole('button', { name: '暂停推进', exact: true })).toBeHidden({ timeout: 30_000 });
+    await openProcess(target, first);
+    const bubble = steerBubble(target, first);
+    await expect(bubble).toContainText('第一条补充输入');
+    await expect(bubble.getByRole('status')).toHaveText('补充输入：已加入请求');
+    const header = processHeader(target, first);
+    expect(JSON.parse(await header.getAttribute('data-transcript-members')))
+      .toContainEqual({ source_ref: { kind: 'item', id: first.item_id }, slot: 'body' });
   }
   result.handoffs.push({ scenario: 'live', elapsedMs: performance.now() - firstStarted });
   await expect(composer(pages[1])).toHaveValue('观察端独立草稿');
@@ -116,6 +137,7 @@ try {
   await expect(section(pages[1]).getByRole('button', { name: '暂停推进', exact: true })).toBeVisible({ timeout: 20_000 });
   await contexts[1].setOffline(true);
   const offlineStarted = await submitSupplement('离线期间迅速应用的输入');
+  const offline = result.receipts.at(-1).data;
   await expect(section(page)).toContainText('离线补充完成', { timeout: 30_000 });
   result.phase = 'recovery-reconnect';
   await contexts[1].setOffline(false);
@@ -124,8 +146,7 @@ try {
   expect(await scroller.evaluate(element => element.scrollTop)).toBeLessThan(5);
   // 回看窗口不物化页外正文；先核阅读位置，再由用户入口跳回最新检查新输入。
   await section(pages[1]).getByRole('button', { name: '跳到最新消息', exact: true }).click();
-  await expect(section(pages[1]).locator('.chat-user-bubble').filter({ hasText: '离线期间迅速应用的输入' }))
-    .toBeVisible({ timeout: 30_000 });
+  await openProcess(pages[1], offline);
   result.handoffs.push({ scenario: 'offline-reconnect', elapsedMs: performance.now() - offlineStarted });
   await contexts[0].close();
   page = pages[1];
@@ -134,7 +155,17 @@ try {
   await expect(composer(pages[1])).toHaveValue('观察端独立草稿', { timeout: 30_000 });
   const latest = section(pages[1]).getByRole('button', { name: '跳到最新消息', exact: true });
   if (await latest.isVisible()) await latest.click();
-  await expect(section(pages[1])).toContainText('离线期间迅速应用的输入', { timeout: 30_000 });
+  await openProcess(pages[1], offline);
+  await processHeader(page, offline).click();
+  await expect(steerBubble(page, offline)).toHaveCount(0);
+  await page.evaluate(query => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', 'content ' + query),
+    '离线期间迅速应用的输入');
+  const quick = page.locator('.quick-input-widget');
+  await quick.locator('[data-quick-input-id="content-category-message"]').click();
+  await confirmContentCategories(quick, ['message']);
+  await quick.getByText('离线期间迅速应用的输入', { exact: false }).last().click();
+  await expect(steerBubble(page, offline).locator('mark')).toHaveText('离线期间迅速应用的输入');
+  await section(page).getByRole('button', { name: '关闭定位原文', exact: true }).click();
   result.phase = 'expired-target';
   await composer(page).fill('将要结束的独立任务');
   await section(page).locator('[data-testid="composer-send"]').click();
@@ -203,6 +234,9 @@ try {
   const pendingStarted = await submitSupplement('这条补充要另开一轮');
   const pending = result.receipts.at(-1);
   expect(pending.data.status).toBe('pending');
+  await expect(steerBubble(page, pending.data).getByRole('status')).toHaveText('补充输入：等待整批工具完成');
+  await expect(turnFor(page, pending.data).locator('.chat-turn-activity .chat-thinking-body > *').first())
+    .toHaveClass('chat-activity-group');
   const controlPath = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${thread}`;
   try {
     await api(controlPath, { action: 'pause', expected_execution_id: pending.data.execution_id });
@@ -214,6 +248,11 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(forward).toBeEnabled({ timeout: 30_000 });
   expect((await api(`${pending.path}/${pending.data.operation_id}`)).status).toBe('not_applied');
+  // 刷新会恢复独立阅读位置，等恢复完成后再按正常入口回到最新一轮。
+  await page.waitForLoadState('networkidle');
+  if (await latest.isVisible()) await latest.click();
+  await openProcess(page, pending.data);
+  await expect(steerBubble(page, pending.data).getByRole('status')).toHaveText('补充输入：未应用');
   result.phase = 'unapplied-forward';
   const forwardedPending = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/messages'));
   await forward.click();

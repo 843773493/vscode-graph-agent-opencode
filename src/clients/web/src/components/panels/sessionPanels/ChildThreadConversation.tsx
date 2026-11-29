@@ -18,7 +18,7 @@ import { TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptV
 import type { LoadTurnDetails } from "../../chat/turn/types";
 import { ChatItemOwnerContext, copyItemAction, useChatItemMenu } from "../../chat/itemContextMenu";
 import MessageSubmissionRecovery from "../../composer/MessageSubmissionRecovery";
-import ContextNotice from "../../chat/ContextNotice";
+import ContextNotice, { TurnLeadingContext } from "../../chat/ContextNotice";
 
 import { childExecutionStatusLabel } from "../../../state/childThreadDisplay";
 
@@ -41,18 +41,24 @@ function ChildUserMessage({ message, turn, onFork }: {
   </div>;
 }
 
-const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails }: { turn: ChildThreadHistoryPage["items"][number]; threadId: string; onFork?: ForkPoint; loadDetails: LoadTurnDetails }) {
+const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails, media }: {
+  turn: ChildThreadHistoryPage["items"][number]; threadId: string; onFork?: ForkPoint;
+  loadDetails: LoadTurnDetails; media: Conversation["media"];
+}) {
   const conversation = conversationFromTurn(turn, threadId);
-  const groups = buildRenderGroups(responseItemsForConversation(conversation));
+  const groups = buildRenderGroups(responseItemsForConversation(conversation), conversation);
   const tokenUsage = conversationTokenUsage(conversation);
   const modelUsage = conversationModelUsage(conversation);
   const sourceSnapshot = { sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision };
   return (
     <ChatItemOwnerContext.Provider value={{ sessionId: turn.session_id, threadId }}><article className="child-thread-turn chat-turn" data-turn-id={turn.turn_id} data-conversation-id={turn.turn_id} data-root-logical-item-ordinal={turn.root_logical_item_ordinal}>
       <small>{t("child.turnStatus", childExecutionStatusLabel(turn.status))}</small>
-      {(turn.user_messages ?? []).map((message) => <ChildUserMessage key={message.message_id} message={message} turn={turn} onFork={onFork} />)}
+      <TurnLeadingContext parts={conversation.responseItems} />
+      {(turn.user_messages ?? []).filter(message => !message.steer).map(message =>
+        <ChildUserMessage key={message.message_id} message={message} turn={turn} onFork={onFork} />)}
       <div className="child-thread-assistant chat-assistant-content">
         <TurnActivitySummary conversation={conversation} groups={groups} showRawDetails={false}
+          supplementalMedia={media}
           onLoadTurnDetails={loadDetails}
           usage={tokenUsage || modelUsage ? { tokenUsage, modelUsage } : undefined}
           onForkItem={onFork ? (itemId) => onFork({ ...sourceSnapshot, itemId }) : undefined} />
@@ -63,7 +69,7 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails 
 });
 
 const ChildConversationTimeline = memo(function ChildConversationTimeline({
-  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails, report,
+  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails, report, media,
 }: {
   page: ChildThreadHistoryPage | null;
   threadId: string;
@@ -74,6 +80,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
   onError: (error: unknown) => void;
   loadDetails: LoadTurnDetails;
   report: boolean;
+  media: Conversation["media"];
 }) {
   const {transcriptView} = useTranscriptView(scopeKey);
   const items = useMemo(() => chatTranscriptItems(
@@ -91,7 +98,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
     itemContent={(_, item) => {
       if (item.kind === "turn") {
         const turn = page?.items.find(turn => turn.turn_id === item.conversation.turnId);
-        return turn ? <ChildTurn turn={turn} threadId={threadId} onFork={onFork} loadDetails={loadDetails} /> : null;
+        return turn ? <ChildTurn turn={turn} threadId={threadId} onFork={onFork} loadDetails={loadDetails} media={media} /> : null;
       }
       if (item.kind === "context_event") return <ContextNotice notices={item.notices} />;
       if (item.kind === "internal_execution") return item.displayPart.bodyEvicted
@@ -124,6 +131,7 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
 
       <ChatItemOwnerContext.Provider value={conversation.owner}>
         <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={onFork}
+          media={conversation.media}
           report={snapshot.view === "report"}
           scopeKey={JSON.stringify([conversation.owner, snapshot.view])} retainBodies={conversation.retainExecutionBodies}
           loadDetails={conversation.loadProcessDetails}

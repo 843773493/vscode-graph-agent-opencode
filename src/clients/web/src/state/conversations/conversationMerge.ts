@@ -176,6 +176,7 @@ export function mergeConversation(
       turnRevision: persisted.turnRevision,
       turnOrdinal: persisted.turnOrdinal,
       turnItemsView: persisted.turnItemsView,
+      supplementalInputs: persisted.supplementalInputs,
       rootLogicalItemOrdinal: persisted.rootLogicalItemOrdinal,
       responseItems: priorItems.length
         ? priorItems

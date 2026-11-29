@@ -216,6 +216,7 @@ export class SettingsManagementView extends Disposable {
     this.surface.render(<WarmConfirmProvider><GatewaySettingsContent key={JSON.stringify([this.page, location?.gateway_id, location?.workspace_id])}
       page={this.page} entryGatewayId={this.lifetime.entryGatewayId} workspaces={workspaces} revision={this.revision}
       target={location ?? { gateway_id: this.lifetime.entryGatewayId }}
+      revealConnection={this.request.revealConnection}
       dialog={this.dialog} onCloseDialog={() => { this.dialog = undefined; this.render(); }}
       onChanged={() => { this.revision++; this.render(); }}
       onAddRemoteGatewayConnection={payload => this.navigation(payload)} onRefresh={() => this.navigation('refresh')}

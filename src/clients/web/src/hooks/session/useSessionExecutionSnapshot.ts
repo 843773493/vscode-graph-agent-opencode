@@ -79,9 +79,10 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       if (!controller.signal.aborted && ownerRef.current === owner)
         setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
     };
-    const refreshInputs = async (turnId: string) => {
+    const refreshInputs = async (turnId: string, received = false) => {
       const turn = readState().turnTimelinesBySession?.get(currentSessionCacheKey)?.turnsById[turnId];
-      if (!turn || turn.bodyEvicted) return;
+      // 已接收回执可先于活动 Turn 的首次读回；离开窗口的历史仍按需加载。
+      if (turn?.bodyEvicted || (!turn && (!received || turnId !== activeTurnId))) return;
       try { await refreshTurnInputs(turnId); }
       catch (error) { reportError(error); }
     };
@@ -98,7 +99,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       if (receipt.status === "pending") pendingSteers.set(receipt.operation_id, receipt);
       else pendingSteers.delete(receipt.operation_id);
       if (input?.steer && input.steer.revision >= receipt.revision) return;
-      if (!input) await refreshInputs(receipt.turn_id);
+      if (!input) await refreshInputs(receipt.turn_id, true);
       setState(previous => {
         if (controller.signal.aborted || ownerRef.current !== owner) return previous;
         const current = previous.turnTimelinesBySession?.get(currentSessionCacheKey);

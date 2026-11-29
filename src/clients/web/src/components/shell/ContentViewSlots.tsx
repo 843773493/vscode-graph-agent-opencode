@@ -55,8 +55,6 @@ interface ContentViewSlotsProps extends Pick<
   | "onRetryHistory"
   | "onOpenChanges"
   | "onReplayTurn"
-  | "onRemovePending"
-  | "onChangePendingPolicy"
   | "onOpenAttachment"
   | "onForkConversation"
   | "onOpenChildReport"
@@ -194,8 +192,6 @@ export default function ContentViewSlots({
   onRetryHistory,
   onOpenChanges,
   onReplayTurn,
-  onRemovePending,
-  onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
   onOpenChildReport,
@@ -314,8 +310,6 @@ export default function ContentViewSlots({
           sessionChangesLoading={changesHintLoading}
           onOpenChanges={onOpenChanges}
           onReplayTurn={onReplayTurn}
-          onRemovePending={onRemovePending}
-          onChangePendingPolicy={onChangePendingPolicy}
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
           onOpenChildReport={onOpenChildReport}

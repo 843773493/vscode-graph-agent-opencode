@@ -173,6 +173,7 @@ class ThreadItemLocationDTO(BaseModel):
     semantic_kind: str
     content_hash: str
     byte_length: int = Field(ge=0)
+    turn_scope: str | None = None
 
 
 class ThreadItemContentDTO(BaseModel):

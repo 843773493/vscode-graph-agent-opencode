@@ -16,7 +16,12 @@ export const settingsCategories = [
   { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: [] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
-export interface SettingsCategoryOptions { settingsCategory?: SettingsCategory; settingsGroup?: AgentSharedGroup; managementPage?: GatewaySettingsPage }
+export interface SettingsCategoryOptions {
+  settingsCategory?: SettingsCategory;
+  settingsGroup?: AgentSharedGroup;
+  managementPage?: GatewaySettingsPage;
+  revealConnection?: { id: string };
+}
 
 export function settingsCategory(id: string | undefined) {
   return settingsCategories.find(category => `boxteam.settings.category.${category.id}` === id);

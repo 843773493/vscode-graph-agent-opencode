@@ -28,7 +28,8 @@ function itemContains(item: ChatTranscriptItem, anchor: ReadingAnchor): boolean 
   if (item.kind === "turn") return source.kind === "context"
     ? item.conversation.responseItems?.some(part => part.kind === "context_notice" && encodeNode(contextNode(part)) === encodeNode(anchor.node_key)) === true
     : source.kind === "turn" ? item.conversation.turnId === source.id
-    : item.conversation.responseItems?.some(part => part.source.item_id === source.id) === true;
+    : item.conversation.responseItems?.some(part => part.source.item_id === source.id) === true
+      || item.conversation.supplementalInputs?.some(input => input.steer?.item_id === source.id) === true;
   if (item.kind === "internal_execution") return source.kind === "item" && item.displayPart.item_id === source.id;
   if (item.kind === "execution_response") return source.kind === "execution"
     ? item.executionId === source.id && anchor.node_key.slot === `header:${item.itemId}`
@@ -229,7 +230,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
           setLocatedItem(result);
           if (result.semantic_kind === "tool_call" || result.semantic_kind === "tool_result")
             task.anchor.node_key = {...task.anchor.node_key,slot:result.semantic_kind === "tool_call" ? "tool_input" : "tool_output"};
-          if (result.semantic_kind === "user_input" && result.turn_id) {
+          if (result.semantic_kind === "user_input" && result.turn_scope === "turn_root" && result.turn_id) {
             task.anchor.node_key = nodeKey({kind:"turn",id:result.turn_id}, "user");
             task.itemTarget = undefined;
           }

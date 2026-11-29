@@ -112,6 +112,7 @@ class ExecutionSteerReceiptDTO(BaseModel):
     reason: str | None = None
     assembly_id: str | None = None
     model_call_id: str | None = None
+    after_model_call_id: str | None = None
 
 
 TurnReplayAction = Literal["retry_failed", "regenerate", "edit_and_continue"]

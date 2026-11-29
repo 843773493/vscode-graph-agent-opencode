@@ -1,5 +1,32 @@
 import type { ConversationView } from "../types/frontend";
 import type { SessionTurnTimeline } from "./session/turnTimeline";
+import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
+
+export interface ThreadSystemNotice {
+  kind: "submission" | "execution";
+  message: string;
+  details?: Record<string, unknown> | null;
+  location?: TranscriptNodeKey;
+}
+
+export function threadExecutionNotice(conversation: ConversationView): ThreadSystemNotice | null {
+  const historical = conversation.displayMode === "history";
+  const failed = historical ? conversation.turnStatus === "failed" || conversation.turnStatus === "timed_out"
+    : conversation.messageStream?.streamStatus === "failed";
+  if (!failed) return null;
+  const failure = historical ? conversation.turnFailure : conversation.messageStream?.failure;
+  return {
+    kind: "execution", message: failure?.message ?? "", details: failure?.details,
+    location: conversation.turnId ? { source_ref: { kind: "turn", id: conversation.turnId }, slot: "header" } : undefined,
+  };
+}
+
+/** 当前提示随最近一次执行状态更新，排队和接收结果未知各自留在原入口。 */
+export function latestThreadExecutionNotice(conversations: readonly ConversationView[], hasNewerHistory: boolean): ThreadSystemNotice | null {
+  const latest = conversations.findLast(item => item.displayMode === "history"
+    ? !hasNewerHistory : Boolean(item.jobId && item.status !== "queued"));
+  return latest ? threadExecutionNotice(latest) : null;
+}
 
 export interface ThreadStatusInput {
   conversations: readonly ConversationView[];

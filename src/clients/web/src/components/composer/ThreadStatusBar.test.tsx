@@ -63,16 +63,18 @@ test("已有队列同步出错不改变条目、展开状态或消息内容", ()
   act(() => renderer.unmount());
 });
 
-test("空任务不占位；非空任务默认折叠，管理按钮在折叠时仍可用", () => {
+test("空任务不占位；管理入口只属于展开后的任务简表", () => {
   let managed = 0;
   let renderer!: ReactTestRenderer;
   const view = (value: ComposerTasks) => <ThreadStatusBar {...props()} tasks={{ ...value, onManage: () => managed++ }} />;
   act(() => { renderer = create(view(tasks)); });
   expect(visiblePanels(renderer)).toEqual([]);
-  act(() => renderer.root.findByProps({ "aria-label": "管理当前会话的持续任务" }).props.onClick());
-  expect(managed).toBe(1);
+  expect(renderer.root.findByProps({ className: "thread-status-row" }).findAllByType("button")).toHaveLength(1);
   click(renderer, "tasks");
   expect(visiblePanels(renderer)).toEqual(["tasks"]);
+  const manage = panel(renderer, "tasks").findAllByType("button").find(button => button.children.includes("管理任务"));
+  act(() => manage!.props.onClick());
+  expect(managed).toBe(1);
   act(() => renderer.update(view({ ...tasks, items: [] })));
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.update(view({ ...tasks, items: [], loaded: false })));
@@ -140,7 +142,7 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   const submission = { count: 1, attention: true, content: <Draft /> };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[queued]} submission={submission} />); });
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("排队 2");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("排队 1 · 待处理 1");
   expect(renderer.root.findAllByProps({ "data-status-section": "submissions" })).toHaveLength(0);
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "保留的恢复输入" } }));
   click(renderer, "queue");
@@ -148,6 +150,8 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   expect(panel(renderer, "queue").props.hidden).toBe(true);
   click(renderer, "queue");
   expect(renderer.root.findByType("textarea").props.value).toBe("保留的恢复输入");
+  act(() => renderer.update(<ThreadStatusBar {...props()} submission={submission} />));
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("待处理 1");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={{ count: 0, attention: true, content: null }} />));
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.unmount());

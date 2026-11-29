@@ -607,6 +607,9 @@ async def test_execution_steer_replaces_only_unfinished_model_response(
             assert not (case.model.artifacts / (next_call + ".json")).exists()
             return
         assert applied["status"] == "applied" and applied["model_call_id"] == next_call
+        assert receipt["after_model_call_id"] == applied["after_model_call_id"] == (
+            None if stage == "ready" else old_call
+        )
         repeated = await case.client.post(path, json=payload)
         assert repeated.json()["data"] == applied
         wire = case.request(next_call)
@@ -639,6 +642,9 @@ async def test_execution_steer_replaces_only_unfinished_model_response(
         assert [(item["content"], item.get("steer", {}).get("status") if item.get("steer") else None) for item in users] == [
             ("保留原始要求", None), ("新增补充要求", "applied"),
         ]
+        assert users[1]["steer"]["item_id"] == receipt["item_id"]
+        assert users[1]["steer"]["after_model_call_id"] == receipt["after_model_call_id"]
+        assert users[1]["logical_item_ordinal"] > 0
         if stage == "text":
             saver = case.container.checkpointer
             with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):

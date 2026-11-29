@@ -255,7 +255,13 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
       await Promise.resolve();
     });
     expect(sent.length).toBe(1);
-    expect(JSON.stringify(renderer.toJSON())).toContain("发送失败：请求失败 500 : 上游不可用");
+    const system = renderer.root.findByProps({ "data-status-section": "system" });
+    expect(system.props["aria-label"]).toBe("发送受阻");
+    expect(system.props["aria-expanded"]).toBe(false);
+    act(() => system.props.onClick());
+    const detail = renderer.root.findByProps({ "data-status-panel": "system" });
+    expect(detail.props.hidden).toBe(false);
+    expect(detail.findByType("p").children).toContain("请求失败 500 : 上游不可用");
 
     // 后端恢复后用户重发同一条：失败已回填并清空闸门，必须能发出去。
     shouldFail = false;
@@ -265,6 +271,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
       await Promise.resolve();
     });
     expect(sent.length).toBe(2);
+    expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
     act(() => renderer.unmount());
   });
 
@@ -287,7 +294,8 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
 
     expect(sent).toEqual(["结果未知的输入"]);
     expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("");
-    expect(JSON.stringify(renderer.toJSON())).toContain("消息接收结果尚未确认，已保留原输入");
+    // 接收结果待确认由恢复组件的实际冻结记录展示，不升级成已拒绝。
+    expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
     act(() => renderer.unmount());
   });
 
@@ -305,7 +313,8 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     });
 
     expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("");
-    expect(JSON.stringify(renderer.toJSON())).toContain("消息格式无效");
+    // 此替身只模拟返回；实际拒绝原因由恢复组件读取持久提交记录。
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("消息格式无效");
     act(() => renderer.unmount());
   });
 });

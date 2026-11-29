@@ -92,12 +92,13 @@ async function measureDisclosure(button) {
   return button.evaluate(async element => {
     const expected = element.getAttribute('aria-expanded') !== 'true';
     const scroller = element.closest('[data-virtuoso-scroller]');
+    const container = element.closest('.chat-process-header')?.parentElement ?? element.parentElement;
     const started = performance.now();
     element.click();
     return new Promise((resolve,reject) => {
       let previous, stable = 0;
       const observe = () => {
-        const body = element.parentElement.querySelector(':scope > .chat-thinking-body, :scope > .chat-tool-details');
+        const body = container.querySelector(':scope > .chat-thinking-body, :scope > .chat-tool-details');
         const ready = element.getAttribute('aria-expanded') === String(expected)
           && element.getAttribute('aria-busy') !== 'true' && (!expected || body?.getBoundingClientRect().height > 0);
         const snapshot = JSON.stringify([scroller?.scrollTop,scroller?.scrollHeight,element.getBoundingClientRect().top,body?.getBoundingClientRect().height]);
@@ -357,6 +358,7 @@ try {
   await expect(thread.locator(".chat-stream-virtual-shell")).toHaveAttribute("data-owner-thread-id", owner.threadId);
   await expect(thread.locator(".chat-stream-virtual-shell")).toHaveAttribute("data-owner-session-id", sessionId);
   const latestTurn = thread.locator('.chat-turn[data-turn-id="job-0128"]').last();
+  const latestHeader = latestTurn.locator('.chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   await waitUntil(
     async () => (await latestTurn.innerText()).includes(expectedFinalText),
     "最新 Turn 最终响应",
@@ -365,7 +367,6 @@ try {
   result.firstReadMs = performance.now()-firstReadStarted;
   result.firstReadTiming = await page.evaluate(()=>globalThis.__rolloutReadTiming());
   if (
-    !latestText.includes("耗时") ||
     !latestText.includes("Item ") ||
     latestText.includes("已完成思考")
   ) {
@@ -384,6 +385,15 @@ try {
     (item) => item.turn_id === "job-0128",
   );
   if (!defaultItem) throw new Error("默认历史页缺少 job-0128");
+  // 展示装具只准入并提交终态，未记录实际启动；真实启动的耗时以历史 owner 的统计为准。
+  const elapsed = defaultItem.activity_stats?.duration_ms;
+  const elapsedLabel = latestTurn.locator('.chat-turn-activity .chat-activity-duration');
+  if (elapsed == null) {
+    await expect(elapsedLabel).toHaveCount(0);
+  } else {
+    await expect(latestTurn.locator('.chat-turn-activity[data-duration-ms]').first()).toHaveAttribute('data-duration-ms', String(elapsed));
+    await expect(elapsedLabel).toContainText('耗时');
+  }
   const defaultJson = JSON.stringify(defaultItem);
   const defaultProjectionSafe =
     defaultItem.user_messages.length === 1 &&
@@ -565,7 +575,7 @@ try {
     const body = response.request().postDataJSON();
     return body?.turn_ids?.[0] === "job-0128" && body.include?.includes("activity_outline");
   });
-  await latestTurn.locator(':scope > .chat-assistant-row > .chat-turn-activity > button').click();
+  await latestHeader.click();
   const outlineResponse = await outlineResponsePromise;
   const outlinePayload = await outlineResponse.json();
   const outlineParts = outlinePayload.data.items[0].response_items;
@@ -703,10 +713,13 @@ try {
   await expect(copyItem).toBeEnabled();
   const responseCopyInContextMenu = true;
   await page.keyboard.press("Escape");
+  // 收起已检查的大工具正文，让上一轮重新进入虚拟列表的可见范围。
+  await latestHeader.click();
+  await expect(latestHeader).toHaveAttribute('aria-expanded', 'false');
   const boundaryTurn = thread.locator('.chat-turn[data-turn-id="job-0127"]').last();
   await boundaryTurn.waitFor({ state: "visible", timeout: 30_000 });
   await expect(boundaryTurn.locator(".chat-response-actions")).toHaveCount(0);
-  await expect(boundaryTurn.locator(".chat-turn-activity > .chat-thinking-toggle")).toBeVisible();
+  await expect(boundaryTurn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle")).toBeVisible();
   const boundarySummaryWithoutToolbar = true;
 
   const quick = page.locator('.quick-input-widget');
@@ -759,7 +772,6 @@ try {
 
   result.stage = 'disclosure-budgets';
   const cachedDisclosures = [];
-  const latestHeader = latestTurn.locator('.chat-turn-activity > .chat-thinking-toggle');
   for (let index=0;index<20;index++) cachedDisclosures.push(await measureDisclosure(latestHeader));
   result.cachedDisclosures = cachedDisclosures;
   expect(cachedDisclosures.every(sample => sample.elapsedMs <= 200)).toBe(true);
@@ -781,7 +793,7 @@ try {
       await quick.locator('input').first().press('ArrowUp');
     await expect(quick.locator('.monaco-list-row.focused')).toHaveAttribute('aria-label', new RegExp(`继续处理第 ${ordinal} 轮`));
     await quick.locator('input').first().press('Enter');
-    const header = thread.locator(`.chat-turn[data-turn-id="${turnId}"] .chat-turn-activity > .chat-thinking-toggle`);
+    const header = thread.locator(`.chat-turn[data-turn-id="${turnId}"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle`);
     await expect(header).toBeVisible();
     await expect(header).toHaveAttribute('aria-expanded','false');
     const responsePromise = page.waitForResponse(response => new URL(response.url()).pathname === historyPath
@@ -829,12 +841,12 @@ try {
     await expect(composer).toBeVisible();
     await expect(composer).toBeEditable();
   }
-  const firstHeader = editors.nth(0).locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-thinking-toggle');
-  const secondHeader = editors.nth(1).locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-thinking-toggle');
+  const firstHeader = editors.nth(0).locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
+  const secondHeader = editors.nth(1).locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   const secondOpen = await secondHeader.getAttribute('aria-expanded');
   await firstHeader.click();
   await expect(secondHeader).toHaveAttribute('aria-expanded', secondOpen);
-  const narrowLayout = await editors.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-thinking-toggle').evaluateAll(headers => headers.map(header => {
+  const narrowLayout = await editors.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle').evaluateAll(headers => headers.map(header => {
     const arrow = header?.lastElementChild;
     const box = header?.getBoundingClientRect(), arrowBox = arrow?.getBoundingClientRect();
     return {width:header.clientWidth,overflow:header.scrollWidth-header.clientWidth,
@@ -894,7 +906,7 @@ try {
   await page.evaluate(uri=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,[0,{pinned:true}]),
     `boxteam-thread://${forkOwner.gatewayId}/${forkOwner.workspaceId}/${forkOwner.sessionId}/${forkOwner.threadId}`);
   const forkPane=page.locator(`section.boxteam-thread[data-session-id="${forkOwner.sessionId}"]:visible`);
-  const sourceHeader=forkPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-thinking-toggle');
+  const sourceHeader=forkPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   await measureDisclosure(sourceHeader);
   await expect.poll(async()=>Object.keys((await storedView(page,forkOwner))?.disclosures??{}).length).toBeGreaterThan(0);
   const source=(await api(page,`/api/v1/sessions/${forkOwner.sessionId}/fork-source-point`)).data;
@@ -911,7 +923,7 @@ try {
     await expect(pane.locator('textarea')).toBeEditable();
     composerOpenings.push(performance.now() - composerStarted);
     expect(composerOpenings.at(-1)).toBeLessThanOrEqual(2000);
-    await expect(pane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-thinking-toggle')).toHaveAttribute('aria-expanded','false');
+    await expect(pane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle')).toHaveAttribute('aria-expanded','false');
   }
   expect(new Set(independent.map(item=>item.sessionId)).size).toBe(6);
   await expect(page.locator('section.boxteam-thread:visible')).toHaveCount(6);
@@ -930,16 +942,17 @@ try {
   await page.mouse.move(beforeDrag.x+180,beforeDrag.y+beforeDrag.height/2,{steps:15});
   await page.mouse.up();
   await expect.poll(async()=>(await narrowPane.boundingBox()).width).toBeLessThan(beforeDrag.width);
-  const extremeLayout=await narrowPane.locator('.chat-turn-activity > button').evaluate(header=>{
-    const summary=header.querySelector('.chat-activity-summary').getBoundingClientRect(),duration=header.querySelector('.chat-activity-duration').getBoundingClientRect();
+  const extremeLayout=await narrowPane.locator('.chat-turn-activity > .chat-process-header > .chat-thinking-toggle').evaluate(header=>{
+    const summary=header.querySelector('.chat-activity-summary').getBoundingClientRect();
+    const firstMetric=header.querySelector('.chat-activity-duration, .chat-activity-items').getBoundingClientRect();
     return {width:header.clientWidth,overflow:header.scrollWidth-header.clientWidth,
       arrowGap:header.getBoundingClientRect().right-header.lastElementChild.getBoundingClientRect().right,
-      durationVisible:duration.top>=summary.top&&duration.bottom<=summary.bottom+1};
+      firstMetricVisible:firstMetric.top>=summary.top&&firstMetric.bottom<=summary.bottom+1};
   });
   expect(extremeLayout.width).toBeLessThan(320);
   expect(extremeLayout.overflow).toBeLessThanOrEqual(1);
   expect(extremeLayout.arrowGap).toBeLessThanOrEqual(20);
-  expect(extremeLayout.durationVisible).toBe(true);
+  expect(extremeLayout.firstMetricVisible).toBe(true);
   result.extremeLayout=extremeLayout;
   await expect(narrowPane.locator('textarea')).toBeEditable();
   await page.setViewportSize({width:1100,height:1000});
@@ -955,7 +968,7 @@ try {
     `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${forkOwner.sessionId}/${child.thread_id}`);
   const childPane=page.locator(`section.boxteam-thread[data-thread-id="${child.thread_id}"]:visible`);
   await expect(childPane.locator('textarea')).toBeEditable();
-  const childHeader=childPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-thinking-toggle');
+  const childHeader=childPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   await expect(childHeader).toHaveAttribute('aria-expanded','false');
   await measureDisclosure(childHeader);
   await childPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-activity-group > button').first().click();
@@ -967,7 +980,7 @@ try {
   await expect(internalPane.locator('textarea')).toBeEditable();
   await expect(internalPane.locator('[data-turn-id]')).toHaveCount(0);
   const internal=internalPane.locator('[data-execution-id="internal-browser-execution"]').last();
-  const internalHeader=internal.locator('.chat-turn-activity > button');
+  const internalHeader=internal.locator('.chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   await expect(internalHeader).toHaveAttribute('aria-expanded','false');
   await measureDisclosure(internalHeader);
   await internal.locator('.chat-activity-group > button').first().click();

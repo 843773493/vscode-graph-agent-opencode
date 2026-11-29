@@ -15,15 +15,19 @@ def observed_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path.write_text("初始\n", encoding="utf-8")
     changes: asyncio.Queue[None] = asyncio.Queue()
     started = asyncio.Event()
-    counts = {"watchers": 0, "reads": 0}
+    counts = {"watchers": 0, "reads": 0, "stopped": 0}
     original_open = log_stream.open_runtime_log
 
-    async def watch(*_args, **_kwargs):
+    async def watch(*_args, stop_event, **_kwargs):
         counts["watchers"] += 1
         started.set()
-        while True:
-            await changes.get()
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(changes.get(), 0.01)
+            except TimeoutError:
+                continue
             yield set()
+        counts["stopped"] += 1
 
     @asynccontextmanager
     async def owner():
@@ -46,13 +50,13 @@ async def test_two_clients_share_file_observation_and_close_independently(observ
         assert (await anext(first)).text == "初始\n"
         assert (await anext(second)).text == "初始\n"
         await started.wait()
-        assert counts == {"watchers": 1, "reads": 1}
+        assert counts == {"watchers": 1, "reads": 1, "stopped": 0}
         with path.open("a", encoding="utf-8") as file:
             file.write("新增\n")
         changes.put_nowait(None)
         frames = await asyncio.wait_for(asyncio.gather(anext(first), anext(second)), 2)
         assert [(frame.mode, frame.text) for frame in frames] == [("append", "新增\n")] * 2
-        assert counts == {"watchers": 1, "reads": 2}
+        assert counts == {"watchers": 1, "reads": 2, "stopped": 0}
         await first.aclose()
         with path.open("a", encoding="utf-8") as file:
             file.write("单端继续\n")
@@ -60,9 +64,10 @@ async def test_two_clients_share_file_observation_and_close_independently(observ
         assert (await asyncio.wait_for(anext(second), 2)).text == "单端继续\n"
         restored = streams.stream(path)
         assert (await anext(restored)).text == "初始\n新增\n单端继续\n"
-        assert counts == {"watchers": 1, "reads": 3}
+        assert counts == {"watchers": 1, "reads": 3, "stopped": 0}
         await restored.aclose()
         await second.aclose()
+        assert counts["stopped"] == 1
         assert not streams._sources
 
 

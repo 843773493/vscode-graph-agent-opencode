@@ -958,11 +958,13 @@ export function applyHistoryFragment(timeline: SessionTurnTimeline, page: import
       ? {...execution, activityOutline: {beforeCursor: page.before_cursor ?? null}} : execution) };
 }
 
-/** 输入通知只更新已驻留 Turn 的用户成员，不改变正文窗口、回合版本或分页游标。 */
+/** 首次读取登记活动 Turn；之后只更新用户成员和已派发的上下文标记。 */
 export function applyTurnInputHistory(timeline: SessionTurnTimeline, page: TurnHistoryPage): SessionTurnTimeline {
   requireMatchingEpoch(timeline, page.projection_epoch);
   if (timeline.threadId !== page.thread_id) throw new Error("输入历史的 Thread 与当前时间线不一致");
-  const turnsById = { ...timeline.turnsById };
+  const next = upsertTurns(timeline, page.items.filter(turn => !timeline.turnsById[turn.turn_id]
+    && (timeline.historyViewRevision === null || turn.source_view_revision >= timeline.historyViewRevision)));
+  const turnsById = { ...next.turnsById };
   for (const incoming of page.items) {
     const current = turnsById[incoming.turn_id];
     if (!current || current.bodyEvicted
@@ -973,8 +975,12 @@ export function applyTurnInputHistory(timeline: SessionTurnTimeline, page: TurnH
       return previous?.steer && input.steer && previous.steer.revision > input.steer.revision
         ? { ...input, steer: previous.steer } : input;
     });
-    turnsById[incoming.turn_id] = { ...current, user_messages: users } as TurnRecord;
+    const notices = incoming.response_items?.filter(part => part.kind === "context_notice");
+    const responses = notices?.length
+      ? [...new Map([...(current.response_items ?? []), ...notices].map(part => [part.id, part])).values()]
+      : current.response_items;
+    turnsById[incoming.turn_id] = { ...current, user_messages: users, response_items: responses } as TurnRecord;
   }
-  return { ...timeline, turnsById, loadingDetailIds: timeline.loadingDetailIds
+  return { ...next, turnsById, loadingDetailIds: next.loadingDetailIds
     .filter(id => !page.items.some(turn => turn.turn_id === id)) };
 }

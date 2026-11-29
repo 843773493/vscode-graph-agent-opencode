@@ -38,7 +38,6 @@ export interface ChatTurnActions {
     action: MessageReplayRequest["action"],
     content?: string,
   ) => Promise<void>;
-  executePendingAction: (action: () => Promise<void>) => Promise<void>;
   reportActionError: (error: unknown) => void;
 }
 
@@ -113,21 +112,6 @@ export function useChatTurnActions({
     }
   }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, userAttachments, userMessage]);
 
-  const executePendingAction = React.useCallback(async (
-    action: () => Promise<void>,
-  ) => {
-    if (actionRunning) return;
-    setActionRunning(true);
-    setActionError(null);
-    try {
-      await action();
-    } catch (error) {
-      setActionError(errorMessage(error));
-    } finally {
-      setActionRunning(false);
-    }
-  }, [actionRunning]);
-
   return {
     editing,
     editContent,
@@ -146,7 +130,6 @@ export function useChatTurnActions({
     setEditAttachments,
     setConfirmAction,
     executeReplay,
-    executePendingAction,
     reportActionError: React.useCallback((error: unknown) => {
       setActionError(errorMessage(error));
     }, []),

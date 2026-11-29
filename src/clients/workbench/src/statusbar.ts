@@ -44,15 +44,19 @@ class HarnessStatusbar extends Disposable {
       workspace = snapshot.workspaces.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
     }
     const remoteWorkspace = workspace?.connection_kind === 'remote_gateway' ? workspace : undefined;
-    const connection = remoteWorkspace?.remote_gateways.find(item => item.gateway_id === remoteWorkspace.gateway_id);
+    const connections = remoteWorkspace?.remote_gateways.filter(item => item.gateway_id === remoteWorkspace.gateway_id) ?? [];
     const remote = !!remoteWorkspace;
-    const label = remoteWorkspace ? connection?.name ?? remoteWorkspace.gateway_id : t('workbench.managementTarget.local');
+    const label = connections.length === 1 ? connections[0].name : t('statusbar.connection');
+    const description = t('statusbar.connectionLabel', remote ? connections.map(item => item.name).join(' / ') || remoteWorkspace.gateway_id : t('workbench.managementTarget.local'));
     const error = snapshot.error ?? workspace?.connection_error;
     const targetEntry = {
-      name: t('statusbar.target'), text: `${error ? '$(warning)' : snapshot.loading ? '$(loading~spin)' : remote ? '$(remote)' : '$(device-desktop)'} ${truncate(label, 24)}`,
-      ariaLabel: t('statusbar.targetLabel', label),
-      tooltip: error ?? t('statusbar.targetHint', label, workspace?.gateway_id ?? snapshot.gatewayId ?? ''),
-      command: 'boxteam.gateway.menu', kind: error ? 'warning' as const : remote ? 'remote' as const : 'standard' as const,
+      name: t('statusbar.connection'), text: `${error ? '$(warning)' : snapshot.loading ? '$(loading~spin)' : remote ? '$(remote)' : '$(plug)'} ${truncate(label, 24)}`,
+      ariaLabel: description,
+      tooltip: [description, t(remote ? 'statusbar.connectionRemoteHint' : 'statusbar.connectionLocalHint'), error].filter(Boolean).join('\n'),
+      command: remoteWorkspace
+        ? { id: 'boxteam.gateway.menu', title: t('statusbar.connection'), arguments: [connections.map(item => item.gateway_connection_id)] }
+        : 'boxteam.gateway.menu',
+      kind: error ? 'warning' as const : remote ? 'remote' as const : 'standard' as const,
     };
     if (this.target.value) this.target.value.update(targetEntry);
     else this.target.value = this.statusbar.addEntry(targetEntry, 'boxteam.status.target', StatusbarAlignment.LEFT, 1000);
@@ -76,7 +80,7 @@ class HarnessStatusbar extends Disposable {
         name: t('statusbar.thread'), text: `$(comment-discussion) ${truncate(input.getName(), 24)}`,
         ariaLabel: t('statusbar.threadLabel', input.getName()),
         tooltip: t('statusbar.threadHint', input.getName(), input.owner.sessionId, input.owner.threadId),
-        command: 'boxteam.quickAccess.threads',
+        role: 'status',
       };
       if (this.thread.value) this.thread.value.update(entry);
       else this.thread.value = this.statusbar.addEntry(entry, 'boxteam.status.thread', StatusbarAlignment.RIGHT, 10);

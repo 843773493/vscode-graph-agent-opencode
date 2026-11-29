@@ -2,12 +2,11 @@ import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { nodeKey, nodeAttributes } from "../../../state/timeline/transcriptNodes";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import type { AttachmentRef, QueueDispatchPolicy } from "../../../types/backend";
+import type { AttachmentRef } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { fileToSelectedAttachment } from "../../../utils/media/mediaAttachments";
 import { copyItemAction, useChatItemMenu } from "../itemContextMenu";
 import MessageAttachments from "./MessageAttachments";
-import PendingRequestActions from "../pending/PendingRequestActions";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { ChatTurnHandlers } from "./types";
@@ -20,14 +19,9 @@ export function ChatTurnUserSection({
   sessionBusy,
   actions,
   onLoadAgentStateMessageRawContent,
-  onRemovePending,
-  onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
-}: Pick<
-  ChatTurnHandlers,
-  "onRemovePending" | "onChangePendingPolicy" | "onForkConversation"
-> & {
+}: Pick<ChatTurnHandlers, "onForkConversation"> & {
   apiPort: number;
   workspaceId?: string | null;
   conversation: ConversationView;
@@ -271,25 +265,6 @@ export function ChatTurnUserSection({
               {rawMessageContent || t("chat.turn.rawEmpty")}
             </pre>
           </div>
-        ) : null}
-        {conversation.pending
-          && !conversation.activeJobOverlay
-          && !actions.isInternalDisplayMessage
-          && conversation.queueDispatchPolicy ? (
-          <PendingRequestActions
-            queueDispatchPolicy={conversation.queueDispatchPolicy}
-            disabled={actions.actionRunning}
-            onRemove={() => {
-              void actions.executePendingAction(
-                () => onRemovePending(userMessage.message_id),
-              );
-            }}
-            onChangePolicy={(policy: QueueDispatchPolicy) => {
-              void actions.executePendingAction(
-                () => onChangePendingPolicy(userMessage.message_id, policy),
-              );
-            }}
-          />
         ) : null}
       </div>
     </div>

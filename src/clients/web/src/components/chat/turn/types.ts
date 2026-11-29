@@ -1,5 +1,5 @@
 import type { ProcessDetailSelection } from "../../../api/session/sessionTurnHistory";
-import type { AttachmentRef, QueueDispatchPolicy, MessageReplayRequest } from "../../../types/backend";
+import type { AttachmentRef, MessageReplayRequest } from "../../../types/backend";
 import type { TurnHistoryInclude } from "../../../api/session/sessionTurnHistory";
 
 export type LoadTurnDetails = (
@@ -23,11 +23,5 @@ export interface ChatTurnHandlers {
     displayContent: string,
     content?: string,
     attachments?: AttachmentRef[],
-  ) => Promise<void>;
-  onRemovePending: (messageId: string) => Promise<void>;
-  onChangePendingPolicy: (
-    messageId: string,
-    policy: QueueDispatchPolicy,
-    expectedThreadRevision?: number,
   ) => Promise<void>;
 }

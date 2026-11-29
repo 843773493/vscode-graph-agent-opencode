@@ -549,7 +549,7 @@ class GatewayConfigSourcesDTO(_message.Message):
     def __init__(self, revision: _Optional[str] = ..., sources: _Optional[_Iterable[_Union[GatewayConfigSourceDTO, _Mapping]]] = ..., schema_uri: _Optional[str] = ..., policy_manifest: _Optional[_Iterable[_Union[_struct_pb2.Struct, _Mapping]]] = ...) -> None: ...
 
 class GatewayDiagnosticLogDTO(_message.Message):
-    __slots__ = ("log_id", "source", "workspace_id", "workspace_name", "service", "label", "status", "tail", "truncated", "line_count", "size_bytes", "updated_at", "error")
+    __slots__ = ("log_id", "source", "workspace_id", "workspace_name", "service", "label", "status", "tail", "truncated", "line_count", "size_bytes", "updated_at", "error", "position")
     LOG_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -563,6 +563,7 @@ class GatewayDiagnosticLogDTO(_message.Message):
     SIZE_BYTES_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
+    POSITION_FIELD_NUMBER: _ClassVar[int]
     log_id: str
     source: str
     workspace_id: str
@@ -576,7 +577,72 @@ class GatewayDiagnosticLogDTO(_message.Message):
     size_bytes: int
     updated_at: str
     error: str
-    def __init__(self, log_id: _Optional[str] = ..., source: _Optional[str] = ..., workspace_id: _Optional[str] = ..., workspace_name: _Optional[str] = ..., service: _Optional[str] = ..., label: _Optional[str] = ..., status: _Optional[str] = ..., tail: _Optional[str] = ..., truncated: _Optional[bool] = ..., line_count: _Optional[int] = ..., size_bytes: _Optional[int] = ..., updated_at: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
+    position: GatewayDiagnosticLogPositionDTO
+    def __init__(self, log_id: _Optional[str] = ..., source: _Optional[str] = ..., workspace_id: _Optional[str] = ..., workspace_name: _Optional[str] = ..., service: _Optional[str] = ..., label: _Optional[str] = ..., status: _Optional[str] = ..., tail: _Optional[str] = ..., truncated: _Optional[bool] = ..., line_count: _Optional[int] = ..., size_bytes: _Optional[int] = ..., updated_at: _Optional[str] = ..., error: _Optional[str] = ..., position: _Optional[_Union[GatewayDiagnosticLogPositionDTO, _Mapping]] = ...) -> None: ...
+
+class GatewayDiagnosticLogRangeDTO(_message.Message):
+    __slots__ = ("file_id", "start_offset", "end_offset", "start_cursor", "end_cursor")
+    FILE_ID_FIELD_NUMBER: _ClassVar[int]
+    START_OFFSET_FIELD_NUMBER: _ClassVar[int]
+    END_OFFSET_FIELD_NUMBER: _ClassVar[int]
+    START_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    END_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    file_id: str
+    start_offset: int
+    end_offset: int
+    start_cursor: str
+    end_cursor: str
+    def __init__(self, file_id: _Optional[str] = ..., start_offset: _Optional[int] = ..., end_offset: _Optional[int] = ..., start_cursor: _Optional[str] = ..., end_cursor: _Optional[str] = ...) -> None: ...
+
+class GatewayDiagnosticLogCutDTO(_message.Message):
+    __slots__ = ("offset", "codepoint", "cursor")
+    OFFSET_FIELD_NUMBER: _ClassVar[int]
+    CODEPOINT_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    offset: int
+    codepoint: int
+    cursor: str
+    def __init__(self, offset: _Optional[int] = ..., codepoint: _Optional[int] = ..., cursor: _Optional[str] = ...) -> None: ...
+
+class GatewayDiagnosticLogPositionDTO(_message.Message):
+    __slots__ = ("range", "observation_id", "cuts")
+    RANGE_FIELD_NUMBER: _ClassVar[int]
+    OBSERVATION_ID_FIELD_NUMBER: _ClassVar[int]
+    CUTS_FIELD_NUMBER: _ClassVar[int]
+    range: GatewayDiagnosticLogRangeDTO
+    observation_id: str
+    cuts: _containers.RepeatedCompositeFieldContainer[GatewayDiagnosticLogCutDTO]
+    def __init__(self, range: _Optional[_Union[GatewayDiagnosticLogRangeDTO, _Mapping]] = ..., observation_id: _Optional[str] = ..., cuts: _Optional[_Iterable[_Union[GatewayDiagnosticLogCutDTO, _Mapping]]] = ...) -> None: ...
+
+class GatewayDiagnosticLogHistoryRequest(_message.Message):
+    __slots__ = ("log_id", "workspace_id", "cursor", "direction", "floor_offset")
+    LOG_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    DIRECTION_FIELD_NUMBER: _ClassVar[int]
+    FLOOR_OFFSET_FIELD_NUMBER: _ClassVar[int]
+    log_id: str
+    workspace_id: str
+    cursor: str
+    direction: str
+    floor_offset: int
+    def __init__(self, log_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., cursor: _Optional[str] = ..., direction: _Optional[str] = ..., floor_offset: _Optional[int] = ...) -> None: ...
+
+class GatewayDiagnosticLogWindowDTO(_message.Message):
+    __slots__ = ("gateway_id", "log_id", "workspace_id", "text", "range", "has_newer")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    LOG_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    RANGE_FIELD_NUMBER: _ClassVar[int]
+    HAS_NEWER_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    log_id: str
+    workspace_id: str
+    text: str
+    range: GatewayDiagnosticLogRangeDTO
+    has_newer: bool
+    def __init__(self, gateway_id: _Optional[str] = ..., log_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., text: _Optional[str] = ..., range: _Optional[_Union[GatewayDiagnosticLogRangeDTO, _Mapping]] = ..., has_newer: _Optional[bool] = ...) -> None: ...
 
 class GatewayDiagnosticWorkspaceDTO(_message.Message):
     __slots__ = ("workspace_id", "name", "connection_kind", "status", "managed", "system_default", "connection_error")
@@ -883,22 +949,36 @@ class GatewayDiagnosticLogQueryResultDTO(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., scope: _Optional[_Union[GatewayDiagnosticLogQueryScopeDTO, _Mapping]] = ..., query: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayDiagnosticLogMatchDTO, _Mapping]]] = ..., sources: _Optional[_Iterable[_Union[GatewayDiagnosticLogQuerySourceDTO, _Mapping]]] = ..., complete: _Optional[bool] = ..., cursor: _Optional[str] = ..., limited_reason: _Optional[str] = ..., scanned_sources: _Optional[int] = ..., scanned_lines: _Optional[int] = ..., scanned_bytes: _Optional[int] = ...) -> None: ...
 
 class GatewayDiagnosticLogLocateRequest(_message.Message):
-    __slots__ = ("scope", "reference")
+    __slots__ = ("scope", "reference", "include_context")
     SCOPE_FIELD_NUMBER: _ClassVar[int]
     REFERENCE_FIELD_NUMBER: _ClassVar[int]
+    INCLUDE_CONTEXT_FIELD_NUMBER: _ClassVar[int]
     scope: GatewayDiagnosticLogQueryScopeDTO
     reference: GatewayDiagnosticLogReferenceDTO
-    def __init__(self, scope: _Optional[_Union[GatewayDiagnosticLogQueryScopeDTO, _Mapping]] = ..., reference: _Optional[_Union[GatewayDiagnosticLogReferenceDTO, _Mapping]] = ...) -> None: ...
+    include_context: bool
+    def __init__(self, scope: _Optional[_Union[GatewayDiagnosticLogQueryScopeDTO, _Mapping]] = ..., reference: _Optional[_Union[GatewayDiagnosticLogReferenceDTO, _Mapping]] = ..., include_context: _Optional[bool] = ...) -> None: ...
 
 class GatewayDiagnosticLogLocationDTO(_message.Message):
-    __slots__ = ("source", "reference", "text")
+    __slots__ = ("source", "reference", "text", "window", "selection")
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     REFERENCE_FIELD_NUMBER: _ClassVar[int]
     TEXT_FIELD_NUMBER: _ClassVar[int]
+    WINDOW_FIELD_NUMBER: _ClassVar[int]
+    SELECTION_FIELD_NUMBER: _ClassVar[int]
     source: GatewayDiagnosticLogQuerySourceDTO
     reference: GatewayDiagnosticLogReferenceDTO
     text: str
-    def __init__(self, source: _Optional[_Union[GatewayDiagnosticLogQuerySourceDTO, _Mapping]] = ..., reference: _Optional[_Union[GatewayDiagnosticLogReferenceDTO, _Mapping]] = ..., text: _Optional[str] = ...) -> None: ...
+    window: GatewayDiagnosticLogWindowDTO
+    selection: GatewayDiagnosticLogSelectionDTO
+    def __init__(self, source: _Optional[_Union[GatewayDiagnosticLogQuerySourceDTO, _Mapping]] = ..., reference: _Optional[_Union[GatewayDiagnosticLogReferenceDTO, _Mapping]] = ..., text: _Optional[str] = ..., window: _Optional[_Union[GatewayDiagnosticLogWindowDTO, _Mapping]] = ..., selection: _Optional[_Union[GatewayDiagnosticLogSelectionDTO, _Mapping]] = ...) -> None: ...
+
+class GatewayDiagnosticLogSelectionDTO(_message.Message):
+    __slots__ = ("start_codepoint", "end_codepoint")
+    START_CODEPOINT_FIELD_NUMBER: _ClassVar[int]
+    END_CODEPOINT_FIELD_NUMBER: _ClassVar[int]
+    start_codepoint: int
+    end_codepoint: int
+    def __init__(self, start_codepoint: _Optional[int] = ..., end_codepoint: _Optional[int] = ...) -> None: ...
 
 class GatewayDirectoryEntryDTO(_message.Message):
     __slots__ = ("name", "path")

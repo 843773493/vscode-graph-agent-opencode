@@ -113,8 +113,10 @@ class ContextBudget(BaseModel):
 class ContextCapacityError(ValueError):
     """本地容量拒绝，不能归因于上游服务失败。"""
 
-    def __init__(self, budget: ContextBudget, *, apply_fraction: float | None = None) -> None:
+    def __init__(self, budget: ContextBudget, *, apply_fraction: float | None = None, retained_only: bool = False) -> None:
         self.budget = budget
+        self.apply_fraction = apply_fraction
+        self.retained_only = retained_only
         reason = ("完整 Provider 输入超出本次模型预算" if apply_fraction is None
                   else f"完整请求没有满足压缩应用阈值 {apply_fraction:g}")
         super().__init__(
@@ -123,3 +125,14 @@ class ContextCapacityError(ValueError):
             f"input_budget={budget.capacity.input_budget_tokens}, "
             f"count_quality={budget.estimate.quality}"
         )
+
+    def public_budget_details(self) -> dict[str, int | float | str | None]:
+        return {
+            "scope": "retained" if self.retained_only else "request",
+            "input_tokens": self.budget.estimate.known_tokens,
+            "input_budget_tokens": self.budget.capacity.input_budget_tokens,
+            "count_quality": self.budget.estimate.quality,
+            "output_reservation_tokens": self.budget.capacity.output_reservation_tokens,
+            "blocking_limit": "capacity" if self.budget.exceeds_capacity or self.apply_fraction is None else "compaction",
+            "apply_fraction": self.apply_fraction,
+        }

@@ -1181,7 +1181,11 @@ export interface ExecutionSteerReceiptDTO {
   created_at: string;
   reason?: string | undefined;
   assembly_id?: string | undefined;
-  model_call_id?: string | undefined;
+  model_call_id?:
+    | string
+    | undefined;
+  /** 接收时已经登记的最后一次调用，区别于首次采用该补充输入的调用。 */
+  after_model_call_id?: string | undefined;
 }
 
 export interface ExtensionCatalogBindingAuditDTO {
@@ -3525,6 +3529,7 @@ export interface TurnUserMessageDTO {
     | undefined;
   /** 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。 */
   steer?: ExecutionSteerReceiptDTO | undefined;
+  logical_item_ordinal?: number | undefined;
 }
 
 export interface TurnUserMessageSummaryDTO {
@@ -3537,6 +3542,7 @@ export interface TurnUserMessageSummaryDTO {
   /** 对应用户消息详情的 created_at，接口为带时区 ISO8601；摘要直接复用详情时间，保留显式时区偏移，详情对无时区值按 UTC 解释，复制保留源消息时间事实。 */
   created_at: string | undefined;
   steer?: ExecutionSteerReceiptDTO | undefined;
+  logical_item_ordinal?: number | undefined;
 }
 
 export interface UiSnapshotResultDTO {
@@ -4247,6 +4253,7 @@ export interface ThreadItemLocationDTO {
   semantic_kind: string;
   content_hash: string;
   byte_length: number;
+  turn_scope?: string | undefined;
 }
 
 export interface ThreadItemContentDTO {
@@ -12019,6 +12026,7 @@ function createBaseExecutionSteerReceiptDTO(): ExecutionSteerReceiptDTO {
     reason: undefined,
     assembly_id: undefined,
     model_call_id: undefined,
+    after_model_call_id: undefined,
   };
 }
 
@@ -12039,6 +12047,9 @@ export const ExecutionSteerReceiptDTO: MessageFns<ExecutionSteerReceiptDTO> = {
       reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
       assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
       model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      after_model_call_id: isSet(object.after_model_call_id)
+        ? globalThis.String(object.after_model_call_id)
+        : undefined,
     };
   },
 
@@ -12086,6 +12097,9 @@ export const ExecutionSteerReceiptDTO: MessageFns<ExecutionSteerReceiptDTO> = {
     if (message.model_call_id !== undefined) {
       obj.model_call_id = message.model_call_id;
     }
+    if (message.after_model_call_id !== undefined) {
+      obj.after_model_call_id = message.after_model_call_id;
+    }
     return obj;
   },
 
@@ -12108,6 +12122,7 @@ export const ExecutionSteerReceiptDTO: MessageFns<ExecutionSteerReceiptDTO> = {
     message.reason = object.reason ?? undefined;
     message.assembly_id = object.assembly_id ?? undefined;
     message.model_call_id = object.model_call_id ?? undefined;
+    message.after_model_call_id = object.after_model_call_id ?? undefined;
     return message;
   },
 };
@@ -26396,6 +26411,7 @@ function createBaseTurnUserMessageDTO(): TurnUserMessageDTO {
     metadata: undefined,
     created_at: undefined,
     steer: undefined,
+    logical_item_ordinal: undefined,
   };
 }
 
@@ -26411,6 +26427,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
       metadata: isObject(object.metadata) ? object.metadata : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       steer: isSet(object.steer) ? ExecutionSteerReceiptDTO.fromJSON(object.steer) : undefined,
+      logical_item_ordinal: isSet(object.logical_item_ordinal)
+        ? globalThis.Number(object.logical_item_ordinal)
+        : undefined,
     };
   },
 
@@ -26437,6 +26456,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     if (message.steer !== undefined) {
       obj.steer = ExecutionSteerReceiptDTO.toJSON(message.steer);
     }
+    if (message.logical_item_ordinal !== undefined) {
+      obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
+    }
     return obj;
   },
 
@@ -26454,6 +26476,7 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     message.steer = (object.steer !== undefined && object.steer !== null)
       ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
       : undefined;
+    message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
     return message;
   },
 };
@@ -26466,6 +26489,7 @@ function createBaseTurnUserMessageSummaryDTO(): TurnUserMessageSummaryDTO {
     attachment_count: undefined,
     created_at: undefined,
     steer: undefined,
+    logical_item_ordinal: undefined,
   };
 }
 
@@ -26478,6 +26502,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
       attachment_count: isSet(object.attachment_count) ? globalThis.Number(object.attachment_count) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       steer: isSet(object.steer) ? ExecutionSteerReceiptDTO.fromJSON(object.steer) : undefined,
+      logical_item_ordinal: isSet(object.logical_item_ordinal)
+        ? globalThis.Number(object.logical_item_ordinal)
+        : undefined,
     };
   },
 
@@ -26501,6 +26528,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     if (message.steer !== undefined) {
       obj.steer = ExecutionSteerReceiptDTO.toJSON(message.steer);
     }
+    if (message.logical_item_ordinal !== undefined) {
+      obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
+    }
     return obj;
   },
 
@@ -26517,6 +26547,7 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     message.steer = (object.steer !== undefined && object.steer !== null)
       ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
       : undefined;
+    message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
     return message;
   },
 };
@@ -31196,6 +31227,7 @@ function createBaseThreadItemLocationDTO(): ThreadItemLocationDTO {
     semantic_kind: "",
     content_hash: "",
     byte_length: 0,
+    turn_scope: undefined,
   };
 }
 
@@ -31211,6 +31243,7 @@ export const ThreadItemLocationDTO: MessageFns<ThreadItemLocationDTO> = {
       semantic_kind: isSet(object.semantic_kind) ? globalThis.String(object.semantic_kind) : "",
       content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
       byte_length: isSet(object.byte_length) ? globalThis.Number(object.byte_length) : 0,
+      turn_scope: isSet(object.turn_scope) ? globalThis.String(object.turn_scope) : undefined,
     };
   },
 
@@ -31243,6 +31276,9 @@ export const ThreadItemLocationDTO: MessageFns<ThreadItemLocationDTO> = {
     if (message.byte_length !== 0) {
       obj.byte_length = Math.round(message.byte_length);
     }
+    if (message.turn_scope !== undefined) {
+      obj.turn_scope = message.turn_scope;
+    }
     return obj;
   },
 
@@ -31260,6 +31296,7 @@ export const ThreadItemLocationDTO: MessageFns<ThreadItemLocationDTO> = {
     message.semantic_kind = object.semantic_kind ?? "";
     message.content_hash = object.content_hash ?? "";
     message.byte_length = object.byte_length ?? 0;
+    message.turn_scope = object.turn_scope ?? undefined;
     return message;
   },
 };

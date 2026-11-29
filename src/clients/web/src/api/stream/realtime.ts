@@ -20,6 +20,7 @@ export type { RealtimeSubscriptionRequest } from "../../../../../shared/realtime
 import type { RealtimeSubscriptionRequest } from "../../../../../shared/realtime.js";
 export type RealtimeSubscriptionOptions = ConsumeRealtimeEventsOptions & {
   onConnected?: (headers: Headers) => void;
+  onDisconnected?: () => void;
   /** 有限领域流允许 owner 正常结束，常驻观察默认恢复。 */
   allowEnd?: boolean;
 };
@@ -94,6 +95,7 @@ export async function consumeRealtimeSubscription(
                 )
               : failure;
           if (options.signal?.aborted) return;
+          if (consumed && error instanceof RealtimeDisconnectedError) options.onDisconnected?.();
           if (
             !refreshedCredential &&
             error instanceof HttpRequestError &&

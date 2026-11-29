@@ -23,6 +23,58 @@ function processButton(renderer: ReactTestRenderer) {
 async function click(button: ReactTestInstance) { await act(async () => button.props.onClick()); }
 
 describe("ChatTurn 历史的三层过程", () => {
+  test("补充输入按接收时的调用边界分隔工作组，搜索在原气泡中命中", async () => {
+    const value = conversation("done");
+    const itemId = "item-steer";
+    value.supplementalInputs = [{ message_id: "steer", content: "补充😀原文", metadata: {}, attachments: [],
+      created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 3,
+      steer: { operation_id: "op", item_id: itemId, message_id: "steer", session_id: value.sessionId,
+        thread_id: "thread", execution_id: "execution", job_id: "job", turn_id: value.turnId!,
+        status: "applied", revision: 2, created_at: "2026-11-29T00:00:00Z", after_model_call_id: "before", model_call_id: "after" } }];
+    const old = reasoning("old", 4), next = reasoning("next", 5);
+    const notice: TurnResponseItem = { id: "context-after", kind: "context_notice", projection: "summary",
+      source: { message_sequence: 0, turn_id: value.turnId! }, context_kind: "checkpoint_reminder",
+      context_model_call_id: "after", context_anchor: "before_model_call", context_anchor_ordinal: 2,
+      context_content_ref: { kind: "item", item_id: "notice-item" } };
+    const earlierText: TurnResponseItem = { ...old, id: "earlier-text", kind: "final_text", final: true,
+      text: "此前正文", source: { ...old.source, item_id: "earlier-text", model_call_id: "before" } };
+    value.responseItems = [
+      { ...old, source: { ...old.source, model_call_id: "before", activity_group_item_id: old.id } },
+      earlierText,
+      { ...next, source: { ...next.source, model_call_id: "after", activity_group_item_id: old.id } },
+      ...value.responseItems!,
+      notice,
+      { ...notice, id: "context-after-second-source", context_plan_ordinal: 1 },
+    ];
+    const renderer = create(<TranscriptTestView><ChatTurn {...chatTurnProps(value)} /></TranscriptTestView>);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("补充😀原文");
+    const render = <TranscriptTestView><MessageSearchLocationContext.Provider value={{
+      close() {}, onMount() {}, message: { turn_id: value.turnId!,
+        role: "user", content: "补充😀原文", reference: { item_id: itemId, content_hash: "hash",
+          start_codepoint: 2, end_codepoint: 3 } },
+    }}><ChatTurn {...chatTurnProps(value)} /></MessageSearchLocationContext.Provider></TranscriptTestView>;
+    await act(async () => renderer.update(render));
+    const body = renderer.root.findByProps({className: "chat-thinking-body"});
+    const bubble = body.findByProps({"data-chat-item-id": itemId});
+    expect(bubble.findByType("mark").children).toEqual(["😀"]);
+    const groups = body.findAllByProps({className: "chat-activity-group"});
+    expect(groups).toHaveLength(2);
+    expect(renderer.root.findAllByType("mark")).toHaveLength(1);
+    expect(JSON.parse(groups[0].findByType("button").props["data-transcript-node"]).source_ref.id).toBe("old");
+    expect(JSON.parse(groups[1].findByType("button").props["data-transcript-node"]).source_ref.id).toBe("next");
+    expect(body.children.map(node => typeof node === "string" ? node : node.props.group?.id
+      ?? node.props.input?.steer.item_id ?? node.props.item?.kind))
+      .toEqual(["group:old", "aggregated_text", itemId, "context_event", "work-next"]);
+    const marker = body.findByProps({ className: "chat-context-marker" });
+    const header = processButton(renderer);
+    expect(marker.props["data-transcript-parent"]).toBe(header.props["data-transcript-node"]);
+    const members = JSON.parse(header.props["data-transcript-members"]) as unknown[];
+    expect(members.filter(member => JSON.stringify(member) === marker.props["data-transcript-node"])).toHaveLength(1);
+    const html = JSON.stringify(renderer.toJSON());
+    expect(html.indexOf("原始回答")).toBeGreaterThan(html.lastIndexOf("chat-activity-group"));
+    renderer.unmount();
+  });
+
   test("只有final且过程计数为零时，也能在折叠之外续读更早Item", async () => {
     let value: ReturnType<typeof conversation> = {...conversation("done"), activityStats:{duration_ms:100,item_count:0},
       activityOutline:undefined, historyTruncated:true};

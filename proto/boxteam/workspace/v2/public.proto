@@ -1147,6 +1147,8 @@ message ExecutionSteerReceiptDTO {
   optional string reason = 12;
   optional string assembly_id = 13;
   optional string model_call_id = 14;
+  // 接收时已经登记的最后一次调用，区别于首次采用该补充输入的调用。
+  optional string after_model_call_id = 15;
 }
 
 message ExtensionCatalogBindingAuditDTO {
@@ -3451,6 +3453,7 @@ message TurnUserMessageDTO {
   google.protobuf.Timestamp created_at = 6;
   // 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。
   optional ExecutionSteerReceiptDTO steer = 7;
+  optional int64 logical_item_ordinal = 8;
 }
 
 message TurnUserMessageSummaryDTO {
@@ -3461,6 +3464,7 @@ message TurnUserMessageSummaryDTO {
   // 对应用户消息详情的 created_at，接口为带时区 ISO8601；摘要直接复用详情时间，保留显式时区偏移，详情对无时区值按 UTC 解释，复制保留源消息时间事实。
   google.protobuf.Timestamp created_at = 5;
   optional ExecutionSteerReceiptDTO steer = 6;
+  optional int64 logical_item_ordinal = 7;
 }
 
 message UiSnapshotResultDTO {
@@ -4172,6 +4176,7 @@ message ThreadItemLocationDTO {
   string semantic_kind = 7;
   string content_hash = 8;
   int64 byte_length = 9;
+  optional string turn_scope = 10;
 }
 
 message ThreadItemContentDTO {

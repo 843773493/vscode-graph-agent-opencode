@@ -220,8 +220,9 @@ def build_detail(
                        for index, item in enumerate(user_messages)]
     receipts = projection.get("steer_receipts", {}) if projection is not None else {}
     for item in projected_users:
-        receipt = receipts.get(item.message_id)
-        if receipt is not None:
+        position = receipts.get(item.message_id)
+        if position is not None:
+            receipt, item.logical_item_ordinal = position
             item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
     detail = TurnDetailDTO(
         failure=projection.get("failure") if projection is not None else None,

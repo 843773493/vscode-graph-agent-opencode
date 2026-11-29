@@ -137,8 +137,6 @@ function panelProps(
     onLoadAgentStateMessageRawContent: async () => "",
     onRetryHistory: () => {},
     onReplayTurn: async () => {},
-    onRemovePending: async () => {},
-    onChangePendingPolicy: async () => {},
     ...overrides,
   };
 }

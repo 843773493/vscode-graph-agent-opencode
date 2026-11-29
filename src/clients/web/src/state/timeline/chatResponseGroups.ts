@@ -5,7 +5,11 @@ import { responseItemsToTimelineItems } from "./responseItems";
 
 export type ToolTimelineItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 export type WorkItem = Extract<TimelineItem, { kind: "aggregated_text" }> | Extract<TimelineItem, { kind: "aggregated_tool" }>;
-export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] } | { kind: "response"; id: string; item: TimelineItem };
+type UserInput = NonNullable<ConversationView["supplementalInputs"]>[number];
+export type SupplementalInput = UserInput & { steer: NonNullable<UserInput["steer"]> };
+export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] }
+  | { kind: "response"; id: string; item: TimelineItem }
+  | { kind: "supplemental"; id: string; input: SupplementalInput };
 export type HistoricalBoundaryStatus = { kind: "user-interrupted" | "cancelled" | "turn-failed" | "turn-timed-out"; role: "status" | "alert"; className: string; icon: string; title: string; detail?: string };
 
 export function historicalBoundaryStatus(conversation: ConversationView): HistoricalBoundaryStatus | null {
@@ -23,21 +27,62 @@ export function historicalBoundaryStatus(conversation: ConversationView): Histor
 
 export function responseItemsForConversation(conversation: ConversationView): TimelineItem[] {
   const terminalCancellation = conversation.turnStatus === "cancelled" || conversation.messageStream?.streamStatus === "interrupted";
-  const items = responseItemsToTimelineItems(conversation.responseItems ?? [], { terminalFailure: !terminalCancellation && (conversation.turnStatus === "failed" || conversation.turnStatus === "timed_out" || (!conversation.turnStatus && conversation.status === "error")), terminalCancellation });
-  return items;
+  return responseItemsToTimelineItems(conversation.responseItems ?? [], {
+    terminalFailure: !terminalCancellation && (conversation.turnStatus === "failed" || conversation.turnStatus === "timed_out" || (!conversation.turnStatus && conversation.status === "error")),
+    terminalCancellation,
+    modelCalls: conversation.messageStream?.modelCalls,
+  });
 }
 
-export function buildRenderGroups(items: TimelineItem[]): RenderGroup[] {
+/** 流式正文尚未拥有 canonical 序号，按后端冻结的接收边界对齐原模型调用。 */
+export function buildRenderGroups(items: TimelineItem[], conversation?: ConversationView): RenderGroup[] {
+  const insertions = new Map<number, SupplementalInput[]>();
+  const calls = conversation?.messageStream?.modelCalls;
+  const inputs = [...(conversation?.supplementalInputs ?? [])].sort((a, b) =>
+    (a.logical_item_ordinal ?? Infinity) - (b.logical_item_ordinal ?? Infinity)
+      || (a.steer?.created_at ?? "").localeCompare(b.steer?.created_at ?? ""));
+  for (const input of inputs) {
+    if (!input.steer) continue;
+    const { after_model_call_id: after, model_call_id: appliedCall, execution_id: executionId } = input.steer;
+    const afterAttempt = after ? calls?.[after]?.attempt : 0;
+    let position = 0;
+    for (const [index, item] of items.entries()) {
+      const part = item.responseSources?.[0]?.source;
+      const notice = item.kind === "context_event" ? item.position : undefined;
+      const model = notice?.context_model_call_id ?? part?.model_call_id;
+      const ordinal = notice?.context_anchor_ordinal ?? part?.logical_item_ordinal;
+      const attempt = model ? calls?.[model]?.attempt : undefined;
+      if (model && model !== after && model === appliedCall) continue;
+      const beforeInput = model && after === model
+        || (ordinal != null && input.logical_item_ordinal != null && ordinal < input.logical_item_ordinal)
+        || (ordinal == null && executionId === conversation?.executionId
+          && typeof afterAttempt === "number" && typeof attempt === "number" && attempt <= afterAttempt);
+      if (beforeInput) position = index + 1;
+    }
+    const here = insertions.get(position) ?? [];
+    here.push({ ...input, steer: input.steer });
+    insertions.set(position, here);
+  }
   const groups: RenderGroup[] = [];
-  for (const item of items) {
+  const startedWorkGroups = new Set<string>();
+  for (let index = 0; index <= items.length; index += 1) {
+    for (const input of insertions.get(index) ?? []) {
+      groups.push({ kind: "supplemental", id: input.steer.item_id, input });
+    }
+    const item = items[index];
+    if (!item) break;
     const isWork = item.kind === "aggregated_tool" || (item.kind === "aggregated_text" && item.partKind === "reasoning");
     if (!isWork) { groups.push({ kind: "response", id: item.id, item }); continue; }
     const previous = groups[groups.length - 1];
     const source = item.responseSources?.[0]?.source;
     const group = source?.activity_group_item_id;
-    const groupId = group ? `group:${group}` : undefined;
-    if (previous?.kind === "work" && (!groupId || previous.id === groupId)) previous.items.push(item); else {
-      groups.push({ kind: "work", id: groupId ?? "work-" + item.id, items: [item] });
+    if (previous?.kind === "work" && (!group || previous.items[0].responseSources?.[0]?.source.activity_group_item_id === group)) {
+      previous.items.push(item);
+    } else {
+      // 同一历史工作组可以被补充消息分隔；后段以自己的首个 Item 定位。
+      const id = group && !startedWorkGroups.has(group) ? `group:${group}` : `work-${item.id}`;
+      if (group) startedWorkGroups.add(group);
+      groups.push({ kind: "work", id, items: [item] });
     }
   }
   return groups;

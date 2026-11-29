@@ -101,10 +101,16 @@ def _process_log_path(service: str, port: int | None) -> Path | None:
 def _candidate_gateway_logs(
     known_workspace_files: set[str], *, max_entries: int = _MAX_GATEWAY_LOG_ENTRIES,
     selected_log_id: str | None = None,
+    exact: bool = False,
 ) -> list[_LogCandidate]:
     candidates = [_launcher_log_candidate()]
     log_dir = get_runtime_log_root()
     if not log_dir.exists():
+        return candidates
+
+    selected_name = selected_log_id.removeprefix("gateway:file:") if exact and selected_log_id else ""
+    if exact and (not selected_name.endswith(".log") or "/" in selected_name or "\\" in selected_name
+                  or runtime_log_id(Path(selected_name)) != selected_log_id):
         return candidates
 
     def gateway_log_entries() -> Iterator[tuple[float, str, Path]]:
@@ -114,8 +120,9 @@ def _candidate_gateway_logs(
             role_dir = log_dir / directory
             if role_dir.is_symlink() or not role_dir.is_dir():
                 continue
-            for log_path in role_dir.iterdir():
-                if log_path == launcher_path or not log_path.name.endswith(".log") or log_path.name in known_workspace_files:
+            for log_path in (role_dir / selected_name,) if exact else role_dir.iterdir():
+                if (log_path == launcher_path or not log_path.name.endswith(".log")
+                        or log_path.name in known_workspace_files):
                     continue
                 try:
                     metadata = log_path.stat(follow_symlinks=False)
@@ -124,10 +131,9 @@ def _candidate_gateway_logs(
                 if stat.S_ISREG(metadata.st_mode):
                     yield metadata.st_mtime, log_path.name, log_path
 
-    newest_log_entries = heapq.nlargest(
-        max_entries,
-        gateway_log_entries(),
-        key=lambda log_entry: (runtime_log_id(log_entry[2]) == selected_log_id, *log_entry[:2]),
+    entries = gateway_log_entries()
+    newest_log_entries = entries if exact else heapq.nlargest(
+        max_entries, entries, key=lambda log_entry: (runtime_log_id(log_entry[2]) == selected_log_id, *log_entry[:2]),
     )
     for _, _, log_path in newest_log_entries:
         candidates.append(
@@ -140,6 +146,31 @@ def _candidate_gateway_logs(
             )
         )
     return candidates
+
+
+async def resolve_gateway_log(
+    registry: GatewayWorkspaceRegistry, log_id: str, *, workspace_ids: tuple[str, ...] = (),
+) -> tuple[_LogCandidate, tuple[str, ...]]:
+    targets = [target for target in registry.targets() if target.connection_kind == "local"]
+    if not set(workspace_ids).issubset(target.workspace_id for target in targets):
+        raise LookupError("运行日志范围包含未登记的本机工作区")
+    candidates = [candidate for target in targets for candidate in _workspace_candidates(target, registry)]
+    if workspace_ids:
+        candidate = next((item for item in candidates if item.log_id == log_id), None)
+        if candidate is not None and candidate.log_path is not None:
+            associated = tuple(sorted({item.workspace_id for item in candidates
+                                       if item.workspace_id is not None and item.log_path == candidate.log_path}))
+            if set(workspace_ids).intersection(associated):
+                return candidate, associated
+    else:
+        gateway_candidates = await run_sync_shielded(
+            _candidate_gateway_logs, {item.log_path.name for item in candidates if item.log_path is not None},
+            selected_log_id=log_id, exact=True,
+        )
+        candidate = next((item for item in gateway_candidates if item.log_id == log_id), None)
+        if candidate is not None:
+            return candidate, ()
+    raise LookupError("运行日志来源已移除或不属于明确范围")
 
 
 def _workspace_candidates(
