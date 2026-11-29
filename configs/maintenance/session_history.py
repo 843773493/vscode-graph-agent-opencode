@@ -15,6 +15,7 @@ from typing import Literal, cast
 from uuid import uuid4
 
 from app.core.atomic_fs import fsync_directory
+from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_catalog_store.migrations.v11_sqlite_to_v12_sqlite import (
     # boxteam.migrations:session.catalog.sqlite:11:12
@@ -48,8 +49,20 @@ from app.core.session_control_store.migrations.v22_sqlite_to_v23_sqlite import (
     # boxteam.plan:session-thread-selection
     upgrade_control_v22,
 )
+from app.core.session_control_store.migrations.v23_sqlite_to_v24_sqlite import (
+    # boxteam.migrations:session.control.sqlite:23:24
+    # boxteam.plan:session-task-turns
+    # boxteam.source:_TASK_TURNS_SOURCE
+    upgrade_control_v23,
+)
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.rollout_context.storage.migrations.v3_jsonl_to_v4_jsonl import (
+    # boxteam.migrations:rollout.canonical-jsonl:3:4
+    # boxteam.plan:session-task-turns
+    # boxteam.source:_TASK_TURNS_SOURCE
+    convert_canonical_v3,
+)
 from app.services.infrastructure.rollout_context.storage.migrations.v26_sqlite_to_v28_sqlite import (
     # boxteam.migrations:rollout.schema:26:28
     # boxteam.plan:session-history
@@ -63,6 +76,13 @@ from app.services.infrastructure.rollout_context.storage.migrations.v34_sqlite_t
     # boxteam.source:_QUEUE_DISPATCH_SOURCE
     upgrade_rollout_v34,
     validate_rollout_v34,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.v36_sqlite_to_v37_sqlite import (
+    # boxteam.migrations:rollout.schema:36:37
+    # boxteam.plan:session-task-turns
+    # boxteam.source:_TASK_TURNS_SOURCE
+    upgrade_rollout_v36,
+    validate_rollout_v36,
 )
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
@@ -85,6 +105,7 @@ from configs.maintenance.runtime_logging_commit import (
 
 _SESSION_HISTORY_SOURCE = "bf0f2e1d9d037efcb0210c458fa157fb4d54a27a"
 _QUEUE_DISPATCH_SOURCE = "cecd06d38778a28d7ec0de4eef66a3446fa2eb17"
+_TASK_TURNS_SOURCE = "7e9a1c3efbb8fdee7c0da238e353a52a42f303cf"
 
 
 @dataclass(frozen=True)
@@ -93,6 +114,7 @@ class SessionHistoryPlan:
     databases: tuple[tuple[Path, Callable[[sqlite3.Connection], None]], ...]
     traces: tuple[tuple[Path, str, str], ...]
     source_commit: str = _SESSION_HISTORY_SOURCE
+    rollouts: tuple[tuple[Path, str, str], ...] = ()
 
 
 class SessionHistoryJournal(MigrationJournal):
@@ -238,6 +260,19 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
             candidate.row_factory = sqlite3.Row
             convert(candidate)
         asset(path, before, after)
+    for index, (path, session_id, thread_id) in enumerate(plan.rollouts):
+        jsonl = path.with_name("rollout.jsonl")
+        index_before, index_after = backup_root / f"rollout-{index}.before.sqlite", backup_root / f"rollout-{index}.after.sqlite"
+        jsonl_before, jsonl_after = backup_root / f"rollout-{index}.before.jsonl", backup_root / f"rollout-{index}.after.jsonl"
+        _checkpoint(path)
+        atomic_write(index_before, path.read_bytes(), 0o600)
+        atomic_write(index_after, index_before.read_bytes(), 0o600)
+        atomic_write(jsonl_before, jsonl.read_bytes(), 0o600)
+        convert_canonical_v3(jsonl_before, jsonl_after)
+        with closing(sqlite3.connect(index_after)) as candidate:
+            upgrade_rollout_v36(candidate, jsonl_after, session_id=session_id, thread_id=thread_id)
+        asset(jsonl, jsonl_before, jsonl_after)
+        asset(path, index_before, index_after)
     for index, (directory, session_id, thread_id) in enumerate(plan.traces):
         before = backup_root / f"trace-{index}.before"
         for name in LEGACY_FILES:
@@ -253,11 +288,17 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
             asset(directory / name, before / name, backup_root / "absent")
     fsync_directory(backup_root)
     fsync_directory(backup_root.parent)
-    return {"format_version": 1, "action": "session-history", "state": "prepared", "workspaces": [str(plan.workspace)],
+    task_turns = plan.source_commit == _TASK_TURNS_SOURCE
+    return {"format_version": 1, "action": "session-history",
+            "state": "prepared", "workspaces": [str(plan.workspace)],
             "source_commit": plan.source_commit, "discarded_trace_events": discarded,
             "assets": assets, "backup_root": str(backup_root), "settings": None,
             "guards": [str(root / "state/workspace.sqlite"), str(root / "workspace.jsonc")],
-            "databases": [], "format_notice": "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。"}
+            "databases": [], "format_notice": (
+                "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。"
+                if task_turns else
+                "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。"
+            )}
 
 
 def preview_thread_selection(workspace: Path) -> SessionHistoryPlan:
@@ -293,8 +334,52 @@ def preview_thread_selection(workspace: Path) -> SessionHistoryPlan:
     return SessionHistoryPlan(workspace, tuple(databases), (), "436395bfd48c5558ea8acdd14d7cfdeb11292f69")
 
 
+def preview_task_turns(workspace: Path) -> SessionHistoryPlan:
+    box = workspace / ".boxteam"
+    workspace_id = read_workspace_id(workspace)
+    with closing(_readonly(box / "navigation/session-catalog.sqlite")) as catalog:
+        if catalog.execute("PRAGMA user_version").fetchone()[0] != 14:
+            raise ValueError("任务 Turn 转换需要原 catalog v14")
+        if (catalog.execute("SELECT 1 FROM nodes WHERE state<>'active'").fetchone()
+                or catalog.execute("SELECT 1 FROM session_creation_records WHERE state='preparing'").fetchone()
+                or catalog.execute(
+                    "SELECT 1 FROM fork_source_captures WHERE state NOT IN ('materialized','aborted') "
+                    "OR export_release_state='pending'"
+                ).fetchone()):
+            raise ValueError("须在旧实例结算会话创建、删除及 fork 后才能转换")
+        sessions = catalog.execute("SELECT * FROM nodes WHERE kind='session' ORDER BY node_id").fetchall()
+    databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
+    rollouts: list[tuple[Path, str, str]] = []
+    for session in sessions:
+        session_id, main, locator = session["node_id"], session["main_thread_id"], session["storage_relative_locator"]
+        validate_session_storage_identity(session_id, datetime.fromisoformat(session["created_at"]), locator)
+        node = box / locator
+        control = node / "session-control.sqlite"
+        if session["workspace_id"] != workspace_id or control.resolve() != control:
+            raise ValueError(f"控制库与 catalog 定位不符: {control}")
+        databases.append((control, upgrade_control_v23))
+        with closing(_readonly(control)) as original, closing(sqlite3.connect(":memory:")) as candidate:
+            original.backup(candidate)
+            upgrade_control_v23(candidate)
+            threads = original.execute("SELECT thread_id,kind FROM thread_catalog ORDER BY thread_id").fetchall()
+        if [row["thread_id"] for row in threads if row["kind"] == "main"] != [main]:
+            raise ValueError(f"控制库与 catalog 主 Thread 不一致: {session_id}")
+        for thread_id, _kind in threads:
+            validate_thread_id(thread_id)
+            path = node / "threads" / thread_id / "rollout/index.sqlite"
+            jsonl = path.with_name("rollout.jsonl")
+            if path.exists() or jsonl.exists():
+                if path.resolve() != path or jsonl.resolve() != jsonl:
+                    raise ValueError(f"rollout 路径被替换: {path}")
+                with closing(_readonly(path)) as connection:
+                    validate_rollout_v36(connection, jsonl, session_id=session_id, thread_id=thread_id)
+                rollouts.append((path, session_id, thread_id))
+    return SessionHistoryPlan(workspace, tuple(databases), (), _TASK_TURNS_SOURCE, tuple(rollouts))
+
+
 def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
+    task_turns: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -305,6 +390,9 @@ def migrate_session_history(
     if thread_selection:
         journal_name = ".session-thread-selection-migration.json"
         plan_builder = preview_thread_selection
+    if task_turns:
+        journal_name = ".session-task-turns-migration.json"
+        plan_builder = preview_task_turns
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -346,10 +434,13 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--queue-dispatch", action="store_true", help="显式转换已授权的 dev 控制库 v20／历史索引 v34")
     source.add_argument("--thread-selection", action="store_true", help="显式转换已授权的 dev catalog v13／控制库 v22")
+    source.add_argument("--task-turns", action="store_true", help="显式转换已授权的 dev control v23／rollout v36 与 JSONL v3")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.thread_selection:
+        if args.task_turns:
+            plan = preview_task_turns(workspace)
+        elif args.thread_selection:
             plan = preview_thread_selection(workspace)
             for path, convert in plan.databases:
                 with closing(_readonly(path)) as before, closing(sqlite3.connect(":memory:")) as after:
@@ -359,7 +450,9 @@ if __name__ == "__main__":
             plan = preview_queue_dispatch(workspace) if args.queue_dispatch else preview_session_history(workspace)
         result = {"state": "preview", "databases": [str(path) for path, _ in plan.databases] if plan else [],
                   "traces": [str(path) for path, _, _ in plan.traces] if plan else []}
+        if args.task_turns and plan is not None:
+            result["rollouts"] = [str(path) for path, _, _ in plan.rollouts]
     else:
         result = migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch,
-                                         thread_selection=args.thread_selection)
+                                         thread_selection=args.thread_selection, task_turns=args.task_turns)
     print(json.dumps(result, ensure_ascii=False))

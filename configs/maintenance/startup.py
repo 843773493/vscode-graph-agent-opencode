@@ -113,7 +113,8 @@ def prepare_startup_migrations(
                      if item.get("connection_kind") == "local")
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
     for root in roots:
-        for name in (".session-thread-selection-migration.json", ".session-queue-dispatch-migration.json",
+        for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
+                     ".session-queue-dispatch-migration.json",
                      ".session-history-migration.json"):
             journal = root / ".boxteam" / name
             if _journal_state(journal) not in {None, "completed"}:

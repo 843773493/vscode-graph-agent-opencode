@@ -38,6 +38,7 @@ CONTEXT_CONTRIBUTIONS_OVERLAY_INDEX_SQL = load_sql(__package__, "migrations/cont
 SOURCE_OVERLAY_LOCATOR_INDEXES_SQL = load_sql(__package__, "migrations/context_sources/source_overlay_locator_indexes.sql")
 TOOL_CALLS_MESSAGE_INDEX_SQL = load_sql(__package__, "migrations/catalog/tool_calls_message_index.sql")
 EXECUTION_QUEUE_SCHEMA_SQL = load_sql(__package__, "migrations/execution/execution_queue.sql")
+TASK_TURN_SCHEMA_SQL = load_sql(__package__, "migrations/execution/task_turns.sql")
 EXECUTION_PAUSE_SCHEMA_SQL = load_sql(__package__, "migrations/execution/v28_sqlite_to_v29_sqlite.sql")
 EXECUTION_SCHEDULING_MIGRATION_SQL = load_sql(__package__, "migrations/execution/execution_queue_026_027.sql")
 TEAM_OBSERVATIONS_MIGRATION_SQL = load_sql(__package__, "migrations/context_sources/team_observations_027_028.sql")
@@ -115,6 +116,7 @@ def initialize_rollout_schema(
         + CHANNEL_VALUES_SCHEMA_SQL
         + MESSAGES_SCHEMA_SQL
         + MESSAGE_PROJECTIONS_SCHEMA_SQL
+        + TASK_TURN_SCHEMA_SQL
         + load_sql(__package__, "migrations/rollout.sql")
         + VIEW_CREATION_SCHEMA_SQL
         + ASSEMBLY_CONTENT_SCHEMA_SQL

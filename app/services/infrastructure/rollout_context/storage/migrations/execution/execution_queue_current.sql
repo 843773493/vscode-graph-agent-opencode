@@ -32,13 +32,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS execution_queue_single_active
     ON execution_queue(checkpoint_ns) WHERE phase IN ('claimed','started');
 CREATE INDEX IF NOT EXISTS execution_queue_runnable
     ON execution_queue(checkpoint_ns, admission_commit_id) WHERE phase<>'terminal';
-CREATE TRIGGER IF NOT EXISTS execution_queue_terminal
-AFTER UPDATE OF outcome ON executions
-WHEN NEW.outcome<>'unknown'
-BEGIN
-    UPDATE execution_queue SET phase='terminal', updated_at=NEW.updated_at
-        WHERE execution_id=NEW.execution_id AND phase<>'terminal';
-END;
 CREATE TRIGGER IF NOT EXISTS execution_queue_insert_revision AFTER INSERT ON execution_queue
 BEGIN
     UPDATE execution_queue_revision SET revision=revision+1 WHERE singleton_id=1;

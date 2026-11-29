@@ -35,6 +35,7 @@ def require_settled_migration_journal(journal_path: Path) -> None:
             option = {
                 ".session-queue-dispatch-migration.json": " --queue-dispatch",
                 ".session-thread-selection-migration.json": " --thread-selection",
+                ".session-task-turns-migration.json": " --task-turns",
             }.get(journal_path.name, "")
             raise RuntimeError(
                 "控制面迁移尚未完成，禁止读取部分迁移状态；停止相关服务后执行 "

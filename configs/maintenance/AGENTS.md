@@ -19,4 +19,5 @@
 - 缺少来源证据或发现冲突时明确失败；不猜测来源、不静默择一。
 - `session_history --queue-dispatch` 仅处理用户明确授权的 dev control v20／rollout v34，复用本模块的 ownership、备份、候选和 CAS 发布；使用独立的原格式 journal，避免覆盖更早的历史转换回执。它不接入自动启动迁移，`--restore` 沿同一入口恢复。
 - `session_history --thread-selection` 处理已核验的 dev catalog v13 和 control v22 主 Thread 来源。先生成并校验控制库候选，再发布移除 Session 选择字段后的 catalog。复用原维护入口的停写、备份、发布和恢复。
+- `session_history --task-turns` 离线转换用户明确授权的 dev control v23、rollout v36 和 canonical JSONL v3。用 `--preview` 检查来源，停服务后运行同一命令发布，`--restore` 只恢复冻结原件。当前运行时不自动转换。
 - `configs.maintenance.model_plans` 仅转换用户授权的 dev v4 配置、catalog v12、control v21 和 rollout v35。停写后复用原配置发布原语，已结算回执和正文由其所属 owner 保留；`--preview` 检查独立候选，`--restore` 只恢复原冻结资产。

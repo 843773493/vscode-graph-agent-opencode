@@ -69,3 +69,5 @@ Composer 从现有活动执行投影获知是否允许 steer。真实任务 Turn
 当前 rollout owner 的 SQLite 结构与 canonical Item 格式分别登记。目标格式要明确承载新的 canonical 任务根和执行关系，实施时按各 owner 的当前版本清单推进。项目发布登记当前为空，不能从 dev 数据推出支持基线。先完成当前格式和新库初始化，按现有规则核实已验收发布基线及显式授权的旧来源，保留已登记迁移。
 
 如有需支持的具体来源，在原 owner 升级入口预检后停写、备份、转换和校验，再发布新结构。保留已有 Turn、执行、Item、锚点、顺序和原始产物。只有旧记录能证明独立任务准入及其稳定根时才映射成 Turn；其它可读事实保留原精确归属。禁止依据时间、物理邻接、wire role 或前端临时行补造关系。未知来源保留原件并明确报告。常规运行仅使用目标合同，回滚沿原维护入口恢复备份与匹配版本。
+
+固定 dev 的显式来源为 `7e9a1c3ef` 的控制库 v23、rollout v36 与 canonical JSONL v3。停写后以 `uv run python -m configs.maintenance.session_history --workspace <绝对路径> --task-turns` 转换到控制库 v24、rollout v37 和 JSONL v4。完整备份保留原库及原始 JSONL，待执行或缺乏可核验来源的任务不自动转换。
