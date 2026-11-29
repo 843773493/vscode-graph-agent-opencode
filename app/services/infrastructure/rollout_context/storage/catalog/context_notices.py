@@ -1,7 +1,7 @@
 """从已派发请求索引读取内部提示标记；不读取提示正文或 assembly 快照。"""
 
 import sqlite3
-from time import monotonic
+from time import thread_time
 from typing import NamedTuple
 
 
@@ -55,8 +55,9 @@ def context_notice_metadata(
         scope.append(f"execution.turn_id IN ({turn_slots})")
     if execution_ids:
         scope.append(f"execution.execution_id IN ({execution_slots})")
-    deadline = monotonic() + 1.0
-    connection.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+    # 同步 SQLite 查询消耗本线程的预算，进程调度等待不计入 SQL 工作量。
+    deadline = thread_time() + 1.0
+    connection.set_progress_handler(lambda: int(thread_time() >= deadline), 1000)
     try:
         rows = connection.execute(_notice_query("(" + " OR ".join(scope) + ") AND (:model_call_id IS NULL OR call.model_call_id=:model_call_id)"),
             parameters,
@@ -66,8 +67,8 @@ def context_notice_metadata(
             result[-1] = result[-1]._replace(truncated=True)
         return result
     except sqlite3.OperationalError as error:
-        if monotonic() >= deadline:
-            raise TimeoutError("上下文标记查询达到 SQLite 读取期限") from error
+        if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT and thread_time() >= deadline:
+            raise TimeoutError("上下文标记查询超出 SQLite 执行预算") from error
         raise
     finally:
         connection.set_progress_handler(None, 0)
