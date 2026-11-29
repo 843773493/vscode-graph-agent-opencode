@@ -26,6 +26,12 @@ from app.abstractions.session_context import (
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
+from app.agents.checkpoint_recovery import (
+    GRAPH_RECOVERY_EXTENSIONS_METADATA,
+    GRAPH_RECOVERY_SHAPE_METADATA,
+    RECOVERABLE_DIRECT_TOOLS,
+    RECOVERABLE_EXTENSION_TOOLS,
+)
 from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
 from app.agents.default_tools import build_default_tools
 from app.agents.instruction_producers import (
@@ -63,6 +69,7 @@ from app.agents.summarization.tool_middleware import (
     READ_COMPACTION_HISTORY_TOOL,
 )
 from app.agents.tool_identity import (
+    EXTENSION_TOOL_INVOKER_NAME,
     TOOL_DISCOVERY_NAME,
     ToolDefinitionLike,
     tool_definition_name,
@@ -827,10 +834,37 @@ def assemble_deep_agent(
         cache=None,
     )
 
+    recoverable_extensions = tuple(sorted(
+        tool.name for tool in custom_tools
+        if custom_specs_by_name[tool.name].tool_id in RECOVERABLE_EXTENSION_TOOLS
+    ))
     runtime_agent = agent.with_config(
         {
             "recursion_limit": AGENT_GRAPH_RECURSION_LIMIT,
             "metadata": {
+                # 非标量只供当前编译实例读取，持久证明使用下面的摘要。
+                GRAPH_RECOVERY_EXTENSIONS_METADATA: recoverable_extensions,
+                GRAPH_RECOVERY_SHAPE_METADATA: sha256_jcs({
+                    "nodes": {name: sorted(node.triggers) for name, node in agent.nodes.items()},
+                    "edges": sorted(agent.builder.edges),
+                    "waiting_edges": sorted(agent.builder.waiting_edges),
+                    "branches": {
+                        node: {name: branch.ends for name, branch in branches.items()}
+                        for node, branches in agent.builder.branches.items()
+                    },
+                    "channels": {key: type(channel).__qualname__ for key, channel in agent.channels.items()},
+                    "middleware": [type(item).__qualname__ for item in deepagent_middleware],
+                    "direct_tools": sorted(RECOVERABLE_DIRECT_TOOLS.intersection(resolved_tool_names)),
+                    "extension_tools": recoverable_extensions,
+                    "direct_confirmation": {
+                        tool: rule["allowed_decisions"] if isinstance(rule, dict) else rule
+                        for tool, rule in resolved_interrupt_on.items()
+                        if tool in RECOVERABLE_DIRECT_TOOLS or tool == EXTENSION_TOOL_INVOKER_NAME
+                    },
+                    "extension_confirmation": sorted(
+                        (custom_tool_confirmation_names | extension_confirmation_names).intersection(recoverable_extensions)
+                    ),
+                }),
                 "ls_integration": "deepagents",
                 "versions": {"deepagents": "custom"},
                 "lc_agent_name": name,

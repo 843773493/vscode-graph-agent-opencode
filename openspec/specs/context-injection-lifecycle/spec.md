@@ -1095,7 +1095,7 @@ catalog整树deleting后，即使某Session local fence仍active，普通thread 
 #### Scenario: pending目录移动不重组上下文
 
 - **WHEN** Web立即投影一系列Folder/Session移动，但Backend仅返回202或仍在队列中；随后同一main/child执行model call或从checkpoint恢复
-- **THEN** lifecycle准入与CSM/ToolSet/GraphBinding只读取已提交SQLite Session locator及原SessionThread identity，sealed前缀byte不变，pending导航事件不成为source/item；后续导航命令committed也只更新breadcrumb而不触发context rebase
+- **THEN** lifecycle准入与CSM/ToolSet读取已提交SQLite Session locator及原SessionThread identity，Graph 按 itemized 定义的新执行或固定检查点续跑规则选择。sealed前缀byte不变，pending导航事件不成为source/item；后续导航命令committed也只更新breadcrumb而不触发context rebase
 
 #### Scenario: 排队删除与已提交删除采用不同准入边界
 
@@ -1120,7 +1120,7 @@ tracked source 变化 MUST 继续由 Resource Observation Platform 异步观察�
 
 ### Requirement: 生命周期场景必须进入统一 Web Integration 验收模块
 
-本轮非协作的 main/child capability、CSM/Skill、resident runtime、fork／冻结来源／pinned retention 与附件释放重建 SHALL 由 itemized 原 test_conversation_lifecycle.py 的 Python owner 编排，复用真实 Gateway／Workbench 和既有隔离 fixture，不创建重复 E2E。测试 MUST 保留基础两轮 item／顺序／时长／刷新断言，并比较 cold/restart 的 GraphBinding、factory revision、sealed bytes 和 request_hash；DOM、API／history／SSE、trace 与持久事实须共同证明行为，不能只验证 helper。
+本轮非协作的 main/child capability、CSM/Skill、resident runtime、fork／冻结来源／pinned retention 与附件释放重建 SHALL 由 itemized 原 test_conversation_lifecycle.py 的 Python owner 编排，复用真实 Gateway／Workbench 和既有隔离 fixture，不创建重复 E2E。测试 MUST 保留基础两轮 item／顺序／时长／刷新断言，核对冷读前后创建记录与已封存的 bytes、request_hash 保持一致，并核对新执行采用当前 Graph。仅固定检查点续跑需要匹配原执行的 factory revision 与调度证明。DOM、API／history／SSE、trace 与持久事实须共同证明行为，不能只验证 helper。
 
 本轮验收 SHALL 按已授权场景提供合取证据，使用原 model_stream 按 Thread／model-call identity 匹配和进程外超时／内存保护。外置 harness 只能控制时间或暂停，不写业务状态；工作区／BOXTEAM_HOME／端口隔离，teardown 仅关闭自身进程。已有准确原件 MAY 按源码依赖复用；包含延期 team／跨 Session 通信的完整 default MUST NOT 成为本轮前置，也不能将未跑场景算通过。
 

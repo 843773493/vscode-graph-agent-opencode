@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import weakref
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,6 +76,7 @@ class RecordingTurnStatusWriter:
         job_id: str,
         status: str,
         interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         self.calls.append(
             {"session_id": session_id, "thread_id": thread_id, "job_id": job_id, "status": status}

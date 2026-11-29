@@ -23,7 +23,6 @@ from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
-    GraphBinding,
 )
 from app.core.failures import failure_detail
 from app.core.identifier import create_prefixed_id
@@ -608,7 +607,7 @@ class SessionContextForkService:
                 raise ValueError("fork source intent 的实际存储域与寻址 Workspace 不一致")
             for field in (
                 "source_gateway_id", "source_uri", "source_point", "source_session_id", "source_thread_id",
-                "source_graph_binding", "display_title", "source_agent_id", "goal_snapshot",
+                "display_title", "source_agent_id", "goal_snapshot",
             ):
                 if field not in intent:
                     raise KeyError(f"fork source intent 缺少字段: {field}")
@@ -623,7 +622,6 @@ class SessionContextForkService:
                 frozen_owner = self._validate_source_response(request, intent["source_uri"], point)
             if (intent["source_session_id"], intent["source_thread_id"]) != frozen_owner:
                 raise RuntimeError("fork source owner 返回的 Session/Thread 与来源 URI 不一致")
-            GraphBinding(**intent["source_graph_binding"])
             for field in ("display_title", "source_agent_id"):
                 TypeAdapter(str).validate_python(intent[field], strict=True)
             goal_snapshot = intent["goal_snapshot"]
@@ -684,10 +682,7 @@ class SessionContextForkService:
             anchor_item_id=request.anchor_item_id, anchor_mode=request.anchor_mode,
         ) if request.item_selector is None else None
         with self._threads.for_owner_session(source_session_id) as thread_owner:
-            binding = thread_owner.control_store.get_thread_graph_binding(source_thread_id)
             selection = thread_owner.control_store.get_thread_selection(source_thread_id)
-        if binding is None or binding.as_tuple() != DEEP_AGENT_GRAPH_BINDING.selector_fields():
-            raise RuntimeError("fork_source_graph_binding_unavailable: 来源持久 GraphBinding 不能由当前代码重建")
         goal_snapshot = None
         if request.goal is not None:
             goal = await self._goals.get(source_session_id)
@@ -708,7 +703,7 @@ class SessionContextForkService:
                 "target_storage_domain_id": self._session_service.workspace_id,
                 "capture_owner": "local",
             },
-            "source_point": asdict(point) if point is not None else None, "source_graph_binding": asdict(binding),
+            "source_point": asdict(point) if point is not None else None,
             "display_title": request.title or f"{session.title}（上下文分支）",
             "source_agent_id": selection.agent_id, "goal_snapshot": goal_snapshot,
         }
@@ -753,7 +748,7 @@ class SessionContextForkService:
                 raise ValueError("fork_owner_overlap: 本次 source owner 与原 creation 的 export 决定不一致")
             if any(fresh[field] != intent[field] for field in (
                 "source_uri", "source_session_id", "source_thread_id", "source_gateway_id",
-                "source_point", "source_graph_binding",
+                "source_point",
             )):
                 raise RuntimeError("fork source owner handshake 与冻结来源 point/owner 不一致")
         if capture is not None:
@@ -954,13 +949,20 @@ class SessionContextForkService:
                 record.fork_delivery_request_id if record is not None else
                 require_current_request_id("fork child creation delivery") if intent["source_remote"] else None
             )
+            if record is None:
+                graph_binding = asdict(DEEP_AGENT_GRAPH_BINDING)
+                capability_profile = dict(DEEP_AGENT_CAPABILITY_PROFILE)
+            else:
+                graph_binding = json.loads(record.graph_binding)
+                capability_profile = json.loads(record.capability_profile)
 
             result = await self._create_context_child(
                 service=service, key=key, target_session_id=target_session_id, intent=intent,
                 delivery_request_id=delivery_request_id,
-                session_metadata={"graph_binding": intent["source_graph_binding"],
-                                  "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
-                                  "task_seed": None, "task_reference": None},
+                session_metadata={
+                    "graph_binding": graph_binding, "capability_profile": capability_profile,
+                    "task_seed": None, "task_reference": None,
+                },
             )
             published = control.get_thread_creation_record(key)
             session = await self._session_service.get(target_session_id)

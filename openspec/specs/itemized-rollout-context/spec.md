@@ -335,7 +335,7 @@ delegated child 的初始 execution 绑定 MUST 由生产提供真实 thread bin
 
 系统 SHALL 将 SessionThread 的 durable identity、catalog metadata、GraphBinding、canonical history、checkpoint/context view、CSM control state和 ToolSet applied binding与进程内 resident runtime分离。每个 durable SessionThread（包括 main 与 child thread）的默认 idle unload threshold MUST 为30分钟；当 thread没有 active、runnable或pending execution，没有未收敛 model/tool call或 mutation transaction，没有 runtime lease，且debug owner已核实没有`launch_pending`进程claim、`starting|running|paused|stopping`调试进程或`reconcile_required`阻断，并连续达到该阈值无 execution、消息准入或 runtime callback活动时，系统 MUST 卸载可重建进程内运行资源，不得删除、归档、重命名或改写该 thread的持久事实。外部terminal/browser资源的释放 MUST 由领域owner按`add-workspace-persistent-resource-management`的唯一保留合同执行：立即停止、核实并删除来源Thread的`thread`临时资源，保留`workspace`资源原实例并移除该Thread关联；`LifetimeScope.close()`本身不得直接停止业务资源。活动调试期间不累计idle时长；调试owner核实终态并结清lease后重新起算30分钟，residency owner只消费该阻断状态而不决定业务进程停止。
 
-普通 thread列表、状态、历史和详情读取 MUST 使用 cold read路径，不得仅因用户查看 child历史就初始化模型、工具、graph或可写 ContextStore runtime。新的用户消息、内部 wakeup或其它需要执行的操作 MUST 在准入时以原 `(session_id, thread_id)` 和GraphBinding延迟重建唯一 runtime owner；新runtime generation必须重新解析并逐字段验证原`graph_id、graph_revision、graph_schema_hash、capability_profile_hash`，不得因为进程缓存已清空或registry已有更新而改用latest graph。卸载前后已经提交的上下文字节、prefix epoch、tracked registration、diff基准和ToolSet binding必须保持一致。idle unload不得被解释为Skill/上下文到期，也不得生成 context item。
+普通 thread列表、状态、历史和详情读取 MUST 使用 cold read路径，不得仅因用户查看 child历史就初始化模型、工具、graph或可写 ContextStore runtime。新执行 MUST 在原 `(session_id, thread_id)` 上延迟装配当前 Graph；仅从非终态检查点续跑原执行时，才校验原检查点的 GraphBinding 与调度结构。卸载前后已经提交的上下文字节、prefix epoch、tracked registration、diff基准和ToolSet binding必须保持一致。idle unload不得被解释为Skill/上下文到期，也不得生成 context item。
 
 系统 MUST 从唯一 runtime manager 提供只读 `ThreadResidencySnapshot`，至少包含精确 `session_id/thread_id`、`residency=cold|loading|resident|unloading`、执行状态、`last_activity_at`、`idle_deadline_at` 和去敏 `blocking_reasons[]`。该 snapshot 是观测投影，不是 canonical/CSM/team 状态；查询它不得唤醒 runtime。idle 判定 MUST 使用可注入的单调 Clock port，生产值始终是30分钟，测试可以通过 fake clock 精确推进到阈值而不等待真实时间。
 
@@ -367,7 +367,7 @@ delegated child 的初始 execution 绑定 MUST 由生产提供真实 thread bin
 #### Scenario: cold child 收到新消息后延迟恢复
 
 - **WHEN** 用户或精确内部wakeup向cold child thread发送新的可执行消息
-- **THEN** 系统在execution admission阶段建立新runtime generation，按原thread identity和逐字段相同的GraphBinding恢复runtime，再提交或运行该消息；不得创建替代thread、改投main thread、静默选择latest graph或从当前文件覆盖旧上下文
+- **THEN** 系统在execution admission阶段建立新runtime generation，按原 Thread 身份使用当前 Graph 运行新消息，继续使用原上下文和归属
 
 #### Scenario: 迟到 callback 只能写入当前 Thread generation
 
@@ -379,29 +379,26 @@ delegated child 的初始 execution 绑定 MUST 由生产提供真实 thread bin
 - **WHEN** 测试使用同一 scheduler 的 fake Clock 把child idle时间从29分59秒推进到30分00秒
 - **THEN** 29分59秒时residency仍为resident，到30分00秒且无blocker时才转为cold；测试不得改短产品阈值、sleep 30分钟或通过写库伪造状态
 
-### Requirement: durable GraphBinding 可验证重建，不持久化进程对象
+### Requirement: Graph 恢复契约属于执行检查点
 
-每个 `SessionThread` SHALL 持久化 `GraphBinding(graph_id, graph_revision, graph_schema_hash, capability_profile_hash)`；backend 启动和只读 history/detail 查询 MUST NOT 为 thread 创建 compiled Agent graph。该 thread 首次获得可执行 admission 时，runtime MUST 按其持久 binding 延迟解析并编译 graph，将该编译实例和 thread-scoped handles 保存在该 ThreadRuntime generation 内。同一 generation 中后续 Turn MUST 复用同一 graph 实例，包括复用同一个 durable child thread 的 subagent 工作；不同 `(session_id, thread_id)` MUST NOT 共用一个捕获 Thread 级依赖的 compiled graph 实例。每次 invocation 仍 MUST 显式注入当前 `ThreadRuntimeBinding`，graph/runtime 不得在 Turn 之间保留可变 execution state。Thread unload 或 backend 重启 MUST 丢弃进程内 compiled graph；下一次执行 admission MUST 从完全相同的 GraphBinding 重建并校验 revision/hash，不得序列化或恢复 Python `CompiledStateGraph`，也不得在 binding 缺失或不匹配时静默选用最新 graph。
+SessionThread 创建记录 SHALL 冻结创建时的 GraphBinding 与能力描述，供创建校验和原操作重入。新执行 SHALL 选择当前受注册的 GraphBinding，包括普通消息、Goal、内部唤醒，以及可证明尚未发出首个模型请求或外部操作的启动恢复。各 generation 继续以精确 Thread 为归属，同代复用编译实例，调用时注入本次 admission。
 
-#### Scenario: 缺失精确 graph revision
+真实 Graph 执行的检查点 SHALL 保存当前 execution identity、四字段 GraphBinding 和调度结构及可续跑工具审批规则的摘要。非终态自动续跑 MUST 读取原固定检查点，取得相同的调度证明并逐字段验证 factory selector。缺少证明或不匹配时，原执行进入既有失败收口。backend 启动和普通只读查询 MUST NOT 提前编译 Graph；Graph 进程对象不得持久化。
 
-- **WHEN** checkpoint/SessionThread 引用的 `graph_id + graph_revision` 未注册或 schema hash 不匹配
-- **THEN** 恢复返回 `graph_binding_unavailable` 并保持已提交 rollout/context 不变，不创建替代 graph 或新的 checkpoint
+#### Scenario: 原检查点缺少执行 Graph 证明
 
-#### Scenario: backend 启动和只读访问不提前加载 Agent graph
+- **WHEN** 启动恢复发现一项可能续跑的工具调用，但原检查点无法证明 execution identity、受注册的 GraphBinding 或调度结构
+- **THEN** 恢复沿原执行结算路径处理，会话 Trace 保留原失败原因。启动预检发现的拒绝同时进入启动诊断。已结算的个别执行失败不得阻断健康工作区发布路由
 
-- **WHEN** Workspace backend 启动，或用户只读取某个 Thread 的列表、状态、历史或详情
-- **THEN** 系统不为该 Thread 编译或实例化 Agent graph；只有可执行 admission 才允许按持久 `GraphBinding` 加载
+#### Scenario: 旧 Thread 启动新执行
 
-#### Scenario: resident Thread 的后续 Turn 复用 graph
+- **WHEN** 已创建的 Thread 在 Graph 更新后接受新消息、Goal 或内部唤醒
+- **THEN** 当前 Graph 在原 Thread 上执行，并为本次 execution 写入独立的检查点证明
 
-- **WHEN** 同一个 main 或 child Thread 在 runtime generation 仍 resident 时依次接受后续 Turn，包括对同一 durable child thread 的 subagent 后续工作
-- **THEN** 每个 Turn 使用该 ThreadRuntime generation 已加载的同一 compiled graph 实例，同时以各自的 `ThreadRuntimeBinding` 注入 invocation 状态；另一个 Thread 不复用该实例
+#### Scenario: 旧历史 Fork
 
-#### Scenario: unload 后按原 binding 重建 graph
-
-- **WHEN** Thread 在 idle unload 后再次获得可执行 admission
-- **THEN** 系统建立新 runtime generation 并按原 GraphBinding 重新编译 graph；GraphBinding 四字段保持不变，旧 generation 的 graph 和 handles 不再被使用
+- **WHEN** 来源 Thread 的历史和切点有效，且创建时记录的 Graph revision 已退出当前运行
+- **THEN** 来源 owner 仍可冻结并导出历史；Fork 目标使用自身当前 Graph 创建，原操作重试复用目标冻结的创建记录
 
 ### Requirement: Thread 后台任务与邮箱按稳定身份持久恢复
 
@@ -590,12 +587,17 @@ execution preparation MUST 按 acceptance 冻结集合与已应用的 notice 及
 
 系统 SHALL 将用户交互 `turn_id`、AgentLoop `execution_id`、Provider 请求 `model_call_id` 和 canonical output `item_id` 作为不同 identity，并通过显式的 `TurnExecutionLink(turn_id, execution_id)` 与 `ModelCallRecord(execution_id, model_call_id)` 关联。一次 execution 内的 Provider retry MUST 创建新的 `model_call_id` 和 attempt ordinal；已终止 execution 的重新执行或 `resume_turn` MUST 创建新的 `execution_id`，且只有 Turn.status 转移表允许时才可在没有新用户输入时继续原 Turn；`cancelled` Turn 不得恢复。任何 retry/resume 不得复用已经提交的 output `item_id`。
 
-backend 进程重建后的同一非终态 checkpoint 续接不属于上述重新执行。唯一允许自动续接的范围是：原 Job、Turn 与 execution 尚无 terminal convergence；按精确持久 `GraphBinding` 重建后，公开 checkpoint state 证明下一节点唯一为 `tools`；checkpoint 末尾完整 AI carrier 与已提交完整的 typed canonical projection group（成员 `status=completed` 且 tool-call 批次一致）、sealed assembly/request owner 逐字段属于同一 SessionThread、execution 和 model call；全部 pending tool invocation 均为原 owner 以稳定身份幂等恢复的 `send/read/wait`。`outcome=unknown` 或 `dispatch_state=dispatched` 本身不得作为完成证明。续接 MUST 使用原 checkpoint identity 与空的新输入，保留原 Job/Turn/admission/execution/model-call/tool-call identity，不重新注入用户 root、不重发原 Provider request；已提交 canonical tool result 沿既有 typed owner 去重，下一真实 Provider call 仍分配新 model-call identity。缺少任一证明、其它 pending 节点、未知外部副作用或已有 terminal/lost 收敛时不得自动续接，按原失败/`execution_lost` 与显式 resume 合同处理。
+backend 进程重建后的同一非终态 checkpoint 续接不属于上述重新执行。唯一允许自动续接的范围是：原 Job、Turn 与 execution 尚无 terminal convergence；按固定检查点的执行 GraphBinding 和调度证明重建后，公开 checkpoint state 证明下一节点唯一为 `tools`；checkpoint 末尾完整 AI carrier 与已提交完整的 typed canonical projection group（成员 `status=completed` 且 tool-call 批次一致）、sealed assembly/request owner 逐字段属于同一 SessionThread、execution 和 model call；全部 pending tool invocation 均为原 owner 以稳定身份幂等恢复的 `send/read/wait`。`outcome=unknown` 或 `dispatch_state=dispatched` 本身不得作为完成证明。续接 MUST 使用原 checkpoint identity 与空的新输入，保留原 Job/Turn/admission/execution/model-call/tool-call identity，不重新注入用户 root、不重发原 Provider request；已提交 canonical tool result 沿既有 typed owner 去重，下一真实 Provider call 仍分配新 model-call identity。缺少任一证明、其它 pending 节点、未知外部副作用或已有 terminal/lost 收敛时不得自动续接，按原失败/`execution_lost` 与显式 resume 合同处理。
 
 #### Scenario: 进程重建只续接可证明幂等的待完成工具
 
 - **WHEN** backend 在已提交完整模型 carrier、尚未提交通信 tool result 的 pending tools checkpoint 后退出，重建时满足上述全部证明条件
 - **THEN** 系统续接原非终态执行与工具调用，找回原 communication/observation/result，history 只有一个 typed tool result，不创建第二个 Job/Turn/root 或重发已完成的 Provider request；已终态执行及无法证明的 checkpoint 不适用此续接
+
+#### Scenario: 待执行目标无法复用原工具身份
+
+- **WHEN** 工具调用经过审批编辑、扩展目标参数无效，或重建时只有同名自定义扩展而没有原内置工具注册
+- **THEN** 系统结算原执行且不自动调用该工具；原 Thread 可以继续接受新执行
 
 `TurnRecord.final_item_id` MUST 只在 `turn_finalize` 与对应 canonical `assistant_output` item 的 terminal convergence 提交边界内写入。`Turn.status=completed` 时 `final_item_id` 必须非空，并指向同一 Turn 内 `status=completed` 的 `assistant_output` item；`completed_empty`、`open`、`active`、`interrupted`、`cancelled`、`failed` 和 `unknown` 时必须为空。Provider 空输出使用 `completed_empty`，不创建伪造 output item。`assistant_text` 和 `final_response` 是 projection；未完成 finalization 时，partial、failed、cancelled 或 unknown item 不得仅因其是最后一个 assistant item 就成为 final response。
 

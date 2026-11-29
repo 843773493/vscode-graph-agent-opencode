@@ -10,7 +10,11 @@ from langchain_core.messages import HumanMessage
 
 from app.agents.channel_context import prepare_channel_context
 from app.agents.checkpoint_recovery import (
+    GRAPH_EXECUTION_METADATA,
+    GRAPH_RECOVERY_SHAPE_METADATA,
     CheckpointRecoveryRejectedError,
+    checkpoint_graph_recovery,
+    graph_execution_metadata,
     pending_tool_checkpoint,
 )
 from app.agents.execution_checkpoint import (
@@ -18,7 +22,7 @@ from app.agents.execution_checkpoint import (
     checkpoint_accepted_execution_input,
     finalize_assistant_checkpoint,
 )
-from app.agents.graph_binding import GraphBindingUnavailableError
+from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.agents.policy import parse_custom_tool_specs
 from app.agents.policy.tool_capability import metadata_for_custom_tool
 from app.core.checkpoint_config import build_checkpoint_config
@@ -465,6 +469,12 @@ class StepRunner:
             admission = accepted_input.admission
             next_input_messages = [accepted_input.message]
             validate_admission(admission)
+            graph_binding = DEEP_AGENT_GRAPH_BINDING
+            recovery_shape = None
+            if resume_checkpoint_id is not None:
+                graph_binding, recovery_shape = checkpoint_graph_recovery(
+                    await checkpointer.aget_tuple(config), admission,
+                )
             queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
             plan_binding = None
             if queue_record.claim_generation > 1 or resume_checkpoint_id is not None:
@@ -621,14 +631,13 @@ class StepRunner:
                     model_visibility_overrides=model_visibility_overrides,
                     model_plan=restore_environment_secret_references(plan_binding),
                     include_team_tools=include_team_tools,
+                    graph_binding=graph_binding,
                 )
             )
-            try:
-                runtime_lease = await asyncio.shield(runtime_acquire_task)
-            except GraphBindingUnavailableError as error:
-                if resume_checkpoint_id is None:
-                    raise
-                raise CheckpointRecoveryRejectedError(f"原 GraphBinding 无法精确重建: {error}") from error
+            runtime_lease = await asyncio.shield(runtime_acquire_task)
+            agent = runtime_lease.runtime.agent
+            if recovery_shape is not None and (agent.config or {}).get("metadata", {}).get(GRAPH_RECOVERY_SHAPE_METADATA) != recovery_shape:
+                raise CheckpointRecoveryRejectedError("原 checkpoint 的调度结构或工具审批规则已变更")
             await observe_phase(admission.execution_id, "thread.runtime.acquired", details={
                 "session_id": runtime_lease.session_id, "thread_id": runtime_lease.thread_id,
                 "generation": runtime_lease.generation,
@@ -655,7 +664,7 @@ class StepRunner:
             settled.set()
 
             if resume_checkpoint_id is not None:
-                pending = await pending_tool_checkpoint(runtime_lease.runtime.agent, checkpointer, admission, checkpoint_id=resume_checkpoint_id)
+                pending = await pending_tool_checkpoint(agent, checkpointer, admission, checkpoint_id=resume_checkpoint_id)
                 if pending is None or pending.checkpoint_id != resume_checkpoint_id:
                     raise CheckpointRecoveryRejectedError("恢复 Job 缺少原 pending tools scheduler 证明，拒绝重新执行输入")
                 try:
@@ -685,8 +694,9 @@ class StepRunner:
                         raise
                 await model_call_adapter.converge_final_checkpoint(final_message_id)
 
+            config["metadata"] = {GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, graph_binding)}
             retry_result = await run_agent_with_retries(
-                agent=runtime_lease.runtime.agent,
+                agent=agent,
                 checkpointer=checkpointer,
                 admission=admission,
                 session_id=session_id,

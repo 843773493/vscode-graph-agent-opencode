@@ -238,8 +238,6 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
                         raise RuntimeError("fork attachment reservation 与精确 preparing child intent 不一致")
                 elif creation is not None:
                     control.verify_matches_catalog_main_thread(capture.target_thread_id)
-                else:
-                    control.get_thread_graph_binding(capture.target_thread_id)
                 if control.get_fence()[0] != "active":
                     raise SessionDeletionPendingError("copy target fence 已关闭，拒绝 reservation")
                 self._catalog.reserve_fork_attachment_owners(copy_operation_id=capture.copy_operation_id, claim_ids=claim_ids)

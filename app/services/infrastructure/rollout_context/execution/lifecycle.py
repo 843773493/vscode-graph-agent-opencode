@@ -6,6 +6,8 @@ ports；它们不承担 LangChain/provider projection，也不读取 v1 数据�
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from app.domain.itemized.enums import (
     ControlOutcome,
     TurnStatus,
@@ -28,6 +30,7 @@ class RolloutTurnLifecycleMixin:
         status: str,
         checkpoint_ns: str = "",
         interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         """只收口已提交的精确 Job admission，user/internal 共用终态事务。"""
         try:
@@ -41,6 +44,7 @@ class RolloutTurnLifecycleMixin:
             admission, status=status, checkpoint_ns=checkpoint_ns,
             preserve_recovery=True,
             interrupt_request_id=interrupt_request_id,
+            failure=failure,
         )
 
     def mark_turn_terminal_status(
@@ -91,6 +95,7 @@ class RolloutTurnLifecycleMixin:
         checkpoint_ns: str,
         preserve_recovery: bool,
         interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         outcomes = {
             "failed": ControlOutcome.FAILED.value,
@@ -100,6 +105,8 @@ class RolloutTurnLifecycleMixin:
         }
         if status not in outcomes:
             raise ValueError(f"未知 execution terminal status: {status!r}")
+        if failure is None and status == "execution_lost":
+            failure = {"code": "execution_lost", "message": "工作区后端重启，无法安全续接原 AgentLoop 执行"}
         outcome = outcomes[status]
         turn_status = (
             TurnStatus.UNKNOWN.value if status == "execution_lost" else outcome
@@ -149,10 +156,7 @@ class RolloutTurnLifecycleMixin:
                 turn_id=admission.turn_id, execution_id=admission.execution_id,
                 outcome=outcome, turn_status=turn_status, checkpoint_ns=checkpoint_ns,
                 interrupt_request_id=interrupt_request_id,
-                failure=(
-                    {"code": "execution_lost", "message": "工作区后端重启，无法安全续接原 AgentLoop 执行"}
-                    if status == "execution_lost" else None
-                ),
+                failure=failure,
                 loss_reason=(
                     "execution_lost"
                     if status == "execution_lost" and admission.turn_id is not None

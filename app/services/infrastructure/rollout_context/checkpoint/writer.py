@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
@@ -105,9 +105,11 @@ class RolloutAppendWriter:
         status: str,
         checkpoint_ns: str = "",
         interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         return self._storage.executions.mark_job_terminal_status(
             session_id=session_id, thread_id=thread_id,
             job_id=job_id, status=status, checkpoint_ns=checkpoint_ns,
             interrupt_request_id=interrupt_request_id,
+            failure=failure,
         )

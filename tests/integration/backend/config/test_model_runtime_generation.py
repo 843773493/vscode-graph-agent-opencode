@@ -13,7 +13,6 @@ from unittest.mock import MagicMock
 import pytest
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
-from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.runtime.agent_runtime import prepare_agent_model
@@ -92,14 +91,12 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         mcp_owner.publication_snapshot.return_value = SimpleNamespace(tools={})
         dependencies = MagicMock()
         dependencies.get_mcp_catalog_owner.return_value = mcp_owner
-        bindings = MagicMock()
-        bindings.load_graph_binding.return_value = DEEP_AGENT_GRAPH_BINDING
         executor = AgentExecutionService(
             config_service=config, background_task_registry=MagicMock(), background_mailbox=MagicMock(),
             job_event_bus=MagicMock(), dependency_provider=dependencies, session_changes_service=MagicMock(),
             tool_selection_store=MagicMock(), message_stream_store=MagicMock(),
             workspace_id=load_or_create_workspace_id(workspace), workspace_root=workspace,
-            session_catalog=MagicMock(), graph_binding_store=bindings, residency_tracker=ThreadResidencyTracker(),
+            session_catalog=MagicMock(), residency_tracker=ThreadResidencyTracker(),
             workspace_file_resource_registry=MagicMock(), resource_activation_factory=MagicMock(),
             team_resource_subscriber=MagicMock(),
         )

@@ -238,7 +238,8 @@ async def health(request: Request):
     container.persistent_task_runtime.assert_healthy()
     errors = container.runtime_service.startup_reconciliation_errors
     return {
-        "status": "degraded" if errors else "ok",
+        # 已结算的个别执行失败归会话诊断。就绪证明用于发布整个工作区路由。
+        "status": "ok",
         "process_id": os.getpid(),
         "workspace_id": container.workspace_id,
         "backend_id": request.app.state.backend_id,

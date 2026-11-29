@@ -14,7 +14,9 @@ import httpx
 import pytest
 import uvicorn
 
+from app.agents.checkpoint_recovery import GRAPH_EXECUTION_METADATA
 from app.core.path_utils import get_session_path_resolver
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.gateway.credentials import load_or_create_gateway_id
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.services.business.session_context_fork_service import SessionContextForkService
@@ -489,8 +491,10 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
         assert case.call_count(session_id, thread_id) == 2
         before_models = _sql(case.workspace, session_id, thread_id,
                              "SELECT model_call_id,execution_id FROM model_calls ORDER BY created_at")
-        assert before_models == ([(create_call, original[0])] if phase == "inflight_model" else
-                                 [(create_call, original[0]), (user_call, original[0])])
+        assert before_models == [(create_call, original[0]), (user_call, original[0])]
+        if phase == "inflight_model":
+            assert _sql(case.workspace, session_id, thread_id,
+                        "SELECT outcome,dispatch_state FROM model_calls ORDER BY created_at")[-1] == ("unknown", "dispatched")
         case.write_actual("user-goal-before-hard-restart", {"phase": phase, "goal_id": goal_id,
                                                           "application": application, "execution": original, "models": before_models})
 
@@ -515,7 +519,7 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
             while True:
                 goal = await _goal(case, session_id)
                 assert goal is not None
-                if goal["tokens_used"] == 11:
+                if goal["tokens_used"] == 22:
                     break
                 await asyncio.sleep(0.05)
         assert goal["status"] == "complete"
@@ -559,6 +563,8 @@ async def test_goal_restart_before_continuation_acceptance_does_not_lose_activat
 ) -> None:
     case = restart_source_case
     session_id, thread_id, _ = await _target(case)
+    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    control_path = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
     await case.plan(session_id, [
         _tool_reply("update_goal", {"status": "complete"}, "call_goal_restart_done"),
         {"content": "硬重启后完成原目标"},
@@ -568,17 +574,27 @@ async def test_goal_restart_before_continuation_acceptance_does_not_lose_activat
     activation = asyncio.create_task(case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {
         "objective": "接受续跑前中断后仍须恢复并调用 update_goal 完成",
     })))
+
+    def restore_legacy_thread_fixture() -> None:
+        _release_match(case, barrier_id)
+        # 模拟升级前保存的主 Thread；此时原后端已停止，Goal 尚未发出模型请求。
+        with closing(sqlite3.connect(control_path)) as connection, connection:
+            updated = connection.execute(
+                "UPDATE thread_catalog SET graph_revision=18, graph_schema_hash=? WHERE thread_id=? AND kind='main'",
+                ("sha256:0ca1a44d9bc22f190529165c3e7e8bf31add82bb7a84d78f077e6d436ec9dd69", thread_id),
+            )
+            assert updated.rowcount == 1
+
     try:
         barrier = await asyncio.to_thread(case.control.acknowledged_match, barrier_id)
         goal_id = barrier["details"]["goal_id"]
         with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
             row = connection.execute("SELECT task_id,application_json FROM persistent_tasks WHERE owner_session_id=? AND retired_at IS NULL", (session_id,)).fetchone()
         assert row[0] == goal_id and json.loads(row[1])["status"] == "active"
-        resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
         assert not (resolver.resolve_thread_node(session_id, thread_id) / "rollout/index.sqlite").exists()
         assert case.call_count(session_id, thread_id) == 0
         case.write_actual("goal-before-continuation-kill", {"barrier": barrier, "state": json.loads(row[1])})
-        await case.restart(hard=True, while_stopped=lambda: _release_match(case, barrier_id))
+        await case.restart(hard=True, while_stopped=restore_legacy_thread_fixture)
         result, = await asyncio.gather(activation, return_exceptions=True)
         assert isinstance(result, httpx.TransportError), result
         async with asyncio.timeout(15):
@@ -592,6 +608,11 @@ async def test_goal_restart_before_continuation_acceptance_does_not_lose_activat
         assert len(wakeups) == 1 and wakeups[0][0] == f"goal:{goal_id}:state"
         await _job(case, wakeups[0][1])
         assert case.call_count(session_id, thread_id) == 2
+        with closing(sqlite3.connect(control_path.as_uri() + "?mode=ro", uri=True)) as connection:
+            assert connection.execute(
+                "SELECT graph_revision FROM thread_catalog WHERE thread_id=?",
+                (thread_id,),
+            ).fetchone() == (18,)
         assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
         await case.restart(hard=True)
         assert (await _goal(case, session_id))["goal_id"] == goal_id
@@ -666,9 +687,12 @@ async def test_goal_inflight_model_restart_preserves_loss_pause_and_new_objectiv
                                  original[2]: "execution_lost", wakeups[1][2]: "completed",
                              }
             async with asyncio.timeout(5):
-                while (goal := await _goal(case, session_id))["tokens_used"] != 11:
+                while (goal := await _goal(case, session_id))["tokens_used"] != 22:
                     await asyncio.sleep(0.05)
-            assert set(_goal_state(case, session_id)["accounted_jobs"]) == {wakeups[1][1]}
+            assert {
+                job_id: entry["tokens"]
+                for job_id, entry in _goal_state(case, session_id)["accounted_jobs"].items()
+            } == {original[1]: 0, wakeups[1][1]: 22}
         else:
             assert len(wakeups) == 1 and goal["tokens_used"] == 0
         count = 3 if operation == "objective" else 1
@@ -685,26 +709,44 @@ async def test_goal_inflight_model_restart_preserves_loss_pause_and_new_objectiv
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_checkpoint", [False, True], ids=["exact-graph", "without-original-graph"])
 async def test_goal_pending_read_checkpoint_resumes_the_original_execution_without_replaying_the_model(
     restart_source_case: RestartRuntimeSourceCase,
+    legacy_checkpoint: bool,
 ) -> None:
     case = restart_source_case
     session_id, thread_id, _ = await _target(case)
     workspace_id = case.backends[-1].workspace_id
     identity = workspace_session_inventory_identity(workspace_id)
     uri = workspace_session_inventory_uri(workspace_id)
-    read_call, complete_call, final_call = await case.plan(session_id, [
-        _tool_reply("invoke_extension_tool", {"tool_name": "read_context", "arguments": {
-            "resource_identity": str(identity), "uri": uri, "scope": "workspace", "view": "inventory",
-        }}, "call_goal_pending_read"),
+    read_response = _tool_reply("invoke_extension_tool", {"tool_name": "read_context", "arguments": {
+        "resource_identity": str(identity), "uri": uri, "scope": "workspace", "view": "inventory",
+    }}, "call_goal_pending_read")
+    following_responses = [{"content": "旧执行结算后仍可发消息"}] if legacy_checkpoint else [
         _tool_reply("update_goal", {"status": "complete"}, "call_goal_resumed_complete"),
         {"content": "沿原 checkpoint 读取后完成目标"},
-    ], thread_id=thread_id, usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11})
+    ]
+    read_call, *following_calls = await case.plan(session_id, [read_response, *following_responses],
+        thread_id=thread_id, usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11})
     read_tool = read_call + ":tool-call:call_goal_pending_read"
     case.control.arm(read_tool, "canonical.tool_result.before_commit")
     response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"objective": "读取本工作区会话目录后完成原 Goal"}))
     assert response.status_code == 200, response.text
     goal_id = response.json()["data"]["goal"]["goal_id"]
+
+    def release_after_stop() -> None:
+        case.control.release(read_tool, "canonical.tool_result.before_commit")
+        if legacy_checkpoint:
+            resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+            database = resolver.resolve_thread_node(session_id, thread_id) / "rollout/index.sqlite"
+            field = "$." + GRAPH_EXECUTION_METADATA
+            with closing(sqlite3.connect(database)) as connection, connection:
+                removed = connection.execute(
+                    "UPDATE checkpoints SET metadata_json=json_remove(metadata_json,?) "
+                    "WHERE json_type(metadata_json,?) IS NOT NULL", (field, field),
+                )
+                assert removed.rowcount > 0
+
     try:
         await asyncio.to_thread(case.control.acknowledged, read_tool, "canonical.tool_result.before_commit", 20)
         original, = _sql(case.workspace, session_id, thread_id,
@@ -717,11 +759,39 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
         assert _sql(case.workspace, session_id, thread_id,
                     "SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='tool_result'") == [(0,)]
         assert case.call_count(session_id, thread_id) == 1
-        await case.restart(hard=True, while_stopped=lambda: case.control.release(read_tool, "canonical.tool_result.before_commit"))
+        await case.restart(hard=True, while_stopped=release_after_stop)
+        if legacy_checkpoint:
+            health = await case.client.get("/api/v1/health")
+            assert health.status_code == 200, health.text
+            assert health.json()["status"] == "ok"
+            rejected, = health.json()["startup_reconciliation"]["errors"]
+            assert (rejected["session_id"], rejected["thread_id"], rejected["job_id"]) == (session_id, thread_id, original[1])
+            assert rejected["error_type"] == "CheckpointRecoveryRejectedError"
+            assert "缺少可验证的执行 Graph" in rejected["message"]
+            assert _sql(case.workspace, session_id, thread_id,
+                        "SELECT execution_id,outcome FROM executions") == [(original[2], "execution_lost")]
+            assert case.call_count(session_id, thread_id) == 1
+            traces = await case.client.get(f"/api/v1/sessions/{session_id}/traces", params={"thread_id": thread_id})
+            assert traces.status_code == 200, traces.text
+            interrupted, = [event for event in traces.json()["data"]["items"]
+                            if event["type"] == "session_interrupted" and event["job_id"] == original[1]]
+            assert interrupted["raw"]["payload"]["message"] == rejected["message"]
+            assert _sql(case.workspace, session_id, thread_id,
+                        "SELECT json_extract(metadata_json,'$.failure.message') FROM storage_commits "
+                        "WHERE commit_kind='terminal_convergence'") == [(rejected["message"],)]
+            sent = await _send(case, session_id, "请回复以确认这个 Thread 可以继续对话")
+            await _job(case, sent["job_id"])
+            assert case.call_count(session_id, thread_id) == 2
+            assert _sql(case.workspace, session_id, thread_id,
+                        "SELECT job_id,outcome FROM executions ORDER BY created_at") == [
+                            (original[1], "execution_lost"), (sent["job_id"], "completed"),
+                        ]
+            return
+        complete_call, final_call = following_calls
         await _job(case, original[1])
         goal = await _goal(case, session_id)
         assert goal["goal_id"] == goal_id and goal["status"] == "complete"
-        assert goal["tokens_used"] == 11 and set(_goal_state(case, session_id)["accounted_jobs"]) == {original[1]}
+        assert goal["tokens_used"] == 33 and set(_goal_state(case, session_id)["accounted_jobs"]) == {original[1]}
         assert _sql(case.workspace, session_id, thread_id,
                     "SELECT source_id,job_id,execution_id FROM runtime_execution_wakeups") == [original]
         assert _sql(case.workspace, session_id, thread_id,

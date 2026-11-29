@@ -691,7 +691,10 @@ async def test_real_tool_callback_rejection_preserves_original_error_without_att
     ]
 
 
-async def _child(case: RuntimeCase, session_id: str, *, creation_key: str = "runtime-child") -> str:
+async def _child(
+    case: RuntimeCase, session_id: str, *, creation_key: str = "runtime-child",
+    graph_binding: GraphBinding = DEEP_AGENT_GRAPH_BINDING,
+) -> str:
     container = case.runner.container
     sessions_root = case.runner.workspace / ".boxteam" / "sessions"
     control = SessionControlStore(
@@ -716,7 +719,7 @@ async def _child(case: RuntimeCase, session_id: str, *, creation_key: str = "run
             delegation_id=None,
             initial_state="idle",
             session_metadata={
-                "graph_binding": asdict(DEEP_AGENT_GRAPH_BINDING),
+                "graph_binding": asdict(graph_binding),
                 "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
                 "task_seed": None,
                 "task_reference": None,

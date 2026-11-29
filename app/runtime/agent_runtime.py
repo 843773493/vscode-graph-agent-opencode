@@ -240,7 +240,7 @@ def assemble_agent(
     workspace_root: Path,
     include_team_tools: bool = False,
 ) -> AgentEventSource:
-    """注入真实执行依赖，严格使用 Thread 冻结的图工厂。"""
+    """注入真实执行依赖，按本次执行的 selector 解析图工厂。"""
     from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY
     from app.agents.policy import resolve_agent_custom_tool_specs
 

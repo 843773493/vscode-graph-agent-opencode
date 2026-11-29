@@ -492,7 +492,7 @@ def production_fork_container(request: pytest.FixtureRequest,
             "source-mismatch:", "fork_source_not_completed:", "unknown_fork_resource:",
             "fork_owner_overlap:", "不支持的 fork mode:", "fork anchor_mode 必须",
             "fork_live_cross_workspace_unsupported:", "fork_live_revision_conflict:",
-            "fork_live_resource_rejected:",
+            "fork_live_resource_rejected:", "fork_response_protocol_invalid:",
         ))
 
     async def fork_with_deadline(
@@ -1254,6 +1254,18 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         session_id=source.session_id,
         thread_id=thread_id,
     )
+
+    def start_queued_turn(job_id: str) -> None:
+        queued = context.saver.execution_queue_record(source.session_id, thread_id, job_id)
+        claimed = context.saver.claim_execution_queue(
+            source.session_id, thread_id, job_id=job_id, claim_owner="fork-fixture",
+            previous_generation=queued.claim_generation,
+        )
+        context.saver.start_execution_queue(
+            source.session_id, thread_id, job_id=job_id, claim_owner="fork-fixture",
+            claim_generation=claimed.claim_generation,
+        )
+
     first_accepted = context.saver.accept_turn(
         source.session_id,
         thread_id=thread_id,
@@ -1277,6 +1289,7 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         thread_id=thread_id,
         execution_id=str(first_accepted["initial_execution_id"]),
     )
+    start_queued_turn(first_admission.job_id)
     first_messages = [
         HumanMessage(
             content="问题一",
@@ -1348,13 +1361,14 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         "问题一", "回答一",
     ]
     assert [message.content for message in active.checkpoint["channel_values"]["messages"]] == [
-        "问题一", "回答一", "问题二",
+        "问题一", "回答一",
     ]
     second_admission = context.saver.execution_admission(
         source.session_id,
         thread_id=thread_id,
         execution_id=str(second_accepted["initial_execution_id"]),
     )
+    start_queued_turn(second_admission.job_id)
     with (
         session_thread_owner_scope(owner, langgraph_thread_id=thread_id),
         execution_admission_scope(
@@ -1876,9 +1890,14 @@ async def test_fork_settlement_retries_retained_upload_pin_without_restart(
 
 @pytest.mark.asyncio
 async def test_default_fork_publishes_idle_child_without_interrupting_running_main(
-    fork_context: ForkIntegrationContext, fork_provider_prepare,
+    fork_context: ForkIntegrationContext, fork_provider_prepare, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = await _seed_source(fork_context, fork_provider_prepare)
+    from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+
+    earlier = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision - 1)
+    with monkeypatch.context() as creation:
+        creation.setattr("app.services.business.session_service.DEEP_AGENT_GRAPH_BINDING", earlier)
+        source = await _seed_source(fork_context, fork_provider_prepare)
     saver = fork_context.saver
     storage = saver._storage.storage
     main_thread = _main_thread_id(fork_context, source.session_id)
@@ -1917,6 +1936,13 @@ async def test_default_fork_publishes_idle_child_without_interrupting_running_ma
             "published", "fork", "idle", None,
         )
         assert record.child_thread_id == child
+        assert control.get_thread_graph_binding(main_thread).as_tuple() == earlier.selector_fields()
+        assert control.get_thread_graph_binding(child).as_tuple() == DEEP_AGENT_GRAPH_BINDING.selector_fields()
+        later = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision + 1)
+        with monkeypatch.context() as replay:
+            replay.setattr("app.services.business.session_context_fork_service.DEEP_AGENT_GRAPH_BINDING", later)
+            assert (await fork_context.forks.fork(request)).thread_id == child
+        assert control.get_thread_creation_record(fork_context.forks._creation_key(request.idempotency_key)) == record
         assert control.list_initial_execution_intents() == initial_intents_before
         assert dict(control.get_main_thread()) == main_before
         with sqlite3.connect(source_index) as connection:
@@ -2948,7 +2974,12 @@ async def test_all_fork_modes_preserve_independent_original_history(
     fork_provider_prepare, fork_context: ForkIntegrationContext, mode: SessionForkMode,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = await _seed_source(fork_context, fork_provider_prepare)
+    from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+
+    earlier = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision - 1)
+    with monkeypatch.context() as creation:
+        creation.setattr("app.services.business.session_service.DEEP_AGENT_GRAPH_BINDING", earlier)
+        source = await _seed_source(fork_context, fork_provider_prepare)
     source_thread = _main_thread_id(fork_context, source.session_id)
     original_items = {item.item_id: item.to_dict() for item in fork_context.saver._storage.storage.read_items(source.session_id, source_thread)}
     source_clocks = _turn_history_clocks(fork_context, source.session_id)
@@ -2963,6 +2994,13 @@ async def test_all_fork_modes_preserve_independent_original_history(
             copy_guard.setattr(snapshot_copy, "select_view_prefix", forbid_item_materialization)
         result = await fork_context.forks.fork(request)
     child, thread = result.session, result.thread_id
+    for sid, tid, expected in (
+        (source.session_id, source_thread, earlier),
+        (child.session_id, thread, DEEP_AGENT_GRAPH_BINDING),
+    ):
+        control_path = fork_context.sessions.path_resolver.resolve_session_node(sid) / "session-control.sqlite"
+        with closing(SessionControlStore(control_path, read_only=True)) as control:
+            assert control.get_thread_graph_binding(tid).as_tuple() == expected.selector_fields()
     copied = fork_context.saver._storage.storage.read_items(child.session_id, thread)
     assert copied and all(item.to_dict() == original_items[item.item_id] for item in copied)
     target_clocks = _turn_history_clocks(fork_context, child.session_id)
@@ -5842,7 +5880,7 @@ async def test_main_fork_abort_rejects_rebound_creation_capability(
 @pytest.mark.parametrize("fault", [
     "point", "thread_uri", "thread_owner", "missing_source_uri", "missing_source_point",
     "missing_display_title", "malformed_source_uri", "bad_source_point",
-    "bad_source_point_type", "bad_source_graph_binding", "bad_display_title", "bad_source_agent_id",
+    "bad_source_point_type", "bad_display_title", "bad_source_agent_id",
     "bad_goal_snapshot", "bad_goal_objective",
 ])
 async def test_remote_source_intent_rejects_response_rebinding_before_creation(
@@ -5857,7 +5895,8 @@ async def test_remote_source_intent_rejects_response_rebinding_before_creation(
         source_context, source.session_id, creation_kind=creation_kind, turn_id="turn-2",
     )
     earlier = await _fork_request(
-        source_context, source.session_id, creation_kind=creation_kind, turn_id="turn-1",
+        source_context, source.session_id, creation_kind=creation_kind,
+        mode="last_completed_turn_fork",
     )
     assert selected.anchor_item_id != earlier.anchor_item_id
     other_thread = None
@@ -5894,6 +5933,7 @@ async def test_remote_source_intent_rejects_response_rebinding_before_creation(
             if fault == "point":
                 alternate_request = SessionForkRequest.model_validate({
                     **payload.request.model_dump(mode="json"),
+                    "mode": earlier.mode,
                     "source_view_id": earlier.source_view_id, "source_view_revision": earlier.source_view_revision,
                     "anchor_item_id": earlier.anchor_item_id,
                 })
@@ -5916,8 +5956,6 @@ async def test_remote_source_intent_rejects_response_rebinding_before_creation(
                 intent["source_point"] = {"source_view_id": request.source_view_id}
             elif fault == "bad_source_point_type":
                 intent["source_point"] = {**intent["source_point"], "source_checkpoint_id": []}
-            elif fault == "bad_source_graph_binding":
-                intent["source_graph_binding"] = {**intent["source_graph_binding"], "graph_revision": []}
             elif fault in {"bad_display_title", "bad_source_agent_id"}:
                 intent[fault.removeprefix("bad_")] = []
             elif fault == "bad_goal_snapshot":
@@ -5932,7 +5970,6 @@ async def test_remote_source_intent_rejects_response_rebinding_before_creation(
         control_path = target_context.sessions.path_resolver.resolve_session_node(parent.session_id) / "session-control.sqlite"
         control_before = _session_control_state(control_path)
         error = {
-            "point": "来源 anchor 与固定请求不一致",
             "thread_uri": "来源 URI 与固定请求不一致",
             "thread_owner": "Session/Thread 与来源 URI 不一致",
         }.get(fault, "fork_response_protocol_invalid")
@@ -5950,10 +5987,11 @@ async def test_remote_source_intent_rejects_response_rebinding_before_creation(
                         ),
                     ))
             protocol_causes = {
+                "point": ValueError,
                 "missing_source_uri": KeyError, "missing_source_point": KeyError,
                 "missing_display_title": KeyError,
-                "malformed_source_uri": ValueError, "bad_source_point": TypeError,
-                "bad_source_point_type": ValueError, "bad_source_graph_binding": TypeError,
+                "malformed_source_uri": ValueError, "bad_source_point": ValueError,
+                "bad_source_point_type": ValueError,
                 "bad_display_title": ValueError, "bad_source_agent_id": ValueError,
                 "bad_goal_snapshot": TypeError, "bad_goal_objective": ValueError,
             }
@@ -5982,8 +6020,13 @@ async def test_remote_source_preserves_default_thread_and_context_anchor(
     remote_fork_target: tuple[AppContainer, SourceForkOwnerTransport],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+
     source_context = _production_fork_context(production_fork_container)
-    source = await _seed_source(source_context, fork_provider_prepare)
+    earlier = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision - 1)
+    with monkeypatch.context() as creation:
+        creation.setattr("app.services.business.session_service.DEEP_AGENT_GRAPH_BINDING", earlier)
+        source = await _seed_source(source_context, fork_provider_prepare)
     source_main_thread_id = source_context.sessions.path_resolver.main_thread_id(source.session_id)
     selected = await _fork_request(
         source_context, source.session_id, creation_kind="new_session_main", mode="last_completed_turn_fork",

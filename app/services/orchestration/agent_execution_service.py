@@ -21,10 +21,8 @@ from app.agents.checkpoint_recovery import (
     persisted_pending_tool_candidate,
 )
 from app.agents.graph_binding import (
+    DEEP_AGENT_GRAPH_BINDING,
     GraphBinding,
-    GraphBindingOwnerKey,
-    GraphBindingStorePort,
-    resolve_graph_binding,
 )
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
@@ -114,7 +112,6 @@ class AgentExecutionService(JobStepExecutor):
         session_catalog: SessionCatalogComponents,
         external_resource_leases: ExternalResourceLeaseLedger | None = None,
         workspace_file_resource_registry: WorkspaceFileResourceRegistry | None = None,
-        graph_binding_store: GraphBindingStorePort,
         model_timeout_seconds: float | None = None,
         tool_timeout_seconds: float | None = None,
         residency_tracker: ThreadResidencyTracker,
@@ -148,7 +145,6 @@ class AgentExecutionService(JobStepExecutor):
         self._workspace_file_resource_registry = workspace_file_resource_registry
         self._gateway_skill_sources = gateway_skill_sources
         self._configured_skill_sources = configured_skill_sources
-        self._graph_binding_store = graph_binding_store
         self._residency_tracker = residency_tracker
         self._resource_activation_factory = resource_activation_factory
         self._team_resource_subscriber = team_resource_subscriber
@@ -260,15 +256,11 @@ class AgentExecutionService(JobStepExecutor):
         model_visibility_overrides: Mapping[str, bool],
         model_plan: Mapping[str, object],
         include_team_tools: bool,
+        graph_binding: GraphBinding = DEEP_AGENT_GRAPH_BINDING,
     ) -> ThreadRuntimeLease[StepAgentRuntime]:
         """只有真实准入可物化 runtime；代 key 与 builder 均不保留该 admission。"""
         self._check_owner_open()
         pair = MutationIntentOwner(admission.session_id, admission.thread_id)
-        binding = await asyncio.to_thread(
-            resolve_graph_binding,
-            store=self._graph_binding_store,
-            owner=GraphBindingOwnerKey(pair.session_id, pair.thread_id),
-        )
         snapshot = self._config_service.get_snapshot()
         with self._config_service.use_snapshot(snapshot):
             credentials = await self._config_service.prepare_llm_credentials(model_plan["models"])
@@ -282,7 +274,7 @@ class AgentExecutionService(JobStepExecutor):
                 raise RuntimeError("正式 Gateway runtime 需要认证 Gateway Skill source owner")
             await self._gateway_skill_sources.ensure_bound(gateway_id)
         generation_key = (
-            binding.selector_fields(),
+            graph_binding.selector_fields(),
             snapshot.revision,
             snapshot.network_revision,
             tuple(sorted((key, value.revision) for key, value in credentials.items())),
@@ -334,7 +326,7 @@ class AgentExecutionService(JobStepExecutor):
                     agent = self._assemble_agent(
                         session_id=session_id,
                         thread_id=thread_id,
-                        graph_binding=binding,
+                        graph_binding=graph_binding,
                         agent_id=agent_id,
                         execution_overrides=execution_overrides,
                         model_visibility_overrides=model_visibility_overrides,
@@ -365,9 +357,9 @@ class AgentExecutionService(JobStepExecutor):
                 "runtime_object_id": id(runtime), "agent_object_id": id(runtime.agent),
                 "scope_object_id": id(scope),
                 "graph_binding": {
-                    "graph_id": binding.graph_id, "graph_revision": binding.graph_revision,
-                    "graph_schema_hash": binding.graph_schema_hash,
-                    "capability_profile_hash": binding.capability_profile_hash,
+                    "graph_id": graph_binding.graph_id, "graph_revision": graph_binding.graph_revision,
+                    "graph_schema_hash": graph_binding.graph_schema_hash,
+                    "capability_profile_hash": graph_binding.capability_profile_hash,
                 },
             })
             return runtime

@@ -150,7 +150,7 @@ class SessionControlStore(
 
     构造时创建 database_path 父目录并幂等建表；``user_version`` 只接受
     全新库0与当前版本。旧生成数据在任何 journal/WAL 设置前显式拒绝，
-    不迁移、不回填；当前 GraphBinding 仍由 thread_catalog 唯一持有。
+    不迁移、不回填；thread_catalog 保存创建时的 GraphBinding。
     """
 
     SCHEMA_VERSION = 23
@@ -358,29 +358,6 @@ class SessionControlStore(
                         )
                 raise
 
-    @staticmethod
-    def require_schema_version(
-        connection: sqlite3.Connection, *, database_path: Path, expected_version: int,
-        allow_uninitialized: bool = False,
-    ) -> None:
-        """运行时和离线维护共用控制库版本校验。"""
-        current = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if current != expected_version and not (allow_uninitialized and current == 0):
-            raise RuntimeError(_store_failure(database_path, "schema_version",
-                "session control schema 版本不受支持，fail-closed 拒绝打开（旧生成数据不迁移）: "
-                f"user_version={current}, supported={expected_version}",
-            ))
-        if current == 0:
-            existing = connection.execute(
-                "SELECT name FROM sqlite_schema ORDER BY name LIMIT 1"
-            ).fetchone()
-            if existing is not None:
-                logger.error("session control 非空 v0 schema object=%r; path=%s", existing[0], database_path)
-                raise RuntimeError(_store_failure(database_path, "schema_version",
-                    "session control schema 版本不受支持，fail-closed 拒绝非空 v0 库（不迁移或修复）: "
-                    f"user_version=0, supported={expected_version}",
-                ))
-
     def _connect(self) -> None:
         self._connection = sqlite3.connect(
             sqlite_file_uri(self.database_path) + ("?mode=ro" if self._read_only else ""),
@@ -392,10 +369,22 @@ class SessionControlStore(
         # 连接创建后立即归构造作用域；配置和建表失败统一由其回收。
         self._closed = False
         connection = self._connection
-        self.require_schema_version(
-            connection, database_path=self.database_path, expected_version=self.SCHEMA_VERSION,
-            allow_uninitialized=not self._read_only,
-        )
+        current = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        if current not in ((self.SCHEMA_VERSION,) if self._read_only else (0, self.SCHEMA_VERSION)):
+            raise RuntimeError(_store_failure(self.database_path, "schema_version",
+                "session control schema 版本不受支持，fail-closed 拒绝打开（旧生成数据不迁移）: "
+                f"user_version={current}, supported={self.SCHEMA_VERSION}",
+            ))
+        if current == 0:
+            existing = connection.execute(
+                "SELECT name FROM sqlite_schema ORDER BY name LIMIT 1"
+            ).fetchone()
+            if existing is not None:
+                logger.error("session control 非空 v0 schema object=%r; path=%s", existing[0], self.database_path)
+                raise RuntimeError(_store_failure(self.database_path, "schema_version",
+                    "session control schema 版本不受支持，fail-closed 拒绝非空 v0 库（不迁移或修复）: "
+                    f"user_version=0, supported={self.SCHEMA_VERSION}",
+                ))
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")

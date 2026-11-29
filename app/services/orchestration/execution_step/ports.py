@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from app.abstractions.job_event_bus import JobEventBusProtocol
     from app.abstractions.session_changes import SessionChangesRecorderProtocol
     from app.abstractions.tool_selection import ToolSelectionReader
+    from app.agents.graph_binding import GraphBinding
     from app.domain.itemized.execution_admission import ExecutionAdmission
     from app.domain.itemized.records import CanonicalItemRecord
     from app.services.infrastructure.config_service import ConfigService
@@ -52,6 +53,7 @@ class StepAgentFactory(Protocol):
         model_visibility_overrides: Mapping[str, bool],
         model_plan: Mapping[str, object],
         include_team_tools: bool,
+        graph_binding: GraphBinding,
     ) -> ThreadRuntimeLease[StepAgentRuntime]: ...
 
 

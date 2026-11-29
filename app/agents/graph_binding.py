@@ -2,7 +2,8 @@
 
 持久化的是可验证的 factory selector 四元组（``graph_id``、``graph_revision``、
 ``graph_schema_hash``、``capability_profile_hash``），不是 Python
-``CompiledStateGraph`` 或任何对象引用。重启后 runtime 以持久化 binding 在
+``CompiledStateGraph`` 或任何对象引用。新执行使用当前 selector，续接原执行
+时 runtime 以检查点上的 binding 在
 :class:`GraphFactoryRegistry` 中解析受注册的 factory 并逐字段校验
 revision/hash；解析不到或不匹配时抛 :class:`GraphBindingUnavailableError`
 （``graph_binding_unavailable``），绝不回退到当前最新图。
@@ -22,11 +23,8 @@ sha256」的稳定内容摘要，摘要形状遵循
 - ``capability_profile_hash``：能力 profile 平面键值映射的确定性序列化。
 
 revision 19 的 slot/profile 是代码内声明式骨架（``DEEP_AGENT_MIDDLEWARE_STACK``
-等常量），而不是按 generation 实际构建产物逐次计算：resolved 工具面与
-middleware 的实际出现会随 denylist/overrides/MCP 连接状态按 generation 漂移，
-若把它们直接纳入 hash，同一 ``(graph_id, graph_revision)`` 的重复注册会触发
-注册冲突错误。TODO(OpenSpec 8.4 后续轮)：把声明式骨架替换为「真实构建产物中
-稳定部分的确定性投影」，并让 registry 冲突检查覆盖该投影。
+等常量）。实际调度结构和可续跑工具审批规则的摘要由编译图提供，随执行检查点
+保存并在续跑时校验。
 
 注册表采用 events/ 的闭集哲学：只允许代码内注册，不提供运行时可配置的
 factory 注册扩展点；新增 graph family 属于代码变更。
@@ -42,9 +40,8 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final, Protocol
+from typing import Final
 
-from app.core.session_control_store import SessionControlStore
 from app.runtime.graph_factory import assemble_deep_agent
 
 # 摘要形状与 channel_events.py 同一标准：完整 ``sha256:`` + 64 位小写 hex。
@@ -340,12 +337,11 @@ DEEP_AGENT_GRAPH_ID: Final[str] = "deep-agent"
 """deep agent graph family 的固定标识。"""
 
 DEEP_AGENT_GRAPH_REVISION: Final[int] = 19
-"""deep agent 当前代码的 graph revision；改动图骨架/能力面时必须 +1。"""
+"""deep agent 当前版本；改变已持久调度状态或续跑语义时提升版本。"""
 
 # revision 19 的 middleware 栈声明式骨架：与 build_deep_agent_middleware 的
 # 有序 slot 一一对应。条件 slot（按 denylist/配置/MCP 状态出现）也以固定 slot
-# 名进入声明；按 invocation 的实际出现不属于 selector 校验范围（见模块
-# docstring 的 TODO）。
+# 名进入声明；实际节点由执行检查点的结构摘要校验。
 DEEP_AGENT_MIDDLEWARE_STACK: Final[tuple[str, ...]] = (
     "ToolInvocationContextMiddleware",
     "ToolOutputMiddleware",
@@ -360,8 +356,8 @@ DEEP_AGENT_MIDDLEWARE_STACK: Final[tuple[str, ...]] = (
     "StructuredPromptValidationMiddleware",
 )
 
-# revision 19 的工具面声明式骨架：内置默认工具、custom specs、扩展工具统一
-# invoke_extension_tool 信封、skill_load 工具。
+# revision 19 selector 的固定输入。新增或配置普通工具不更新这份声明；
+# 实际工具目录由 ToolSet owner 管理。
 DEEP_AGENT_TOOL_FACE: Final[tuple[str, ...]] = (
     "builtin-default-tools",
     "filesystem-glob:overview-native-discovery",
@@ -406,84 +402,6 @@ GRAPH_FACTORY_REGISTRY: Final[GraphFactoryRegistry] = GraphFactoryRegistry()
 GRAPH_FACTORY_REGISTRY.register(DEEP_AGENT_GRAPH_BINDING, assemble_deep_agent)
 
 
-@dataclass(frozen=True, slots=True)
-class GraphBindingOwnerKey:
-    """GraphBinding 持久化的 owner：一个精确的 SessionThread。"""
-
-    session_id: str
-    thread_id: str
-
-    def __post_init__(self) -> None:
-        for field_name in ("session_id", "thread_id"):
-            value = getattr(self, field_name)
-            if not isinstance(value, str) or not value:
-                raise ValueError(f"GraphBindingOwnerKey.{field_name} 必须是非空字符串")
-
-
-class GraphBindingStorePort(Protocol):
-    """GraphBinding 在 owner SessionThread 上的只读查询端口。"""
-
-    def load_graph_binding(
-        self,
-        owner: GraphBindingOwnerKey,
-    ) -> GraphBinding | None:
-        """读取权威 catalog selector；未绑定行返回 None，不能写入或推断。"""
-        ...
-
-
-class SessionControlGraphBindingStore:
-    """只读读取 thread_catalog authority 的 GraphBinding 适配器。"""
-
-    def __init__(
-        self,
-        session_control_store_factory: Callable[[str], SessionControlStore],
-    ) -> None:
-        if not callable(session_control_store_factory):
-            raise TypeError("session_control_store_factory 必须可调用")
-        self._session_control_store_factory = session_control_store_factory
-
-    def load_graph_binding(
-        self,
-        owner: GraphBindingOwnerKey,
-    ) -> GraphBinding | None:
-        if not isinstance(owner, GraphBindingOwnerKey):
-            raise TypeError(
-                f"load_graph_binding 需要 GraphBindingOwnerKey: {type(owner).__name__}"
-            )
-        store = self._session_control_store_factory(owner.session_id)
-        try:
-            record = store.get_thread_graph_binding(owner.thread_id)
-        finally:
-            store.close()
-        if record is None:
-            return None
-        return GraphBinding(
-            graph_id=record.graph_id,
-            graph_revision=record.graph_revision,
-            graph_schema_hash=record.graph_schema_hash,
-            capability_profile_hash=record.capability_profile_hash,
-        )
-
-
-def resolve_graph_binding(
-    *,
-    store: GraphBindingStorePort,
-    owner: GraphBindingOwnerKey,
-    registry: GraphFactoryRegistry = GRAPH_FACTORY_REGISTRY,
-) -> GraphBinding:
-    """读取 authority 中的精确 selector 并解析注册 factory；缺失或漂移即失败。"""
-    if not isinstance(owner, GraphBindingOwnerKey):
-        raise TypeError(f"owner 必须是 GraphBindingOwnerKey: {type(owner).__name__}")
-    persisted = store.load_graph_binding(owner)
-    if persisted is None:
-        raise GraphBindingUnavailableError(
-            "graph_binding_unavailable: thread_catalog 缺少已创建的 GraphBinding: "
-            f"owner=({owner.session_id!r}, {owner.thread_id!r})"
-        )
-    registry.resolve(persisted)
-    return persisted
-
-
 __all__ = [
     "DEEP_AGENT_CAPABILITY_PROFILE",
     "DEEP_AGENT_GRAPH_BINDING",
@@ -493,14 +411,10 @@ __all__ = [
     "DEEP_AGENT_TOOL_FACE",
     "GRAPH_FACTORY_REGISTRY",
     "GraphBinding",
-    "GraphBindingOwnerKey",
-    "GraphBindingStorePort",
     "GraphBindingUnavailableError",
     "GraphFactoryBuilder",
     "GraphFactoryRegistrationConflictError",
     "GraphFactoryRegistry",
-    "SessionControlGraphBindingStore",
     "compute_capability_profile_hash",
     "compute_graph_schema_hash",
-    "resolve_graph_binding",
 ]

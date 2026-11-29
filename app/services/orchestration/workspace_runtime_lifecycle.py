@@ -11,6 +11,7 @@ from app.abstractions.execution_queue import ExecutionQueueProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.turn_terminal_status import TurnTerminalStatusWriter
 from app.agents.checkpoint_recovery import CheckpointRecoveryRejectedError
+from app.core.failures import public_error
 from app.core.identifier import create_prefixed_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
@@ -213,13 +214,17 @@ class WorkspaceRuntimeLifecycleService:
                 )
                 paused = self._job_service.advancement_paused(admission.session_id, admission.thread_id)
                 if paused or not await self._execution_queue_service.before_dispatch(claim.record):
+                    loss_message = "工作区后端重启，无法安全续接原 AgentLoop 执行"
+                    failure = None
                     try:
                         if not paused:
                             job.resume_checkpoint_id = await self._pending_tool_checkpoint_id(job)
                     except CheckpointRecoveryRejectedError as error:
+                        failure = public_error(error, code="execution_lost", stage="agent_execution")
+                        loss_message = failure["message"]
                         self._startup_reconciliation_errors.append({
-                            "session_id": job.session_id, "job_id": job.job_id,
-                            "error_type": type(error).__name__, "message": str(error),
+                            "session_id": job.session_id, "thread_id": job.thread_id, "job_id": job.job_id,
+                            "error_type": type(error).__name__, "message": loss_message,
                         })
                     if job.resume_checkpoint_id is None:
                         if self._terminal_status_writer is None:
@@ -230,7 +235,7 @@ class WorkspaceRuntimeLifecycleService:
                         )
                         if not self._terminal_status_writer.mark_job_terminal_status(
                             session_id=admission.session_id, thread_id=admission.thread_id,
-                            job_id=job.job_id, status="execution_lost",
+                            job_id=job.job_id, status="execution_lost", failure=failure,
                         ):
                             raise RuntimeError("原持久执行缺少 terminal admission")
                         now = datetime.now(UTC)
@@ -238,7 +243,7 @@ class WorkspaceRuntimeLifecycleService:
                             event_id=create_prefixed_id("evt"), job_id=job.job_id, agent_id="runtime_reconciler", timestamp=now,
                             payload=SessionInterruptedPayload(
                                 session_id=admission.session_id, phase="process_exit", interrupted_at=now,
-                                code="execution_lost", message="工作区后端重启，无法安全续接原 AgentLoop 执行", resumable=False,
+                                code="execution_lost", message=loss_message, resumable=False,
                             ),
                         ))
                         reconciled += 1

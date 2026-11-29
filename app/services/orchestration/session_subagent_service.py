@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
@@ -22,7 +23,6 @@ from app.abstractions.session_subagent import (
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
-    compute_capability_profile_hash,
 )
 from app.core.job_context import get_current_model_plan
 from app.core.key_lock_pool import KeyLockPool
@@ -60,12 +60,6 @@ class SessionSubagentUnavailableError(RuntimeError):
         self.delegation_id = delegation_id
         self.parent_session_id = parent_session_id
         self.subagent_type = subagent_type
-
-# child 与 main thread 共用产品 canonical profile；child 专属运行策略
-# 由 ThreadRuntimePolicy 决定，恢复时仍使用同一 GraphBinding 四元组。
-_CHILD_GRAPH_BINDING = DEEP_AGENT_GRAPH_BINDING
-_CHILD_CAPABILITY_PROFILE = dict(DEEP_AGENT_CAPABILITY_PROFILE)
-
 
 def _derive_delegation_id(
     *,
@@ -178,15 +172,8 @@ class SessionSubagentService:
         # capability_profile / task_seed（委派任务与来源）/ task_reference
         # （parent thread/parent session/delegation）。
         session_metadata: dict[str, object] = {
-            "graph_binding": {
-                "graph_id": _CHILD_GRAPH_BINDING.graph_id,
-                "graph_revision": _CHILD_GRAPH_BINDING.graph_revision,
-                "graph_schema_hash": _CHILD_GRAPH_BINDING.graph_schema_hash,
-                "capability_profile_hash": compute_capability_profile_hash(
-                    capability_profile=_CHILD_CAPABILITY_PROFILE
-                ),
-            },
-            "capability_profile": dict(_CHILD_CAPABILITY_PROFILE),
+            "graph_binding": asdict(DEEP_AGENT_GRAPH_BINDING),
+            "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
             "task_reference": {
                 "parent_session_id": parent_session_id,
                 "parent_thread_id": parent_thread_id,
@@ -200,6 +187,8 @@ class SessionSubagentService:
                 except KeyError:
                     original = None
                 if original is not None:
+                    session_metadata["graph_binding"] = json.loads(original.graph_binding)
+                    session_metadata["capability_profile"] = json.loads(original.capability_profile)
                     task_seed = json.loads(original.task_seed)
                     if {key: value for key, value in task_seed.items() if key not in {
                         "agent_id", "model_plan_id",

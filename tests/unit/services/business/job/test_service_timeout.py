@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 
 import pytest
 
@@ -205,6 +206,7 @@ class _RecordingTurnStatusWriter:
         job_id: str,
         status: str,
         interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         self.calls.append(
             {

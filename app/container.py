@@ -18,7 +18,6 @@ from app.abstractions.resource_file_content import ResourceFileContent
 from app.abstractions.session_context import WorkspaceSessionContextClientProtocol
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
-from app.agents.graph_binding import SessionControlGraphBindingStore
 from app.agents.manual_compaction_checkpoint import ManualCompactionCheckpointAdapter
 from app.core.env import get_project_root
 from app.core.job_event_bus import JobEventBus
@@ -34,8 +33,6 @@ from app.core.path_utils import (
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.auth import get_gateway_local_token
@@ -967,13 +964,6 @@ def _build_app_container(
         workspace_file_resource_registry=workspace_file_resource_registry,
         gateway_skill_sources=resource_platform.gateway_skill_sources,
         configured_skill_sources=resource_platform.configured_skill_sources,
-        graph_binding_store=SessionControlGraphBindingStore(
-            session_control_store_factory=lambda session_id: SessionControlStore(
-                session_path_resolver.resolve_session_node(session_id)
-                / CONTROL_DATABASE_NAME,
-                read_only=True,
-            ),
-        ),
         # 精确 thread 的真实 generation scope、lease 与 idle unload 共用同一 owner。
         residency_tracker=thread_residency_tracker,
         resource_activation_factory=lambda registry: ResourceActivationCoordinator(

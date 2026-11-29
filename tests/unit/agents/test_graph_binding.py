@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from pathlib import Path
 
 import pytest
 
@@ -20,18 +19,13 @@ from app.agents.graph_binding import (
     DEEP_AGENT_TOOL_FACE,
     GRAPH_FACTORY_REGISTRY,
     GraphBinding,
-    GraphBindingOwnerKey,
     GraphBindingUnavailableError,
     GraphFactoryRegistrationConflictError,
     GraphFactoryRegistry,
-    SessionControlGraphBindingStore,
     compute_capability_profile_hash,
     compute_graph_schema_hash,
-    resolve_graph_binding,
 )
-from app.core.session_control_store import SessionControlStore, ThreadGraphBindingRecord
 from app.runtime.graph_factory import assemble_deep_agent
-from tests.support.canonical_id_at import thread_id_at
 
 _DIGEST_A = "sha256:" + "a" * 64
 _DIGEST_B = "sha256:" + "b" * 64
@@ -58,13 +52,6 @@ def _make_builder(name: str):
         return name
 
     return builder
-
-
-def _owner(
-    session_id: str = "ses_graph",
-    thread_id: str = "main",
-) -> GraphBindingOwnerKey:
-    return GraphBindingOwnerKey(session_id=session_id, thread_id=thread_id)
 
 
 @pytest.fixture()
@@ -158,15 +145,6 @@ def test_graph_binding_is_frozen_and_exposes_selector_fields() -> None:
     )
     with pytest.raises(dataclasses.FrozenInstanceError):
         binding.graph_id = "other"  # type: ignore[misc]
-
-
-def test_owner_key_rejects_empty_identity() -> None:
-    with pytest.raises(ValueError, match="session_id"):
-        GraphBindingOwnerKey(session_id="", thread_id="main")
-    with pytest.raises(ValueError, match="session_id"):
-        GraphBindingOwnerKey(session_id=None, thread_id="main")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="thread_id"):
-        GraphBindingOwnerKey(session_id="ses_graph", thread_id="")
 
 
 # ---------------------------------------------------------------------------
@@ -425,109 +403,3 @@ def test_previous_graph_revisions_are_unavailable(revision: int) -> None:
     previous = dataclasses.replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=revision)
     with pytest.raises(GraphBindingUnavailableError, match="graph_revision"):
         GRAPH_FACTORY_REGISTRY.resolve(previous)
-
-
-# ---------------------------------------------------------------------------
-# session-control thread_catalog 只读 authority
-# ---------------------------------------------------------------------------
-
-
-def test_session_control_adapter_loads_catalog_binding_without_json_store(
-    tmp_path: Path,
-) -> None:
-    from datetime import UTC, datetime
-
-    database_path = tmp_path / "session-control.sqlite"
-    thread_id = thread_id_at(datetime(2026, 6, 1, tzinfo=UTC))
-    expected = _binding()
-    record = ThreadGraphBindingRecord(*expected.selector_fields())
-    control = SessionControlStore(database_path)
-    control.initialize_main_thread(
-        thread_id,
-        datetime(2026, 6, 1, tzinfo=UTC),
-        record,
-        agent_id="default", model_plan_id="default",
-    )
-    control.close()
-
-    reader = SessionControlGraphBindingStore(
-        lambda _session_id: SessionControlStore(database_path, read_only=True)
-    )
-    loaded = reader.load_graph_binding(_owner(thread_id=thread_id))
-
-    assert loaded == expected
-    assert not hasattr(reader, "save_graph_binding")
-    assert not (tmp_path / "graph-bindings.json").exists()
-
-
-def test_session_control_adapter_returns_none_for_unbound_catalog_row(
-    tmp_path: Path,
-) -> None:
-    from datetime import UTC, datetime
-
-    database_path = tmp_path / "session-control.sqlite"
-    thread_id = thread_id_at(datetime(2026, 6, 1, tzinfo=UTC))
-    control = SessionControlStore(database_path)
-    control.connection.execute(
-        "INSERT INTO thread_catalog (thread_id, kind, agent_id, model_plan_id, created_at) "
-        "VALUES (?, 'main', 'default', 'default', ?)",
-        (thread_id, datetime(2026, 6, 1, tzinfo=UTC).isoformat()),
-    )
-    control.close()
-
-    reader = SessionControlGraphBindingStore(
-        lambda _session_id: SessionControlStore(database_path, read_only=True)
-    )
-    assert reader.load_graph_binding(_owner(thread_id=thread_id)) is None
-
-
-def test_resolve_graph_binding_requires_persisted_selector() -> None:
-    from unittest.mock import MagicMock
-
-    from app.agents.graph_binding import GraphBindingStorePort
-
-    store = MagicMock(spec=GraphBindingStorePort)
-    store.load_graph_binding.return_value = None
-    with pytest.raises(GraphBindingUnavailableError, match="graph_binding_unavailable"):
-        resolve_graph_binding(store=store, owner=_owner())
-    store.load_graph_binding.assert_called_once_with(_owner())
-
-
-def test_resolve_graph_binding_returns_exact_registered_selector() -> None:
-    from unittest.mock import MagicMock
-
-    from app.agents.graph_binding import GraphBindingStorePort
-
-    binding = _binding()
-    graph_factory_registry = GraphFactoryRegistry()
-    graph_factory_registry.register(binding, _make_builder("exact"))
-    store = MagicMock(spec=GraphBindingStorePort)
-    store.load_graph_binding.return_value = binding
-
-    assert (
-        resolve_graph_binding(
-            store=store,
-            owner=_owner(),
-            registry=graph_factory_registry,
-        )
-        is binding
-    )
-
-
-def test_resolve_graph_binding_rejects_revision_drift_without_fallback() -> None:
-    from unittest.mock import MagicMock
-
-    from app.agents.graph_binding import GraphBindingStorePort
-
-    registered = _binding()
-    graph_factory_registry = GraphFactoryRegistry()
-    graph_factory_registry.register(registered, _make_builder("exact"))
-    store = MagicMock(spec=GraphBindingStorePort)
-    store.load_graph_binding.return_value = _binding(graph_revision=2)
-
-    with pytest.raises(GraphBindingUnavailableError, match="不回退"):
-        resolve_graph_binding(
-            store=store,
-            owner=_owner(),
-            registry=graph_factory_registry,
-        )

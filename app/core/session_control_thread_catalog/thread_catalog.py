@@ -336,7 +336,7 @@ class ThreadCatalogMixin:
         self,
         thread_id: str,
     ) -> ThreadGraphBindingRecord | None:
-        """读取 thread 唯一持久 selector；未绑定行返回 None。"""
+        """读取 Thread 创建时记录的 selector；未绑定行返回 None。"""
         validate_thread_id(thread_id)
         self._ensure_open()
         row = self._connection.execute(

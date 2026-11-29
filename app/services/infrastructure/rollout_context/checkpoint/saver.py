@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from pathlib import Path
 from types import TracebackType
@@ -426,6 +426,7 @@ class RolloutCheckpointSaver(
         job_id: str,
         status: str,
         interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         return self._writer.mark_job_terminal_status(
             session_id=session_id,
@@ -433,6 +434,7 @@ class RolloutCheckpointSaver(
             job_id=job_id,
             status=status,
             interrupt_request_id=interrupt_request_id,
+            failure=failure,
         )
 
     def load_history(

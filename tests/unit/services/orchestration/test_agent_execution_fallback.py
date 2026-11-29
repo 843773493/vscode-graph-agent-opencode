@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,7 +16,7 @@ from langgraph.types import StateSnapshot
 from app.abstractions.tool_selection import ToolSelectionSnapshot
 from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.agents.execution_checkpoint import AcceptedExecutionInput
-from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING, GraphBindingStorePort
+from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.agents.policy import ToolPolicyResolver
 from app.agents.tools.testing import create_test_tool
 from app.core.execution_admission_context import require_current_execution_admission
@@ -327,7 +327,7 @@ def agent_execution_dependencies(
     }
     config_service.get_agent_behavior.side_effect = lambda _agent: config_service.get_agent_runtime_config.return_value
     config_service.expand_llm_model.side_effect = lambda model: model
-    config_service.get_agent_tool_config.return_value = {"denylist": []}
+    config_service.get_agent_tool_config.return_value = {"custom": [], "denylist": []}
     config_service.resolve_agent_tool_policy.return_value.enabled_names = frozenset(
         {"test_tool_2"}
     )
@@ -512,10 +512,7 @@ def agent_execution_dependencies(
         return_value={"stream_status": "open", "interrupt_state": None}
     )
 
-    graph_store = MagicMock(spec=GraphBindingStorePort)
-    graph_store.load_graph_binding.return_value = DEEP_AGENT_GRAPH_BINDING
     return {
-        "graph_binding_store": graph_store,
         "residency_tracker": ThreadResidencyTracker(),
         "resource_activation_factory": activation_factory,
         "config_service": config_service,
@@ -631,7 +628,6 @@ async def _run_accepted_step(service, agent_execution_dependencies, **step_args)
 def _build_agent_execution_service(dependencies):
     """用当前测试夹具构造 AgentExecutionService。"""
     return AgentExecutionService(
-        graph_binding_store=dependencies["graph_binding_store"],
         residency_tracker=dependencies["residency_tracker"],
         resource_activation_factory=dependencies["resource_activation_factory"],
         team_resource_subscriber=lambda _session, _thread, _registry, _scope: None,
@@ -2284,25 +2280,16 @@ async def test_agent_exception_persists_stream_failure_before_rethrow(
 
 
 @pytest.mark.asyncio
-async def test_runtime_generation_reuses_authoritative_selector_read_in_worker(
+async def test_runtime_generation_uses_the_execution_graph_selector(
     agent_execution_dependencies,
 ):
-    """真实 acquire 与装配只读一次 catalog，代 key 与编译使用同一 selector。"""
+    """代 key 与编译使用同一执行 selector。"""
     dependencies = agent_execution_dependencies
     service = _build_agent_execution_service(dependencies)
-    store = dependencies["graph_binding_store"]
-    loop_thread = threading.get_ident()
-
-    def read_binding(owner):
-        assert threading.get_ident() != loop_thread
-        assert (owner.session_id, owner.thread_id) == ("ses_frozen_graph", "thr_test")
-        assert store.load_graph_binding.call_count == 1
-        return DEEP_AGENT_GRAPH_BINDING
-
-    store.load_graph_binding.side_effect = read_binding
     builder = MagicMock(return_value=object())
+    original_graph = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision - 1)
     try:
-        with patch("app.agents.graph_binding.GRAPH_FACTORY_REGISTRY.resolve", return_value=builder):
+        with patch("app.agents.graph_binding.GRAPH_FACTORY_REGISTRY.resolve", return_value=builder) as resolve:
             lease = await service._acquire_step_agent(
                 admission=ExecutionAdmission(
                     session_id="ses_frozen_graph", thread_id="thr_test",
@@ -2313,12 +2300,13 @@ async def test_runtime_generation_reuses_authoritative_selector_read_in_worker(
                 agent_id="test_agent", execution_overrides={},
                 model_visibility_overrides={}, model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
                 include_team_tools=False,
+                graph_binding=original_graph,
             )
             async with lease:
                 assert lease.runtime.agent is builder.return_value
-                assert dependencies["residency_tracker"]._states[("ses_frozen_graph", "thr_test")].runtime.generation_key[0] == DEEP_AGENT_GRAPH_BINDING.selector_fields()
+                assert dependencies["residency_tracker"]._states[("ses_frozen_graph", "thr_test")].runtime.generation_key[0] == original_graph.selector_fields()
+            resolve.assert_called_once_with(original_graph)
             builder.assert_called_once()
-            store.load_graph_binding.assert_called_once()
     finally:
         await service.shutdown()
 

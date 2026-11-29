@@ -311,8 +311,8 @@ Skill／指令查询 SHALL 对已发布来源读取原 owner 的 accepted revisi
 - **THEN** 保留真实 attempt 明细且 Turn 最终成功，原工具调用与上下文归属不变，不把中间失败写为最终失败
 
 #### Scenario: GraphBinding 无法解析
-- **WHEN** 原 Thread 的冻结图 selector 不再可验证解析
-- **THEN** 沿原合同明确拒绝执行，不以本次拆分为理由静默改用最新图；工具定义查询仍独立于该 Thread 的图
+- **WHEN** 非终态执行的原检查点缺少可验证的 Graph selector
+- **THEN** 原执行按恢复失败结算；同一 Thread 上的新执行采用当前 Graph，工具定义继续通过独立目录查询
 
 ### Requirement: 能力读取和本地失败必须遵守完整交互预算
 
