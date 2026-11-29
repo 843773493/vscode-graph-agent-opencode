@@ -24,6 +24,7 @@ from app.api.deps import get_persistent_task_service, verify_local_token
 from app.core.exceptions import NotFoundError
 from app.core.resource_uri import thread_resource_uri
 from app.core.trace_middleware import TraceMiddleware
+from app.schemas.internal_v2.goal import GoalStatus, SessionGoalStateDTO
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskCheckRequest,
     PersistentTaskCreateRequest,
@@ -34,6 +35,7 @@ from app.services.infrastructure.events.event_channel_service import EventChanne
 from app.services.infrastructure.persistent_tasks.events import task_channel
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from tests.unit.core.catalog_workspace_helper import build_catalog_workspace
 
 REQUEST_ID = "req-task-response-validation"
 BASE = "/api/v1/persistent-tasks"
@@ -321,6 +323,34 @@ def test_request_validation_precedes_service_access(
         response.json()["request_id"] == response.headers["X-Request-ID"] == REQUEST_ID
     )
     assert service.calls == []
+
+
+async def test_run_history_accepts_published_goal_and_rejects_retired_goal(
+    boundary_client: tuple[TestClient, TaskBoundaryService],
+    empty_workspace_scope: tuple[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service = boundary_client
+    workspace_id, workspace_root = empty_workspace_scope
+    with build_catalog_workspace(workspace_root.parent, workspace_id=workspace_id) as workspace, WorkspaceStateStore(
+        workspace_root=workspace_root,
+    ) as state:
+        session_id = await workspace.create_session("Goal 历史")
+        store = PersistentTaskStore(state, workspace_id=workspace_id, paths=workspace.resolver)
+        now = datetime(2026, 10, 31, tzinfo=UTC)
+        goal = SessionGoalStateDTO(
+            goal_id="goal_history", session_id=session_id, thread_id=workspace.resolver.main_thread_id(session_id),
+            objective="验证 Goal 运行历史入口", status=GoalStatus.active, created_at=now, updated_at=now,
+        )
+        store.goal_write(goal)
+        monkeypatch.setattr(service, "runs", store.run_page)
+        path = f"{BASE}/{goal.goal_id}/runs"
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"] == {"items": [], "next_before": None}
+
+        store.goal_clear(session_id)
+        assert client.get(path).status_code == 404
 
 
 @pytest.fixture

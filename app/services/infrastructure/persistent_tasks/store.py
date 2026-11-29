@@ -354,7 +354,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         if not 1 <= limit <= 100:
             raise ValueError("运行记录每页数量必须在 1 到 100 之间")
         with closing(self._store.connection()) as connection:
-            self._task(connection, task_id)
+            self._view(connection, task_id)
             boundary = None
             if before is not None:
                 cursor = connection.execute("SELECT run_sequence FROM persistent_task_runs WHERE task_id=? AND run_id=?",
