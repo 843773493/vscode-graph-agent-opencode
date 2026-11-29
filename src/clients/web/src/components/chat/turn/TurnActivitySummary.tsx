@@ -144,7 +144,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
 }
 
 /** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
-export function ProcessActivity({ process, groups, settled, stats, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, activityItems = [], itemRunning = false, itemStatus }: {
+export function ProcessActivity({ process, groups, settled, stats, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, activityItems = [], itemRunning = false, itemStatus, defaultOpen = !settled }: {
   process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean; stats?: ConversationView["activityStats"];
   usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
   binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
@@ -153,9 +153,10 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
   activityItems?: LiveActivityItem[]; itemRunning?: boolean; itemStatus?: string;
   truncated?: boolean;
   showTiming?: boolean;
+  defaultOpen?: boolean;
 }): React.ReactNode {
   const header = nodeKey(process, segment ? `header:${segment}` : "header");
-  const [open, setOpen] = useTranscriptDisclosure(header, !settled, settled ? "settled" : "live");
+  const [open, setOpen] = useTranscriptDisclosure(header, defaultOpen, settled ? "settled" : "live");
   // 只交接当前 Item 的基线；时钟仍由当前可见的标题局部维护。
   const itemBaseline = React.useRef<ItemElapsedBaseline>();
   const activeItem = settled ? undefined : earliestActivityItem(activityItems);
@@ -248,11 +249,12 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
   </>;
 }
 
-export function InternalExecutionActivity({ execution, item, loadDetails, showRawDetails }: {
+export function InternalExecutionActivity({ execution, item, loadDetails, showRawDetails, report = false }: {
   execution: InternalExecutionRecord;
   item: Extract<ChatTranscriptItem, {kind: "execution_response" | "execution_header"}>;
   loadDetails: LoadTurnDetails;
   showRawDetails: boolean;
+  report?: boolean;
 }) {
   const settled = execution.terminal_commit_id != null;
   const interrupted = execution.status === "interrupted" || execution.status === "cancelled";
@@ -268,6 +270,7 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
     item_count: new Set(parts.map(part => part.source.item_id)).size,
   };
   return <ProcessActivity process={{kind: "execution", id: execution.execution_id}} settled={settled}
+    defaultOpen={report || !settled}
     segment={item.kind === "execution_response" ? item.itemId : undefined}
     groups={buildRenderGroups(responseItemsToTimelineItems(parts, {
       terminalFailure: settled && !interrupted && (failed || uncertain),

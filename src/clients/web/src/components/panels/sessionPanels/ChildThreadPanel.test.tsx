@@ -141,7 +141,7 @@ describe("子会话线程面板", () => {
     expect(html).not.toContain("child-thread-conversation");
   });
 
-  test("子线程对话单次展开按原序展示压缩前后正文", async () => {
+  test("子线程逐层展开时保持压缩前后的正文顺序和分支来源", async () => {
     animationFrameDescriptors = [Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame"),
       Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame")];
     Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: (callback: FrameRequestCallback) => {
@@ -165,7 +165,7 @@ describe("子会话线程面板", () => {
         { id: "child_before", kind: "reasoning", projection: "detail", status: "completed",
           source: { message_sequence: 1, item_id: "child_item_before", logical_item_ordinal: 1 }, text: "压缩前思考" },
         { id: "child_summary", kind: "compaction_summary", projection: "detail", status: "completed",
-          source: { message_sequence: 2, item_id: "child_item_summary", logical_item_ordinal: 2 }, text: "压缩摘要" },
+          source: { message_sequence: 2, item_id: "child_item_summary", logical_item_ordinal: 2 }, text: "压缩摘要正文" },
         { id: "child_after", kind: "reasoning", projection: "detail", status: "completed",
           source: { message_sequence: 3, item_id: "child_item_after", logical_item_ordinal: 3 }, text: "压缩后思考" },
         { id: "child_final", kind: "final_text", projection: "detail", status: "completed", final: true,
@@ -201,22 +201,36 @@ describe("子会话线程面板", () => {
       </ChatItemMenuContext.Provider></VirtuosoMockContext.Provider>, { createNodeMock: () => ({
         offsetHeight: 420, offsetWidth: 400, scrollHeight: 420, scrollTop: 0, style: {},
         addEventListener: () => {}, removeEventListener: () => {},
+        getRootNode: () => ({}),
         getBoundingClientRect: () => ({ width: 400, height: 420 }),
       }) });
     });
     const sources = () => renderer!.root.findAll((node) =>
       typeof node.type === "string" && typeof node.props["data-response-sources"] === "string",
-    ).flatMap((node) => JSON.parse(node.props["data-response-sources"]));
+    ).flatMap((node) => (JSON.parse(node.props["data-response-sources"]) as NonNullable<TurnDetail["response_items"]>)
+      .map(({ id, kind, source }) => ({ id, kind, source })));
     const expected = turn.response_items!.map(({ id, kind, source }) => ({ id, kind, source }));
-    expect(sources()).toEqual([expected[1], expected[3]]);
+    expect(sources()).toEqual([expected[3]]);
     act(() => { forkAt("child_item_final"); });
     expect(clicks).toEqual([{ threadId: selected.thread_id, point: {
       sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision, itemId: "child_item_final",
     } }]);
     const toggle = renderer!.root.findByProps({ className: "chat-thinking-toggle" });
     await act(async () => { await toggle.props.onClick(); });
-    expect(sources()).toEqual(expected);
-    expect(renderer!.root.findAllByProps({ className: "chat-thinking-toggle" })).toHaveLength(1);
+    expect(sources()).toEqual([expected[3]]);
+    const groups = renderer!.root.findAllByProps({ className: "chat-activity-group" });
+    expect(groups).toHaveLength(2);
+    for (const group of groups) {
+      await act(async () => { group.findByType("button").props.onClick(); });
+      const thought = group.findByProps({ className: "chat-activity-item" });
+      await act(async () => { thought.findByType("button").props.onClick(); });
+    }
+    const compaction = renderer!.root.findByProps({ className: "chat-compaction-summary" });
+    await act(async () => { compaction.findByType("button").props.onClick(); });
+    expect(sources()).toEqual([expected[0], expected[2], expected[3]]);
+    expect(textOf(renderer!.root).match(/压缩前思考|压缩摘要正文|压缩后思考|最终响应/g)).toEqual([
+      "压缩前思考", "压缩摘要正文", "压缩后思考", "最终响应",
+    ]);
     act(() => {
       const item = renderer!.root.findByProps({ "data-chat-item-id": "child_after" });
       const source = { closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
@@ -229,7 +243,7 @@ describe("子会话线程面板", () => {
       sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision, itemId: "child_item_after",
     } }]);
     await act(async () => { await toggle.props.onClick(); });
-    expect(sources()).toEqual([expected[1], expected[3]]);
+    expect(sources()).toEqual([expected[3]]);
     act(() => { forkAt("user"); });
     expect(clicks[clicks.length - 1]).toEqual({ threadId: selected.thread_id, point: {
       sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision, turnId: turn.turn_id,

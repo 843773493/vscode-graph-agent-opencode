@@ -63,7 +63,7 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails 
 });
 
 const ChildConversationTimeline = memo(function ChildConversationTimeline({
-  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails,
+  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails, report,
 }: {
   page: ChildThreadHistoryPage | null;
   threadId: string;
@@ -73,6 +73,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
   retainBodies: (turnIds: string[], items?: ExecutionItemReference[]) => Promise<void>;
   onError: (error: unknown) => void;
   loadDetails: LoadTurnDetails;
+  report: boolean;
 }) {
   const {transcriptView} = useTranscriptView(scopeKey);
   const items = useMemo(() => chatTranscriptItems(
@@ -98,7 +99,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
         : <MarkdownContent value={item.displayPart.text} />;
       const execution = page?.internal_executions?.find(execution => execution.execution_id === item.executionId);
       if (!execution) throw new Error("子 Thread 展示段缺少 execution");
-      return <InternalExecutionActivity execution={execution} item={item} loadDetails={loadDetails} showRawDetails={false} />;
+      return <InternalExecutionActivity execution={execution} item={item} loadDetails={loadDetails} showRawDetails={false} report={report} />;
     }} /></TranscriptViewContext.Provider>;
 });
 
@@ -123,6 +124,7 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
 
       <ChatItemOwnerContext.Provider value={conversation.owner}>
         <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={onFork}
+          report={snapshot.view === "report"}
           scopeKey={JSON.stringify([conversation.owner, snapshot.view])} retainBodies={conversation.retainExecutionBodies}
           loadDetails={conversation.loadProcessDetails}
           onError={conversation.reportHistoryError} />
