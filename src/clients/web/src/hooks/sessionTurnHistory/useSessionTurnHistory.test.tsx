@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { partialBootstrapPollDelay } from "./bootstrap";
+import type { TurnHistoryLoadRequestPayload } from "../../api/session/sessionTurnHistory";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import {
@@ -36,7 +37,7 @@ test("并发展开普通 Turn 的同一旧快照只发一次补读，保留主�
   let current = appState();
   let history!: ReturnType<typeof useSessionTurnHistory>;
   let revision = 1;
-  const reads: Array<{turn_ids?: string[]; source_view_revision?: number; cursor?: string}> = [];
+  const reads: TurnHistoryLoadRequestPayload[] = [];
   globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
     const path = new URL(String(args[0]), "http://127.0.0.1").pathname;
     if (path.endsWith("/local-credential")) return Response.json({data: {token: "turn-binding"}});

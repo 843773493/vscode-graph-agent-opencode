@@ -301,6 +301,35 @@ test("历史变化通知先确认版本，失败恢复和手动刷新读取完�
   expect(current.snapshot.history?.source_view_revision).toBe(8);
 });
 
+test("子 Thread 合并同一详情请求，迟到正文不会覆盖已刷新的历史", async () => {
+  const thread = CHILDREN[0]!;
+  let revision = 1;
+  let detailRequests = 0;
+  let finishDetail!: (reply: Response) => void;
+  installSessionApiFetchMock(({init}) => {
+    const request = JSON.parse(String(init?.body));
+    if (request.item_ids) {
+      detailRequests += 1;
+      return new Promise<Response>(resolve => { finishDetail = resolve; });
+    }
+    return response({...history(thread.thread_id), source_view_revision: revision});
+  });
+  act(() => { renderer = create(<Harness />); });
+  act(() => current.selectThread(thread.thread_id));
+  await until(() => current.snapshot.history?.source_view_revision === 1);
+  const fetchDetail = () => current.loadProcessDetails([], null, false, ["internal", "reasoning_detail"],
+    undefined, {executionId: thread.report_execution_id ?? undefined, itemIds: ["item-1"],
+      sourceViewId: `view-${thread.thread_id}`, sourceViewRevision: 1});
+  let pending!: Promise<void[]>;
+  await act(async () => { pending = Promise.all([fetchDetail(), fetchDetail()]); await drainMicrotasks(); });
+  expect(detailRequests).toBe(1);
+  revision = 2;
+  await act(async () => { await current.refresh(); });
+  await act(async () => { finishDetail(response(history(thread.thread_id))); await pending; });
+  expect(current.snapshot.history?.source_view_revision).toBe(2);
+  expect(current.snapshot.error).toBeNull();
+});
+
 test("来源报告固定历史 execution，新报告发布后不改投或误标已读", async () => {
   const executionIds: string[] = [];
   installSessionApiFetchMock(({ init }) => {

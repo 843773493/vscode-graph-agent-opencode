@@ -7,7 +7,7 @@ import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, reconcil
 import type { ResourceThreadRef } from "../../api/workspaceResources";
 import type { ChildThreadSummary, MessageRunAccepted, TurnHistoryPage } from "../../types/backend";
 import { compactInternalExecutionBodies } from "../../state/session/turnBodyRetention";
-import { mergeInternalExecutions, type ExecutionItemReference } from "../../state/session/internalExecutionHistory";
+import type { ExecutionItemReference } from "../../state/session/internalExecutionHistory";
 import type { ChildThreadHistoryPage } from "../../state/childThreadDisplay";
 import { mergeChildThreadHistory } from "../../state/childThreadDisplay";
 import { errorMessage } from "../../utils/errorMessage";
@@ -234,14 +234,54 @@ export function useChildThreadConversation({
     return () => { controller.abort(); clearTimeout(scheduled); };
   }, [apiPort, enabled, key, read, sessionId, threadId, update, workspaceId]);
 
-  const bodyController = useMemo(() => new AbortController(), [apiPort, key, selectionToken, snapshot.view]);
-  useEffect(() => () => bodyController.abort(), [bodyController]);
-  const bodyLoads = useRef(new Map<string, Promise<void>>());
+  const details = useMemo(() => ({
+    controller: new AbortController(), pending: new Map<string, Promise<void>>(),
+  }), [apiPort, key, selectionToken, snapshot.view]);
+  useEffect(() => () => details.controller.abort(), [details]);
+  const loadProcessDetails = useCallback<LoadTurnDetails>(async (turnIds, _identity, _refresh, include, _tools, selection) => {
+    if (!selection || !key || !sessionId || !threadId || !workspaceId) throw new Error("子 Thread 详情缺少精确 owner");
+    const token = selectionTokenRef.current;
+    const view = latestRef.current.view;
+    const signal = details.controller.signal;
+    if (signal.aborted || token !== selectionToken) return;
+    const query = {
+      direction: selection.beforeCursor ? "before" as const : "tail" as const,
+      ...(selection.executionId ? {execution_id: selection.executionId} : {turn_ids: turnIds}),
+      item_ids: selection.itemIds, cursor: selection.beforeCursor,
+      include, source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
+    };
+    const identity = JSON.stringify(query);
+    const previousRequest = details.pending.get(identity);
+    if (previousRequest) return previousRequest;
+    const request = (async () => {
+      let response;
+      try {
+        response = await loadSessionHistory(apiPort, sessionId, query, workspaceId, signal, threadId);
+      } catch (error) {
+        if (signal.aborted || selectionTokenRef.current !== token) return;
+        if (!(error instanceof StaleTurnCursorHttpError)) throw error;
+        await read(view);
+        return;
+      }
+      if (signal.aborted || selectionTokenRef.current !== token) return;
+      update(key, prior => {
+        const current = prior[view];
+        if (!current || current.source_view_id !== selection.sourceViewId
+          || current.source_view_revision !== selection.sourceViewRevision) return prior;
+        return {...prior, [view]: retainPageBodies(
+          mergeChildThreadHistory(current, response, true, include?.includes("activity_outline")),
+          prior.bodyWindow?.[view],
+        )};
+      });
+    })();
+    details.pending.set(identity, request);
+    try { await request; }
+    finally { details.pending.delete(identity); }
+  }, [apiPort, details, key, read, selectionToken, sessionId, threadId, update, workspaceId]);
   const executionBodyWindow = useRef<readonly string[]>([]);
   const retainExecutionBodies = useCallback(async (_turnIds: string[], items: ExecutionItemReference[] = []) => {
-    if (!key || !sessionId || !threadId || bodyController.signal.aborted) return;
+    if (!key || details.controller.signal.aborted || selectionTokenRef.current !== selectionToken) return;
     const view = latestRef.current.view;
-    const token = selectionTokenRef.current;
     const page = latestRef.current[view];
     const retainedIds = items.map(item => item.itemId);
     executionBodyWindow.current = retainedIds;
@@ -256,40 +296,16 @@ export function useChildThreadConversation({
       if (!ids.includes(item.itemId)) ids.push(item.itemId);
       missing.set(item.executionId, ids);
     }
+    if (!page?.source_view_id || page.source_view_revision == null) return;
     for (const [executionId, ids] of missing) for (let index = 0; index < ids.length; index += 4) {
-      if (bodyController.signal.aborted) return;
+      if (details.controller.signal.aborted) return;
       const selected = ids.slice(index, index + 4).filter(id => executionBodyWindow.current.includes(id));
       if (!selected.length) continue;
-      const identity = JSON.stringify([token, view, executionId, selected]);
-      let pending = bodyLoads.current.get(identity);
-      if (!pending) {
-        pending = (async () => {
-          const response = await loadSessionHistory(apiPort, sessionId, { execution_id: executionId,
-            source_view_id: page?.source_view_id ?? undefined, source_view_revision: page?.source_view_revision ?? undefined,
-            item_ids: selected, include: [...ITEM_DETAILS] }, workspaceId, bodyController.signal, threadId);
-          if (bodyController.signal.aborted || selectionTokenRef.current !== token) return;
-          update(key, prior => {
-            const current = prior[view];
-            if (!current) return prior;
-            if (!sameHistoryRevision(current, response)) return { ...prior,
-              error: "历史视图已更新，正文补读未应用，请刷新历史或重新打开报告" };
-            return { ...prior, [view]: retainPageBodies({ ...current,
-              internal_executions: mergeInternalExecutions(current.internal_executions ?? [], response.internal_executions ?? [], response),
-            }, prior.bodyWindow?.[view]) };
-          });
-        })();
-        bodyLoads.current.set(identity, pending);
-      }
-      try { await pending; }
-      catch (error) {
-        if (bodyController.signal.aborted || selectionTokenRef.current !== token) return;
-        if (!(error instanceof StaleTurnCursorHttpError)) throw error;
-        await read(view);
-        return;
-      }
-      finally { bodyLoads.current.delete(identity); }
+      await loadProcessDetails([], null, false, [...ITEM_DETAILS], undefined, {
+        executionId, itemIds: selected, sourceViewId: page.source_view_id, sourceViewRevision: page.source_view_revision,
+      });
     }
-  }, [apiPort, bodyController, key, read, sessionId, threadId, update, workspaceId]);
+  }, [details, key, loadProcessDetails, selectionToken, update]);
   const reportHistoryError = useCallback((error: unknown) => {
     if (key) update(key, prior => ({ ...prior, error: errorMessage(error) }));
   }, [key, update]);
@@ -340,30 +356,6 @@ export function useChildThreadConversation({
     readRef.current?.abort();
     setSelection(null);
   }, []);
-
-  const loadProcessDetails = useCallback<LoadTurnDetails>(async (turnIds, _identity, _refresh, include, _tools, selection) => {
-    if (!selection || !key || !sessionId || !threadId || !workspaceId) throw new Error("子 Thread 详情缺少精确 owner");
-    const token = selectionTokenRef.current;
-    const view = latestRef.current.view;
-    const signal = readRef.current?.signal;
-    let response;
-    try {
-      response = await loadSessionHistory(apiPort, sessionId, {
-        direction: selection.beforeCursor ? "before" : "tail",
-        ...(selection.executionId ? {execution_id: selection.executionId} : {turn_ids: turnIds}),
-        ...(selection.itemIds ? {item_ids: selection.itemIds} : {}),
-        ...(selection.beforeCursor ? {cursor: selection.beforeCursor} : {}),
-        include, source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
-      }, workspaceId, signal, threadId);
-    } catch (error) {
-      if (signal?.aborted || selectionTokenRef.current !== token) return;
-      if (!(error instanceof StaleTurnCursorHttpError)) throw error;
-      await read(view);
-      return;
-    }
-    if (signal?.aborted || selectionTokenRef.current !== token) return;
-    update(key, prior => ({...prior, [view]: mergeChildThreadHistory(prior[view], response, true, include?.includes("activity_outline"))}));
-  }, [apiPort, key, read, sessionId, threadId, update, workspaceId]);
 
   return {
     selectedThread, selectionIntent, snapshot, retainExecutionBodies, reportHistoryError, loadProcessDetails,
