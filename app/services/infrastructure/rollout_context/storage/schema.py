@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from typing import Annotated
 
 from app.core.sqlite_state import _execute_migration_sql, load_sql
 from app.domain.itemized.records import CANONICAL_ITEM_FORMAT_VERSION
@@ -21,7 +22,12 @@ from app.services.infrastructure.rollout_context.storage.schema_wakeup import (
     RUNTIME_WAKEUP_SCHEMA_SQL,
 )
 
-ROLLOUT_SCHEMA_VERSION = 36
+ROLLOUT_SCHEMA_VERSION: Annotated[
+    int,
+    "boxteam.version:rollout.schema",
+    "boxteam.contract-files:schema_*.py",
+    "boxteam.contract-files:migrations/*.sql",
+] = 36
 COMPACTION_CANDIDATES_SCHEMA_SQL = load_sql(__package__, "migrations/context_sources/compaction_candidates.sql")
 ITEM_CATALOG_LOCATOR_INDEX_SQL = load_sql(__package__, "migrations/catalog/item_catalog_locator_index.sql")
 COMMIT_IDEMPOTENCY_INDEX_SQL = load_sql(__package__, "migrations/catalog/commit_idempotency_index.sql")

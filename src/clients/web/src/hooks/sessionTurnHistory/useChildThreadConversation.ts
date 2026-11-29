@@ -1,7 +1,7 @@
 import { observeThreadHistory } from "../../api/session/sessions";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { loadSessionHistory } from "../../api/session/sessionTurnHistory";
+import { loadSessionHistory, StaleTurnCursorHttpError } from "../../api/session/sessionTurnHistory";
 import type { LoadTurnDetails } from "../../components/chat/turn/types";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, reconcileMessageSubmissions, sendUserMessage } from "../../api/session/sessionMessages";
 import type { ResourceThreadRef } from "../../api/workspaceResources";
@@ -29,7 +29,7 @@ const EMPTY: ChildThreadConversationSnapshot = {
   history: null, report: null, view: "history", draft: "", loading: false,
   sending: false, error: null, accepted: null, paged: false,
 };
-const INCLUDE = ["user", "metadata", "assistant_text", "final_response", "internal"] as const;
+const INCLUDE = ["user", "metadata", "reasoning_summary", "tool_summary", "final_response", "internal"] as const;
 const ITEM_DETAILS = ["text", "reasoning_detail", "reasoning_summary", "encrypted_reasoning_meta", "tool_call", "tool_result", "internal"] as const;
 
 // 导航列表与 Thread 内来源报告共享已读展示态；最后一个视图释放时清空，不增加持久化。
@@ -281,10 +281,15 @@ export function useChildThreadConversation({
         bodyLoads.current.set(identity, pending);
       }
       try { await pending; }
-      catch (error) { if (!bodyController.signal.aborted) throw error; }
+      catch (error) {
+        if (bodyController.signal.aborted || selectionTokenRef.current !== token) return;
+        if (!(error instanceof StaleTurnCursorHttpError)) throw error;
+        await read(view);
+        return;
+      }
       finally { bodyLoads.current.delete(identity); }
     }
-  }, [apiPort, bodyController, key, sessionId, threadId, update, workspaceId]);
+  }, [apiPort, bodyController, key, read, sessionId, threadId, update, workspaceId]);
   const reportHistoryError = useCallback((error: unknown) => {
     if (key) update(key, prior => ({ ...prior, error: errorMessage(error) }));
   }, [key, update]);
@@ -340,16 +345,25 @@ export function useChildThreadConversation({
     if (!selection || !key || !sessionId || !threadId || !workspaceId) throw new Error("子 Thread 详情缺少精确 owner");
     const token = selectionTokenRef.current;
     const view = latestRef.current.view;
-    const response = await loadSessionHistory(apiPort, sessionId, {
-      direction: selection.beforeCursor ? "before" : "tail",
-      ...(selection.executionId ? {execution_id: selection.executionId} : {turn_ids: turnIds}),
-      ...(selection.itemIds ? {item_ids: selection.itemIds} : {}),
-      ...(selection.beforeCursor ? {cursor: selection.beforeCursor} : {}),
-      include, source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
-    }, workspaceId, readRef.current?.signal, threadId);
-    if (selectionTokenRef.current !== token) return;
+    const signal = readRef.current?.signal;
+    let response;
+    try {
+      response = await loadSessionHistory(apiPort, sessionId, {
+        direction: selection.beforeCursor ? "before" : "tail",
+        ...(selection.executionId ? {execution_id: selection.executionId} : {turn_ids: turnIds}),
+        ...(selection.itemIds ? {item_ids: selection.itemIds} : {}),
+        ...(selection.beforeCursor ? {cursor: selection.beforeCursor} : {}),
+        include, source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
+      }, workspaceId, signal, threadId);
+    } catch (error) {
+      if (signal?.aborted || selectionTokenRef.current !== token) return;
+      if (!(error instanceof StaleTurnCursorHttpError)) throw error;
+      await read(view);
+      return;
+    }
+    if (signal?.aborted || selectionTokenRef.current !== token) return;
     update(key, prior => ({...prior, [view]: mergeChildThreadHistory(prior[view], response, true, include?.includes("activity_outline"))}));
-  }, [apiPort, key, sessionId, threadId, update, workspaceId]);
+  }, [apiPort, key, read, sessionId, threadId, update, workspaceId]);
 
   return {
     selectedThread, selectionIntent, snapshot, retainExecutionBodies, reportHistoryError, loadProcessDetails,

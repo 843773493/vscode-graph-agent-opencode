@@ -20,10 +20,10 @@ from app.core.config_sources import parse_stable_config_file, read_stable_config
 from app.gateway.config.connection_ids import _CONNECTION_ID_RECORD_VERSION
 from app.services.infrastructure.config.recovery import plan_stopped_config_recovery
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
-from configs import WORKSPACE_CONFIG_VERSION
+from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
 
 ConfigDomain = Literal["gateway", "workspace"]
-TARGET_CONFIG_VERSIONS = {"gateway": 6, "workspace": WORKSPACE_CONFIG_VERSION}
+TARGET_CONFIG_VERSIONS = {"gateway": GATEWAY_CONFIG_VERSION, "workspace": WORKSPACE_CONFIG_VERSION}
 _SOURCE_KEYS: dict[ConfigDomain, tuple[str, ...]] = {
     "gateway": ("gateway_mutable_override", "gateway_local_mutable_override"),
     "workspace": (

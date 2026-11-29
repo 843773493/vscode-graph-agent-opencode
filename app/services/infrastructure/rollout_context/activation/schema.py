@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import Annotated
 
 from app.core.sqlite_state import load_sql, utc_now_text
 from app.services.infrastructure.rollout_context.activation.common import (
@@ -17,7 +18,11 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
 )
 
-RESOURCE_ACTIVATION_SCHEMA_VERSION = 4
+RESOURCE_ACTIVATION_SCHEMA_VERSION: Annotated[
+    int,
+    "boxteam.version:rollout.resource-activation",
+    "boxteam.contract-files:migrations/*.sql",
+] = 4
 
 RESOURCE_ACTIVATION_SCHEMA_SQL = load_sql(__package__, "migrations/resource_activation.sql")
 

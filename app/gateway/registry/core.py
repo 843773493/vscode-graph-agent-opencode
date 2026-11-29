@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from app.core.identifier import validate_gateway_id
 from app.core.workspace_identity import validate_workspace_id
@@ -20,7 +20,11 @@ if TYPE_CHECKING:
     from app.gateway.registry import GatewayWorkspaceRegistry
 
 
-_REGISTRY_SCHEMA_VERSION = 14
+_REGISTRY_SCHEMA_VERSION: Annotated[
+    int,
+    "boxteam.version:gateway.workspace-registry",
+    "boxteam.contract-files:/configs/maintenance/workspace_identity_*.py",
+] = 14
 WorkspaceKey = tuple[str, str]
 WorkspaceSelector = str | WorkspaceKey
 _UNSET = object()

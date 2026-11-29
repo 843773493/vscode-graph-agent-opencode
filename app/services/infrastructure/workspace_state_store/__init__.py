@@ -10,10 +10,11 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Self
+from typing import Annotated, Self
 
 from app.core.config_sources import config_revision
 from app.core.sqlite_state import (
+    Migration,
     SQLiteDiagnostics,
     SQLiteStateDatabase,
     load_sql,
@@ -128,7 +129,10 @@ def _migrate_workspace_config_into_source_layers(
 
 assert __package__ is not None
 
-_WORKSPACE_MIGRATIONS = (
+_WORKSPACE_MIGRATIONS: Annotated[
+    tuple[Migration, ...],
+    "boxteam.version:workspace.state.sqlite", "boxteam.contract-files:migrations/*.sql",
+] = (
     load_sql(__package__, "migrations/001.sql"),
     load_sql(__package__, "migrations/002.sql"),
     load_sql(__package__, "migrations/003.sql"),

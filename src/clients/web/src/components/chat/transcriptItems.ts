@@ -28,6 +28,7 @@ export type ChatTranscriptItem =
       itemId: string;
       parts: InternalExecutionRecord["response_items"];
       bodyEvicted: boolean;
+      firstSegment: boolean;
     };
 
 function logicalItemOrdinal(value: number | undefined, field: string): number {
@@ -167,17 +168,22 @@ export function chatTranscriptItems(
       }
       for (const [itemId, parts] of partsByItem) {
         orderedHistory.push({ item: { kind: "execution_response", key: `response:${parts[0].source.process_segment_item_id ?? itemId}`,
-          executionId: execution.execution_id, itemId: parts[0].source.process_segment_item_id ?? itemId, parts, bodyEvicted: parts.some(part => part.bodyEvicted) },
+          executionId: execution.execution_id, itemId: parts[0].source.process_segment_item_id ?? itemId, parts,
+          bodyEvicted: parts.some(part => part.bodyEvicted), firstSegment: false },
           ordinal: logicalItemOrdinal(parts[0].source.logical_item_ordinal, "response_part.logical_item_ordinal") });
       }
     }
   }
   orderedHistory.sort((left, right) => left.ordinal - right.ordinal);
   const segments: ChatTranscriptItem[] = [];
+  const shownExecutions = new Set<string>();
   for (const {item} of orderedHistory) {
     const previous = segments.at(-1);
     if (item.kind === "execution_response" && previous?.kind === "execution_response" && item.executionId === previous.executionId && item.itemId === previous.itemId) {
       segments[segments.length-1] = {...previous, parts:[...previous.parts, ...item.parts], bodyEvicted: previous.bodyEvicted || item.bodyEvicted};
+    } else if (item.kind === "execution_response") {
+      segments.push({...item, firstSegment: !shownExecutions.has(item.executionId)});
+      shownExecutions.add(item.executionId);
     } else segments.push(item);
   }
   return [...segments, ...otherTurns];

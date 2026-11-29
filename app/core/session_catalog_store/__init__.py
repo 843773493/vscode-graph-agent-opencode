@@ -29,6 +29,7 @@ import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
 
 from app.core.atomic_fs import native_io_path
 from app.core.failures import failure_detail
@@ -127,7 +128,12 @@ class SessionCatalogStore(
     创建和删除 journal 与 nodes 同库，由事务保证目录可见性和恢复进度的一致性。
     """
 
-    SCHEMA_VERSION = 14
+    SCHEMA_VERSION: Annotated[
+        int,
+        "boxteam.version:session.catalog.sqlite",
+        "boxteam.contract-files:_schema.py",
+        "boxteam.contract-files:migrations/*.sql",
+    ] = 14
 
     def __init__(self, database_path: Path, sessions_root: Path, *, read_only: bool = False) -> None:
         self.database_path = database_path.expanduser().resolve()

@@ -54,7 +54,8 @@ export function useTurnDetailLoader({
   requestSignal,
   setState,
   onMissingTurn,
-}: TurnScopeLoaderProps): (
+  refreshExecution,
+}: TurnScopeLoaderProps & { refreshExecution: (executionId: string) => Promise<void> }): (
   turnIds: string[],
   requestIdentity?: string | null,
   refreshAfterInFlight?: boolean,
@@ -247,14 +248,23 @@ export function useTurnDetailLoader({
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     if (selection) {
       const targetGeneration = generationRef.current;
-      const page = await loadSessionHistory(apiPort, sessionId, {
-        direction: selection.beforeCursor ? "before" : "tail",
-        ...(selection.executionId ? { execution_id: selection.executionId } : { turn_ids: turnIds }),
-        ...(selection.itemIds ? { item_ids: selection.itemIds } : {}),
-        ...(selection.beforeCursor ? { cursor: selection.beforeCursor } : {}),
-        source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
-        include,
-      }, workspaceId, requestSignal, threadId);
+      let page;
+      try {
+        page = await loadSessionHistory(apiPort, sessionId, {
+          direction: selection.beforeCursor ? "before" : "tail",
+          ...(selection.executionId ? { execution_id: selection.executionId } : { turn_ids: turnIds }),
+          ...(selection.itemIds ? { item_ids: selection.itemIds } : {}),
+          ...(selection.beforeCursor ? { cursor: selection.beforeCursor } : {}),
+          source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
+          include,
+        }, workspaceId, requestSignal, threadId);
+      } catch (error) {
+        if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
+        if (!(error instanceof StaleTurnCursorHttpError) || !selection.executionId) throw error;
+        // 旧续点只属于旧视图。由当前过程重新提供绑定，展开态仍按 Item 身份保留。
+        await refreshExecution(selection.executionId);
+        return;
+      }
       if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
       setState(previous => {
         const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
@@ -368,6 +378,6 @@ export function useTurnDetailLoader({
     requestSignal,
     sessionCacheKey,
     sessionId,
-    threadId, workspaceId, generationRef, setState,
+    threadId, workspaceId, generationRef, setState, refreshExecution,
   ]);
 }

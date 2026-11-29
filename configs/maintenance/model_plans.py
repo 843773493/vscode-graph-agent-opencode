@@ -8,7 +8,7 @@ from contextlib import ExitStack, closing
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 import portalocker
@@ -16,16 +16,25 @@ import portalocker
 from app.core.config_sources import parse_stable_config_file, read_stable_config_file
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store.migrations.v12_sqlite_to_v13_sqlite import (
+    # boxteam.migrations:session.catalog.sqlite:12:13
+    # boxteam.plan:model-plans
+    # boxteam.source:_SOURCE_COMMIT
     upgrade_catalog_v12,
 )
 from app.core.session_catalog_store.validators import validate_session_storage_identity
 from app.core.session_control_store.migrations.v21_sqlite_to_v22_sqlite import (
+    # boxteam.migrations:session.control.sqlite:21:22
+    # boxteam.plan:model-plans
+    # boxteam.source:_SOURCE_COMMIT
     upgrade_control_v21,
 )
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.storage.migrations.v35_sqlite_to_v36_sqlite import (
     upgrade_rollout_v35,
+)
+from app.services.infrastructure.rollout_context.storage.schema import (
+    ROLLOUT_SCHEMA_VERSION,
 )
 from configs.installer import atomic_write
 from configs.maintenance.runtime_logging_commit import (
@@ -40,14 +49,44 @@ from configs.maintenance.runtime_logging_commit import (
 )
 from configs.maintenance.session_history import _checkpoint, _readonly
 from configs.maintenance.startup import _registry
-from configs.migrations.workspace.v4_jsonc_to_v5_jsonc import migrate_workspace_document
+from configs.migrations.workspace.v4_jsonc_to_v5_jsonc import (
+    # boxteam.migrations:workspace.config:4:5
+    # boxteam.plan:model-plans
+    # boxteam.source:_SOURCE_COMMIT
+    # boxteam.artifact:jsonc
+    migrate_workspace_document,
+)
 from configs.migrations.workspace.v4_sqlite_to_v5_sqlite import (
     document_bytes,
+    # boxteam.migrations:workspace.config:4:5
+    # boxteam.plan:model-plans
+    # boxteam.source:_SOURCE_COMMIT
+    # boxteam.artifact:sqlite-snapshot
     upgrade_workspace_snapshot,
 )
 from configs.runtime import read_jsonc_object, validate_config_document_payload
 
 _SOURCE_COMMIT = "436395bfd48c5558ea8acdd14d7cfdeb11292f69"
+ROLLOUT_MIGRATIONS: Annotated[
+    dict[tuple[int, int], Callable[..., None]],
+    "boxteam.migrations:rollout.schema",
+    "boxteam.plan:model-plans", "boxteam.source:_SOURCE_COMMIT",
+] = {
+    (35, 36): upgrade_rollout_v35,
+}
+
+
+def _upgrade_rollout(
+    connection: sqlite3.Connection, *, jsonl_path: Path, session_id: str, thread_id: str, primary: dict,
+) -> None:
+    row = connection.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()
+    if row is None:
+        raise ValueError(f"rollout 缺少 schema 版本: {jsonl_path}")
+    source = row[0]
+    upgrade = ROLLOUT_MIGRATIONS.get((source, ROLLOUT_SCHEMA_VERSION))
+    if upgrade is None:
+        raise ValueError(f"模型方案维护未登记 rollout {source}→{ROLLOUT_SCHEMA_VERSION} 转换: {jsonl_path}")
+    upgrade(connection, jsonl_path=jsonl_path, session_id=session_id, thread_id=thread_id, primary=primary)
 
 
 def _require_settled_source_fanout(connection: sqlite3.Connection) -> None:
@@ -83,7 +122,7 @@ def _history(root: Path, primary: dict) -> list[tuple[Path, Callable[[sqlite3.Co
                 if index.exists():
                     if index.resolve() != index:
                         raise ValueError(f"Thread 索引路径被替换: {index}")
-                    assets.append((index, partial(upgrade_rollout_v35, jsonl_path=index.with_name("rollout.jsonl"),
+                    assets.append((index, partial(_upgrade_rollout, jsonl_path=index.with_name("rollout.jsonl"),
                                                   session_id=session_id, thread_id=actual_thread, primary=primary)))
     return assets
 

@@ -4607,6 +4607,8 @@
   "chat.process.toolRunning": "Calling a tool",
   "chat.process.thinkingRunning": "Thinking",
   "chat.process.activity": "Current activity",
+  "chat.process.background": "Background run",
+  "chat.process.backgroundStatus": "Background run · {0}",
   "chat.process.thinking": "Thinking",
   "chat.process.group": "Thinking {0} · Tools {1}",
   "chat.process.loadEarlier": "Load earlier content",

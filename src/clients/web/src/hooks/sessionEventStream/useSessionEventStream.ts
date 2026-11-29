@@ -12,7 +12,7 @@ import {
 import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import { SseProtocolError } from "../../sse/sseClient";
 import { REALTIME_IDLE_TIMEOUT_MS } from "../../api/stream/realtimeIdleTimeout";
-import { isJobTerminalTraceType } from "../../state/traceEvents";
+import { isJobTerminalTraceType, tracePayloadString } from "../../state/traceEvents";
 import type { SessionStreamEvent } from "../../types/backend";
 import {
   SESSION_STREAM_MAX_RECONNECT_ATTEMPTS,
@@ -41,6 +41,7 @@ export function useSessionEventStream({
   initialEventCursor,
   refreshTurnHistory,
   loadTerminalJobTurn,
+  refreshExecution,
   setState,
 }: {
   apiPort: number | null;
@@ -53,6 +54,7 @@ export function useSessionEventStream({
   initialEventCursor: string | null;
   refreshTurnHistory: () => void;
   loadTerminalJobTurn: (jobId: string) => Promise<void>;
+  refreshExecution?: (executionId: string) => Promise<void>;
   setState: SetAppState;
 }) {
   const observationState = useWorkspaceObservationState(workspaceId);
@@ -95,7 +97,33 @@ export function useSessionEventStream({
       cursorGoneRecoveryRef.current = { scopeKey: recoveryScopeKey, count: 0 };
     }
     const pendingStreamEvents: SessionStreamEvent[] = [];
+    const executionByJob = new Map<string, string>();
+    const dirtyExecutions = new Set<string>();
+    let readingExecutions = false;
     let flushTimerId: number | null = null;
+
+    const flushExecutions = async () => {
+      if (!refreshExecution || readingExecutions) return;
+      readingExecutions = true;
+      try {
+        while (dirtyExecutions.size && !controller.signal.aborted) {
+          const executions = [...dirtyExecutions];
+          dirtyExecutions.clear();
+          for (const id of executions) {
+            if (controller.signal.aborted) return;
+            try {
+              await refreshExecution(id);
+            } catch (error) {
+              if (!controller.signal.aborted) {
+                setState(previous => ({...previous, status: `加载后台执行失败: ${errorMessage(error)}`}));
+              }
+            }
+          }
+        }
+      } finally {
+        readingExecutions = false;
+      }
+    };
 
     const flushStreamEvents = () => {
       if (flushTimerId !== null) {
@@ -115,13 +143,28 @@ export function useSessionEventStream({
         setState,
         signal: controller.signal,
       });
+      void flushExecutions();
     };
 
     const enqueueStreamEvent = (event: SessionStreamEvent, cursor: string) => {
       lastEventCursorRef.current = cursor;
       pendingStreamEvents.push(event);
+      if (refreshExecution && event.type === "status_change"
+        && tracePayloadString(event, "reason") === "internal_execution_history_changed") {
+        const executionId = tracePayloadString(event, "execution_id");
+        if (executionId) {
+          executionByJob.set(event.job_id, executionId);
+          dirtyExecutions.add(executionId);
+        }
+      }
       if (isJobTerminalTraceType(event.type)) {
+        const executionId = executionByJob.get(event.job_id);
+        if (executionId) {
+          executionByJob.delete(event.job_id);
+          dirtyExecutions.add(executionId);
+        }
         flushStreamEvents();
+        if (executionId) return;
         void loadTerminalJobTurn(event.job_id).catch((error: unknown) => {
           if (controller.signal.aborted) return;
           const message = errorMessage(error);
@@ -256,6 +299,7 @@ export function useSessionEventStream({
     apiPort,
     initialEventCursor,
     loadTerminalJobTurn,
+    refreshExecution,
     refreshTurnHistory,
       sessionCacheKey,
     sessionId,

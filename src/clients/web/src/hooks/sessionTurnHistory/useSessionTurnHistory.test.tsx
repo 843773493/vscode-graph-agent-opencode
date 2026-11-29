@@ -31,13 +31,13 @@ afterEach(() => {
   restoreTurnHistoryTestGlobals();
 });
 
-test("execution 正文按最多四项补读，旧 revision 明确报错且手动 reload 恢复权威正文", async () => {
+test("execution 正文按最多四项补读，旧绑定从同一 execution 恢复", async () => {
   installWindow(0);
   let current = appState();
   let history!: ReturnType<typeof useSessionTurnHistory>;
   const batches: string[][] = [];
+  const refreshes: string[] = [];
   let pageRevision = 1;
-  let updateState!: React.Dispatch<React.SetStateAction<ReturnType<typeof appState>>>;
   const execution = { execution_id: "execution-window", job_id: "execution-job", session_id: SESSION_ID,
     thread_id: THREAD_ID, status: "completed", created_at: "2026-07-28T00:00:00Z", updated_at: "2026-07-28T00:00:01Z",
     display_items: Array.from({ length: 6 }, (_, index) => ({ kind: "generated_session_result", text: `report-${index}`,
@@ -55,6 +55,12 @@ test("execution 正文按最多四项补读，旧 revision 明确报错且手动
       expect(request.execution_id).toBe(execution.execution_id);
       expect(request.cursor).toBeUndefined();
       batches.push(ids);
+      if (request.source_view_revision !== pageRevision) {
+        return Response.json({ detail: { code: "stale_turn_cursor", session_id: SESSION_ID,
+          cursor_epoch: 1, current_epoch: 1, message: "视图已改变" } }, {status: 409});
+      }
+    } else if (request.execution_id) {
+      refreshes.push(request.execution_id);
     }
     return Response.json({ code: 0, message: "ok", request_id: "body-history", data: { thread_id: THREAD_ID, ...HISTORY_SOURCE_BINDING,
       source_view_revision: pageRevision, projection_epoch: 1, items: [], internal_executions: [{ ...execution,
@@ -63,7 +69,8 @@ test("execution 正文按最多四项补读，旧 revision 明确报错且手动
   }, { preconnect: originalFetch.preconnect });
   const getTimeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
   function Harness() {
-    [current, updateState] = React.useState(appState);
+    const [state, updateState] = React.useState(appState);
+    current = state;
     history = useSessionTurnHistory({ apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID,
       workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, reloadNonce: 0,
       getCurrentTimeline: getTimeline, setState: updateState });
@@ -81,26 +88,17 @@ test("execution 正文按最多四项补读，旧 revision 明确报错且手动
     expect(timeline.beforeCursor).toBe("frozen-older");
     expect(timeline.internalExecutions[0].display_items.map(part => part.text)).toEqual(execution.display_items.map(part => part.text));
     await act(async () => { await history.retainTurnBodies([], []); });
-    await act(async () => { updateState(previous => {
-      const timelines = new Map(previous.turnTimelinesBySession);
-      timelines.set(SCOPE_KEY, { ...timelines.get(SCOPE_KEY)!, historyViewRevision: 2 });
-      return { ...previous, turnTimelinesBySession: timelines };
-    }); });
+    pageRevision = 2;
     const window = execution.display_items.map(part => ({ executionId: execution.execution_id, itemId: part.item_id }));
     await act(async () => { await history.retainTurnBodies([], window); });
-    const stale = getTimeline()!;
-    expect(stale.error).toContain("正文补读未应用");
-    expect(stale.internalExecutions[0].display_items.every(part => part.bodyEvicted)).toBe(true);
-    expect(stale.beforeCursor).toBe("frozen-older");
-    const readsBeforeReload = batches.length;
-    pageRevision = 2;
-    await act(async () => { history.refreshTurnHistory(); await wait(60); });
     const refreshed = getTimeline()!;
-    expect(refreshed.generation).toBeGreaterThan(stale.generation);
+    expect(refreshes.length).toBeGreaterThan(0);
+    expect(new Set(refreshes)).toEqual(new Set([execution.execution_id]));
+    expect(refreshed.generation).toBe(timeline.generation);
     expect(refreshed.historyViewRevision).toBe(2);
+    expect(refreshed.beforeCursor).toBe("frozen-older");
     expect(refreshed.error).toBeNull();
     expect(refreshed.internalExecutions[0].display_items.map(part => part.text)).toEqual(execution.display_items.map(part => part.text));
-    expect(batches).toHaveLength(readsBeforeReload);
   } finally { act(() => renderer?.unmount()); }
 });
 

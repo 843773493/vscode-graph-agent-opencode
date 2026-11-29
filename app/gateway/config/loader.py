@@ -38,6 +38,7 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 from app.services.infrastructure.resource_platform.sources.skill_source_config import (
     validate_skill_sources,
 )
+from configs import GATEWAY_CONFIG_VERSION
 from configs.inheritance import ConfigGraph
 from configs.inheritance.values import thaw
 from configs.installer import resolve_config_resource_source
@@ -169,7 +170,7 @@ def load_gateway_config(
             }
             loaded_persisted_snapshot = True
     graph = ConfigGraph(
-        domain="gateway", version=6, owner_id=gateway_id or "local", entry=entry,
+        domain="gateway", version=GATEWAY_CONFIG_VERSION, owner_id=gateway_id or "local", entry=entry,
         aliases={"builtin:gateway": resolved_inline_config_path, "user:gateway": resolved_config_path,
                  "user:gateway_local": resolved_local_config_path},
         settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": schema["$defs"]},
@@ -188,7 +189,7 @@ def load_gateway_config(
     if not loaded_persisted_snapshot:
         settings = cast(dict[str, object], thaw(scope.settings))
         raw_gateway_config = {**cast(dict[str, object], settings["gateway"]),
-                              "network": settings["network"], "config_version": 6}
+                              "network": settings["network"], "config_version": GATEWAY_CONFIG_VERSION}
     _normalize_connection_ids(
         raw_gateway_config,
         state_store=state_store if not loaded_persisted_snapshot else None,
@@ -290,7 +291,7 @@ def load_gateway_config(
                 verify_stable_config_file(file)
                 previous = state_store.get_source_layer(key)
                 record = state_store.sync_config_source(
-                    config_key=key, uri=source_uri(path), config_version=6, presence=file.presence,
+                    config_key=key, uri=source_uri(path), config_version=GATEWAY_CONFIG_VERSION, presence=file.presence,
                     payload=document, layer_digest=file.digest,
                     expected_layer_revision=previous.layer_revision if previous else None,
                     expected_layer_digest=previous.layer_digest if previous else None,

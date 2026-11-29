@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Annotated
 from xml.etree import ElementTree
 
 from app.core.resource_uri import (
@@ -461,7 +462,11 @@ class ProducerRef:
         return result
 
 
-CANONICAL_ITEM_FORMAT_VERSION = 3
+CANONICAL_ITEM_FORMAT_VERSION: Annotated[
+    int,
+    "boxteam.version:rollout.canonical-jsonl",
+    "boxteam.contract-files:/app/services/infrastructure/rollout_context/storage/serialization.py",
+] = 3
 
 
 @dataclass(frozen=True, slots=True)

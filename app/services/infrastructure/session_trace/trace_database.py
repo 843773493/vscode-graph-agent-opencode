@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Annotated
 
 from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
 from app.core.sqlite_state import SQLiteStateDatabase, load_sql, sqlite_file_uri
@@ -14,13 +15,18 @@ from app.schemas.event import Event
 from .trace_cursor import TraceStreamRecord, encode_trace_cursor
 
 _OWNER_TYPES_SQL = "event_type IN ('job_created', 'job_started', 'message_created')"
-_SCHEMA_VERSION = 3
+_MIGRATION_FILES: Annotated[
+    tuple[str, ...], "boxteam.version:trace.sqlite", "boxteam.contract-files:migrations/*.sql",
+] = (
+    "migrations/001_trace.sql",
+    "migrations/002_thread_index.sql",
+    "migrations/003_job_lifecycle_index.sql",
+)
+_SCHEMA_VERSION = len(_MIGRATION_FILES)
 
 
 def _migrations() -> tuple[str, ...]:
-    return tuple(load_sql(__package__, f"migrations/{name}") for name in (
-        "001_trace.sql", "002_thread_index.sql", "003_job_lifecycle_index.sql",
-    ))
+    return tuple(load_sql(__package__, file) for file in _MIGRATION_FILES)
 
 
 class TraceDatabase:

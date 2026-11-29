@@ -113,6 +113,8 @@ bun run dev:foreground --backend-root /absolute/backend-checkout
 ```bash
 bun run release:policy list
 bun run release:policy compare <candidate-sha>
+# 直接比较两个明确的 Git ref，支持开发提交
+bun run release:policy compare <source-ref> <candidate-ref>
 # 在 release checkout 内检查来源并构建
 bun run release:policy check
 bun run package:runtime --platform linux-x64
@@ -122,7 +124,15 @@ bun run package:runtime --platform linux-x64 --development
 bun run release:policy record <published-sha> --accepted-by-user --evidence='<验收和发布记录>'
 ```
 
-基线以引用 commit 的 annotated tag 对象登记到本仓库 `refs/boxteam/releases/`，不更改用户标签或开发提交，重复提交拒绝登记；工具只选最近两条。新克隆需显式传输这些 refs，例如 `git fetch <remote> 'refs/boxteam/releases/*:refs/boxteam/releases/*'`，默认 fetch 不会带来它们。没有记录时 compare 返回 `missing-release-baseline`，不编造历史；输出只是需人工审查的差异，不自动执行迁移。正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。release 候选创建不等于用户验收，也不自动发布或启动 installed 服务；后者使用部署账户的标准 Home，通过已安装 `boxteam` 管理。
+基线以引用 commit 的 annotated tag 对象登记到本仓库 `refs/boxteam/releases/`，不更改用户标签或开发提交，重复提交拒绝登记；工具只选最近两条。新克隆需显式传输这些 refs，例如 `git fetch <remote> 'refs/boxteam/releases/*:refs/boxteam/releases/*'`，默认 fetch 不会带来它们。按发布基线比较但缺少所需记录时返回 `missing-release-baseline`。显式传两个 ref 时只读取 Git 源码，无需已验收发布记录、实例 Home 或业务数据库。比较结果不改变发布支持范围。
+
+`contracts` 显示两端版本、契约文件变化和候选中的实际维护入口。旧提交缺声明时显示 `missing-source-declaration`。同版契约文件变化需要核对语义。`source_in_release_window` 表示来源是否在最近两次发布基线内。已接入会话 Catalog／Control、rollout SQLite、canonical JSONL、资源激活、Trace、附件目录、文件操作库、Gateway／Workspace 配置及状态库、Gateway 工作区登记／导航和密钥库。Graph revision 和浏览器阅读位置的版本变化分别提示核对 checkpoint 续跑和客户端阅读记录。
+
+版本标记使用 owner 运行时消费的 `Annotated[int, "boxteam.version:<稳定 ID>"]`。已有有序 SQLite 迁移清单直接标记原元组，版本取其长度。检查会指出旧步骤的变动，包括原顺序中的 SQL 文件和同文件回调。`registered_path` 只用于原有序清单，表示源码步骤覆盖，执行仍需原预检。`boxteam.contract-files:` 接受声明目录下的模式，前缀 `/` 表示仓库相对路径，`*` 可以匹配子目录。客户端标记放在实际使用的导出整数字面量前。
+
+显式转换从实际导入或定义的函数上的 `# boxteam.migrations:<契约 ID>:<来源版>:<目标版>`，或已被维护代码消费的 `Annotated[..., "boxteam.migrations:<契约 ID>"]` 映射读取。`boxteam.plan:` 标识所属维护方案，`boxteam.artifact:` 可标识 JSONC 文档、SQLite 配置快照等独立资产。仅在固定提交确实具有该输入版本时用 `boxteam.source:` 引用现有 SHA 常量。逐项列出的 `fixed_migrations` 供原方案预检，报告不会跨方案拼接版本路径。新增版本或迁移登记时只改所属 owner 或维护入口。
+
+正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。创建 release 候选后仍需用户验收和发布。部署账户通过已安装的 `boxteam` 和标准 Home 管理 installed 服务。
 
 正式安装、远程切换及发布继续按任务授权执行。用户 Home 不从 dev 克隆；需要升级真实数据时先确认来源、授权与可恢复备份，不改写身份或授权账本伪造原安装。
 

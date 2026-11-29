@@ -1,9 +1,6 @@
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
-import { ProcessActivity } from "../chat/turn/TurnActivitySummary";
-import { buildRenderGroups } from "../../state/timeline/chatResponseGroups";
-import { responseItemsToTimelineItems } from "../../state/timeline/responseItems";
-import { childExecutionStatusLabel } from "../../state/childThreadDisplay";
+import { InternalExecutionActivity } from "../chat/turn/TurnActivitySummary";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { LoadAroundTurn, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
 import type { SessionViewState } from "../../state/sessionViewState";
@@ -130,20 +127,9 @@ const renderChatPanelItem: ItemContent<
   if (item.kind === "execution_response" || item.kind === "execution_header") {
     const execution = state.internalExecutions.find(execution => execution.execution_id === item.executionId);
     if (!execution) throw new Error("内部展示段缺少原 execution");
-    const settled = execution.terminal_commit_id != null;
-    const interrupted = execution.status === "interrupted" || execution.status === "cancelled";
-    const uncertain = execution.status === "unknown" || execution.status === "execution_lost";
     return <ChatItemOwnerContext.Provider value={state.sessionId && state.threadId ? {sessionId:state.sessionId,threadId:state.threadId}:null}>
       <div className="chat-virtual-item" data-execution-id={item.executionId}>
-        <ProcessActivity process={{kind:"execution",id:item.executionId}} segment={item.kind === "execution_response" ? item.itemId : undefined}
-          groups={item.kind === "execution_response" ? buildRenderGroups(responseItemsToTimelineItems(item.parts,
-            {terminalFailure:settled && !interrupted && (!!execution.failure || uncertain),terminalCancellation:settled && interrupted})) : []}
-          settled={settled}
-          showRawDetails={state.expandDetails} loadDetails={state.onLoadTurnDetails}
-          outline={execution.activityOutline}
-          status={{title:childExecutionStatusLabel(execution.status),detail:execution.failure?.message,
-            icon:execution.failure ? "codicon-error" : interrupted ? "codicon-debug-stop" : uncertain ? "codicon-question" : "codicon-check"}}
-          binding={execution.sourceViewId && execution.sourceViewRevision !== undefined ? {sourceViewId:execution.sourceViewId,sourceViewRevision:execution.sourceViewRevision}:undefined} />
+        <InternalExecutionActivity execution={execution} item={item} showRawDetails={state.expandDetails} loadDetails={state.onLoadTurnDetails} />
       </div>
     </ChatItemOwnerContext.Provider>;
   }

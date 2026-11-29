@@ -5,7 +5,11 @@ import { activityItemsForConversation, activityItemForGroup, earliestActivityIte
 import type { ConversationView } from "../../../types/frontend";
 import { TERMINAL_TURN_STATUSES } from "../../../state/conversations/conversationMerge";
 import type { RenderGroup, WorkItem } from "../../../state/timeline/chatResponseGroups";
-import { historicalBoundaryStatus } from "../../../state/timeline/chatResponseGroups";
+import { buildRenderGroups, historicalBoundaryStatus } from "../../../state/timeline/chatResponseGroups";
+import { responseItemsToTimelineItems } from "../../../state/timeline/responseItems";
+import { childExecutionStatusLabel } from "../../../state/childThreadDisplay";
+import type { InternalExecutionRecord } from "../../../state/session/internalExecutionHistory";
+import type { ChatTranscriptItem } from "../transcriptItems";
 import { nodeKey, nodeAttributes, responseNode, responseNodeMembers, contextNode, type ProcessRef, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
 import { useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
 import MarkdownContent from "../MarkdownContent";
@@ -140,7 +144,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
 }
 
 /** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
-export function ProcessActivity({ process, groups, settled, stats, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, activityItems = [], itemRunning = false, itemStatus }: {
+export function ProcessActivity({ process, groups, settled, stats, usage, status, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, activityItems = [], itemRunning = false, itemStatus }: {
   process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean; stats?: ConversationView["activityStats"];
   usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
   binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
@@ -148,6 +152,7 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
   outline?: {beforeCursor: string | null};
   activityItems?: LiveActivityItem[]; itemRunning?: boolean; itemStatus?: string;
   truncated?: boolean;
+  showTiming?: boolean;
 }): React.ReactNode {
   const header = nodeKey(process, segment ? `header:${segment}` : "header");
   const [open, setOpen] = useTranscriptDisclosure(header, !settled, settled ? "settled" : "live");
@@ -177,7 +182,8 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
     finally { setLoading(false); }
   };
   React.useEffect(() => {
-    if (open && settled && !outline && !loading && !error && !target) void fetchOutline();
+    if (open && settled && !outline && !loading && !error && !target
+      && (process.kind !== "execution" || showTiming && groups.length > 0)) void fetchOutline();
   }, [open, settled, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
   const load = React.useCallback(async (entry: WorkItem) => {
     if (!loadDetails || !binding) return;
@@ -192,7 +198,8 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
   const hasContents = processGroups.length > 0 || (stats?.item_count ?? 0) > 0;
   const toggle = () => { if (open && containsTarget) close(); if (!open) setError(null); setOpen(!open); };
   const elapsed = useProcessDuration(JSON.stringify(process), settled, stats?.duration_ms);
-  const duration = elapsed == null ? (!settled ? t("chat.activity.running") : undefined) : formatActivityDuration(elapsed);
+  const duration = !showTiming ? undefined : elapsed == null
+    ? (!settled ? t("chat.activity.running") : undefined) : formatActivityDuration(elapsed);
   const statusDetail = status?.detail ? failureSummary(status.detail) : undefined;
   const statusMenu = useChatItemMenu(() => status?.detail ? [copyItemAction(errorMessage(status.detail))] : [], status?.role === "alert" && Boolean(status.detail));
   const details = [status?.title, statusDetail, duration, stats ? t("chat.activity.items", formatNumber(stats.item_count)) : undefined, usage ? responseUsageDetails(usage) : undefined].filter(Boolean).join("\n");
@@ -239,6 +246,43 @@ export function ProcessActivity({ process, groups, settled, stats, usage, status
     </section> : null}
     {groups.filter(isFinal).map(group => group.kind === "response" ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null)}
   </>;
+}
+
+export function InternalExecutionActivity({ execution, item, loadDetails, showRawDetails }: {
+  execution: InternalExecutionRecord;
+  item: Extract<ChatTranscriptItem, {kind: "execution_response" | "execution_header"}>;
+  loadDetails: LoadTurnDetails;
+  showRawDetails: boolean;
+}) {
+  const settled = execution.terminal_commit_id != null;
+  const interrupted = execution.status === "interrupted" || execution.status === "cancelled";
+  const uncertain = execution.status === "execution_lost" || execution.status === "unknown";
+  const failed = execution.status === "failed" || Boolean(execution.failure);
+  const first = item.kind === "execution_header" || item.firstSegment;
+  const parts = item.kind === "execution_response" ? item.parts : [];
+  const duration = first
+    ? (settled ? Date.parse(execution.updated_at) : Date.now()) - Date.parse(execution.created_at)
+    : null;
+  const stats = {
+    duration_ms: duration !== null && Number.isFinite(duration) ? Math.max(0, duration) : null,
+    item_count: new Set(parts.map(part => part.source.item_id)).size,
+  };
+  return <ProcessActivity process={{kind: "execution", id: execution.execution_id}} settled={settled}
+    segment={item.kind === "execution_response" ? item.itemId : undefined}
+    groups={buildRenderGroups(responseItemsToTimelineItems(parts, {
+      terminalFailure: settled && !interrupted && (failed || uncertain),
+      terminalCancellation: settled && interrupted,
+    }))}
+    showTiming={first} stats={stats} showRawDetails={showRawDetails} loadDetails={loadDetails}
+    outline={first ? execution.activityOutline : undefined}
+    status={first ? {
+      title: settled ? t("chat.process.backgroundStatus", childExecutionStatusLabel(execution.status)) : t("chat.process.background"),
+      detail: execution.failure?.message,
+      kind: settled ? execution.status : "running",
+      icon: failed ? "codicon-error" : interrupted ? "codicon-debug-stop" : uncertain ? "codicon-question" : "codicon-check",
+    } : undefined}
+    binding={execution.sourceViewId && execution.sourceViewRevision !== undefined
+      ? {sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision} : undefined} />;
 }
 
 export function TurnActivitySummary({ conversation, groups, usage, showRawDetails, onLoadTurnDetails, onForkItem }: {

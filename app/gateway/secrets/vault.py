@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -15,6 +16,8 @@ from app.core.file_permissions import (
 )
 from app.gateway.secrets.master_key import master_key
 from app.schemas.gateway.secrets import ResolvedSecret, SecretMetadataDTO
+
+VAULT_FORMAT_VERSION: Annotated[int, "boxteam.version:gateway.secret-vault"] = 1
 
 
 class SecretConflictError(ValueError):
@@ -28,7 +31,7 @@ class _Record(SecretMetadataDTO):
 class _Vault(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    version: int = Field(default=1, ge=1, le=1)
+    version: int = Field(default=VAULT_FORMAT_VERSION, ge=VAULT_FORMAT_VERSION, le=VAULT_FORMAT_VERSION)
     items: list[_Record] = Field(default_factory=list)
 
 

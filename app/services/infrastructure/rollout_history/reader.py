@@ -280,12 +280,12 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             )
         try:
             if request.source_view_id is not None:
-                if request.source_view_id != indexed.view_id:
-                    raise InvalidTurnCursorError("详情来源不属于当前 context view")
                 if request.source_view_revision != indexed.snapshot.manifest.history_view_revision:
                     raise StaleTurnCursorError(session_id=session_id, cursor_epoch=indexed.projection_epoch,
                         current_epoch=indexed.projection_epoch, cursor_history_view_revision=request.source_view_revision,
                         current_history_view_revision=indexed.snapshot.manifest.history_view_revision)
+                if request.source_view_id != indexed.view_id:
+                    raise InvalidTurnCursorError("详情来源不属于当前 context view")
             located_item = None
             for item_id in ([request.anchor_item_id] if request.anchor_item_id else request.item_ids or []):
                 row = self._context_reader.inspect_item_metadata(indexed.snapshot, indexed.chain,

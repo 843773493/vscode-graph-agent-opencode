@@ -455,7 +455,7 @@ describe("语义节点导航与虚拟列表", () => {
   });
   test.each(["tail", "notice", "header"] as const)("同 execution 的 %s 不替代早期分段，按真实段首 Item 恢复", async initialKind => {
     const segment = (id: string): Extract<ChatTranscriptItem, {kind: "execution_response"}> => ({
-      kind: "execution_response", key: `response:${id}`, executionId: "exec", itemId: id, bodyEvicted: false,
+      kind: "execution_response", key: `response:${id}`, executionId: "exec", itemId: id, bodyEvicted: false, firstSegment: true,
       parts: [{id:`part:${id}`,kind:"reasoning",projection:"detail",text:id,
         source:{message_sequence:1,item_id:id,execution_id:"exec"}}],
     });
@@ -502,7 +502,7 @@ describe("语义节点导航与虚拟列表", () => {
     expect(loader).toHaveBeenCalledTimes(1);
   });
   test("已存在的执行分段标题不因正文被释放而补读隐藏正文", () => {
-    const segment: ChatTranscriptItem = {kind:"execution_response",key:"response:segment",executionId:"exec",itemId:"segment",parts:[],bodyEvicted:true};
+    const segment: ChatTranscriptItem = {kind:"execution_response",key:"response:segment",executionId:"exec",itemId:"segment",parts:[],bodyEvicted:true,firstSegment:true};
     const loader = mock<LoadAroundTurn>(async () => {});
     const h = navigationHarness([segment],loader);
     const key = nodeKey({kind:"execution",id:"exec"},"header:segment");
@@ -559,7 +559,7 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.positions).toEqual([]);expect(h.scrolls).toEqual([]);
   });
   test("空执行标题已被真实分段替换时结束恢复，保留原记录且不误选尾段", async () => {
-    const segment: ChatTranscriptItem = {kind:"execution_response",key:"response:segment",executionId:"exec",itemId:"segment",parts:[],bodyEvicted:false};
+    const segment: ChatTranscriptItem = {kind:"execution_response",key:"response:segment",executionId:"exec",itemId:"segment",parts:[],bodyEvicted:false,firstSegment:true};
     const loader = mock<LoadAroundTurn>(async () => {});
     const h = navigationHarness([segment],loader);
     h.restore({reading_anchor:{node_key:nodeKey({kind:"execution",id:"exec"},"header"),content_position:{block:0,offset_px:0},viewport_offset_px:0},follow_latest:false});

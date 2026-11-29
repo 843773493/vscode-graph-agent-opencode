@@ -27,6 +27,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
 
 from app.core.atomic_fs import native_io_path
 from app.core.identifier import validate_thread_id as validate_thread_id
@@ -153,7 +154,13 @@ class SessionControlStore(
     不迁移、不回填；thread_catalog 保存创建时的 GraphBinding。
     """
 
-    SCHEMA_VERSION = 23
+    SCHEMA_VERSION: Annotated[
+        int,
+        "boxteam.version:session.control.sqlite",
+        "boxteam.contract-files:_schema.py",
+        "boxteam.contract-files:migrations/*.sql",
+        "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
+    ] = 23
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):

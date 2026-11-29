@@ -13,6 +13,7 @@ import type { SessionTurnBootstrap } from "../../types/backend";
 import {
   dropTurn,
   applyTurnHistoryPage,
+  decideTurnProjectionEpoch,
   writeTurnTimelineCache,
   type SessionTurnTimeline,
 } from "../../state/session/turnTimeline";
@@ -92,6 +93,26 @@ export function useSessionTurnHistory({
     () => () => requestScopeController.abort(),
     [requestScopeController],
   );
+  const refreshExecution = useCallback(async (executionId: string) => {
+    if (apiPort === null || !sessionId || !sessionCacheKey || requestScopeController.signal.aborted) return;
+    const generation = generationRef.current;
+    const page = await loadSessionHistory(apiPort, sessionId, {
+      execution_id: executionId,
+      include: ["internal", "reasoning_summary", "tool_summary", "final_response"],
+    }, workspaceId, requestScopeController.signal, threadId);
+    setState(previous => {
+      const current = previous.turnTimelinesBySession.get(sessionCacheKey);
+      if (requestScopeController.signal.aborted || !current || current.generation !== generation) return previous;
+      const epoch = decideTurnProjectionEpoch(current.projectionEpoch, page.projection_epoch);
+      if (epoch === "refresh_bootstrap") {
+        return {...previous, sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1};
+      }
+      if (epoch === "discard_older" || !page.internal_executions?.length
+        || (page.source_view_revision ?? -1) < (current.historyViewRevision ?? 0)) return previous;
+      return {...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession,
+        sessionCacheKey, applyTurnHistoryPage(current, page, "details"))};
+    });
+  }, [apiPort, sessionId, sessionCacheKey, requestScopeController, workspaceId, threadId, setState]);
   const loadTurnDetailsRaw = useTurnDetailLoader({
     apiPort,
     sessionId,
@@ -102,6 +123,7 @@ export function useSessionTurnHistory({
     requestSignal: requestScopeController.signal,
     setState,
     onMissingTurn: refreshTurnHistory,
+    refreshExecution,
   });
   const loadTurnDetails = useCallback(async (
     turnIds: string[],
@@ -147,7 +169,6 @@ export function useSessionTurnHistory({
       if (requestScopeController.signal.aborted) return;
       await loadTurnDetails(missing.slice(index, index + 4));
     }
-    if (apiPort === null || !sessionId || !workspaceId) return;
     const byExecution = new Map<string, string[]>();
     for (const reference of executionItems) {
       const execution = timeline?.internalExecutions.find(item => item.execution_id === reference.executionId);
@@ -159,32 +180,23 @@ export function useSessionTurnHistory({
     const generation = generationRef.current;
     for (const [executionId, ids] of byExecution) for (let index = 0; index < ids.length; index += 4) {
       if (requestScopeController.signal.aborted) return;
+      const execution = timeline?.internalExecutions.find(entry => entry.execution_id === executionId);
+      if (!execution?.sourceViewId || execution.sourceViewRevision === undefined) continue;
       const selected = ids.slice(index, index + 4).filter(id => executionBodyWindow.current.includes(id));
       if (!selected.length) continue;
       const key = JSON.stringify([generation, executionId, selected]);
       let request = executionLoads.current.get(key);
       if (!request) {
-        request = (async () => {
-          const page = await loadSessionHistory(apiPort, sessionId, { execution_id: executionId,
-            source_view_id: timeline?.internalExecutions.find(entry => entry.execution_id === executionId)?.sourceViewId,
-            source_view_revision: timeline?.historyViewRevision ?? undefined,
-            item_ids: selected, include: ["internal", "assistant", "thinking", "tool_call", "tool_result"] },
-            workspaceId, requestScopeController.signal, threadId);
-          if (requestScopeController.signal.aborted || generation !== generationRef.current) return;
-          setState(previous => {
-            const current = previous.turnTimelinesBySession.get(sessionCacheKey);
-            if (!current || current.generation !== generation) return previous;
-            return { ...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession,
-              sessionCacheKey, applyTurnHistoryPage(current, page, "details")) };
-          });
-        })();
+        request = loadTurnDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
+          undefined, {executionId, itemIds: selected,
+            sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision});
         executionLoads.current.set(key, request);
       }
       try { await request; }
       catch (error) { if (!requestScopeController.signal.aborted) throw error; }
       finally { executionLoads.current.delete(key); }
     }
-  }, [apiPort, getCurrentTimeline, loadTurnDetails, requestScopeController, sessionCacheKey, sessionId, setState, threadId, workspaceId]);
+  }, [getCurrentTimeline, loadTurnDetails, requestScopeController, sessionCacheKey, setState]);
   const loadInitialTurns = useInitialTurnLoader({
     apiPort,
     sessionId,
@@ -247,6 +259,7 @@ export function useSessionTurnHistory({
   const loadMoreContext = useContextNoticeLoader({ apiPort, sessionId, threadId, workspaceId, sessionCacheKey,
     getCurrentTimeline, generationRef, requestSignal: requestScopeController.signal, setState, refreshTurnHistory });
   return {
+    refreshExecution,
     retainTurnBodies,
     loadMoreContext,
     loadAroundTurn,

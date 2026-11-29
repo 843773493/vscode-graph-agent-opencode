@@ -13,10 +13,8 @@ import { conversationModelUsage, conversationTokenUsage } from "../../../state/t
 import { conversationFromTurn } from "../../../state/conversations/turnProjection";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
 import MarkdownContent from "../../chat/MarkdownContent";
-import { TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
-import { ProcessActivity } from "../../chat/turn/TurnActivitySummary";
+import { InternalExecutionActivity, TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
 import { TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
-import { responseItemsToTimelineItems } from "../../../state/timeline/responseItems";
 import type { LoadTurnDetails } from "../../chat/turn/types";
 import { ChatItemOwnerContext, copyItemAction, useChatItemMenu } from "../../chat/itemContextMenu";
 import MessageSubmissionRecovery from "../../composer/MessageSubmissionRecovery";
@@ -100,12 +98,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
         : <MarkdownContent value={item.displayPart.text} />;
       const execution = page?.internal_executions?.find(execution => execution.execution_id === item.executionId);
       if (!execution) throw new Error("子 Thread 展示段缺少 execution");
-      return <ProcessActivity process={{kind:"execution",id:item.executionId}} settled
-        segment={item.kind === "execution_response" ? item.itemId : undefined}
-        groups={item.kind === "execution_response" ? buildRenderGroups(responseItemsToTimelineItems(item.parts)) : []}
-        status={{title:childExecutionStatusLabel(execution.status),icon:execution.failure ? "codicon-error" : "codicon-check",detail:execution.failure?.message}}
-        outline={execution.activityOutline} loadDetails={loadDetails} showRawDetails={false}
-        binding={page?.source_view_id && page.source_view_revision !== undefined ? {sourceViewId:page.source_view_id,sourceViewRevision:page.source_view_revision}:undefined} />;
+      return <InternalExecutionActivity execution={execution} item={item} loadDetails={loadDetails} showRawDetails={false} />;
     }} /></TranscriptViewContext.Provider>;
 });
 

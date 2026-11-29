@@ -303,12 +303,30 @@ class StepRunner:
             raise RuntimeError(
                 "AgentRuntimeDependencyProvider 必须显式提供 checkpointer"
             )
+        event_publisher = StepEventPublisher(
+            bus, job_id=job_id, agent_id=resolved_agent_id,
+        )
+        internal_history_id = (
+            execution_binding.execution_id
+            if isinstance(execution_binding, InternalExecutionIntent)
+            and execution_binding.derived_reference is None
+            else None
+        )
+
+        async def publish_history_changed() -> None:
+            await event_publisher.publish(
+                EventType.STATUS_CHANGE,
+                {"status": "running", "reason": "internal_execution_history_changed",
+                 "execution_id": internal_history_id},
+            )
+
         canonical_sink = CanonicalItemSink(
             checkpointer,
             session_id=session_id,
             thread_id=thread_id,
             checkpoint_ns=rollout_checkpoint_ns,
             committed_item_observer=self.ports.committed_item_observer,
+            on_history_changed=publish_history_changed if internal_history_id else None,
         )
         model_call_adapter = StepModelCallAdapter(
             checkpointer=checkpointer,
@@ -386,9 +404,6 @@ class StepRunner:
         job_token = agent_token = interruptible_phase_token = active_tool_name_token = None
         turn_scope = control_loop_stop_event = control_loop_task = None
         turn_scope_token = message_delta_token = execution_admission_token = model_plan_token = None
-        event_publisher = StepEventPublisher(
-            bus, job_id=job_id, agent_id=resolved_agent_id,
-        )
 
         def validate_admission(value: ExecutionAdmission) -> None:
             if not isinstance(value, ExecutionAdmission):
@@ -469,6 +484,8 @@ class StepRunner:
             admission = accepted_input.admission
             next_input_messages = [accepted_input.message]
             validate_admission(admission)
+            if internal_history_id is not None:
+                await publish_history_changed()
             graph_binding = DEEP_AGENT_GRAPH_BINDING
             recovery_shape = None
             if resume_checkpoint_id is not None:

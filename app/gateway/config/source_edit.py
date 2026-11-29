@@ -43,6 +43,7 @@ from app.services.infrastructure.config.state import (
     changed_json_paths,
     prepare_config_for_persistence,
 )
+from configs import GATEWAY_CONFIG_VERSION
 from configs.inheritance.values import ConfigValue, json_pointer, thaw
 from configs.runtime import read_jsonc_object
 
@@ -109,7 +110,7 @@ class GatewaySourceEditMixin:
             raise RuntimeError("Gateway 来源缺少已解析节点")
         settings = cast(dict[str, object], thaw(source_config.graph.resolve_scope().settings))
         source_payload = {**cast(dict[str, object], settings["gateway"]),
-                          "network": settings["network"], "config_version": 6}
+                          "network": settings["network"], "config_version": GATEWAY_CONFIG_VERSION}
         details = {source.source_key: source for source in source_config.source_details}
         if source_key not in details:
             raise ValueError("Gateway 配置来源不在当前入口的父链中")

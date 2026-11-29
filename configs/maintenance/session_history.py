@@ -17,36 +17,59 @@ from uuid import uuid4
 from app.core.atomic_fs import fsync_directory
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_catalog_store.migrations.v11_sqlite_to_v12_sqlite import (
+    # boxteam.migrations:session.catalog.sqlite:11:12
+    # boxteam.plan:session-history
+    # boxteam.source:_SESSION_HISTORY_SOURCE
     upgrade_catalog_v11,
     validate_catalog_v11,
 )
 from app.core.session_catalog_store.migrations.v13_sqlite_to_v14_sqlite import (
+    # boxteam.migrations:session.catalog.sqlite:13:14
+    # boxteam.plan:session-thread-selection
     upgrade_catalog_v13,
 )
 from app.core.session_catalog_store.validators import validate_session_storage_identity
 from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
+    # boxteam.migrations:session.control.sqlite:18:20
+    # boxteam.plan:session-history
+    # boxteam.source:_SESSION_HISTORY_SOURCE
     upgrade_control_v18,
     validate_control_v18,
 )
 from app.core.session_control_store.migrations.v20_sqlite_to_v21_sqlite import (
+    # boxteam.migrations:session.control.sqlite:20:21
+    # boxteam.plan:session-queue-dispatch
+    # boxteam.source:_QUEUE_DISPATCH_SOURCE
     upgrade_control_v20,
     validate_control_v20,
 )
 from app.core.session_control_store.migrations.v22_sqlite_to_v23_sqlite import (
+    # boxteam.migrations:session.control.sqlite:22:23
+    # boxteam.plan:session-thread-selection
     upgrade_control_v22,
 )
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.rollout_context.storage.migrations.v26_sqlite_to_v28_sqlite import (
+    # boxteam.migrations:rollout.schema:26:28
+    # boxteam.plan:session-history
+    # boxteam.source:_SESSION_HISTORY_SOURCE
     upgrade_rollout_v26,
     validate_rollout_v26,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v34_sqlite_to_v35_sqlite import (
+    # boxteam.migrations:rollout.schema:34:35
+    # boxteam.plan:session-queue-dispatch
+    # boxteam.source:_QUEUE_DISPATCH_SOURCE
     upgrade_rollout_v34,
     validate_rollout_v34,
 )
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
+    # boxteam.migrations:trace.sqlite:1:3
+    # boxteam.plan:session-history
+    # boxteam.source:_SESSION_HISTORY_SOURCE
+    # boxteam.artifact:jsonl-to-sqlite
     convert_trace_v1,
     iter_v1_trace,
 )
@@ -60,13 +83,16 @@ from configs.maintenance.runtime_logging_commit import (
     _publish,
 )
 
+_SESSION_HISTORY_SOURCE = "bf0f2e1d9d037efcb0210c458fa157fb4d54a27a"
+_QUEUE_DISPATCH_SOURCE = "cecd06d38778a28d7ec0de4eef66a3446fa2eb17"
+
 
 @dataclass(frozen=True)
 class SessionHistoryPlan:
     workspace: Path
     databases: tuple[tuple[Path, Callable[[sqlite3.Connection], None]], ...]
     traces: tuple[tuple[Path, str, str], ...]
-    source_commit: str = "bf0f2e1d9d037efcb0210c458fa157fb4d54a27a"
+    source_commit: str = _SESSION_HISTORY_SOURCE
 
 
 class SessionHistoryJournal(MigrationJournal):
@@ -189,7 +215,7 @@ def preview_queue_dispatch(workspace: Path) -> SessionHistoryPlan | None:
                     continue
                 validate_rollout_v34(connection, jsonl, session_id=session_id, thread_id=thread_id)
             databases.append((rollout, partial(upgrade_rollout_v34, jsonl_path=jsonl, session_id=session_id, thread_id=thread_id)))
-    return SessionHistoryPlan(workspace, tuple(databases), (), "cecd06d38778a28d7ec0de4eef66a3446fa2eb17") if databases else None
+    return SessionHistoryPlan(workspace, tuple(databases), (), _QUEUE_DISPATCH_SOURCE) if databases else None
 
 
 def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:

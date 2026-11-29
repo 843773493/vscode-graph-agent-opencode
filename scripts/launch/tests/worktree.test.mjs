@@ -168,6 +168,115 @@ test("release 来源、基线证据及版本范围不会隐式认定验收", asy
   observations.push({ name: "release", comparison, release });
 }, 30000);
 
+test("release 比较两个 Git ref 时直接读取版本声明和维护登记", async () => {
+  const root = fixture("release-version-declarations");
+  const legacy = gitText(root, ["rev-parse", "HEAD"]);
+  const schema = (version) => [
+    'raise RuntimeError("历史源码不可执行")',
+    'VERSION: Annotated[int, "boxteam.version:test.schema", "boxteam.contract-files:migrations/*.sql"] = ' + version,
+    "",
+  ].join("\n");
+  const commit = (message) => {
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-qm", message]);
+    return gitText(root, ["rev-parse", "HEAD"]);
+  };
+  const declaration = path.join(root, "configs/schema.py");
+  writeFileSync(declaration, schema(35));
+  const source = commit("声明版本");
+  writeFileSync(path.join(root, "notes.txt"), "同版本的另一提交\n");
+  const differentSource = commit("另一来源");
+  writeFileSync(declaration, schema(36));
+  const missing = commit("提升版本但缺少转换");
+  const registry = path.join(root, "configs/maintenance.py");
+  writeFileSync(registry, [
+    'SOURCE = "' + source + '"',
+    'MIGRATIONS: Annotated[dict, "boxteam.migrations:test.schema", "boxteam.plan:fixture", "boxteam.source:SOURCE"] = {(35, 36): upgrade}',
+    "",
+  ].join("\n"));
+  const registered = commit("登记转换");
+  const ddl = "configs/migrations/execution/schema.sql";
+  mkdirSync(path.dirname(path.join(root, ddl)), { recursive: true });
+  writeFileSync(path.join(root, ddl), "CREATE TABLE demo(value INTEGER);\n");
+  rmSync(registry);
+  const drift = commit("同版本改动结构并移除登记");
+  writeFileSync(declaration, schema(99));
+
+  const compare = async (before, after) => {
+    const report = await releasePolicy(["compare", before, after], root);
+    expect(report.baselines).toEqual([]);
+    expect(report.comparison_basis).toBe("explicit-refs");
+    expect(report.contracts).toHaveLength(1);
+    return report.contracts[0];
+  };
+  expect(await compare(legacy, registered)).toMatchObject({ from_version: null, status: "missing-source-declaration" });
+  expect(await compare(source, missing)).toMatchObject({ status: "migration-path-missing", registered_path: null });
+  expect(await compare(source, registered)).toMatchObject({
+    id: "test.schema", from_version: 35, to_version: 36, status: "fixed-maintenance-review",
+    registered_path: null, added_migrations: [{ from: 35, to: 36, handler: "upgrade" }],
+    fixed_migrations: [{ plan: "fixture", matches_source_ref: true }],
+  });
+  expect(await compare(differentSource, registered)).toMatchObject({
+    status: "fixed-maintenance-source-mismatch", registered_path: null,
+    fixed_migrations: [{ plan: "fixture", matches_source_ref: false }],
+  });
+  expect(await compare(registered, drift)).toMatchObject({
+    from_version: 36, to_version: 36, status: "same-version-contract-files-changed",
+    changed_contract_files: [ddl], removed_migrations: [{ from: 35, to: 36 }],
+  });
+}, 30000);
+
+test("release 显式方案分开报告，有序库检查既有步骤，客户端与 Graph 仅作兼容审查", async () => {
+  const root = fixture("release-version-kinds");
+  const ordered = (files) =>
+    'MIGRATIONS: Annotated[tuple, "boxteam.version:test.ordered"] = (' + files.map((file) => JSON.stringify(file)).join(",") + ',)\n';
+  const writeVersion = (version) => {
+    writeFileSync(path.join(root, "configs/store.py"),
+      'V: Annotated[int, "boxteam.version:test.fixed"] = ' + version + '\n' +
+      'GRAPH: Annotated[int, "boxteam.version:test.graph", "boxteam.review:checkpoint-resume"] = ' + version + '\n');
+    writeFileSync(path.join(root, "browser.ts"),
+      '// boxteam.version:test.browser\nexport const VERSION = ' + version + ';\n');
+  };
+  const commit = (message) => {
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-qm", message]);
+    return gitText(root, ["rev-parse", "HEAD"]);
+  };
+  const schema = path.join(root, "configs/ordered.py");
+  const originalSql = path.join(root, "configs/first.sql");
+  writeFileSync(originalSql, "CREATE TABLE demo(x INTEGER);\n");
+  writeFileSync(schema, ordered(["first.sql"]));
+  writeVersion(1);
+  const source = commit("首个源码契约");
+  writeVersion(3);
+  writeFileSync(schema, ordered(["first.sql", "second.sql"]));
+  writeFileSync(path.join(root, "configs/second.sql"), "ALTER TABLE demo ADD COLUMN y TEXT;\n");
+  writeFileSync(path.join(root, "configs/maintenance.py"), [
+    '# boxteam.migrations:test.fixed:1:2',
+    '# boxteam.plan:one',
+    'def first(): pass',
+    '# boxteam.migrations:test.fixed:2:3',
+    '# boxteam.plan:two',
+    'def second(): pass',
+    "",
+  ].join("\n"));
+  const compare = async (to) => {
+    const result = await releasePolicy(["compare", source, to], root);
+    return Object.fromEntries(result.contracts.map((item) => [item.id, item]));
+  };
+  const next = await compare(commit("独立维护方案及有序步骤"));
+  expect(next["test.fixed"]).toMatchObject({
+    status: "migration-path-missing", registered_path: null, fixed_migrations: [{ plan: "one" }, { plan: "two" }],
+  });
+  expect(next["test.ordered"]).toMatchObject({ status: "ordered-path-registered", registered_path: [1, 2] });
+  expect(next["test.browser"]).toMatchObject({ status: "contract-version-changed", review: "client-reading-state" });
+  expect(next["test.graph"]).toMatchObject({ status: "contract-version-changed", review: "checkpoint-resume" });
+
+  writeFileSync(originalSql, "CREATE TABLE demo(x TEXT);\n");
+  const changed = await compare(commit("改写旧 SQL 步骤"));
+  expect(changed["test.ordered"]).toMatchObject({ status: "ordered-history-changed", changed_ordered_steps: [1], registered_path: null });
+}, 30000);
+
 test("配置复制拒绝覆盖目标且 tracked 模板只取 base-ref", async () => {
   const root = fixture("config-conflict");
   writeFileSync(path.join(root, ".env.example"), "committed template\n");

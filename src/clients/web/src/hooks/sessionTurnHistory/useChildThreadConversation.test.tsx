@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import "fake-indexeddb/auto";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { RealtimeTestSocket } from "../../../../../../tests/harness/js/realtime-socket";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../../api/session/sessionApiFetchMock";
 import type { ChildThreadSummary, MessageRunAccepted } from "../../types/backend";
 import { gatewayWorkspaceKey, type WorkspaceOwner } from "../../api/workspaceIdentity";
@@ -13,6 +14,8 @@ const WORKSPACE_A = gatewayWorkspaceKey(OWNER_A);
 const WORKSPACE_B = gatewayWorkspaceKey(OWNER_B);
 
 const SESSION = "ses_019fca64740070008000000000000001";
+const originalWebSocket = globalThis.WebSocket;
+const HISTORY_FIELDS = ["user", "metadata", "reasoning_summary", "tool_summary", "final_response", "internal"];
 const CHILDREN: ChildThreadSummary[] = [1, 2].map((index) => ({
   thread_id: `thr_019fca6474007000800000000000000${index}`,
   created_at: "2026-10-08T00:00:00Z", status: "completed",
@@ -68,6 +71,7 @@ afterEach(async () => {
   renderer = null;
   renderCount = 0;
   jest.useRealTimers();
+  globalThis.WebSocket = originalWebSocket;
   unwrapSessionApiFetch();
   for (const workspaceKey of [WORKSPACE_A, WORKSPACE_B]) {
     for (const thread of CHILDREN) {
@@ -208,11 +212,21 @@ test("冷历史和报告请求冻结 child owner，草稿和未读按 child 独�
   } finally { act(() => mirror.unmount()); }
   expect(requests.every((request) => request.owner.gatewayId === OWNER_A.gatewayId
     && request.owner.workspaceId === OWNER_A.workspaceId && request.path.includes("/threads/thr_"))).toBe(true);
-  expect(requests[requests.length - 1]!.body).toEqual({ direction: "tail", execution_id: "execution-1", include: ["user", "metadata", "assistant_text", "final_response", "internal"] });
+  expect(requests[requests.length - 1]!.body).toEqual({ direction: "tail", execution_id: "execution-1", include: HISTORY_FIELDS });
 });
 
-test("静默轮询只读版本，变化才补正文；失败恢复和手动刷新仍读完整历史", async () => {
+test("历史变化通知先确认版本，失败恢复和手动刷新读取完整摘要", async () => {
   jest.useFakeTimers();
+  globalThis.WebSocket = RealtimeTestSocket as unknown as typeof WebSocket;
+  let events!: ReadableStreamDefaultController<Uint8Array>;
+  const notifyChanged = async () => {
+    await act(async () => {
+      events.enqueue(new TextEncoder().encode('{"type":"event","event":"history_changed","id":null,"data":{"resource_ids":null}}\n'));
+      await drainMicrotasks();
+      jest.advanceTimersByTime(120);
+      await drainMicrotasks();
+    });
+  };
   let historyRevision = 7;
   let pauseNext = false;
   let failNext = false;
@@ -221,7 +235,10 @@ test("静默轮询只读版本，变化才补正文；失败恢复和手动刷�
   const page = () => response({
     ...history(CHILDREN[0]!.thread_id), source_view_revision: historyRevision,
   });
-  installSessionApiFetchMock(({ init }) => {
+  installSessionApiFetchMock(({ path, init }) => {
+    if (path.endsWith("/history/events")) return new Response(new ReadableStream({
+      start(controller) { events = controller; },
+    }), { headers: { "Content-Type": "application/x-ndjson" } });
     requests.push(JSON.parse(String(init?.body)));
     if (pauseNext) {
       pauseNext = false;
@@ -229,7 +246,7 @@ test("静默轮询只读版本，变化才补正文；失败恢复和手动刷�
     }
     if (failNext) {
       failNext = false;
-      return Response.json({ detail: "轮询读取失败" }, { status: 503 });
+      return Response.json({ detail: "历史读取失败" }, { status: 503 });
     }
     return page();
   });
@@ -239,16 +256,18 @@ test("静默轮询只读版本，变化才补正文；失败恢复和手动刷�
   await act(async () => { await drainMicrotasks(); });
   expect(current.snapshot.history?.source_view_revision).toBe(7);
   const fullRead = requests[0]!;
-  expect(fullRead.include).toContain("assistant_text");
-  expect(fullRead.include).not.toContain("tool_result");
+  expect(fullRead.include).toEqual(HISTORY_FIELDS);
   const initialHistory = current.snapshot.history;
   const renderedAfterInitialRead = renderCount;
 
-  pauseNext = true;
   await act(async () => {
     jest.advanceTimersByTime(2_500);
     await drainMicrotasks();
   });
+  expect(requests).toEqual([fullRead]);
+
+  pauseNext = true;
+  await notifyChanged();
   expect(requests.at(-1)).toMatchObject({ include: ["metadata"], turns: 1 });
   expect(renderCount).toBe(renderedAfterInitialRead);
   await act(async () => { completeRead(page()); await drainMicrotasks(); });
@@ -257,10 +276,7 @@ test("静默轮询只读版本，变化才补正文；失败恢复和手动刷�
   expect(renderCount).toBe(renderedAfterInitialRead);
 
   historyRevision = 8;
-  await act(async () => {
-    jest.advanceTimersByTime(2_500);
-    await drainMicrotasks();
-  });
+  await notifyChanged();
   expect(requests.slice(-2)).toMatchObject([
     { include: ["metadata"], turns: 1 }, fullRead,
   ]);
@@ -268,15 +284,9 @@ test("静默轮询只读版本，变化才补正文；失败恢复和手动刷�
   expect(renderCount).toBeGreaterThan(renderedAfterInitialRead);
 
   failNext = true;
-  await act(async () => {
-    jest.advanceTimersByTime(2_500);
-    await drainMicrotasks();
-  });
-  expect(current.snapshot.error).toContain("轮询读取失败");
-  await act(async () => {
-    jest.advanceTimersByTime(2_500);
-    await drainMicrotasks();
-  });
+  await notifyChanged();
+  expect(current.snapshot.error).toContain("历史读取失败");
+  await notifyChanged();
   expect(requests.at(-1)).toEqual(fullRead);
   expect(current.snapshot.error).toBeNull();
   expect(current.snapshot.history?.source_view_revision).toBe(8);
@@ -471,7 +481,7 @@ test("报告续页合并同一 execution 的 300 个独立 Item 并按成员坐�
       body: {
         direction: "tail",
         execution_id: "execution-1",
-        include: ["user", "metadata", "assistant_text", "final_response", "internal"],
+        include: HISTORY_FIELDS,
       },
     },
     {
@@ -480,7 +490,7 @@ test("报告续页合并同一 execution 的 300 个独立 Item 并按成员坐�
         direction: "before",
         cursor: "cursor-before-256",
         execution_id: "execution-1",
-        include: ["user", "metadata", "assistant_text", "final_response", "internal"],
+        include: HISTORY_FIELDS,
       },
     },
   ]);

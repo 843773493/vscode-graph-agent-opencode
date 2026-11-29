@@ -130,7 +130,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     workspaceId: owner.workspaceKey, workspaceRequestTarget: null, sessionCacheKey: scopeKey,
     timelineReady: timeline?.phase === "ready" && timeline.projectionState === "ready",
     initialEventCursor: timeline?.eventCursor ?? null, refreshTurnHistory: history.refreshTurnHistory,
-    loadTerminalJobTurn, setState,
+    loadTerminalJobTurn, refreshExecution: history.refreshExecution, setState,
   });
   useSessionMessageStream({
     reloadNonce: streamReloadNonce,

@@ -11,6 +11,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
+from typing import Annotated
 
 from pydantic import ValidationError
 
@@ -30,6 +31,10 @@ from app.schemas.internal_v2.workspace_file_operations import (
 )
 
 logger = logging.getLogger(__name__)
+
+WORKSPACE_FILES_SCHEMA_VERSION: Annotated[
+    int, "boxteam.version:workspace.files.sqlite", "boxteam.contract-files:migrations/*.sql",
+] = 3
 
 
 def canonical_json(value: object) -> str:
@@ -108,8 +113,8 @@ class WorkspaceFileStore:
                         db.execute(load_sql(__package__, "migrations/file_operations_pending.sql"))
                         db.execute(load_sql(__package__, "migrations/file_operations_cleanup.sql"))
                         db.execute(load_sql(__package__, "migrations/events.sql"))
-                        db.execute("PRAGMA user_version=3")
-                elif version != 3:
+                        db.execute(f"PRAGMA user_version={WORKSPACE_FILES_SCHEMA_VERSION}")
+                elif version != WORKSPACE_FILES_SCHEMA_VERSION:
                     raise RuntimeError(f"文件导航库 schema 不受支持: {identity}, version={version}")
                 tables = {row[0] for row in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not {"owner", "directories", "operations", "events"}.issubset(tables):

@@ -40,7 +40,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final
+from typing import Annotated, Final
 
 from app.runtime.graph_factory import assemble_deep_agent
 
@@ -336,7 +336,13 @@ def compute_capability_profile_hash(
 DEEP_AGENT_GRAPH_ID: Final[str] = "deep-agent"
 """deep agent graph family 的固定标识。"""
 
-DEEP_AGENT_GRAPH_REVISION: Final[int] = 19
+DEEP_AGENT_GRAPH_REVISION: Annotated[
+    int,
+    "boxteam.version:graph.deep-agent",
+    "boxteam.contract-files:checkpoint_recovery.py",
+    "boxteam.contract-files:/app/services/infrastructure/rollout_context/checkpoint/codec/*.py",
+    "boxteam.review:checkpoint-resume",
+] = 19
 """deep agent 当前版本；改变已持久调度状态或续跑语义时提升版本。"""
 
 # revision 19 的 middleware 栈声明式骨架：与 build_deep_agent_middleware 的

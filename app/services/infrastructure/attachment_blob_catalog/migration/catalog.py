@@ -68,6 +68,8 @@ _COLUMNS = {
 }
 
 
+# boxteam.migrations:attachments.directory.sqlite:4:5
+# boxteam.plan:attachment-catalog
 def migrate_schema4_catalog(
     workspace: Path, *, backup: Path | None = None, restore: bool = False,
 ) -> dict[str, object]:
@@ -239,6 +241,9 @@ def verify_converted_catalog(directory: Path) -> dict[str, object]:
         return _result(plan, rows)
 
 
+# boxteam.migrations:attachments.directory.sqlite:3:5
+# boxteam.plan:attachment-catalog
+# boxteam.artifact:directory-import
 def prepare_converted_catalog(directory: Path) -> dict[str, object]:
     """原件目录核验后准备新 catalog，失败只重建本 journal 名下的未发布临时库。"""
     directory = directory.expanduser().resolve(strict=True)

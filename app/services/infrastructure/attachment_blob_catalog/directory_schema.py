@@ -5,10 +5,15 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import closing
+from typing import Annotated
 
 from app.core.sqlite_state import load_sql
 
-DIRECTORY_SCHEMA_VERSION = 5
+DIRECTORY_SCHEMA_VERSION: Annotated[
+    int,
+    "boxteam.version:attachments.directory.sqlite",
+    "boxteam.contract-files:migrations/*.sql",
+] = 5
 DIRECTORY_SCHEMA_SQL = load_sql("app.services.infrastructure.attachment_blob_catalog", "migrations/managed_directory_schema.sql")
 DIRECTORY_SCHEMA_SHA256 = hashlib.sha256(DIRECTORY_SCHEMA_SQL.encode()).hexdigest()
 

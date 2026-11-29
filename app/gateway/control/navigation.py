@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import ValidationError
 
@@ -22,6 +23,7 @@ from app.schemas.gateway_control import (
 )
 
 logger = logging.getLogger(__name__)
+WORKSPACE_NAVIGATION_VERSION: Annotated[int, "boxteam.version:gateway.workspace-navigation"] = 2
 
 
 class WorkspaceNavigationStore:
@@ -274,8 +276,11 @@ class WorkspaceNavigationStore:
         if not isinstance(payload, dict):
             raise RuntimeError("Gateway 工作区导航必须是 JSON 对象: artifact=workspace_navigation")  # noqa: TRY004 -- 保留原存储错误类别。
         version = payload.get("schema_version")
-        if type(version) is not int or version != 2:
-            raise ValueError("Gateway 工作区导航需要显式工作区身份迁移到 schema_version 2: artifact=workspace_navigation")
+        if type(version) is not int or version != WORKSPACE_NAVIGATION_VERSION:
+            raise ValueError(
+                f"Gateway 工作区导航需要显式工作区身份迁移到 schema_version {WORKSPACE_NAVIGATION_VERSION}: "
+                "artifact=workspace_navigation"
+            )
         raw_nodes = payload.get("nodes", [])
         if not isinstance(raw_nodes, list):
             raise RuntimeError("Gateway 工作区导航 nodes 必须是数组: artifact=workspace_navigation")  # noqa: TRY004 -- 保留原存储错误类别。
@@ -293,7 +298,7 @@ class WorkspaceNavigationStore:
         try:
             atomic_write_json(
                 self._storage_path,
-                {"schema_version": 2, "nodes": serialized_nodes},
+                {"schema_version": WORKSPACE_NAVIGATION_VERSION, "nodes": serialized_nodes},
             )
         except OSError as error:
             raise self._io_error("write", error) from error

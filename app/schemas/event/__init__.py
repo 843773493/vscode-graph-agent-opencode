@@ -124,6 +124,7 @@ class StatusChangePayload(BaseModel):
     """STATUS_CHANGE 事件的 payload"""
     status: str
     reason: str
+    execution_id: str | None = None
     session_id: str | None = None
     title: str | None = None
     blocked_by_job_id: str | None = None

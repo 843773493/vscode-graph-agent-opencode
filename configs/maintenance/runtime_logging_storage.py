@@ -24,12 +24,28 @@ from configs.maintenance.runtime_logging_migration import (
     read_connection_identity,
     without_retired_defaults,
 )
-from configs.migrations.gateway.v5_jsonc_to_v6_jsonc import migrate_v5_jsonc_to_v6_jsonc
-from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import prepare_v6_snapshot
+from configs.migrations.gateway.v5_jsonc_to_v6_jsonc import (
+    # boxteam.migrations:gateway.config:5:6
+    # boxteam.plan:runtime-config
+    # boxteam.artifact:jsonc
+    migrate_v5_jsonc_to_v6_jsonc,
+)
+from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import (
+    # boxteam.migrations:gateway.config:5:6
+    # boxteam.plan:runtime-config
+    # boxteam.artifact:sqlite-snapshot
+    prepare_v6_snapshot,
+)
 from configs.migrations.workspace.v3_jsonc_to_v4_jsonc import (
+    # boxteam.migrations:workspace.config:3:4
+    # boxteam.plan:runtime-config
+    # boxteam.artifact:jsonc
     migrate_v3_jsonc_to_v4_jsonc,
 )
 from configs.migrations.workspace.v3_sqlite_to_v4_sqlite import (
+    # boxteam.migrations:workspace.config:3:4
+    # boxteam.plan:runtime-config
+    # boxteam.artifact:sqlite-snapshot
     migrate_v3_sqlite_to_v4_sqlite,
 )
 from configs.runtime import require_current_workspace_config
