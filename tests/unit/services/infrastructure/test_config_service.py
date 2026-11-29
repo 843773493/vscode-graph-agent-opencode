@@ -2589,11 +2589,13 @@ async def test_reload_publishes_source_digest_rewritten_at_an_existing_revision(
     with WorkspaceStateStore(workspace_root=workspace_root) as store:
         service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path,
                                 workspace_root=workspace_root, workspace_state_store=store)
-        service.get_snapshot()
+        service.validate_workspace_config()
+        original_snapshot = service.get_snapshot()
+        original_active = store.get_active_config_snapshot("workspace")
+        assert original_active is not None
         original, = store.list_config_source_journal(source_key=source_key)
         converted = json.loads(source_path.read_text())
-        converted["settings"]["workspace"] = {"agents": {"default": {"instructions": {"system_prompt": "已转换"}}}}
-        source_path.write_text(json.dumps(converted), encoding="utf-8")
+        source_path.write_text("// 已转换\n" + json.dumps(converted, indent=2) + "\n", encoding="utf-8")
         converted_digest = read_stable_config_file(source_path).digest
         # 复现原离线转换改写物化摘要、保留既有修订和历史事件的状态。
         with closing(store.connection()) as connection, connection:
@@ -2601,9 +2603,14 @@ async def test_reload_publishes_source_digest_rewritten_at_an_existing_revision(
                 "UPDATE config_source_layers SET payload_json=?, layer_digest=? WHERE config_key=?",
                 (json.dumps(converted), converted_digest, source_key),
             )
+            connection.execute(
+                "UPDATE config_active_snapshot SET source_baseline_json=? WHERE config_domain='workspace'",
+                (json.dumps(original_active.source_baseline, indent=2),),
+            )
 
-        assert await service.reload() is True
-        assert service.get_agent_runtime_config("default")["system_prompt"] == "已转换"
+        assert await service.reload() is False
+        assert service.get_snapshot().revision == original_snapshot.revision
+        assert service.get_reload_status().healthy
         assert await service.reload() is False
         old, published = store.list_config_source_journal(source_key=source_key)
         assert old == original
@@ -2612,6 +2619,7 @@ async def test_reload_publishes_source_digest_rewritten_at_an_existing_revision(
         assert (published.previous_digest, published.layer_digest) == (original.layer_digest, converted_digest)
         active = store.get_active_config_snapshot("workspace")
         assert active is not None and active.layer_revisions[source_key] == published.layer_revision
+        assert active.active_revision == original_active.active_revision
 
 
 @pytest.mark.asyncio

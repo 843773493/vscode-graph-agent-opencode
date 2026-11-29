@@ -390,7 +390,11 @@ class WorkspaceStateStorePendingMixin:
                 "SELECT effective_digest, active_revision, source_baseline_json FROM config_active_snapshot WHERE config_domain=?",
                 (config_domain,),
             ).fetchone()
-            if active is None or (effective_digest, expected_active_revision, dump_json(expected_source_baseline)) != tuple(active):
+            if (
+                active is None
+                or tuple(active[:2]) != (effective_digest, expected_active_revision)
+                or load_json_object(str(active[2]), field="active source baseline") != expected_source_baseline
+            ):
                 raise ConfigConflictError("无有效变化的来源与当前 active 不一致")
             if connection.execute("SELECT 1 FROM config_apply_claim WHERE config_domain=?", (config_domain,)).fetchone() is not None:
                 raise ConfigConflictError("已有配置 apply claim，禁止刷新来源")

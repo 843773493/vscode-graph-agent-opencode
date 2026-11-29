@@ -9,6 +9,7 @@ from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.config.snapshot import build_config_snapshot
 from app.services.infrastructure.config.state import (
     build_snapshot_secret_binding_summary,
+    dump_json,
     prepare_config_for_persistence,
     restore_environment_secret_references,
 )
@@ -61,7 +62,7 @@ def upgrade_workspace_snapshot(connection: sqlite3.Connection, service: ConfigSe
         connection.execute(
             "UPDATE config_source_layers SET config_version=5, payload_json=?, layer_digest=?, layer_revision=?, "
             "previous_digest=?, previous_payload_json=?, updated_at=? WHERE config_key=?",
-            (json.dumps(migrated) if migrated is not None else None, digest, revision,
+            (dump_json(migrated) if migrated is not None else None, digest, revision,
              source["layer_digest"] if changed else source["previous_digest"],
              source["payload_json"] if changed else source["previous_payload_json"], utc_now_text(), source["config_key"]),
         )
@@ -87,6 +88,6 @@ def upgrade_workspace_snapshot(connection: sqlite3.Connection, service: ConfigSe
     connection.execute(
         "UPDATE config_active_snapshot SET payload_json=?,source_baseline_json=?,layer_revisions_json=?,"
         "layer_digests_json=?,effective_digest=?,secret_bindings_json=?,schema_version=5 WHERE config_domain='workspace'",
-        (json.dumps(persisted), json.dumps(baseline), json.dumps(revisions), json.dumps(digests),
-         snapshot.revision, json.dumps(build_snapshot_secret_binding_summary(persisted, baseline))),
+        (dump_json(persisted), dump_json(baseline), dump_json(revisions), dump_json(digests),
+         snapshot.revision, dump_json(build_snapshot_secret_binding_summary(persisted, baseline))),
     )
