@@ -127,7 +127,7 @@ class AgentToolSettingsService:
         # 设置目录的展示分组不能改写既有执行权限。
         group_name = tool.get("group_name", DEFAULT_TOOL_GROUP.group_name)
         if tool_id in TERMINAL_TOOL_NAMES:
-            group_id, group_name = "terminal", "终端"
+            group_id, group_name = "terminal", "扩展工具 · 终端"
         return ToolDTO(
             ui=tool.get("ui"),
             tool_id=tool_id,

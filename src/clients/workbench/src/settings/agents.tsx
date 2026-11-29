@@ -10,6 +10,7 @@ import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { sourcePlanChoices } from './modelPlans.js';
 import AgentToolSettings from '../../../web/src/components/settings/AgentToolSettings.js';
 import { agentSharedGroups, settingsGroupLabel, type AgentSharedGroup } from './categories.js';
+import { SettingDropdown, type OpenSettingDropdown, type SettingChoice } from './settingDropdown.js';
 
 const string = (value: unknown): string => typeof value === 'string' ? value : '';
 const pointer = (id: string): string => id.replace(/~/g, '~0').replace(/\//g, '~1');
@@ -31,7 +32,6 @@ export function sourceAgentEntries(draft: DefinitionObject | undefined, document
   });
 }
 
-export type AgentSettingChoice = { id: string; label: string; description?: string };
 type FieldAction = { id: string; label: string; run(): void };
 type Props = {
   target: GatewayWorkspaceRequestTarget;
@@ -46,7 +46,7 @@ type Props = {
   onQuerySubmission(): void;
   onSelect(id: string): void;
   onEdit(path: string[], value: unknown): void;
-  onChoose(title: string, items: AgentSettingChoice[], selected: string, apply: (id: string) => void): void;
+  onChoose: OpenSettingDropdown;
   onMore(id: string, anchor: HTMLElement): void;
   onFieldActions(anchor: HTMLElement, actions: FieldAction[]): void;
   onOpenInstructionFile(uri: string): void;
@@ -97,12 +97,10 @@ export function AgentSettings(props: Props) {
   const writable = document.writable && Boolean(draft);
   const match = props.search.trim().toLocaleLowerCase();
   const matches = entries.filter(entry => [entry.name, entry.description, entry.id].join(' ').toLocaleLowerCase().includes(match));
-  const choose = (label: string, items: AgentSettingChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
+  const choose = (label: string, items: SettingChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
     const caption = value ?? items.find(item => item.id === current)?.label ?? (current || '—');
-    return <button type="button" className="configuration-agent-picker" aria-haspopup="dialog" aria-label={label} title={caption}
-      disabled={disabled || !items.length} onClick={() => props.onChoose(label, items, current, apply)}>
-      <span>{caption}</span><span className="codicon codicon-chevron-down" aria-hidden="true" />
-    </button>;
+    return <SettingDropdown label={label} caption={caption} choices={items} selected={current}
+      disabled={disabled} open={props.onChoose} onSelect={item => apply(item.id)} />;
   };
   const edit = (path: string[], value: unknown) => {
     if (selected) props.onEdit(['agents', selected.id, ...path], value);

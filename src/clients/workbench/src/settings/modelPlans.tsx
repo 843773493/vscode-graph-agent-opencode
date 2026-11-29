@@ -3,9 +3,11 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { definitionObject, definitionValue, type DefinitionObject } from '../../../web/src/components/settings/ConfigurationEntities.js';
 import type { ConfigSourceDocumentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { ModelReference } from '../../../web/src/types/backend.js';
+import { SettingDropdown, type OpenSettingDropdown } from './settingDropdown.js';
 
 export const modelPlansPath = ['llm', 'model_plans'];
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
+const modelKey = (providerId: string, modelId: string) => JSON.stringify([providerId, modelId]);
 
 export function sourcePlanChoices(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
   const local = definitionObject(definitionValue(draft, ['settings', 'workspace', ...modelPlansPath]));
@@ -27,7 +29,7 @@ export function sourceModelChoices(draft: DefinitionObject | undefined, document
       ?? string(definitionValue(inherited[providerId], ['name'])) ?? providerId;
     return [...new Set([...Object.keys(inheritedModels), ...Object.keys(localModels)])].sort().map(modelId => {
       const model = { ...definitionObject(inheritedModels[modelId]), ...definitionObject(localModels[modelId]) };
-      return { reference: { provider_id: providerId, model_id: modelId }, label: string(model.name) ?? string(model.model) ?? modelId,
+      return { id: modelKey(providerId, modelId), reference: { provider_id: providerId, model_id: modelId }, label: string(model.name) ?? string(model.model) ?? modelId,
         description: providerLabel, detail: `${providerId} / ${modelId}` };
     });
   });
@@ -35,13 +37,13 @@ export function sourceModelChoices(draft: DefinitionObject | undefined, document
 
 const identity = (value: unknown) => {
   const { provider_id, model_id } = definitionObject(value);
-  return typeof provider_id === 'string' && typeof model_id === 'string' ? `${provider_id} / ${model_id}` : undefined;
+  return typeof provider_id === 'string' && typeof model_id === 'string' ? modelKey(provider_id, model_id) : undefined;
 };
 
 export function ModelPlanSettings({ document, draft, selectedId, search, error, dirty, onSelect, onEdit, onChoose, onMore, onProviders }: {
   document: ConfigSourceDocumentDTO; draft?: DefinitionObject; selectedId?: string; search: string; error?: string; dirty: boolean;
   onSelect(id: string): void; onEdit(id: string, field: string, value: unknown): void;
-  onChoose(excluded: unknown[], apply: (reference: ModelReference) => void): void;
+  onChoose: OpenSettingDropdown;
   onMore(id: string, anchor: HTMLElement): void; onProviders(): void;
 }) {
   const entries = sourcePlanChoices(draft, document);
@@ -62,8 +64,8 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
   const models = sourceModelChoices(draft, document);
   const labelOf = (value: unknown) => {
     const id = identity(value);
-    const model = models.find(choice => identity(choice.reference) === id);
-    if (!model) return id;
+    const model = models.find(choice => choice.id === id);
+    if (!model) return id === undefined ? undefined : `${definitionValue(value, ['provider_id'])} / ${definitionValue(value, ['model_id'])}`;
     const duplicate = models.filter(choice => choice.label === model.label);
     if (duplicate.length === 1) return model.label;
     if (duplicate.filter(choice => choice.description === model.description).length === 1) return `${model.label} · ${model.description}`;
@@ -75,6 +77,15 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
   const fallbackValue = read('fallbacks');
   const fallbacks = Array.isArray(fallbackValue) ? fallbackValue : [];
   const edit = (field: string, value: unknown) => { if (selected) onEdit(selected.id, field, value); };
+  const modelDropdown = (label: string, caption: string, value: unknown, excluded: unknown[],
+    apply: (reference: ModelReference) => void) => {
+    const excludedIds = new Set(excluded.map(identity));
+    const available = models.filter(model => !excludedIds.has(model.id)).map(model => ({ ...model, description: model.detail }));
+    return <SettingDropdown label={label} caption={caption} selected={identity(value)} disabled={!writable}
+      choices={available} open={onChoose} onSelect={model => apply(model.reference)} />;
+  };
+  const primaryLabel = t('configuration.entities.primaryModel');
+  const addFallbackLabel = t('configuration.entities.addFallback');
   const restore = (field: string) => selected?.local[field] !== undefined && selected.inherited[field] !== undefined
     ? <button type="button" disabled={!writable} onClick={() => edit(field, undefined)}>{t('configuration.entities.restoreField')}</button> : null;
   const reorder = (from: number, to: number) => {
@@ -113,21 +124,18 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
         </label>
         {restore('name')}
         <div className="configuration-entity-field">
-          <span>{t('configuration.entities.primaryModel')}</span>
+          <span>{primaryLabel}</span>
           <div className="configuration-field-control">
-            <button type="button" aria-label={t('configuration.entities.primaryModel')} disabled={!writable || !models.length}
-              onClick={() => onChoose(fallbacks, reference => edit('primary', reference))}>
-              {labelOf(primary) || t('configuration.catalog.chooseModel')} <span className="codicon codicon-chevron-down" aria-hidden="true" />
-            </button>
+            {modelDropdown(primaryLabel, labelOf(primary) || '—', primary, fallbacks, reference => edit('primary', reference))}
             {restore('primary')}
           </div>
         </div>
         {!models.length ? <button type="button" onClick={onProviders}>{t('configuration.entities.addModel')}</button> : null}
         <h3>{t('configuration.entities.fallbackModels')}</h3>
         <ol ref={fallbackRows}>{fallbacks.map((reference, index) => <li key={identity(reference) ?? index}>
-          <button type="button" disabled={!writable || !models.length} title={labelOf(reference)}
-            onClick={() => onChoose([primary, ...fallbacks.filter((_, offset) => offset !== index)],
-              value => edit('fallbacks', fallbacks.map((old, offset) => offset === index ? value : old)))}>{labelOf(reference)}</button>
+          {modelDropdown(labelOf(reference) ?? t('configuration.entities.fallbackModels'), labelOf(reference) ?? '—', reference,
+            [primary, ...fallbacks.filter((_, offset) => offset !== index)],
+            value => edit('fallbacks', fallbacks.map((old, offset) => offset === index ? value : old)))}
           {([[-1, 'arrow-up', 'configuration.plan.up'], [1, 'arrow-down', 'configuration.plan.down']] as const).map(([delta, icon, key]) =>
             <button key={key} type="button" className="configuration-actions-button" aria-label={t(key)} title={t(key)}
               disabled={!writable || index + delta < 0 || index + delta >= fallbacks.length} onClick={() => reorder(index, index + delta)}>
@@ -135,9 +143,8 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
           <button type="button" className="configuration-actions-button" disabled={!writable} aria-label={t('configuration.entities.removeFallback')}
             onClick={() => edit('fallbacks', fallbacks.filter((_, offset) => offset !== index))}><span className="codicon codicon-close" aria-hidden="true" /></button>
         </li>)}</ol>
-        <button type="button" disabled={!writable || models.length <= fallbacks.length + Number(Boolean(primary))}
-          onClick={() => onChoose([primary, ...fallbacks], value => edit('fallbacks', [...fallbacks, value]))}>
-          {t('configuration.entities.addFallback')}</button>
+        {modelDropdown(addFallbackLabel, addFallbackLabel, undefined, [primary, ...fallbacks],
+          value => edit('fallbacks', [...fallbacks, value]))}
         {restore('fallbacks')}
       </article> : null}
     </div>

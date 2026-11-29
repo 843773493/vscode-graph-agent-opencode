@@ -183,7 +183,7 @@ async def test_terminal_display_group_preserves_builtin_execution_restriction(tm
 
     result = await service.get("exec_command", agent_id="default")
 
-    assert (result.group_id, result.group_name) == ("terminal", "终端")
+    assert (result.group_id, result.group_name) == ("terminal", "扩展工具 · 终端")
     assert result.execution_locked and not result.execution_enabled
 
 

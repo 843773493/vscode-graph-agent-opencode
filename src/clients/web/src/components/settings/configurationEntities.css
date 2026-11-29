@@ -250,12 +250,12 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   max-width: 420px;
 }
-.configuration-agent-plans .configuration-agent-option > :is(button.configuration-agent-picker, strong) {
+.configuration-agent-plans .configuration-agent-option > :is(.configuration-setting-dropdown, strong) {
   grid-column: 1 / -1; grid-row: 2;
 }
 .configuration-agent-plans .configuration-agent-field-actions { grid-area: 1 / 2; }
 .configuration-agent-option > span, .configuration-agent-option > strong,
-.configuration-agent-picker > span:first-child, .configuration-agent-shared > summary {
+.configuration-setting-dropdown > span:first-child, .configuration-agent-shared > summary {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .configuration-agent-option > span { font-weight: 600; }
@@ -263,10 +263,16 @@
 .configuration-agent-field.configuration-entity-field { margin-block: 6px 8px; }
 .configuration-agents .configuration-agent-field > :is(input, textarea) { max-width: 100%; }
 .configuration-agents .configuration-agent-field-actions { width: 24px; min-height: 24px; padding: 0; }
-.configuration-agents .configuration-agent-picker {
-  display: flex; justify-content: space-between; align-items: center; gap: 4px; min-width: 0;
-  text-align: start; font-weight: 400;
+.configuration-entity-content .configuration-setting-dropdown {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-width: 0; max-width: 100%; vertical-align: middle; text-align: start; font-weight: 400;
+  color: var(--vscode-settings-dropdownForeground, var(--vscode-dropdown-foreground));
+  background: var(--vscode-settings-dropdownBackground, var(--vscode-dropdown-background));
+  border-color: var(--vscode-settings-dropdownBorder, var(--vscode-dropdown-border, transparent));
 }
+.configuration-entity-content .configuration-setting-dropdown:hover { background: var(--vscode-toolbar-hoverBackground); }
+.configuration-setting-dropdown > .codicon { flex: none; }
+.configuration-field-control > .configuration-setting-dropdown { flex: 1 1 0; }
 @media (hover: hover) and (pointer: fine) {
   .configuration-agent-field:not(:hover):not(:focus-within) .configuration-agent-field-actions { opacity: 0; }
 }

@@ -11,6 +11,8 @@ import { generateUuid } from '../../upstream/src/vs/base/common/uuid.js';
 import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
 import { ToolBar } from '../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
 import { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import { IActionWidgetService } from '../../upstream/src/vs/platform/actionWidget/browser/actionWidget.js';
+import { ActionListItemKind } from '../../upstream/src/vs/platform/actionWidget/browser/actionList.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
@@ -27,7 +29,8 @@ import { ReactSurface } from '../react/surface.js';
 import { createManagementTargetLifecycle } from '../managementTarget.js';
 import type { ModelReference } from '../../../web/src/types/backend.js';
 import { ModelPlanSettings, modelPlansPath, sourcePlanChoices, sourceModelChoices } from './modelPlans.js';
-import { AgentSettings, agentDraftPath, sourceAgentEntries, type AgentSettingChoice } from './agents.js';
+import { AgentSettings, agentDraftPath, sourceAgentEntries } from './agents.js';
+import type { OpenSettingDropdown } from './settingDropdown.js';
 import { parse } from '../../upstream/src/vs/base/common/json.js';
 import { settingsSourceScope } from './sourceOwner.js';
 import type { SourceSettings } from './editor.js';
@@ -79,6 +82,7 @@ export class ConfigurationEntityView extends Disposable {
   private selectedModelId?: string;
   private toolReveal = 0;
   private visible = true;
+  private dropdownAnchor?: HTMLButtonElement;
   private readonly connectionEdits = new Map<string, number>();
   private readonly connectionCommits = new Map<string, number>();
   private readonly nodeTargets = new Map<string, NodeTarget>();
@@ -93,6 +97,7 @@ export class ConfigurationEntityView extends Disposable {
     @ICommandService private readonly commands: ICommandService,
     @IStorageService private readonly storage: IStorageService,
     @IContextMenuService private readonly menus: IContextMenuService,
+    @IActionWidgetService private readonly actionWidget: IActionWidgetService,
     @ILogService private readonly log: ILogService) {
     super();
     element.className = 'configuration-entities';
@@ -112,6 +117,7 @@ export class ConfigurationEntityView extends Disposable {
     const body = document.createElement('div'); body.style.cssText = 'flex:1;min-height:0';
     container.append(header, body); element.replaceChildren(container);
     this.surface = this._register(new ReactSurface(body, [styles, toolStyles], diagnostic => this.log.error(diagnostic)));
+    this._register({ dispose: () => { if (this.dropdownAnchor) this.actionWidget.hide(true); } });
     let observedDocument = source.document;
     this._register(source.onDidChange(() => {
       if (this.editingNode) return;
@@ -146,7 +152,11 @@ export class ConfigurationEntityView extends Disposable {
   }
   setVisible(visible: boolean): void {
     this.visible = visible;
-    if (visible) this.render(); else this.surface.render(null);
+    if (visible) this.render();
+    else {
+      if (this.dropdownAnchor) this.actionWidget.hide(true);
+      this.surface.render(null);
+    }
   }
   focus(): void {
     if (this.kind === 'agents' && this.toolReveal && this.surface.focus('.configuration-agent-tools > summary')) return;
@@ -186,7 +196,7 @@ export class ConfigurationEntityView extends Disposable {
         dirty={this.source.model.isDirty()} selectedId={this.selectedId} search={this.searchQuery}
         onSelect={id => { this.selectedId = id; this.render(); }}
         onEdit={(id, field, value) => this.run(() => this.source.editPath([...modelPlansPath, id, field], value))}
-        onChoose={(excluded, apply) => this.run(async () => { const reference = await this.chooseModel(excluded); if (reference) apply(reference); })}
+        onChoose={this.showSettingDropdown}
         onMore={(id, anchor) => this.run(() => this.showPlanActions(id, anchor))}
         onProviders={() => this.run(() => this.commands.executeCommand('boxteam.settings.modelsProviders', this.source.location))} />);
       return;
@@ -201,10 +211,7 @@ export class ConfigurationEntityView extends Disposable {
         pendingSubmission={this.source.pendingSubmission} onQuerySubmission={() => this.run(() => this.source.querySubmission())}
         onSelect={id => { if (this.selectedId !== id) this.toolReveal = 0; this.selectedId = id; this.render(); }}
         onEdit={(path, value) => this.run(() => this.source.editPath(path, value))}
-        onChoose={(title, items, selected, apply) => this.run(async () => {
-          const chosen = await this.chooseAgentSetting(title, items, selected);
-          if (chosen !== undefined) apply(chosen);
-        })}
+        onChoose={this.showSettingDropdown}
         onMore={(id, anchor) => this.run(() => this.showAgentActions(id, anchor))}
         onFieldActions={(anchor, actions) => this.menus.showContextMenu({
           getAnchor: () => anchor,
@@ -404,15 +411,49 @@ export class ConfigurationEntityView extends Disposable {
     });
   }
 
-  private async chooseAgentSetting(title: string, choices: AgentSettingChoice[], current?: string): Promise<string | undefined> {
-    const items = choices.map(item => ({ ...item, description: item.description ?? item.id }));
-    const selected = await this.quick.pick(items, {
-      title, matchOnDescription: true, activeItem: items.find(item => item.id === current),
-    }, this.lifetime.token);
-    this.check();
-    if (this.kind === 'agents' && this.visible) return selected?.id;
-    return undefined;
-  }
+  private readonly showSettingDropdown: OpenSettingDropdown = (anchor, { label, choices, selected, onSelect }) => this.run(() => {
+    if (this.dropdownAnchor === anchor) { this.actionWidget.hide(true); return; }
+    if (this.kind === 'modelPlans') this.assertDraftParent();
+    const document = this.source.document, version = this.source.model.textEditorModel!.getVersionId();
+    const maxWidth = Math.min(380, anchor.ownerDocument.documentElement.clientWidth - 16);
+    const filter = choices.length > 8;
+    this.dropdownAnchor = anchor;
+    anchor.setAttribute('aria-expanded', 'true');
+    this.actionWidget.show('boxteam-settings-dropdown', false, choices.map(item => ({
+      kind: ActionListItemKind.Action,
+      item,
+      label: item.label,
+      description: item.description,
+      filterText: `${item.id} ${item.description ?? ''}`,
+      group: { title: '', icon: item.id === selected ? Codicon.check : Codicon.blank },
+    })), {
+      onSelect: item => {
+        this.actionWidget.hide();
+        this.run(() => {
+          if (!this.visible || !anchor.isConnected) return;
+          if (document !== this.source.document || version !== this.source.model.textEditorModel!.getVersionId()) {
+            throw new Error(t('configuration.entities.definitionChanged', item.label));
+          }
+          onSelect(item);
+        });
+      },
+      onHide: () => {
+        if (this.dropdownAnchor === anchor) this.dropdownAnchor = undefined;
+        anchor.setAttribute('aria-expanded', 'false');
+        queueMicrotask(() => {
+          if (this.visible && anchor.isConnected && anchor.ownerDocument.activeElement === anchor.ownerDocument.body) {
+            anchor.focus({ preventScroll: true });
+          }
+        });
+      },
+    }, anchor, undefined, undefined, { getWidgetAriaLabel: () => label }, {
+      initialFocusItemId: selected,
+      showFilter: filter, focusFilterOnOpen: filter, filterAsCombobox: filter,
+      filterPlaceholder: t('navigation.filter.title'),
+      minWidth: Math.min(maxWidth, Math.max(184, anchor.offsetWidth)), maxWidth,
+      inlineDescription: true, maxVisibleItems: 8, hideDefaultKeybindingTooltip: true,
+    });
+  });
   private showAgentActions(id: string, anchor: HTMLElement): void {
     const document = this.source.document;
     if (!('workspace_id' in document)) return;
@@ -445,12 +486,12 @@ export class ConfigurationEntityView extends Disposable {
       definition = { ...definitionObject(original), name };
     } else {
       const plans = sourcePlanChoices(draft, document);
-      const modelPlan = await this.chooseAgentSetting(t('configuration.plan.agentDefault'),
-        plans.map(plan => ({ id: plan.id, label: plan.name })));
-      if (!modelPlan) return;
+      const modelPlan = await this.quick.pick(plans.map(plan => ({ id: plan.id, label: plan.name, description: plan.id })),
+        { title: t('configuration.plan.agentDefault'), matchOnDescription: true }, this.lifetime.token);
+      if (!modelPlan || this.kind !== 'agents' || !this.visible) return;
       const prompt = await this.input(t('configuration.entities.systemPrompt'));
       if (!prompt) return;
-      definition = { name, model_plan_id: modelPlan, instructions: { system_prompt: prompt } };
+      definition = { name, model_plan_id: modelPlan.id, instructions: { system_prompt: prompt } };
     }
     this.check();
     if (this.kind !== 'agents' || this.source.model.textEditorModel!.getVersionId() !== version || entries.some(entry => entry.id === id)) {
@@ -467,14 +508,12 @@ export class ConfigurationEntityView extends Disposable {
     if (current.extends !== saved.extends) throw new Error(t('configuration.plan.parentChanged'));
   }
 
-  private async chooseModel(excluded: unknown[] = []): Promise<ModelReference | undefined> {
+  private async chooseModel(): Promise<ModelReference | undefined> {
     const document = this.source.document;
     if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
     this.assertDraftParent();
     const version = this.source.model.textEditorModel!.getVersionId();
-    const choices = sourceModelChoices(this.source.readDraft(), document).filter(({ reference }) =>
-      !excluded.some(value => definitionValue(value, ['provider_id']) === reference.provider_id
-        && definitionValue(value, ['model_id']) === reference.model_id));
+    const choices = sourceModelChoices(this.source.readDraft(), document);
     if (!choices.length) throw new Error(t('configuration.plan.noModels'));
     const selected = await this.quick.pick(choices, { title: t('configuration.catalog.chooseModel'),
       matchOnDescription: true, matchOnDetail: true }, this.lifetime.token);
