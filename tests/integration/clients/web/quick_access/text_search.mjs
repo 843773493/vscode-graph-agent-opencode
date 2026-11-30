@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
@@ -8,7 +9,7 @@ import { verifySearchRecovery } from './search_recovery.mjs';
 import { verifyFileWatch } from './file_watch.mjs';
 import { verifyDefaultAccess } from './default_access.mjs';
 import { verifyDefaultScope } from './default_scope.mjs';
-import { fileSearchRequests } from '../../../../support/workbench/search-observation.mjs';
+import { fileSearchRequests, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
 
 const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
@@ -149,7 +150,7 @@ try {
 
   result.phase = 'cross-workspace-and-native-isolation';
   const otherNavigation = page.getByTestId(`workspace-node-${JSON.stringify([other.gateway_id, other.workspace_id])}`);
-  await otherNavigation.getByRole('button', { name: '搜索隔离 B', exact: true }).click();
+  await command('boxteam.workspace.activate', { gatewayId: other.gateway_id, workspaceId: other.workspace_id });
   await expect(otherNavigation).toHaveAttribute('aria-current', 'location');
   const switched = await api('/api/gateway/workspaces');
   expect(switched.data.active_workspace).toEqual({ gateway_id: other.gateway_id, workspace_id: other.workspace_id });
@@ -186,8 +187,29 @@ try {
   await expect(searchView.getByRole('tree')).toHaveAttribute('aria-label', /搜索: quickscope/);
   await expect(searchView).toContainText('dirtyword quickscope');
   result.viewTransferAndRerun = true;
+
+  result.phase = 'partial-content-coverage';
+  const overLimitFile = resolve(workspacePath, 'partial-coverage', 'over-limit.txt');
+  await writeFile(overLimitFile, 'coverage needle\n' + 'x'.repeat(96 * 1024));
+  try {
+    const partialRequest = page.waitForRequest(request => fileSearchRequests(request).some(item => item.query === 'coverage needle'));
+    await command('workbench.action.findInFiles', { query: 'coverage needle', filesToInclude: 'partial-coverage/*.txt',
+      triggerSearch: true, useExcludeSettingsAndIgnoreFiles: false });
+    const partial = await searchReceipt(await partialRequest);
+    const partialPage = partial.pages.find(event => event.page?.files)?.page.files;
+    expect(partialPage).toMatchObject({ coverage: 'partial', truncated: true, truncation_reason: 'skipped_files',
+      skip_counts: { file_byte_limit: 1 }, next_cursor: null });
+    expect(partial.summary.branches[0]).toMatchObject({ state: 'limited', cursor: null });
+    await expect(searchView).toContainText('coverage needle from a readable file');
+    await expect(searchView).toContainText('请缩小范围后检查');
+    result.partialCoverage = { requestId: partial.requestId, skipCounts: partialPage.skip_counts };
+  } finally {
+    await unlink(overLimitFile);
+  }
+
   const onlyOpenRequests = result.searches.length;
-  await command('workbench.action.findInFiles', { query: '🧪', onlyOpenEditors: true, triggerSearch: true, useExcludeSettingsAndIgnoreFiles: false });
+  await command('workbench.action.findInFiles', { query: '🧪', filesToInclude: '', onlyOpenEditors: true,
+    triggerSearch: true, useExcludeSettingsAndIgnoreFiles: false });
   await expect(searchView.getByRole('tree')).toHaveAttribute('aria-label', /搜索: 🧪/);
   await expect(searchView).toContainText('dirtyword quickscope');
   await expect(searchView).not.toContainText('foreign-buffer');

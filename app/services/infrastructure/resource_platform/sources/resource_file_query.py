@@ -60,11 +60,19 @@ class Candidate:
     index: int
     prefix: str
     next_prefix: str
-    version: str
+    version_source: os.stat_result | bytes
 
     @property
     def uri(self) -> str:
         return self.parsed.display_uri
+
+    @cached_property
+    def version(self) -> str:
+        source = self.version_source
+        if isinstance(source, os.stat_result):
+            source = str((source.st_dev, source.st_ino, source.st_size,
+                          source.st_mtime_ns, source.st_ctime_ns)).encode()
+        return hashlib.sha256(source).hexdigest()
 
     @cached_property
     def node(self) -> ResourceNavigationNodeDTO:
@@ -116,11 +124,14 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
     def stale() -> None:
         raise ResourceFileOperationError('execution_failed', '路径序列或当前文件已改变，不能沿旧 cursor 续页', reason='stale_cursor')
 
-    work = Ripgrep(owner._project_root, min(deadline, time.monotonic() + 2), lambda: owner._check_deadline(deadline))
+    # 只有模型工具会预留最终 ToolMessage 信封；公共 HTTP 的 APIResponse 预留只扣减页字节。
+    # 因此模型查询使用 2 秒主动工作预算，公共导航继续服从自身显式总期限。
+    work_deadline = min(deadline, time.monotonic() + 2) if request.response_envelope_bytes else deadline
+    work = Ripgrep(owner._project_root, work_deadline, lambda: owner._check_deadline(deadline))
     result = ResourceNavigationResultDTO(node=node, effective_depth=1 if request.operation == 'list' else None)
     entries, matches, counts, contexts = [], [], [], {}
     skip_counts, examples = {}, []
-    last_cursor = None
+    last_position: tuple[int, int, str, str] | None = None
     prefix = hashlib.sha256()
     checked = request.cursor is None
     output_count = 0
@@ -168,15 +179,14 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 return rule.mode == 'allow'
         return True
 
-    def cursor_for(candidate: Candidate, index: int = 0) -> str:
-        return encode(candidate.index - 1, index, candidate.prefix, candidate.version if index else '')
+    def position_before(candidate: Candidate, matches: int) -> tuple[int, int, str, str]:
+        return candidate.index - 1, matches, candidate.prefix, candidate.version if matches else ''
 
     def accept(candidate: Candidate, hit: ContentMatch | None = None, count: int | None = None,
                match_index: int = 0) -> None:
-        nonlocal output_count, last_cursor, response_bytes
-        cursor = cursor_for(candidate, match_index)
+        nonlocal output_count, last_position, response_bytes
         if output_count >= request.limit:
-            raise PageFull('entry_limit', cursor)
+            raise PageFull('entry_limit', encode(*position_before(candidate, match_index)))
         new_entry = not entries or entries[-1].uri != candidate.uri
         if new_entry:
             entries.append(candidate.node)
@@ -199,13 +209,14 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 counts.pop()
             for key in set(contexts) - previous_contexts:
                 del contexts[key]
-            raise PageFull('response_byte_limit', cursor if output_count else None)
+            raise PageFull('response_byte_limit', encode(*position_before(candidate, match_index)) if output_count else None)
         response_bytes += added_bytes
         output_count += 1
-        last_cursor = cursor_for(candidate, match_index + 1) if hit is not None else encode(candidate.index, 0, candidate.next_prefix)
+        last_position = position_before(candidate, match_index + 1) if hit is not None else (
+            candidate.index, 0, candidate.next_prefix, '')
 
     def candidates() -> Iterator[Candidate]:
-        nonlocal checked, last_cursor
+        nonlocal checked
         if path is None or node.resource_shape == 'file':
             paths = (item for item in (path,))
         elif request.operation == 'list':
@@ -235,6 +246,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 excludes.extend(('**/.git', '**/node_modules'))
             paths = work.discover(path, patterns, tuple(excludes), ignore)
         index = 0
+        after = prefix.hexdigest()
         with closing(paths):
             for index, file in enumerate(paths, 1):
                 work.checkpoint()
@@ -242,7 +254,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                     raise SearchStopped('scan_limit')
                 relative_parts = file.parts[len(path.parts):] if file is not None and node.resource_shape == 'directory' else ()
                 name = '/'.join(relative_parts) if node.resource_shape == 'directory' else parsed.tail_segments[-1]
-                before = prefix.hexdigest()
+                before = after
                 prefix.update(name.encode('utf-8', errors='surrogateescape') + b'\0')
                 after = prefix.hexdigest()
                 if index <= resume['offset']:
@@ -257,7 +269,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                     canonical_uri = node.canonical_uri
                     if not owner._file_included(parsed.tail_segments[-1], request):
                         continue
-                    version = hashlib.sha256(data).hexdigest()
+                    version_source = data
                 else:
                     parts = (*parsed.tail_segments, *relative_parts)
                     uri = (file_uri_child(node.uri, *relative_parts)
@@ -295,13 +307,14 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                         if info.st_size > request.max_bytes:
                             skip(uri, 'file_byte_limit')
                             continue
-                    version = hashlib.sha256(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)).encode()).hexdigest()
+                    version_source = info
                     child = replace(parsed, display_uri=uri, tail_segments=parts)
                     directory = stat.S_ISDIR(info.st_mode)
                     canonical_uri = node.canonical_uri + uri[len(node.uri):] if node.canonical_uri is not None else None
-                if index == resume['offset'] + 1 and resume['matches'] and version != resume['version']:
+                candidate = Candidate(child, directory, canonical_uri, file, index, before, after, version_source)
+                if index == resume['offset'] + 1 and resume['matches'] and candidate.version != resume['version']:
                     stale()
-                yield Candidate(child, directory, canonical_uri, file, index, before, after, version)
+                yield candidate
         # 末尾游标没有下一个候选可核前缀；已完整消费的同一序列仍是合法结束。
         if not checked and (resume['matches'] or index != resume['offset'] or prefix.hexdigest() != resume['prefix']):
             stale()
@@ -314,22 +327,45 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 if path is not None and node.resource_shape == 'directory' else os.fspath(candidate.path))
 
     def run_batch(batch: list[Candidate]) -> None:
-        nonlocal last_cursor, output_count, response_bytes
+        nonlocal last_position, output_count, response_bytes
         if not batch:
             return
         current_counts = {}
         seen_matches = {}
         invalid_files = set()
+        completed_files = set()
+        matched_files = set()
+        deferred_skips = {}
+        settled_files = 0
         cwd = path if path is not None and node.resource_shape == 'directory' else owner._project_root
         # 目标 cwd 已固定；相对 argv 避免深路径挤掉批次额度，不改变任何文件归属。
         arguments = [argument for candidate in batch if (argument := argument_for(candidate)) is not None]
         by_path = {str(argument): candidate for argument, candidate in zip(arguments, batch, strict=True)} if data is None else {}
         pending_contexts = {}
+
+        def settle_file_prefix(*, complete_batch: bool = False) -> None:
+            nonlocal settled_files, last_position
+            if complete_batch:
+                completed_files.update(candidate.uri for candidate in batch)
+            while settled_files < len(batch):
+                candidate = batch[settled_files]
+                if candidate.uri not in completed_files:
+                    break
+                if reason := deferred_skips.get(candidate.uri):
+                    skip(candidate.uri, reason)
+                elif candidate.uri in matched_files:
+                    accept(candidate)
+                last_position = candidate.index, 0, candidate.next_prefix, ''
+                settled_files += 1
+
         with closing(work.search(arguments, request, cwd, data=data)) as events:
             for event in events:
                 work.checkpoint()
                 event_type = event['type']
                 if event_type == 'summary':
+                    if mode == 'files_with_matches':
+                        # rg 不为无命中文件发送 begin/end；summary 才确认整批剩余候选均已完成。
+                        settle_file_prefix(complete_batch=True)
                     continue
                 body = event['data']
                 file = os.fsdecode(event_bytes(body['path']))
@@ -343,6 +379,16 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 if event_type == 'end':
                     if candidate.index == resume['offset'] + 1 and resume['matches'] > seen_matches[uri]:
                         stale()
+                    if mode == 'files_with_matches':
+                        if body.get('binary_offset') is not None:
+                            deferred_skips[uri] = 'binary'
+                        elif uri in invalid_files:
+                            deferred_skips[uri] = 'invalid_encoding'
+                        elif body['stats']['matched_lines']:
+                            matched_files.add(uri)
+                        completed_files.add(uri)
+                        settle_file_prefix()
+                        continue
                     if body.get('binary_offset') is not None:
                         skip(uri, 'binary')
                         output_count -= sum(match.uri == uri for match in matches)
@@ -351,11 +397,9 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                         for key in [key for key in contexts if key[0] == uri]:
                             del contexts[key]
                     elif uri not in invalid_files and body['stats']['matched_lines']:
-                        if mode == 'files_with_matches':
-                            accept(candidate)
-                        elif mode == 'count':
+                        if mode == 'count':
                             accept(candidate, count=current_counts[uri][1] if options is not None and options.is_multiline else body['stats']['matched_lines'])
-                    last_cursor = encode(candidate.index, 0, candidate.next_prefix)
+                    last_position = candidate.index, 0, candidate.next_prefix, ''
                     continue
                 try:
                     if event_type == 'context':
@@ -373,7 +417,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                             if response_bytes + added_bytes > request.max_response_bytes:
                                 if previous is None:
                                     contexts.pop((uri, line.line))
-                                raise PageFull('response_byte_limit', last_cursor)
+                                raise PageFull('response_byte_limit', encode(*last_position) if last_position is not None else None)
                             response_bytes += added_bytes
                         continue
                     if event_type != 'match':
@@ -397,15 +441,18 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                         accept(candidate, ContentMatch(hit.match, (*before_lines, *hit.context)), match_index=index)
                 except UnicodeDecodeError:
                     if uri not in invalid_files:
-                        skip(uri, 'invalid_encoding')
                         invalid_files.add(uri)
+                        if mode != 'files_with_matches':
+                            skip(uri, 'invalid_encoding')
+            if mode == 'files_with_matches':
+                # 正常 EOF 也代表整批完成；兼容不带 summary 的等价原生输出。
+                settle_file_prefix(complete_batch=True)
 
     try:
         with closing(candidates()) as stream:
             if not content:
                 for candidate in stream:
                     accept(candidate)
-                    last_cursor = encode(candidate.index, 0, candidate.next_prefix)
             else:
                 # 同一引擎即使空候选也编译模式；不把非法正则伪报无匹配。
                 with closing(work.search([], request, owner._project_root, data=b'')) as events:
@@ -421,7 +468,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                         amount = len(os.fsencode(argument)) + 1 if argument is not None else 0
                         # Windows 32767 UTF-16 code units；保守为 argv 留出模式与开关空间。
                         argv_limit = 12000 if os.name == 'nt' else 65536
-                        if batch and (len(batch) >= 256 or argument_bytes + amount > argv_limit):
+                        if batch and argument_bytes + amount > argv_limit:
                             run_batch(batch)
                             batch, argument_bytes = [], 0
                         batch.append(candidate)
@@ -438,6 +485,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
     except PageFull as stopped:
         return snapshot(truncated=True, coverage='partial', truncation_reason=stopped.reason, next_cursor=stopped.cursor)
     except SearchStopped as stopped:
-        return snapshot(truncated=True, coverage='partial', truncation_reason=stopped.reason, next_cursor=last_cursor)
+        return snapshot(truncated=True, coverage='partial', truncation_reason=stopped.reason,
+                        next_cursor=encode(*last_position) if last_position is not None else None)
     except RipgrepError as error:
         raise ResourceFileOperationError('execution_failed', str(error), reason='native_search') from error

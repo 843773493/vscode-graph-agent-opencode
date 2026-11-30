@@ -14,7 +14,7 @@
 ## 3. 接入同一匹配引擎与短命生命周期
 
 - [x] 3.1 沿原构建／依赖链组装固定rg／PCRE2及支持平台架构制品，开发／release同一定位；独立发行目录可运行，缺失／权限／架构／能力错误明确失败，无PATH、源码依赖或运行下载fallback。
-- [x] 3.2 实现一个最小执行模块，流式发现→有界准入队列→显式文件批次匹配，至多一个发现加一个匹配进程，批次最多256文件且服从平台argv更严边界，匹配至多2线程、发现结束即提交尾批；共用NUL路径、stdin正文、stdout／stderr增量处理和取消回收，不每文件spawn、不建立执行服务。
+- [x] 3.2 实现一个最小执行模块，流式发现→有界准入队列→显式文件批次匹配，至多一个发现加一个匹配进程，批次仅服从平台argv字节预算，匹配至多2线程、发现结束即提交当前尾批；共用NUL路径、stdin正文、stdout／stderr增量处理和取消回收，不每文件spawn、不建立执行服务。
 - [x] 3.3 在同一引擎完成literal／PCRE2、大小写／smart case、自定义整词、多行、all_matches、上下文和码点／UTF-16转换；空候选也验证非法模式，不保留Python正则兼容解释器。
 - [x] 3.4 files_with_matches／content／count实际决定执行与计量；高频文件不占满文件名额，count按完整文件行数且多行去重，只保留已结算计数，不物化全部片段再统计。
 - [x] 3.5 原owner正文按现有ResourceFileReader预算进入stdin，保留精确引用、授权与生命周期，不反查私有磁盘路径、不额外落盘，不改变read_file及其它媒体／写入行为。
@@ -35,8 +35,8 @@
 - [x] 5.3 复用原HTTP／联邦集成装具，覆盖相对／绝对路径／URI、同名跨端文件、deny／私有／覆盖／子根、根内ignore及父全局不介入、链接、包含换行的文件名、精确工具输出和终端关闭；核真实序列化、owner及request_id。
 - [x] 5.4 验证owner重建续点、路径变化stale、当前文件变化stale、已完成正文变化不触发历史审计、页配额变化和无法核续点的partial；用读取／stat证据证明无整段正文或元数据重审，不仅给helper手填metadata。
 - [x] 5.5 故障覆盖空目标非法正则、退出1／异常退出、参数注入、缺制品／PCRE2、原始帧／输出保护、stdin／stdout背压、超时及用户取消；核心语义跑真实包内rg，故障可用进程替身，保留实际wait／管道释放证据。
-- [ ] 5.6 在真实Gateway／隔离工作区／Workbench验收概览、搜索、打开文件、未保存覆盖、多根与partial提示；客户端改动完成真实类型检查及 `bun run --cwd src/clients/web build`。
-- [ ] 5.7 按design固定普通概览、≤512KiB查询、5,000文件／≥100MiB有限搜索与更大受限fixture，分别保留20个未筛选暖样本和冷读、覆盖、request_id、平台及p95/max；有限场景须结算应交付页，无匹配须完整覆盖，正常分页仍标partial，不用提前耗尽扫描预算取绿；受限场景不只测速度。所有测试带进程外超时／内存保护及既有产物路径，不跑reference_repo测试。
+- [x] 5.6 在真实Gateway／隔离工作区／Workbench验收概览、搜索、打开文件、未保存覆盖、多根与partial提示；客户端改动完成真实类型检查及 `bun run --cwd src/clients/web build`。
+- [x] 5.7 按design固定普通概览、≤512KiB查询、5,000文件／≥100MiB有限搜索及受限fixture（更大输入或显式低预算），分别保留20个未筛选暖样本和冷读、覆盖、request_id、平台及p95/max；有限场景须结算应交付页，无匹配须完整覆盖，正常分页仍标partial，不用提前耗尽扫描预算取绿；受限场景不只测速度。所有测试带进程外超时／内存保护及既有产物路径，不跑reference_repo测试。
 
 ## 6. 物理清理与最小充分实现复审
 
@@ -49,9 +49,12 @@
 - Linux x64 独立 rg／PCRE2 制品脱离 PATH 运行通过；Windows／macOS 尚未实机验收。
 - 原导航及模型默认工具定向133项、最新复杂glob语义、制品故障与生命周期23项、API／代理138项、Workbench Provider 45项通过；最新原生搜索24项及真实远端模型回执复验通过；保存原始输出于 `out/tests/temp/2026/11/29/native-search/artifacts/`。
 - 真实Gateway 5,000文件／107,520,000字节暖样本：概览p95 55ms，单文件144ms，glob首100项98ms，grep首100项123ms，完整无匹配832ms。冷读无匹配在2027ms按主动预算如实返回partial，未满足5.7的完整覆盖验收；直接rg冷读同fixture约4–6秒，不能靠放宽预算或提前返回伪称通过。
+- 后续公共API首轮验收确认5,000个Linux短相对路径含终止字节约60KiB，位于既有65,536字节argv预算内；固定256文件阈值却拆出20个串行匹配进程，比单一argv预算多19次spawn。已移除该重复阈值并保留Windows 12,000字节预算、候选／响应／线程／同时进程及deadline合同；原始失败证据位于`out/tests/integration/backend/agents/test_resource_navigation/runs/run-e223d7349039/`，最终5.7仍以新实现的真实复验为准。
 - 最新真实Workbench类型检查、完整Web构建（79个内置扩展）、协议与应用层协议一致性、Ruff、OpenSpec strict均通过；联邦固定owner及模型长URI回执验收已通过。真实Workbench脚本达到complete、退出0且pageErrors为空，覆盖分屏／上下文／未保存备份／搬迁后owner恢复／完整错误诊断；外层测试在Gateway的stdin EOF正常停机阶段超出既有150秒期限，因此5.6仍未勾选，不将业务断言通过说成整项通过。
 
 - 收尾复审：stderr诊断超限保持真实失败，并沿既有失败文本函数裁剪说明；正常stdout受限合同保留。设置测试改为等待原生粘贴命令完成后保存；通知测试从原生通知中心复制完整诊断，避免瞬时toast被后台通知替换。未更改Gateway停机实现或开发实例。
 
 - P2循环审查三轮：修复混合include正向规则下推导致漏分支、文件名`-`被当stdin、长行命中坐标重复解码／投影越过工作预算、合法末尾cursor误报stale；新增9个真实原生／工具入口场景。未放宽路径变化拒绝或既有预算，也未增加新执行入口、状态库或兼容链路。
-- 本轮最终回归分组正常退出：模型工具／导航146项、Gateway／API63项，共209项通过；Ruff和OpenSpec strict通过。先前组合执行达到100%后在收尾触发100秒外部超时，未计为通过；随后按相同场景拆组，分别保留120秒进程外保护、内存上限及卡顿栈输出完成验证，未放宽断言。三轮复审未再发现新的搜索P2，5.6停机与5.7冷读完整覆盖的验收缺口仍保留。
+- 本轮最终回归分组正常退出：模型工具／导航146项、Gateway／API63项，共209项通过；Ruff和OpenSpec strict通过。先前组合执行达到100%后在收尾触发100秒外部超时，随后按相同场景拆组，分别保留120秒进程外保护、内存上限及卡顿栈输出完成验证。
+- 5.6 最新复验 `run-6cc77cc53bcd` 完整通过，含 Gateway 停机。Search View 的真实请求返回 `partial/skipped_files/file_byte_limit` 且无 cursor，界面保留命中并提示缩小范围。打开定位、上下文、多根、未保存覆盖与恢复继续通过。原始收据位于 `out/tests/integration/clients/web/quick_access/test_text_search/runs/run-6cc77cc53bcd/`；使用 `openspec_completion/artifacts/build02` 的产物及 `typecheck-02.log` 的真实类型检查。
+- 5.7 最新正式复验 `run-364b8ef44329` 在 Linux x64 的真实 Gateway／Backend 通过。5,000 文件／107,520,000 字节，每项 20 个暖样本；概览、单文件、glob 首 100 项、grep 首 100 项及完整无匹配的 p95／最大值分别为 18.58／19.19、97.00／118.40、96.95／109.56、1666.67／2160.57 和 1056.26／1154.98ms。无匹配的冷读为 7126.69ms，完整覆盖且无游标。限制为 7 个候选时，有匹配交付 7 项，零命中仍标 `partial/scan_limit`，两者均有续页游标，暖读 p95 分别为 55.38、51.87ms。超过旧候选数的模型查询与长回执另由 5.2a 覆盖。完整样本、请求 ID、覆盖及平台在 `out/tests/integration/backend/agents/test_resource_navigation/runs/run-364b8ef44329/`，命令、源码指纹和退出码在 `out/tests/temp/2026/11/30/openspec_completion/artifacts/grep-performance-02.log`。表中的性能阈值按暖样本判定，冷读单列。

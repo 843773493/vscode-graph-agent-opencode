@@ -554,15 +554,16 @@ async def test_native_search_budgeted_pages_and_latency(
     small, large = workspace / "search-small", workspace / "search-large"
     small.mkdir()
     large.mkdir()
-    (small / "sample.txt").write_text("needle" + "x" * (400 * 1024))
+    sample = small / "sample.txt"
+    sample.write_text("needle" + "x" * (400 * 1024))
     payload = b"needle\n" + b"x" * (21 * 1024 - 7)
-    for index in range(5000):
-        with (large / f"{index:05}.txt").open("wb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-            if hasattr(os, "posix_fadvise"):
-                os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    corpus = [large / f"{index:05}.txt" for index in range(5000)]
+    for file in corpus:
+        file.write_bytes(payload)
+    if hasattr(os, "posix_fadvise"):
+        for file in [sample, *corpus]:
+            with file.open("rb") as stream:
+                os.fsync(stream.fileno())
     port = integration_ports_for_file(Path(request.node.path)).port(12)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
         boxteam_home=home, artifacts_dir=artifacts / "performance-gateway")
@@ -584,19 +585,37 @@ async def test_native_search_budgeted_pages_and_latency(
                     "search_options": {"content_output": "files_with_matches"}}, 100, 2000, 3000),
                 "no_match": ({"uri": base + "/search-large", "operation": "search", "search_mode": "content", "query": "absent-query",
                     "search_options": {"content_output": "files_with_matches"}}, 0, 2000, 3000),
+                "limited_grep": ({"uri": base + "/search-large", "operation": "search", "search_mode": "content", "query": "needle",
+                    "search_options": {"content_output": "files_with_matches"}, "scan_limit": 7}, 7, 2000, 3000),
+                "limited_no_match": ({"uri": base + "/search-large", "operation": "search", "search_mode": "content", "query": "absent-query",
+                    "search_options": {"content_output": "files_with_matches"}, "scan_limit": 7}, 0, 2000, 3000),
             }
             for name, (query, expected, p95_limit, maximum) in cases.items():
+                files = corpus[:query.get("scan_limit", len(corpus))] if query["uri"].endswith("/search-large") else [sample]
                 rows = []
-                for _index in range(21):
+                for index in range(21):
+                    if index == 0 and hasattr(os, "posix_fadvise"):
+                        for file in files:
+                            with file.open("rb") as stream:
+                                os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                    elif index == 1 and query.get("search_mode") == "content":
+                        # 冷查失败也须继续测量同一份完整语料的暖请求。
+                        for file in files:
+                            file.read_bytes()
                     started = time.perf_counter()
-                    response = await client.post(path, json={**query, "limit": 100, "scan_limit": 50000, "timeout_ms": 10000, "max_bytes": 10 * 1024 * 1024})
+                    response = await client.post(path, json={"limit": 100, "scan_limit": 50000, "timeout_ms": 10000,
+                                                           "max_bytes": 10 * 1024 * 1024, **query})
                     elapsed = (time.perf_counter() - started) * 1000
-                    assert response.status_code == 200, response.text
-                    page = response.json()["data"]
-                    request_id = response.json()["request_id"]
-                    assert response.headers["X-Request-ID"] == request_id
-                    rows.append({"elapsed_ms": elapsed, "entries": len(page["entries"]), "coverage": page["coverage"],
-                        "reason": page["truncation_reason"], "request_id": request_id})
+                    body = response.json()
+                    row = {"elapsed_ms": elapsed, "status": response.status_code,
+                           "request_id": body.get("request_id"), "response_request_id": response.headers.get("X-Request-ID")}
+                    if response.status_code == 200:
+                        page = body["data"]
+                        row.update(entries=len(page["entries"]), coverage=page["coverage"], reason=page["truncation_reason"],
+                                   next_cursor=page["next_cursor"])
+                    else:
+                        row["error"] = body.get("detail")
+                    rows.append(row)
                 warm = [row["elapsed_ms"] for row in rows[1:]]
                 measurements[name] = {"first": rows[0], "warm": rows[1:], "p95_ms": sorted(warm)[math.ceil(.95 * len(warm)) - 1],
                     "max_ms": max(warm), "p95_limit_ms": p95_limit, "max_limit_ms": maximum, "expected_entries": expected}
@@ -604,12 +623,17 @@ async def test_native_search_budgeted_pages_and_latency(
         (artifacts / "native-search-performance.json").write_text(json.dumps({
             "platform": platform.platform(), "files": 5000, "bytes": len(payload) * 5000,
             "cold_method": "fsync + posix_fadvise DONTNEED" if hasattr(os, "posix_fadvise") else "first query; OS cache uncontrolled",
+            "warm_method": "full corpus pre-read before content samples; repeated identical product queries",
             "measurements": measurements}, ensure_ascii=False, indent=2))
         close_gateway_process(gateway)
     for name, measurement in measurements.items():
+        reason = "scan_limit" if name.startswith("limited_") else "entry_limit" if name in {"glob", "grep"} else None
         for row in [measurement["first"], *measurement["warm"]]:
+            assert row["request_id"] and row["request_id"] == row["response_request_id"], (name, row)
+            assert row["status"] == 200, (name, row)
             assert row["entries"] == measurement["expected_entries"], (name, row)
-            assert row["reason"] == ("entry_limit" if name in {"glob", "grep"} else None), (name, row)
-            assert row["coverage"] == ("partial" if name in {"glob", "grep"} else "complete"), (name, row)
+            assert row["reason"] == reason, (name, row)
+            assert row["coverage"] == ("partial" if reason else "complete"), (name, row)
+            assert bool(row["next_cursor"]) is bool(reason), (name, row)
         assert measurement["p95_ms"] <= measurement["p95_limit_ms"], (name, measurement["p95_ms"])
         assert measurement["max_ms"] <= measurement["max_limit_ms"], (name, measurement["max_ms"])

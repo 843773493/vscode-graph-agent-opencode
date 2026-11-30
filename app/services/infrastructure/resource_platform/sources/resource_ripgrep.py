@@ -186,7 +186,10 @@ class Ripgrep:
                *, data: bytes | None = None) -> Iterator[dict]:
         options = request.search_options
         mode = options.content_output if options is not None else "content"
-        arguments = ["--threads", "2", "--no-ignore", "--hidden", "--encoding", "none", "--sort", "path"]
+        arguments = ["--threads", "2", "--no-ignore", "--hidden", "--encoding", "none"]
+        # rg 的 --sort path 会强制单线程；文件命中模式由 owner 按候选顺序结算，允许原生并行。
+        if mode != "files_with_matches":
+            arguments.extend(("--sort", "path"))
         query = request.query
         if options is not None and options.whole_word:
             word = r"\w" if options.word_separators is None else r"[^\s" + re.escape(options.word_separators) + "]"
