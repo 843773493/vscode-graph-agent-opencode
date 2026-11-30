@@ -292,7 +292,7 @@ class ContextSourceVersionsStorageMixin:
             )[0]
             if source_assembly.seal_binding is None:
                 raise RuntimeError("checkpoint-context-state-conflict: 目标 source assembly 缺少 immutable prefix")
-        retained = self._retained_context_source_refs(connection, pending, states, source_assembly)
+        retained, _ = self._context_source_refs_at_cut(connection, pending, states, source_assembly)
         frozen_sources = {} if source_assembly is None else _frozen_source_refs(source_assembly)[0]
         # 冻结 root backing 后接真实 prefix tail，最后保留的精确 revision 才是
         # untracked visible 基准；observed 与 checkpoint 版本不参与这次裁剪。
@@ -408,7 +408,7 @@ class ContextSourceVersionsStorageMixin:
         checkpoint_ns: str,
     ) -> tuple[
         tuple[object, ...], tuple[tuple[object, ...], ...], ContextAssemblySnapshot | None,
-        frozenset[tuple[str, str]],
+        frozenset[tuple[str, str]], frozenset[tuple[str, str]],
     ] | None:
         # owner 检查和读取快照共用本次定位；不跨重建状态读取保留路径或权限结果。
         with self._storage._path_resolver.thread_resolution_scope():
@@ -446,23 +446,26 @@ class ContextSourceVersionsStorageMixin:
                         )[0]
                         if source_assembly.seal_binding is None:
                             raise RuntimeError("checkpoint-context-state-conflict: 目标 source assembly 缺少 immutable prefix")
-                    retained_refs = self._retained_context_source_refs(
+                    retained_refs, rewind_refs = self._context_source_refs_at_cut(
                         connection, pending, states, source_assembly,
+                        include_rewind_candidates=pending[1] == EpochReason.REWIND,
                     )
-                    return tuple(pending), tuple(tuple(row) for row in states), source_assembly, retained_refs
+                    return tuple(pending), tuple(tuple(row) for row in states), source_assembly, retained_refs, rewind_refs
             except RolloutNotMaterializedError:
                 return None
 
-    def _retained_context_source_refs(
+    def _context_source_refs_at_cut(
         self,
         connection: sqlite3.Connection,
         pending: tuple[object, ...],
         states: list[tuple[object, ...]],
         source_assembly: ContextAssemblySnapshot | None,
-    ) -> frozenset[tuple[str, str]]:
-        """由真实 boundary owner 决定已封存来源的 canonical cut membership。"""
+        *,
+        include_rewind_candidates: bool = False,
+    ) -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
+        """裁剪一次来源锚点，返回直接保留的来源、以及须经现行投影对照的回退候选。"""
         if source_assembly is None:
-            return frozenset()
+            return frozenset(), frozenset()
         untracked = {
             strict_text(row[2], field="context_source_control_states.source_id")
             for row in states if row[6] == "untracked" and row[7] is not None
@@ -470,16 +473,21 @@ class ContextSourceVersionsStorageMixin:
         contributions = {
             source.contribution_id: source for source in source_assembly.contributions
         }
-        selected = {
-            entry.ref.ref_id: strict_text(entry.source_revision, field="source-cut.source_revision")
-            for entry in source_assembly.selection
-            if entry.included and entry.ref.ref_type == "request_only"
-            and entry.availability == "available"
-            and (source := contributions.get(entry.contribution_id)) is not None
-            and source.source_binding is not None
-            and (source.source_binding.source_ref in untracked
-                 or is_tool_definition_source(source.source_binding.source_ref))
-        }
+        selected: dict[str, str] = {}
+        retained_ids: set[str] = set()
+        for entry in source_assembly.selection:
+            if (not entry.included or entry.ref.ref_type != "request_only" or entry.availability != "available"
+                    or entry.contribution_id is None):
+                continue
+            source = contributions.get(entry.contribution_id)
+            if source is None or source.source_binding is None:
+                continue
+            source_id = source.source_binding.source_ref
+            if source_id in untracked or is_tool_definition_source(source_id):
+                retained_ids.add(entry.ref.ref_id)
+            elif not include_rewind_candidates:
+                continue
+            selected[entry.ref.ref_id] = strict_text(entry.source_revision, field="source-cut.source_revision")
         frontiers = {
             ref_id: (kind, item_id)
             for ref_id, revision, kind, item_id in connection.execute(
@@ -509,37 +517,44 @@ class ContextSourceVersionsStorageMixin:
         if cut_kind == "complete":
             if pending[6] is not None:
                 raise RuntimeError("source-cut-frontier-conflict: complete cut 不得携带 canonical anchor")
-            return frozenset(selected.items())
-        if cut_kind not in {"before_canonical", "after_canonical"}:
-            raise RuntimeError("source-cut-frontier-conflict: canonical cut kind 非法")
-        anchor_item = strict_text(pending[6], field="source-cut.canonical_cut_item_id")
-        source_view = strict_text(payload.get("source_view_id"), field="source-cut.source_view_id")
-        # cut 锚点属于冻结历史前缀；压缩后未被 Provider 选择的旧 item
-        # 仍可成为合法锚点。来源是否保留由其真实注入前沿决定。
-        ordinals = {
-            strict_text(item_id, field="source-cut.item_id"): strict_non_negative_int(
-                ordinal, field="context_view_items.logical_item_ordinal",
-            )
-            for item_id, ordinal in connection.execute(
-                "SELECT item_id, logical_item_ordinal FROM context_view_items "
-                "WHERE view_id = ? AND visible = 1 AND source_kind = 'canonical'",
-                (source_view,),
-            ).fetchall()
-        }
-        if anchor_item not in ordinals:
-            raise RuntimeError("source-cut-frontier-conflict: anchor 不属于真实 canonical source view")
-        retained = set()
-        for ref_id, (kind, item_id) in frontiers.items():
-            if kind == "start":
-                retained.add((ref_id, selected[ref_id]))
-                continue
-            if item_id not in ordinals:
-                raise RuntimeError("source-cut-frontier-conflict: 来源前沿不属于 canonical source view")
-            # after_canonical 严格位于该 item 之后：inclusive 只保留 anchor
-            # 本身，before 则连 anchor 也排除；两者均不能带回其后注入来源。
-            if ordinals[item_id] < ordinals[anchor_item]:
-                retained.add((ref_id, selected[ref_id]))
-        return frozenset(retained)
+            at_cut = frozenset(selected.items())
+        else:
+            if cut_kind not in {"before_canonical", "after_canonical"}:
+                raise RuntimeError("source-cut-frontier-conflict: canonical cut kind 非法")
+            anchor_item = strict_text(pending[6], field="source-cut.canonical_cut_item_id")
+            source_view = strict_text(payload.get("source_view_id"), field="source-cut.source_view_id")
+            # cut 锚点属于冻结历史前缀；压缩后未被 Provider 选择的旧 item
+            # 仍可成为合法锚点。来源是否保留由其真实注入前沿决定。
+            ordinals = {
+                strict_text(item_id, field="source-cut.item_id"): strict_non_negative_int(
+                    ordinal, field="context_view_items.logical_item_ordinal",
+                )
+                for item_id, ordinal in connection.execute(
+                    "SELECT item_id, logical_item_ordinal FROM context_view_items "
+                    "WHERE view_id = ? AND visible = 1 AND source_kind = 'canonical'",
+                    (source_view,),
+                ).fetchall()
+            }
+            if anchor_item not in ordinals:
+                raise RuntimeError("source-cut-frontier-conflict: anchor 不属于真实 canonical source view")
+            retained = set()
+            for ref_id, (kind, item_id) in frontiers.items():
+                if kind == "start":
+                    retained.add((ref_id, selected[ref_id]))
+                    continue
+                if item_id not in ordinals:
+                    if ref_id in retained_ids:
+                        raise RuntimeError("source-cut-frontier-conflict: 来源前沿不属于 canonical source view")
+                    # 前一次回退可能已裁去重新投影来源的历史锚点。
+                    continue
+                # after_canonical 严格位于该 item 之后：inclusive 只保留 anchor
+                # 本身，before 则连 anchor 也排除；两者均不能带回其后注入来源。
+                if ordinals[item_id] < ordinals[anchor_item]:
+                    retained.add((ref_id, selected[ref_id]))
+            at_cut = frozenset(retained)
+        if not include_rewind_candidates:
+            return at_cut, frozenset()
+        return frozenset(ref for ref in at_cut if ref[0] in retained_ids), at_cut
 
     def _context_source_boundary_cut(
         self,

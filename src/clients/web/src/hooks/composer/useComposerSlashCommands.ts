@@ -12,6 +12,10 @@ import type { Session, SessionCompactResult } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 import { copyTextToClipboard } from "../../utils/clipboard";
 
+const NEW_SESSION_SLASH_COMMANDS = COMPOSER_SLASH_COMMANDS.filter(
+  ({ id }) => id !== "agent" && id !== "model",
+);
+
 export function useComposerSlashCommands({
   input,
   currentSession,
@@ -49,7 +53,7 @@ export function useComposerSlashCommands({
   runGoalCommand: (args: string) => void;
   runSkillUntrackCommand: (args: string) => void;
 }) {
-  const slashCommands = COMPOSER_SLASH_COMMANDS;
+  const slashCommands = currentSession ? COMPOSER_SLASH_COMMANDS : NEW_SESSION_SLASH_COMMANDS;
   const slashQuery = useMemo(() => slashQueryFromInput(input), [input]);
   const matchedSlashCommands = useMemo(
     () => matchingSlashCommands(slashCommands, slashQuery),

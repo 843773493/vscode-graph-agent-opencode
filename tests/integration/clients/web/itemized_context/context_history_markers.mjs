@@ -23,6 +23,8 @@ try {
   await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
+  // 全新浏览器会在工作台恢复后打开欢迎页，先等这次编辑器切换完成。
+  await expect(page.locator('.gettingStartedContainer')).toBeVisible({ timeout: 30_000 });
   await command('workbench.action.closeAllEditors');
   const api = async (path, init = {}) => {
     const receipt = await page.evaluate(async ({ path, init }) => {
@@ -43,16 +45,15 @@ try {
   result.phase = 'create-session';
   const sessionHeader = page.locator('.pane-header').filter({ hasText: /^(会话|Sessions)$/ });
   await sessionHeader.hover();
-  await sessionHeader.getByRole('button', { name: /^(新建会话|New session)$/ }).click();
-  const agentPicker = page.locator('.quick-input-widget');
-  await expect(agentPicker).toContainText(/为新会话选择 Agent|Choose an Agent for the new session/);
-  await expect(agentPicker.locator('.monaco-list-row.focused')).toBeVisible();
   const [createResponse] = await Promise.all([
     page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/sessions'),
-    page.keyboard.press('Enter'),
+    sessionHeader.getByRole('button', { name: /^(新建会话|New session)$/ }).click(),
   ]);
   expect(createResponse.ok()).toBe(true);
+  expect(createResponse.request().postDataJSON()).not.toHaveProperty('agent_id');
+  await expect(page.locator('.quick-input-widget')).toBeHidden();
   const session = (await createResponse.json()).data;
+  expect(session.initial_thread_selection.agent_id).toBeTruthy();
   result.owner = { ...owner, session_id: session.session_id, thread_id: session.thread_id };
   const base = `/api/v1/sessions/${session.session_id}`, threadBase = `${base}/threads/${session.thread_id}`;
   const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${session.thread_id}`;
@@ -300,6 +301,7 @@ try {
     releaseRead();
     await page.unroute(inspectionPattern, holdRead);
   }
+  result.phase = 'narrow-theme-menu';
   const readsBeforeTheme = result.reads.length;
   const dark = () => page.locator('.monaco-workbench').evaluate(element => element.classList.contains('vs-dark'));
   const originalDark = await dark();
@@ -307,7 +309,10 @@ try {
   await command('workbench.action.toggleLightDarkThemes');
   await expect.poll(dark).toBe(!originalDark);
   const narrowMarker = markerElement(cancelledSource).locator('.chat-context-marker');
+  await expect(narrowMarker).toBeVisible();
+  await narrowMarker.scrollIntoViewIfNeeded();
   await narrowMarker.focus();
+  await expect(narrowMarker).toBeFocused();
   await page.keyboard.press('Shift+F10');
   await expect(page.getByRole('menuitem', { name: '查看上下文内容', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');

@@ -23,6 +23,7 @@ from app.services.business.resource_derivations.agents import (
     WORKSPACE_AGENTS_SOURCE_ID,
     agents_content,
 )
+from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
 )
@@ -309,6 +310,12 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
     await _job(case, first["job_id"])
     second = await _send(case, session, "agents-replay-second-input")
     await _job(case, second["job_id"])
+    before_edit = _messages(case.requests()[-1])
+    edit_boundary, = [
+        index for index, message in enumerate(before_edit)
+        if "agents-replay-second-input" in _wire_text([message])
+    ]
+    assert any(MCP_GUIDANCE_SOURCE_ID in _wire_text([message]) for message in before_edit[:edit_boundary])
     saver = case.container.checkpointer
     owner = ContextSourceOwnerKey(session, first["thread_id"])
     historical = {assembly.assembly_id: canonical_json_bytes(assembly.to_dict())
@@ -330,6 +337,11 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
         })
         assert response.status_code == 200, response.text
         await _job(case, response.json()["data"]["job_id"])
+        if original is second:
+            edited = _messages(case.requests()[-1])
+            assert canonical_json_bytes(edited[:edit_boundary]) == canonical_json_bytes(before_edit[:edit_boundary])
+            assert content in _wire_text([edited[edit_boundary]])
+            assert "agents-replay-second-answer" not in _wire_text(edited)
     assert len(restored) == 2
     assert restored[-1].tracking_status == "tracked"
     assert restored[-1].latest_revision is None

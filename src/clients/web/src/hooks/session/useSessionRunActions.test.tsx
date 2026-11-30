@@ -585,19 +585,25 @@ describe("发送消息状态更新", () => {
     expect(pendingRequestsFetches).toBe(0);
   });
 
-  test("未选中会话时发送消息会先创建会话再发送", async () => {
+  test("未选中会话时首发使用后端默认 Agent 和创建回执", async () => {
     // 空工作区首次发消息：currentSession 为空，必须显式创建会话后继续发送。
     let createCalls = 0;
     // 用对象承载被闭包写入的观测值：裸变量会被 TS 的类型收窄判成 null，
     // 这里必须如实反映「闭包内异步赋值」这一契约。
     const observed: { sentSessionId: string | null } = { sentSessionId: null };
-    installGatewayFetch(({ path, method }) => {
+    const createdSelection = {
+      ...selection("ses_created_on_send", "thr_run_actions"),
+      agent_id: "workspace-default",
+      revision: 3,
+    };
+    installGatewayFetch(({ path, method, init }) => {
       if (path === "/api/v1/sessions" && method === "POST") {
         createCalls += 1;
+        expect(JSON.parse(String(init?.body))).not.toHaveProperty("agent_id");
         return apiSuccessResponse({
           session_id: "ses_created_on_send",
           thread_id: "thr_run_actions",
-          initial_thread_selection: selection("ses_created_on_send", "thr_run_actions"),
+          initial_thread_selection: createdSelection,
           workspace_id: OWNER_A.workspaceId,
           title: "新会话",
           created_at: "2026-07-20T00:00:00Z",
@@ -605,6 +611,7 @@ describe("发送消息状态更新", () => {
         });
       }
       if (path === "/api/v1/sessions/ses_created_on_send/threads/thr_run_actions/messages" && method === "POST") {
+        expect(JSON.parse(String(init?.body)).selection_revision).toBe(createdSelection.revision);
         observed.sentSessionId = "ses_created_on_send";
         return apiSuccessResponse({
           message_id: "msg_created_on_send",

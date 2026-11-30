@@ -49,7 +49,6 @@ interface SessionCatalogActionsInput extends Pick<
     folderId?: string | null,
     options?: SessionCreationOptions,
   ) => Promise<Session>;
-  chooseNewSessionAgent?: (workspaceId: string) => Promise<string | undefined>;
   openWorkspaceSession: (workspaceId: string, sessionId: string) => Promise<void>;
   removeGatewayWorkspace: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest, force?: boolean) => Promise<void>;
   deleteSession: (sessionId: string, workspaceId?: string | null) => Promise<void>;
@@ -81,7 +80,6 @@ export function useSessionCatalogActions({
 
   activateGatewayWorkspace,
   createSession,
-  chooseNewSessionAgent,
   openWorkspaceSession,
   removeGatewayWorkspace,
   deleteSession,
@@ -118,16 +116,13 @@ export function useSessionCatalogActions({
 
   const creationAttempt = useRef<{ identity: string; operationId: string }>();
   const createInWorkspace = async (workspaceId: string, folderId?: string) => {
-    const intent = readSessionSelectionIntent();
-    const agentId = await chooseNewSessionAgent?.(workspaceId);
-    if (intent !== readSessionSelectionIntent() || chooseNewSessionAgent && !agentId) return;
     if (workspaceId !== activeGatewayWorkspaceId) await activateGatewayWorkspace(workspaceId);
-    const identity = JSON.stringify([workspaceId, folderId, agentId]);
+    const identity = JSON.stringify([workspaceId, folderId]);
     const attempt = creationAttempt.current?.identity === identity ? creationAttempt.current
       : { identity, operationId: crypto.randomUUID() };
     creationAttempt.current = attempt;
     try {
-      await createSession(DEFAULT_SESSION_TITLE, workspaceId, folderId, { agent_id: agentId, operation_id: attempt.operationId });
+      await createSession(DEFAULT_SESSION_TITLE, workspaceId, folderId, { operation_id: attempt.operationId });
     } catch (error) {
       if (creationAttempt.current === attempt && error instanceof HttpRequestError && [400, 404, 422].includes(error.status)) {
         creationAttempt.current = undefined;

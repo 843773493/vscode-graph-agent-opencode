@@ -163,14 +163,13 @@ export function useSessionRunActions({
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState, receiveExecutionSteer]);
-  const pendingCreation = useRef<{ workspace: string; agent?: string; key: string }>();
+  const pendingCreation = useRef<{ workspace: string; key: string }>();
   const sendMessage = useCallback(
     async (
       content: string,
       attachments: AttachmentRef[] = [],
       queueDispatchPolicy: QueueDispatchPolicy = "after_execution",
       executionId?: string,
-      newSessionAgentId?: string,
     ) => {
       if (executionId !== undefined) {
         if (!currentSession || !currentSessionGatewayWorkspaceId || !submissionThread) throw new Error("补充输入缺少精确执行归属");
@@ -188,12 +187,11 @@ export function useSessionRunActions({
         activeSession = currentSession;
         selection = threadSelection;
       } else {
-        if (pendingCreation.current?.workspace !== activeSessionGatewayWorkspaceId
-          || pendingCreation.current.agent !== newSessionAgentId) {
-          pendingCreation.current = { workspace: activeSessionGatewayWorkspaceId, agent: newSessionAgentId, key: crypto.randomUUID() };
+        if (pendingCreation.current?.workspace !== activeSessionGatewayWorkspaceId) {
+          pendingCreation.current = { workspace: activeSessionGatewayWorkspaceId, key: crypto.randomUUID() };
         }
         const created = await createSession(DEFAULT_SESSION_TITLE, activeSessionGatewayWorkspaceId, undefined,
-          { agent_id: newSessionAgentId, operation_id: pendingCreation.current.key });
+          { operation_id: pendingCreation.current.key });
         activeSession = created;
         selection = created.initial_thread_selection;
         pendingCreation.current = undefined;

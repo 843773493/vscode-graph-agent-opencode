@@ -46,7 +46,6 @@ export interface AppContextType {
     attachments?: AttachmentRef[],
     queueDispatchPolicy?: QueueDispatchPolicy,
     executionId?: string,
-    newSessionAgentId?: string,
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   clearPendingRequests: () => Promise<void>;

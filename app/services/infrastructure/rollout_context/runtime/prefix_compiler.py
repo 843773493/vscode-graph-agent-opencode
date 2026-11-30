@@ -97,6 +97,80 @@ def source_contributions(batch: PendingContextSourceBatch) -> tuple[ContextContr
     return tuple(contributions)
 
 
+def _same_rewind_source(old: SourceModelBlock, current: SourceModelBlock) -> bool:
+    # 两种操作都提供同一份完整有效状态；版本更新、替换关系和追踪仍须相同。
+    return old == current or (
+        old.representation == "full"
+        and {old.operation, current.operation} == {"activate", "restore"}
+        and replace(old, operation=current.operation) == current
+    )
+
+
+def _rewind_prefix(
+    frames: list[ProviderProfileItemFrame],
+    retained_frames: tuple[ProviderProfileItemFrame, ...],
+    retained_refs: frozenset[tuple[str, str]],
+    new_source_start: int,
+) -> tuple[list[ProviderProfileItemFrame], int, int]:
+    """在封存顺序中复用仍有效的连续帧，直到首个变化的消息。"""
+    if not frames or not retained_frames or frames[0].role != retained_frames[0].role:
+        return frames, new_source_start, 0
+    canonical = iter(index for index, frame in enumerate(frames) if frame.item_refs[0].ref_type == "canonical_item")
+    sources = {
+        frame.item_refs[0]: index for index, frame in enumerate(frames)
+        if frame.role == "user" and frame.source_protocol is not None
+    }
+    prefix: list[ProviderProfileItemFrame] = []
+    used: set[int] = set()
+    for ordinal, old in enumerate(retained_frames, start=1):
+        if old.ordinal != ordinal:
+            break
+        if old.role == "system":
+            if old.frame_bytes() != frames[0].frame_bytes():
+                break
+            used.add(0)
+            prefix.append(frames[0])
+            continue
+        if old.item_refs[0].ref_type == "canonical_item":
+            index = next(canonical, None)
+            if index is None:
+                break
+            current = frames[index]
+            if (current.item_refs, current.role, current.payload_kind, current.content) != (
+                old.item_refs, old.role, old.payload_kind, old.content,
+            ):
+                break
+            indices = [index]
+        else:
+            if old.source_protocol is None or any(
+                (ref.ref_id, ref.source_revision) not in retained_refs for ref in old.item_refs
+            ):
+                break
+            indices = []
+            blocks = []
+            members = ()
+            while len(members) < len(old.item_refs):
+                index = sources.get(old.item_refs[len(members)])
+                if index is None or index in used or frames[index].source_protocol != old.source_protocol:
+                    break
+                indices.append(index)
+                members += frames[index].item_refs
+                blocks.extend(parse_source_blocks(frames[index].content, expected_version=old.source_protocol))
+            if members != old.item_refs or not all(
+                _same_rewind_source(left, right)
+                for left, right in zip(parse_source_blocks(old.content, expected_version=old.source_protocol), blocks, strict=True)
+            ):
+                break
+        used.update(indices)
+        prefix.append(old)
+    remaining = [frame for index, frame in enumerate(frames) if index not in used]
+    return (
+        prefix + remaining,
+        len(prefix) + sum(index not in used for index in range(new_source_start)),
+        len(prefix),
+    )
+
+
 def compile_prefix_context(
     plan: ContextRequestPlan,
     items: Sequence[CanonicalItemRecord],
@@ -112,6 +186,7 @@ def compile_prefix_context(
     transition: PendingPrefixEpochTransition | None = None,
     retained_source_assembly: ContextAssemblySnapshot | None = None,
     retained_source_refs: frozenset[tuple[str, str]] = frozenset(),
+    rewind_source_refs: frozenset[tuple[str, str]] = frozenset(),
     retained_source_bodies: Mapping[str, object] | None = None,
     notice_acceptance: RuntimeNoticeAcceptanceRef | None = None,
     allow_provider_reprojection: bool = False,
@@ -152,6 +227,13 @@ def compile_prefix_context(
         state = previous_binding.prefix.state
     rebuilding = not state.epoch_applied and not provider_reprojection
     source_rebuild = transition is not None and transition.reason in {EpochReason.REWIND, EpochReason.COMPACTION}
+    rewind_binding = None
+    if state.epoch.reason == EpochReason.REWIND and rebuilding and retained_source_assembly is not None:
+        retained_binding = retained_source_assembly.seal_binding
+        if (retained_binding is not None
+                and retained_binding.prefix.state.provider_profile == provider_profile
+                and retained_binding.prefix.state.tool_compatibility_key == compatibility_key):
+            rewind_binding = retained_binding
     if rebuilding and not source_rebuild and previous_binding is not None and not initial_assembly:
         # ToolSet/notice rebase 不修改 source 状态；已封存的 untracked 用户来源仍属于
         # 当前 owner 的有效上下文。复用真实 selection/frame，不重新观察来源。
@@ -257,6 +339,14 @@ def compile_prefix_context(
         selected_identities.extend(identity for _, identity in candidates.values())
         root = compile_root_item(state, [candidate for candidate, _ in candidates.values()])
         if root is not None:
+            old_root = None if rewind_binding is None else rewind_binding.root
+            if (old_root is not None and old_root.source_protocol == root.source_protocol
+                    and len(old_root.sources) == len(root.sources)
+                    and all(_same_rewind_source(old, current) for old, current in zip(
+                        parse_source_blocks(old_root.content, expected_version=old_root.source_protocol),
+                        parse_source_blocks(root.content, expected_version=root.source_protocol), strict=True,
+                    ))):
+                root = replace(root, content=old_root.content)
             frames.append(ProviderProfileItemFrame(
                 1, provider_profile, "system", "text", root.content,
                 (AppendedItemRef(
@@ -441,6 +531,26 @@ def compile_prefix_context(
     # 仅合并本次新增的来源；继承或携带的封存 frame 保持自己的消息边界。
     if source_message_grouping not in {"aggregate", "separate"}:
         raise ValueError("context.source_messages.grouping 必须是 aggregate 或 separate")
+    if rewind_binding is not None:
+        frames, new_source_start, reused_count = _rewind_prefix(
+            frames, rewind_binding.prefix.state.frames, rewind_source_refs, new_source_start,
+        )
+    else:
+        reused_count = 0
+    if reused_count:
+        frames = [
+            frame if frame.ordinal == ordinal else replace(frame, ordinal=ordinal)
+            for ordinal, frame in enumerate(frames, start=1)
+        ]
+        wire_identities = [
+            ("canonical_item" if ref.ref_type == "canonical_item" else "request_only", ref.ref_id, plan.thread_id)
+            for frame in frames[:reused_count] if frame.role != "system" for ref in frame.item_refs
+        ]
+        ranked = set(wire_identities)
+        root_count = len(root.sources) if root is not None else 0
+        selected_identities[root_count:] = wire_identities + [
+            identity for identity in selected_identities[root_count:] if identity not in ranked
+        ]
     new_sources = frames[new_source_start:]
     if source_message_grouping == "aggregate" and len(new_sources) > 1:
         grouped = replace(

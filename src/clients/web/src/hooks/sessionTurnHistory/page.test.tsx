@@ -173,6 +173,41 @@ describe("指定 Turn 的真实 history reader", () => {
     expect(harness.timeline().afterCursor).toBe("after-anchor");
   });
 
+  test("历史在定位响应回来前推进，重新读取同一目标后才交付原文", async () => {
+    const original: TurnMessageLocationDTO = { turn_id: "turn-found", role: "user", content: "原文",
+      reference: { item_id: "item-found", content_hash: "opaque", start_codepoint: 0, end_codepoint: 2 } };
+    const first = deferredHistory();
+    const reached = deferredHistory();
+    const fresh = { source_view_id: HISTORY_SOURCE_BINDING.source_view_id, source_view_revision: 2 };
+    let attempts = 0;
+    const harness = aroundHarness(9152, () => {
+      const page = aroundPage("turn-found", { located_message: original });
+      if (++attempts === 1) { reached.resolve(new Response()); return first.promise; }
+      return aroundResponse({ ...page, ...fresh, items: page.items.map(turn => ({ ...turn, ...fresh })) });
+    });
+
+    const result = harness.load("turn-found", undefined, original.reference);
+    await reached.promise;
+    harness.replaceTimeline({ ...harness.timeline(), historyViewRevision: 2 });
+    first.resolve(aroundResponse(aroundPage("turn-found", { located_message: original })));
+    await expect(result).resolves.toEqual(original);
+    expect(harness.requests).toHaveLength(2);
+    expect(harness.requests[1].body).toEqual(harness.requests[0].body);
+    expect(harness.timeline().orderedTurnIds).toEqual(["turn-found"]);
+    expect(harness.timeline().loadingBefore).toBe(false);
+    expect(harness.timeline().loadingAfter).toBe(false);
+  });
+
+  test("重读仍落后时只结束本次定位，并保留已显示的历史", async () => {
+    const harness = aroundHarness(9153, () => aroundResponse(aroundPage("turn-found")));
+    const previous = { ...applyTurnHistoryPage(harness.timeline(), aroundPage("turn-current"), "around"), historyViewRevision: 2 };
+    harness.replaceTimeline(previous);
+
+    await expect(harness.load("turn-found")).rejects.toThrow("定位期间会话历史再次更新");
+    expect(harness.requests).toHaveLength(2);
+    expect(harness.timeline()).toEqual(previous);
+  });
+
   test("后一次跳转取消前一次，迟到成功不能回写旧目标", async () => {
     const first = deferredHistory();
     let markFirstReached!: () => void;

@@ -8,6 +8,10 @@ import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+const clipboardDomConstructors = ["HTMLElement", "HTMLInputElement", "HTMLTextAreaElement"] as const;
+const originalClipboardDom = clipboardDomConstructors.map(
+  name => Object.getOwnPropertyDescriptor(globalThis, name),
+);
 
 test("停止跟踪命令消费输入并转交原始参数，不进入模型发送链路", () => {
   let input = '/skill-untrack "review skill" child-thread';
@@ -44,31 +48,43 @@ afterEach(() => {
     Reflect.deleteProperty(navigator, "clipboard");
   }
   restoreGlobalDescriptor("document", originalDocument);
+  clipboardDomConstructors.forEach((name, index) => restoreGlobalDescriptor(name, originalClipboardDom[index]));
 });
 
 /** 测试环境没有 DOM；用最小假 document 驱动 utils/clipboard 的兼容复制路径。 */
-function installFakeDocument(): { copied: number } {
-  const state = { copied: 0 };
-  const textarea = {
-    value: "",
-    style: { position: "", left: "", top: "" },
-    setAttribute: () => undefined,
-    focus: () => undefined,
-    select: () => undefined,
-    remove: () => undefined,
-  };
+function installFakeDocument() {
+  const copied: string[] = [];
+  class Element {
+    isConnected = true;
+    focus() { activeElement = this; }
+  }
+  class TextArea extends Element {
+    value = "";
+    style = { position: "", left: "", top: "" };
+    setAttribute() {}
+    select() {}
+    remove() { this.isConnected = false; }
+  }
+  const focused = new Element();
+  let activeElement: Element = focused;
+  const textarea = new TextArea();
+  const constructors = [Element, class Input extends Element {}, TextArea];
+  clipboardDomConstructors.forEach((name, index) => {
+    Object.defineProperty(globalThis, name, { configurable: true, value: constructors[index] });
+  });
   Object.defineProperty(globalThis, "document", {
     configurable: true,
     value: {
+      get activeElement() { return activeElement; },
       createElement: () => textarea,
       body: { appendChild: () => undefined },
       execCommand: (command: string) => {
-        if (command === "copy") state.copied += 1;
+        if (command === "copy" && activeElement === textarea) copied.push(textarea.value);
         return true;
       },
     },
   });
-  return state;
+  return { copied, focused, textarea };
 }
 
 describe("Composer /new 命令", () => {
@@ -318,7 +334,9 @@ describe("Composer /copy 命令的剪贴板唯一实现", () => {
       await Promise.resolve();
     });
 
-    expect(documentState.copied).toBe(1);
+    expect(documentState.copied).toEqual(["最近一条助手回复"]);
+    expect(document.activeElement).toBe(documentState.focused);
+    expect(documentState.textarea.isConnected).toBe(false);
     expect(notice).toBe("已复制最近助手回复");
     renderer?.unmount();
   });

@@ -29,6 +29,11 @@
 - **WHEN** 同一 sealed assembly 因 Provider transport 或进程恢复而重试
 - **THEN** 系统复用已封存的 item 顺序和 Provider serialization，不重新投影、合并或格式化上下文
 
+#### Scenario: 回退保留目标检查点的有效请求前缀
+
+- **WHEN** 回退开启新 prefix epoch，且目标检查点引用的封存 assembly 与本次请求使用相同 Provider profile 和 ToolSet 兼容键
+- **THEN** 系统沿目标 assembly 的发送顺序复用仍有效的连续前缀，从第一条不再有效的帧开始重建。仍在回退边界内且来源版本、正文、角色、追踪和替换关系均相同的帧保持原字节与消息分组，包括由已冻结资源派生的 MCP 指引。等价的完整 root 保留原封装，内部 epoch 原因不触发 `activate` 到 `restore` 的改写。已移除或确实变化的来源仍按原生命周期规则处理，旧 assembly 保持不可变。
+
 #### Scenario: 稳定前缀校验失败
 
 - **WHEN** 新 assembly 的父前缀长度、hash 或逐字节内容与已提交父 assembly 不一致

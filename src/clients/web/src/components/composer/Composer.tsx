@@ -170,12 +170,9 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const hasContent = input.trim().length > 0
     || attachments.length > 0
     || selectedBrowserElements.length > 0;
-  const [draftAgent, setDraftAgent] = useState<{ workspace: string | null; agent: string }>();
   const selection = state.threadSelection?.session_id === currentSessionId
     && state.threadSelection?.thread_id === selectedThreadId ? state.threadSelection : null;
-  const currentAgent = currentSessionId ? selection?.agent_id
-    : draftAgent && draftAgent.workspace === currentWorkspaceId ? draftAgent.agent
-    : state.agents.find(agent => agent.workspace_default)?.agent_id;
+  const currentAgent = selection?.agent_id;
   const currentAgentConfig = state.agents.find(
     (agent) => agent.agent_id === currentAgent,
   );
@@ -190,8 +187,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const selectionKey = currentSessionId ? currentSessionCacheKey : null;
   const planSelection = useSyncExternalStore(observePlanSelection, () => planSelectionStatus(selectionKey));
   const agentInvalid = Boolean(state.agents.length && currentAgent && !currentAgentConfig);
-  const selectionBlocked = Boolean(planSelection) || planInvalid || !currentAgentConfig
-    || Boolean(currentSessionId && !selection);
+  const selectionBlocked = Boolean(currentSessionId && (planSelection || planInvalid || !currentAgentConfig || !selection));
   const defaultQueueDispatchPolicy =
     state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
   const currentView =
@@ -358,8 +354,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     let targetSession = state.currentSession;
     const targetWorkspaceId = currentWorkspaceId;
     if (!targetSession) {
-      targetSession = await createSession(objective.slice(0, 80), currentWorkspaceId ?? undefined, undefined,
-        { agent_id: currentAgent });
+      targetSession = await createSession(objective.slice(0, 80), targetWorkspaceId ?? undefined);
     }
     const targetThreadId = targetSession.thread_id;
     if (!targetThreadId) throw new Error("Goal 目标会话缺少 main Thread 身份");
@@ -540,7 +535,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
       })),
       queueDispatchPolicy,
       executionId,
-      currentSessionId ? undefined : currentAgent,
     ).catch((error: unknown) => {
       const latestSubmission = inFlightSubmissionRef.current === submission;
       if (latestSubmission) {
@@ -698,10 +692,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const handleAgentSelect = (agentId: string) => {
     setAgentMenuOpen(false);
     setAttachmentError("");
-    if (!currentSessionId) {
-      setDraftAgent({ workspace: currentWorkspaceId, agent: agentId });
-      return;
-    }
     if (!selectionKey) return;
     void withPlanSelection(selectionKey, () => switchAgent(agentId)).catch((error: unknown) => {
       // 切换失败必须让用户看得见：写进 Composer 本地错误区，同时 AppProvider
@@ -942,7 +932,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
               </div>
               <div className="composer-actions-right">
                 <div className="composer-actions-row sessions-chat-config-toolbar">
-                  <ComposerAgentControl
+                  {currentSessionId && <ComposerAgentControl
                     controlRef={agentMenuRef}
                     agents={state.agents}
                     currentAgent={currentAgent}
@@ -958,7 +948,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
                       setAgentMenuOpen(false);
                       onManageConfiguration('agents', currentAgent, undefined, true);
                     } : undefined}
-                  />
+                  />}
                   {currentSessionId && <ComposerModelControl name={plan?.name ?? currentPlanId ?? undefined}
                     isAgentDefault={currentPlanId === agentDefaultPlanId} invalid={planInvalid}
                     pending={!selection || planSelection === "pending"} unconfirmed={planSelection === "unconfirmed"} onOpen={handleModelPicker} />}

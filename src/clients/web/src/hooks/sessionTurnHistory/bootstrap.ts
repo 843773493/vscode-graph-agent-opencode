@@ -6,6 +6,7 @@ import { cloneMaps } from "../../state/appStateMaps";
 import { mergeThreadSelection, replaceSessionMetadata } from "../../state/session/sessions";
 import {
   syncActiveJobConversation,
+  writePendingList,
   writePendingSnapshot,
 } from "../../state/conversations";
 import {
@@ -145,13 +146,14 @@ export function useTurnBootstrap({
           status: "已从本地缓存恢复会话",
         };
       }
+      const previousTimeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
       const timeline = shouldLoadInitialHistory && !cachedTimeline?.restoredFromCache
-        // 重建历史窗口不能清空同一 Session 已确认的不可变 owner，否则跳转控件会重挂载。
+        // 清空历史窗口时保留已确认的 owner 与 epoch，供 bootstrap 识别真实回退。
         ? { ...createSessionTurnTimeline(sessionCacheKey),
-            threadId: timelineForScope(previous.turnTimelinesBySession, sessionCacheKey).threadId }
+            threadId: previousTimeline.threadId, projectionEpoch: previousTimeline.projectionEpoch }
         : isNewScope && !hasVisitedScope && !cachedTimeline?.restoredFromCache
           ? createSessionTurnTimeline(sessionCacheKey)
-          : timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          : previousTimeline;
       return {
         ...previous,
         turnTimelinesBySession: writeTurnTimelineCache(
@@ -202,6 +204,15 @@ export function useTurnBootstrap({
             next.threadSelection = mergeThreadSelection(next.threadSelection, selection);
           }
           const timeline = timelineForScope(next.turnTimelinesBySession, sessionCacheKey);
+          if (timeline.projectionEpoch !== null && bootstrap.projection_epoch > timeline.projectionEpoch) {
+            // 当前 view 变更后，旧终态不能再从实时覆盖层补进时间线。
+            // 当前最新 Turn 与仍待处理的消息继续由各自的权威快照接管。
+            const pending = next.pendingConversations.get(sessionCacheKey) ?? [];
+            writePendingList(next.pendingConversations, sessionId, pending.filter(conversation =>
+              conversation.threadId !== bootstrap.thread_id || conversation.pending || !conversation.jobId
+              || conversation.jobId === bootstrap.latest_turn?.job_id
+            ), sessionCacheKey);
+          }
           next.turnTimelinesBySession = writeTurnTimelineCache(
             next.turnTimelinesBySession,
             sessionCacheKey,

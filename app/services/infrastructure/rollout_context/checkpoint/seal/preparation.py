@@ -634,6 +634,7 @@ def freeze_registered_context(
                     transition=transition,
                     retained_source_assembly=retained,
                     retained_source_refs=retained_refs,
+                    rewind_source_refs=rebuild.rewind_source_refs if rebuild is not None else frozenset(),
                     retained_source_bodies=retained_bodies,
                     provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
                     notice_acceptance=notice_acceptance,

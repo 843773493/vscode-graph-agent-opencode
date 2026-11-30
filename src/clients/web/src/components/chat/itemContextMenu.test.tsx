@@ -56,9 +56,11 @@ describe("Item 原生菜单接线", () => {
     Object.assign(value, { turnId: "turn-tools", threadId: "thread-tools", sourceViewId: "view-tools", sourceViewRevision: 17 });
     value.responseItems = [
       { id: "call", kind: "tool_call", projection: "detail", status: "completed", tool_name: "inspect",
-        tool_call_id: "tool-1", arguments: '{"path":"a.ts"}', source: { message_sequence: 1, item_id: "item-call" } },
+        tool_call_id: "tool-1", arguments: '{"path":"a.ts"}',
+        source: { message_sequence: 1, item_id: "item-call", model_call_id: "model-call" } },
       { id: "result", kind: "tool_result", projection: "detail", status: "completed", tool_name: "inspect",
-        tool_call_id: "tool-1", result: "完整工具结果", source: { message_sequence: 2, item_id: "item-result" } },
+        tool_call_id: "tool-1", result: "完整工具结果",
+        source: { message_sequence: 2, item_id: "item-result", model_call_id: "model-call" } },
       ...value.responseItems!,
     ];
     const fork = mock(() => {});

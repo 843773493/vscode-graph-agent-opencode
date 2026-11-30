@@ -16,7 +16,6 @@ import { resolveAgentSessionsPreferences } from '../../../web/src/state/uiSettin
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { getSession } from '../../../web/src/api.js';
-import { listAgents } from '../../../web/src/api/workspace.js';
 import { isSessionUnavailableError } from '../../../web/src/api/session/sessions.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { AddRemoteGatewayConnectionRequest, GatewayRuntimeGroupRequest, GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
@@ -26,7 +25,6 @@ import type { IEditorGroupsService } from '../../upstream/src/vs/workbench/servi
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IStorageService, WillSaveStateReason } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
-import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { DeferredPromise } from '../../upstream/src/vs/base/common/async.js';
 import { ThreadInput } from '../threadInput.js';
 import { ThreadPane, type ThreadEditorOptions } from '../threadPane.js';
@@ -42,11 +40,10 @@ import { workspaceActionCommands, type WorkspaceActionHandlers } from '../search
 import { sessionActionCommands, type SessionAction, type SessionActionHandlers } from '../search/sessionActions.js';
 import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/useSessionForkDialog.js';
 
-function NavigationView({ editors, groups, notifications, storage, commands, quick, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal }: {
+function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal }: {
   editors: IEditorService; groups: IEditorGroupsService; notifications: INotificationService;
   storage: IStorageService;
   commands: ICommandService;
-  quick: IQuickInputService;
   bindWorkspaceActions: (actions?: WorkspaceActionHandlers) => void;
   bindSessionActions: (actions?: SessionActionHandlers) => void;
   bindGatewayActions: (actions?: GatewayNavigationActions) => void;
@@ -223,23 +220,10 @@ function NavigationView({ editors, groups, notifications, storage, commands, qui
     const listener = editors.onDidActiveEditorChange(update);
     return () => listener.dispose();
   }, [editors, groups, setActiveSession, clearActiveSession, reportError, selectionIntent]);
-  const chooseNewSessionAgent = async (workspaceKey: string) => {
-    const intent = selectionIntent.current;
-    const target = requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, workspaceKey);
-    const agents = await listAgents(0, target);
-    if (selectionIntent.current !== intent) return undefined;
-    if (!agents.length) throw new Error(t('navigation.sessions.noAgents'));
-    const items = agents.map(agent => ({ agent, label: agent.name, detail: agent.description ?? undefined,
-      description: agent.agent_id }));
-    const chosen = await quick.pick(items, { title: t('navigation.sessions.chooseAgent'),
-      placeHolder: target.name, matchOnDescription: true, matchOnDetail: true,
-      activeItem: items.find(item => item.agent.workspace_default) });
-    return chosen?.agent.agent_id;
-  };
   const actions = useSessionCatalogActions({ apiPort: 0, activeGatewayWorkspaceId: state.activeGatewayWorkspaceId,
     activeSessionId: state.currentSession?.session_id ?? null,
     gatewayWorkspaces: state.gatewayWorkspaces, confirm, setStatus, onError: reportError, sessionCatalogOutboxRuntime: runtime.catalog, activateGatewayWorkspace: runtime.activateGatewayWorkspace,
-    createSession: runtime.createSession, chooseNewSessionAgent, openWorkspaceSession: openSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
+    createSession: runtime.createSession, openWorkspaceSession: openSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
     deleteSession: runtime.deleteSession, renameSession: runtime.renameSession, forkSessionContext: runtime.forkSessionContext,
     readSessionSelectionIntent: () => runtime.selectionIntentRef.current, setSessionParent: runtime.setSessionParent,
     onForkCreated: async (_source, result, intent, title) => {
@@ -360,7 +344,7 @@ export class NavigationSurface {
   private actionsReady?: DeferredPromise<WorkspaceActionHandlers>;
   private sessionActions?: SessionActionHandlers;
   private sessionActionsReady?: DeferredPromise<SessionActionHandlers>;
-  constructor(container: HTMLElement, editors: IEditorService, groups: IEditorGroupsService, notifications: INotificationService, storage: IStorageService, commands: ICommandService, quick: IQuickInputService,
+  constructor(container: HTMLElement, editors: IEditorService, groups: IEditorGroupsService, notifications: INotificationService, storage: IStorageService, commands: ICommandService,
     onDiagnostic?: (message: string) => void) {
     this.surface = new ReactSurface(container, [...productStyles, style], onDiagnostic);
     const bindWorkspaceActions = (actions?: WorkspaceActionHandlers) => {
@@ -377,7 +361,7 @@ export class NavigationSurface {
     };
     const bindNavigationActions = (actions?: SessionNavigationActions) => { this.navigationActions = actions; };
     this.render = (catalogReveal = this.catalogReveal) => { this.catalogReveal = catalogReveal; this.surface.render(<WarmConfirmProvider><NavigationView editors={editors} groups={groups}
-      notifications={notifications} storage={storage} commands={commands} quick={quick} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
+      notifications={notifications} storage={storage} commands={commands} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
       bindGatewayActions={bindGatewayActions} bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal} /></WarmConfirmProvider>); };
     this.render();
   }

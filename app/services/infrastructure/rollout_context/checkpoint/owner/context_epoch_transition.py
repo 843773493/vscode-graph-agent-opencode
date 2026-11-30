@@ -32,7 +32,7 @@ class ContextEpochTransitionOwnerMixin:
         )
         if rows is None:
             return None
-        pending, states, source_assembly, retained_refs = rows
+        pending, states, source_assembly, retained_refs, rewind_refs = rows
         return ContextSourceRebuildState(
             transition=PendingPrefixEpochTransition(
                 transition_id=strict_text(pending[0], field="transition_id"),
@@ -41,6 +41,7 @@ class ContextEpochTransitionOwnerMixin:
             states=tuple(_state_from_row(row) for row in states),
             source_assembly=source_assembly,
             retained_source_refs=retained_refs,
+            rewind_source_refs=rewind_refs,
         )
 
 

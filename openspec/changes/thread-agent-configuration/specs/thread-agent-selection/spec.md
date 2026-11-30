@@ -1,6 +1,6 @@
 ## Purpose
 
-让用户在创建会话时通过选择 Agent 开始任务，并让同一会话里的每个 Thread 独立持有 Agent 与模型方案。共同的受理规则覆盖 Composer、协作委派、上下文分支和后台触发，保障改选、失败重试与执行历史各自的语义。
+让用户使用目标工作区的默认 Agent 直接开始任务，并让同一会话里的每个 Thread 独立持有 Agent 与模型方案。共同的受理规则覆盖 Composer、协作委派、上下文分支和后台触发，保障改选、失败重试与执行历史各自的语义。
 
 ## ADDED Requirements
 
@@ -26,8 +26,8 @@
 
 fork 到同会话 SHALL 复制实际来源 Thread 当前选择，fork 到另一已有会话 SHALL 复制目标会话主 Thread 选择。同会话须同时匹配真实存储域和 Session 身份。仅复制历史时，旧 ID 失效仍允许完成该类 fork 和后续改选。fork 新会话 SHALL 按实际来源 Thread 的 Agent 在目标工作区解析默认方案；用户明确选择目标 Agent 时优先采用。显式目标 Agent 只用于新 Session。若源 Agent 在目标不可用且未显式选择目标 Agent，SHALL 在目标可重选的阶段报告冲突，保持原来源和目标，不生成半成品 Thread。所有 fork 保留原上下文归属和历史证据。已受理的新建与 fork 恢复均复用冻结输入。
 
-#### Scenario: 选择 Agent 后首次发送
-- **WHEN** 用户在新会话选择非默认 Agent 并立即发消息
+#### Scenario: API 显式指定 Agent 后首次发送
+- **WHEN** API 调用方创建会话时指定合法的非默认 Agent，然后按创建回执发送消息
 - **THEN** 创建结果和第一条受理消息采用该 Agent 与其有效默认方案；创建重试中即使默认已改变也不重新解析
 
 #### Scenario: 创建成功但回执丢失

@@ -391,7 +391,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
     act(() => renderer.unmount());
   });
 
-  test("active Job 没有 queued request 时保留乐观 replay 提示", async () => {
+  test.each([1, 2])("bootstrap epoch %i 只在回退时移除旧终态并保留乐观 replay", async (epoch) => {
     const apiPort = 9113;
     const activeJobId = "job_replay_active";
     installWindow(apiPort);
@@ -404,7 +404,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       userMessage: {
         message_id: "msg_replay_active",
         session_id: SESSION_ID,
-        thread_id: "thr_018f0000000070008000000000000001",
+        thread_id: THREAD_ID,
         role: "user",
         content: "请重新生成",
         attachments: [],
@@ -423,7 +423,20 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       pending: true,
       source: "pending",
     };
-    currentState.pendingConversations.set(SCOPE_KEY, [optimisticReplay]);
+    const failedTurn = {
+      ...optimisticReplay,
+      conversationId: "msg_replaced",
+      jobId: "job_replaced",
+      turnId: "turn_replaced",
+      userMessage: null,
+      status: "error",
+      turnStatus: "failed",
+      pending: false,
+    } satisfies ConversationView;
+    currentState.turnTimelinesBySession.set(SCOPE_KEY, {
+      ...createSessionTurnTimeline(SCOPE_KEY), projectionEpoch: 1, threadId: THREAD_ID,
+    });
+    currentState.pendingConversations.set(SCOPE_KEY, [optimisticReplay, failedTurn]);
     globalThis.fetch = Object.assign(
       async (...args: Parameters<typeof fetch>) => {
         const path = new URL(String(args[0]), `http://127.0.0.1:${apiPort}`).pathname;
@@ -436,7 +449,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
             message: "ok",
             request_id: "req_bootstrap_replay",
             data: {
-              ...bootstrap("ready", 1),
+              ...bootstrap("ready", epoch),
               latest_turn: null,
               active_job_id: activeJobId,
               active_jobs: [{
@@ -451,7 +464,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           });
         }
         if (path === `/api/v1/sessions/${SESSION_ID}/history`) {
-          return emptyHistoryPageResponse("req_history_replay");
+          return emptyHistoryPageResponse("req_history_replay", epoch);
         }
         if (path === `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`) {
           return Response.json({
@@ -493,7 +506,9 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       await wait(60);
     });
 
-    const replay = currentState.pendingConversations.get(SCOPE_KEY)?.[0];
+    const visible = getConversationsForSession(SESSION_ID, currentState, SCOPE_KEY);
+    expect(visible.some(conversation => conversation.jobId === failedTurn.jobId)).toBe(epoch === 1);
+    const replay = visible.find(conversation => conversation.jobId === activeJobId);
     expect(replay?.userMessage?.metadata?.replay_action).toBe("regenerate");
     expect(replay?.jobId).toBe(activeJobId);
     expect(replay?.activeJobOverlay).toBe(true);
