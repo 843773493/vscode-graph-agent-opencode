@@ -275,35 +275,40 @@ class RolloutLangGraphCheckpointMixin:
 
     def adopt_candidate(self, config: RunnableConfig, intent: ApplyCompactionCandidateIntent) -> CheckpointTuple:
         """沿当前运行的冻结 checkpoint 采用候选，并读回唯一恢复基准。"""
-        if not get_checkpoint_id(config):
-            raise ValueError("compaction-checkpoint-required: 采用必须显式绑定运行中的 checkpoint")
-        source = self.get_tuple(config)
-        if source is None:
-            raise RuntimeError("compaction-checkpoint-unavailable: 运行中的 checkpoint 不可读取")
-        checkpoint = dict(source.checkpoint)
-        # LangGraph 以 UUID 字节派生后续 task 身份；同一采用 intent 仍生成同一 checkpoint。
-        checkpoint["id"] = str(uuid5(NAMESPACE_URL, canonical_json_text({
-            "kind": "compaction", "candidate_id": intent.frozen.candidate_id, "view_id": intent.expected_view_id,
-        })))
-        checkpoint["channel_values"] = {
-            **source.checkpoint["channel_values"],
-            "messages": message_snapshot(checkpoint_messages(self, source)),
-        }
-        version = self.get_next_version(source.checkpoint["channel_versions"].get("messages"), None)
-        checkpoint["channel_versions"] = {**source.checkpoint["channel_versions"], "messages": version}
-        checkpoint["updated_channels"] = ["messages"]
-        applied_config = self.apply_compaction_candidate(
-            config, checkpoint,
-            {**message_snapshot_metadata(source.metadata), "source": "compaction", "step": source.metadata.get("step", -1)},
-            {"messages": version}, intent=intent,
-        )
-        applied = self.get_tuple(applied_config)
-        if applied is None:
-            raise RuntimeError("compaction-checkpoint-unavailable: 已采用候选缺少恢复 checkpoint")
-        return applied._replace(checkpoint={
-            **applied.checkpoint,
-            "channel_values": {**applied.checkpoint["channel_values"], "messages": checkpoint_messages(self, applied)},
-        })
+        # 同次同步采用共用 locator 与实际正文校验；不跨 await 或保存跨请求快照。
+        with (
+            self._storage.storage._path_resolver.thread_resolution_scope(),
+            self._storage.storage.catalog_body_validation_scope(),
+        ):
+            if not get_checkpoint_id(config):
+                raise ValueError("compaction-checkpoint-required: 采用必须显式绑定运行中的 checkpoint")
+            source = self.get_tuple(config)
+            if source is None:
+                raise RuntimeError("compaction-checkpoint-unavailable: 运行中的 checkpoint 不可读取")
+            checkpoint = dict(source.checkpoint)
+            # LangGraph 以 UUID 字节派生后续 task 身份；同一采用 intent 仍生成同一 checkpoint。
+            checkpoint["id"] = str(uuid5(NAMESPACE_URL, canonical_json_text({
+                "kind": "compaction", "candidate_id": intent.frozen.candidate_id, "view_id": intent.expected_view_id,
+            })))
+            checkpoint["channel_values"] = {
+                **source.checkpoint["channel_values"],
+                "messages": message_snapshot(checkpoint_messages(self, source)),
+            }
+            version = self.get_next_version(source.checkpoint["channel_versions"].get("messages"), None)
+            checkpoint["channel_versions"] = {**source.checkpoint["channel_versions"], "messages": version}
+            checkpoint["updated_channels"] = ["messages"]
+            applied_config = self.apply_compaction_candidate(
+                config, checkpoint,
+                {**message_snapshot_metadata(source.metadata), "source": "compaction", "step": source.metadata.get("step", -1)},
+                {"messages": version}, intent=intent,
+            )
+            applied = self.get_tuple(applied_config)
+            if applied is None:
+                raise RuntimeError("compaction-checkpoint-unavailable: 已采用候选缺少恢复 checkpoint")
+            return applied._replace(checkpoint={
+                **applied.checkpoint,
+                "channel_values": {**applied.checkpoint["channel_values"], "messages": checkpoint_messages(self, applied)},
+            })
 
     def _put_checkpoint(
         self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
