@@ -539,8 +539,9 @@ async def _lifespan_owned(
 
         listener_scope.register(close_channels, label="channels")
         listener_scope.register(app.state.federation_channel_owner.stop, label="federation-channels")
-        listener_scope.register(gateway_config_reload.stop, label="config-reload")
         listener_scope.register(app.state.session_catalog_search_service.stop, label="catalog-search")
+        # 配置应用会验收目录消费者，须在目录关闭之前排空。
+        listener_scope.register(gateway_config_reload.stop, label="config-reload")
 
         app.state.gateway_resource_catalog_service = GatewayResourceCatalogService(
             registry=registry,
@@ -637,12 +638,12 @@ async def _lifespan_owned(
         pending_consumer_result: GatewayRuntimeConsumerApplyResult | None = None
         try:
             await app.state.federation_channel_owner.start()
+            await app.state.session_catalog_search_service.start()
             await gateway_config_reload.start()
             lifetime_scope.start_task(
                 lambda: _prune_process_logs_periodically(lambda: gateway_config_reload.config),
                 label="process-log-prune",
             )
-            await app.state.session_catalog_search_service.start()
             app.state.attach_frontend_urls = {}
             active_snapshot = gateway_state.get_active_config_snapshot("gateway")
             if active_snapshot is None:

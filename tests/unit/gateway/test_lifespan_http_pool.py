@@ -250,6 +250,7 @@ async def test_gateway_pool_stays_open_until_all_consumers_drain(lifespan_case: 
     assert lifespan_case.events[-1] == "pool-close-0"
     assert lifespan_case.events.count("pool-close-0") == 1
     assert {"catalog", "channel", "ssh", "registry", "config", "state"} <= set(lifespan_case.events)
+    assert lifespan_case.events.index("config") < lifespan_case.events.index("catalog")
 
 
 @pytest.mark.asyncio

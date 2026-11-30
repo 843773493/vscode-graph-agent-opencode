@@ -2544,6 +2544,34 @@ def test_config_watcher_only_accepts_exact_candidate_paths(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_config_watcher_stop_drains_inflight_apply(tmp_path: Path) -> None:
+    candidate = tmp_path / "workspace.jsonc"
+    candidate.write_text("{}", encoding="utf-8")
+    applying, release, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def apply() -> None:
+        if candidate.read_text(encoding="utf-8") == "{}":
+            return
+        applying.set()
+        await release.wait()
+        settled.set()
+
+    watcher = ConfigFileWatcher(directories=[tmp_path], candidate_paths=[candidate], on_change=apply)
+    await watcher.start()
+    stopping = None
+    try:
+        candidate.write_text('{"changed":true}', encoding="utf-8")
+        await asyncio.wait_for(applying.wait(), timeout=5)
+        stopping = asyncio.create_task(watcher.stop())
+        await asyncio.sleep(0)
+        assert not stopping.done()
+    finally:
+        release.set()
+        await (stopping if stopping is not None else watcher.stop())
+    assert settled.is_set()
+
+
+@pytest.mark.asyncio
 async def test_sqlite_migrated_source_change_is_imported_on_reload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

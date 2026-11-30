@@ -21,6 +21,7 @@ class ConfigFileWatcher:
         self._task: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
         self._rebind = asyncio.Event()
+        self._stopping = False
 
     def replace_candidates(self, *, directories: Iterable[Path], candidate_paths: Iterable[Path]) -> None:
         """同一监听器切换依赖集合；重绑后主动对账，覆盖换订阅窗口。"""
@@ -50,30 +51,36 @@ class ConfigFileWatcher:
             if not directory.is_dir():
                 raise FileNotFoundError(f"配置监听目录不存在: {directory}")
         self._ready.clear()
-        self._task = asyncio.create_task(
+        self._stopping = False
+        task = self._task = asyncio.create_task(
             self._watch_loop(),
             name="boxteam-config-watcher",
         )
-        self._task.add_done_callback(lambda _task: self._ready.set())
-        await self._ready.wait()
-        if self._task.done():
-            failed_task = self._task
+        task.add_done_callback(lambda _task: self._ready.set())
+        try:
+            await self._ready.wait()
+        except asyncio.CancelledError:
+            await self.stop()
+            raise
+        if task.done():
             self._task = None
-            failed_task.result()
+            task.result()
 
     async def stop(self) -> None:
         task = self._task
-        self._task = None
         if task is None:
             return
-        task.cancel()
+        # 停止接收变化并唤醒目录监听；已进入的配置应用由原 owner 完整结算。
+        self._stopping = True
+        self._rebind.set()
         try:
-            await task
-        except asyncio.CancelledError:
-            pass
+            await asyncio.shield(task)
+        finally:
+            if task.done() and self._task is task:
+                self._task = None
 
     async def _watch_loop(self) -> None:
-        while True:
+        while not self._stopping:
             self._rebind.clear()
             first_iteration = True
             async for changes in awatch(
@@ -86,6 +93,8 @@ class ConfigFileWatcher:
                 # 每个依赖只监听直接父目录；不递归进入会话运行时数据。
                 recursive=False,
             ):
+                if self._stopping:
+                    break
                 if first_iteration or self._contains_candidate_change(changes):
                     await self._on_change()
                 if first_iteration:
