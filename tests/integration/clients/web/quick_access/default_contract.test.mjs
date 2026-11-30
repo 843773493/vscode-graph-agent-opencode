@@ -218,13 +218,14 @@ for (const entry of [
   { title: '单选确认保持原返回及只选择行为', action: 'accept', canPickMany: false, labels: ['alpha.txt'], cancelled: 0, executions: 0 },
   { title: '单选 Esc 保持原取消读取行为', action: 'cancel', canPickMany: false, labels: [], cancelled: 1, executions: 0 },
   { title: 'show 忽略多选选项并保持原打开动作', action: 'show', canPickMany: true, labels: undefined, cancelled: 0, executions: 1 },
+  { title: '同前缀只选择接管已打开的浮层，返回选择而没有打开文件', action: 'replace', canPickMany: true, labels: ['alpha.txt', 'beta.txt'], cancelled: 1, executions: 0, disposed: 2 },
 ]) test(`原 Controller ${entry.title}`, async () => {
   const result = await exercise('quickAccessControllerContract', entry);
   expect(result.labels).toEqual(entry.labels);
   expect(result.canSelectMany).toBe(entry.canPickMany && entry.action !== 'show');
   expect(result.readerCancelled).toBe(entry.cancelled);
   expect(result.executions).toBe(entry.executions);
-  expect(result.providerDisposed).toBe(1);
+  expect(result.providerDisposed).toBe(entry.disposed ?? 1);
 });
 
 for (const mode of ['success', 'failure', 'cancel', 'unsupported']) test(`Composer 多选 ${mode} 经原命令只写捕获 writer，失败或取消零追加`, async () => {

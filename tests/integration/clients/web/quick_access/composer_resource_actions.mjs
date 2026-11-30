@@ -267,7 +267,9 @@ try {
   pending = command('boxteam.resource.selectSourcesForChat');
   await chooseSourceWorkspace();
   await selectSourceReferences();
-  await quick.getByRole('button', { name: /Back|返回/ }).click();
+  const sourceBack = quick.locator('.quick-input-left-action-bar .action-label.codicon-quick-input-back');
+  await expect(sourceBack).toBeVisible();
+  await sourceBack.click();
   await expect(quick).toContainText('选择快速访问搜索范围');
   await expect(quick.locator('.monaco-list-row').filter({ hasText: 'Composer source B' }).getByRole('checkbox')).toBeChecked();
   await page.keyboard.press('Escape');

@@ -1003,6 +1003,9 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
     if (path === join(upstream, 'src/vs/platform/quickinput/browser/quickAccess.ts')) {
       contents = replaceOnce(contents, '@IContextKeyService private readonly contextKeyService: IContextKeyService',
         '@IContextKeyService private readonly contextKeyService: IContextKeyService,\n@IEditorService private readonly editors: IEditorService,\n@IEditorGroupsService private readonly groups: IEditorGroupsService');
+      // 只选择需要自己的完成回执；同前缀的展示浮层不能替它接受结果。
+      contents = replaceOnce(contents, 'if (visibleQuickAccess && descriptor && visibleDescriptor === descriptor) {',
+        'if (!pick && visibleQuickAccess && descriptor && visibleDescriptor === descriptor) {');
       const entry = 'private doShowOrPick(value: string, pick: boolean, options?: IQuickAccessOptions): Promise<IQuickPickItem[] | undefined> | void {';
       contents = replaceOnce(contents, entry, `${entry}\noptions = prepareSearchInvocation(options, this.editors, this.editors.activeEditorPane?.scopedContextKeyService || this.contextKeyService, this.groups.activeGroup.id);`);
       const picker = 'const picker = disposables.add(this.quickInputService.createQuickPick({ useSeparators: true }));';
