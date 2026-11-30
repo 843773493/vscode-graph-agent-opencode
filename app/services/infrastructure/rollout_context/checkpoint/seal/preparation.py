@@ -111,8 +111,12 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    frozen_source_delta,
+    index_source_frames,
+    restore_source_text,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
-    ContextSourceDelta,
     ContextSourceDescriptor,
     ContextSourceSnapshot,
     PendingContextSourceBatch,
@@ -219,13 +223,14 @@ def _project_prepared_context(
 def _activation_guidance_batch(
     read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
     activation: ResourceActivationSnapshotRef, previous: ContextAssemblySnapshot | None,
-    batch: PendingContextSourceBatch,
+    batch: PendingContextSourceBatch, *, model_call_id: str,
 ) -> PendingContextSourceBatch:
     """来源正文只由本次冻结 activation 派生，不登记第二个 CSM owner。"""
     specs = ((MCP_TOOL_CATALOG_RESOURCE_ID, MCP_GUIDANCE_SOURCE_ID, "mcp_tool_catalog", "MCP 工具指引", mcp_guidance_content),
              *((TEAM_RESOURCE_IDS[facet], TEAM_SOURCE_IDS[facet], "team_state", f"团队{facet}", team_guidance_content)
                for facet in TEAM_FACETS))
     previous_frames = () if previous is None or previous.seal_binding is None else previous.seal_binding.prefix.state.frames
+    by_source = index_source_frames(previous_frames, {source_id for _, source_id, *_ in specs})
     sources, deltas = list(batch.sources), list(batch.deltas)
     for resource_id, source_id, source_kind, name, read_content in specs:
         if any(source.descriptor.source_id == source_id for source in batch.sources):
@@ -233,26 +238,24 @@ def _activation_guidance_batch(
         parents = tuple(binding for binding in activation.bindings if binding.resource_id == resource_id)
         if len(parents) > 1:
             raise ValueError("resource-activation-snapshot-conflict: guidance parent 不唯一")
-        previous_revision = next((ref.source_revision for frame in reversed(previous_frames) for ref in reversed(frame.item_refs)
-                                  if ref.source_identity == source_id), None)
+        history = by_source.get(source_id)
+        previous_revision = history[-1][1].source_revision if history else None
         if not parents and previous_revision is None:
             continue
         content = read_content(read_payload(activation, parents[0])) if parents else ""
         if previous_revision is None and not content:
             continue
         revision = parents[0].revision if parents else sha256_jcs({"content": ""})
-        sources.append(ContextSourceSnapshot(
+        source = ContextSourceSnapshot(
             descriptor=ContextSourceDescriptor(source_id=source_id, source_kind=source_kind, name=name,
                                                description="本次冻结的来源正文", internal_locator=resource_id,
                                                root_placement="tail_only"),
             revision=revision, content=content, applied_revision=previous_revision, tracked=False,
-        ))
+            replaces_retained_history=True,
+        )
+        sources.append(source)
         if revision != previous_revision:
-            deltas.append(ContextSourceDelta(
-                source_id=source_id, source_kind=source_kind, source_name=name, revision=revision,
-                previous_revision=previous_revision, content=content, content_hash=sha256_jcs(content),
-                kind="activation" if previous_revision is None else "delta",
-            ))
+            deltas.append(frozen_source_delta(source, restore_source_text(history) if history else None, model_call_id))
     return PendingContextSourceBatch(deltas=tuple(deltas), sources=tuple(sources))
 
 
@@ -511,8 +514,9 @@ def freeze_registered_context(
                     retained_refs = rebuild.retained_source_refs if rebuild is not None else frozenset(
                         (ref_id, identity[1]) for ref_id, identity in _frozen_source_refs(retained)[0].items()
                     ) if retained is not None else frozenset()
+                    rewind_refs = rebuild.rewind_source_refs if rebuild is not None else frozenset()
                     batch = _activation_guidance_batch(
-                        read_payload, activation_snapshot, previous, batch,
+                        read_payload, activation_snapshot, previous, batch, model_call_id=model_call_id,
                     )
                     def resolve_discoveries(
                         refs: Sequence[DiscoveredToolRef],
@@ -606,7 +610,7 @@ def freeze_registered_context(
                 )
                 bodies.update(previous_bodies)
                 retained_bodies = previous_bodies
-                if retained is not None and retained_refs and retained is not previous:
+                if retained is not None and (retained_refs or rewind_refs) and retained is not previous:
                     retained_bodies = owner._request_content_for_plan(
                         session_id, thread_id, checkpoint_ns, retained.as_sealed_plan(), None,
                     )
@@ -634,7 +638,7 @@ def freeze_registered_context(
                     transition=transition,
                     retained_source_assembly=retained,
                     retained_source_refs=retained_refs,
-                    rewind_source_refs=rebuild.rewind_source_refs if rebuild is not None else frozenset(),
+                    rewind_source_refs=rewind_refs,
                     retained_source_bodies=retained_bodies,
                     provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
                     notice_acceptance=notice_acceptance,

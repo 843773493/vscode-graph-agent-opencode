@@ -43,9 +43,8 @@ from app.domain.itemized.plans.contributions import (
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
-from app.services.business.resource_derivations.team import TEAM_SOURCE_IDS
-from app.services.infrastructure.mcp.extension_catalog import (
-    MCP_GUIDANCE_SOURCE_ID,
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    index_source_frames,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceSnapshot,
@@ -384,12 +383,23 @@ def compile_prefix_context(
     frames.extend(canonical_frames)
     selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
     source_by_id = {source.descriptor.source_id: source for source in batch.sources}
+    rewind_sources: set[str] = set()
+    if rewind_binding is not None:
+        # 来源当前仍处于回退目标的版本时，完整保留其已选基准与后续增量。
+        # 这样旧增量在回退点之前的原帧仍可参与逐字节前缀复用。
+        owner_sources = {identity for identity, source in source_by_id.items() if source.replaces_retained_history}
+        for identity, history in index_source_frames(rewind_binding.prefix.state.frames, owner_sources).items():
+            source_refs = frozenset((ref.ref_id, ref.source_revision) for _, ref in history)
+            if history[-1][1].source_revision == source_by_id[identity].revision and source_refs <= rewind_source_refs:
+                rewind_sources.add(identity)
+                retained_source_refs |= source_refs
     tail_values: list[tuple[str, ContextSourceSnapshot, str, Literal["activate", "update", "replace", "restore"], str | None]] = (
         [
             (full_source_id(source), source, source.content,
              "activate" if source.applied_revision is None else "restore", None)
             for source in batch.sources
             if source.descriptor.source_id not in deselected_source_ids
+            and source.descriptor.source_id not in rewind_sources
             and (source.descriptor.root_placement == "tail_only" or not source.content)
         ]
         if rebuilding else [
@@ -407,6 +417,8 @@ def compile_prefix_context(
     if rebuilding and retained_source_assembly is not None:
         root_revisions = {source.source_identity: source.revision for source in (() if root is None else root.sources)}
         materialized = set(root_revisions) & set(source_by_id)
+        materialized.update(source.descriptor.source_id for _, source, _, _, _ in tail_values
+                            if source.replaces_retained_history)
         retained_frames = retained_source_assembly.seal_binding.prefix.state.frames
         # 旧 root 只物化自身版本，晚于该版本的历史 delta 仍构成有效状态；
         # owner 本次提供的完整版本才覆盖此前全部更新，不能按 source ID 一刀切。
@@ -436,7 +448,7 @@ def compile_prefix_context(
                 if (is_tool_definition_source(identity)
                         or identity in deselected_source_ids
                         or identity in skill_cutoffs and frame.ordinal < skill_cutoffs[identity]
-                        or identity in {MCP_GUIDANCE_SOURCE_ID, *TEAM_SOURCE_IDS.values(), *materialized}
+                        or identity in materialized
                         or identity in root_cutoffs and frame.ordinal <= root_cutoffs[identity]):
                     continue
                 ref_identity = ("request_only", ref.ref_id, plan.thread_id)

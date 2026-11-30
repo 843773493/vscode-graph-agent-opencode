@@ -15,6 +15,7 @@ from app.agents.policy import ToolPolicyResolver
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import (
     parse_source_blocks,
     render_source_blocks,
@@ -339,9 +340,27 @@ async def test_empty_guidance_reappears_after_cold_successor_without_identity_dr
         if boundary == "model_call":
             assert returned_snapshot.seal_binding.prefix.state.frames[:-1] == cold_snapshot.seal_binding.prefix.state.frames
             block, = parse_source_blocks(returned_snapshot.seal_binding.prefix.state.frames[-1].content)
-            assert (block.source_identity, block.revision, block.body, block.operation) == (
-                MCP_GUIDANCE_SOURCE_ID, binding.revision, initial_body["content"], "update",
+            assert (block.source_identity, block.revision, block.operation, block.representation) == (
+                MCP_GUIDANCE_SOURCE_ID, binding.revision, "update", "unified_diff",
             )
+            populated, = parse_source_blocks(cold_snapshot.seal_binding.prefix.state.frames[-1].content)
+            assert populated.representation == "unified_diff" and populated.base_revision == initial_binding.revision
+            assert block.base_revision == populated.revision
+            populated_content = apply_source_unified_diff(initial_body["content"], populated.body)
+            assert json.loads(populated_content)["navigation"]
+            assert apply_source_unified_diff(populated_content, block.body) == initial_body["content"]
+            factory.session.empty = False
+            factory.changed()
+            await drain_pending_relists(owner)
+            repeated, _ = prepare_tool_context(
+                "guidance-populated-again", context_owner=restarted, **prepare_options,
+            )
+            repeated_snapshot = restarted.get_context_assembly(session, thread, assembly_id=repeated["assembly_id"])
+            repeated_frames = repeated_snapshot.seal_binding.prefix.state.frames
+            assert repeated_frames[:-1] == returned_snapshot.seal_binding.prefix.state.frames
+            assert parse_source_blocks(repeated_frames[-1].content) == (populated,)
+            first_update_ref = cold_snapshot.seal_binding.prefix.state.frames[-1].item_refs[0]
+            assert repeated_frames[-1].item_refs[0].ref_id != first_update_ref.ref_id
         else:
             # 当前真实 admission 的 Turn 尚未改变，目录刷新不能改写冻结输入。
             assert activation == _activation == initial

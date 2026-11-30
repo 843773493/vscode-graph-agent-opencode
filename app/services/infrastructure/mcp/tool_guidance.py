@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+import orjson
+
 from app.agents.policy.tool_capability import ToolCapabilityPolicy
-from app.domain.itemized.hashing import canonical_json_bytes
 from app.services.infrastructure.mcp.tool_definitions import (
     SkillToolAssociation,
     ToolDefinition,
@@ -64,4 +65,5 @@ def extension_tool_guidance(
     }
     if skill_associations:
         payload["skill_associations"] = [association.to_dict() for association in skill_associations]
-    return canonical_json_bytes(payload).decode("utf-8")
+    # 每个目录条目有稳定行边界，CSM 可只发送已变化的内容。
+    return orjson.dumps(payload, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS).decode("utf-8")
