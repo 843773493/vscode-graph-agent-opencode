@@ -35,7 +35,9 @@ from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用真实 HTTP/MCP 协议 Server
 )
-from tests.support.mcp.http_endpoint import sdk_http_session_factory
+from tests.support.mcp.http_endpoint import (
+    mcp_gateway_url as mcp_gateway_url,  # noqa: PLC0414 - 复用正式 Gateway HTTP 转发路由
+)
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
 
@@ -90,6 +92,23 @@ def _wire_guidance(messages):
 
 
 @pytest.fixture
+def replacement_case(mounted_case: MountedCase, mcp_gateway_url: str, monkeypatch: pytest.MonkeyPatch) -> MountedCase:
+    monkeypatch.setenv("BOXTEAM_GATEWAY_URL", mcp_gateway_url)
+    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    monkeypatch.setenv("BOXTEAM_E2E_MODEL_KEY", "e2e-local-model-key")
+    payload = read_jsonc_object(Path.cwd() / "configs/tests/workspace/default.jsonc")
+    workspace = payload["settings"]["workspace"]
+    workspace["mcp"] = {"servers": {}}
+    workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
+    payload["profiles"]["provider.primary"]["settings"]["model_options"].update(
+        endpoint="https://mcp-guidance-replay.invalid/v1", api_key="${BOXTEAM_E2E_MODEL_KEY}",
+    )
+    for root in mounted_case.roots.values():
+        (root / ".boxteam/workspace.jsonc").write_text(json.dumps(payload), encoding="utf-8")
+    return mounted_case
+
+
+@pytest.fixture
 def start_workspace_message():
     async def start(container, session_id, content):
         async with httpx.AsyncClient(
@@ -128,29 +147,27 @@ def source_config_writer():
 
 
 async def test_watcher_replacement_preserves_sealed_network_target_and_publishes_new_calls(
-    mounted_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, start_workspace_message,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, start_workspace_message,
 ):
     replay, controller = inprocess_model_replay
     ready, release = asyncio.Event(), asyncio.Event()
     blocked_call = None
 
     async def observe_phase(call_id, phase):
-        assert phase == "model.response_ready"
-        if call_id == blocked_call:
+        if phase == "model.response_ready" and call_id == blocked_call:
             ready.set()
             await release.wait()
 
     monkeypatch.setattr("app.testing.model_stream.transport.observe_phase", observe_phase)
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
-        for root in mounted_case.roots.values():
+        for root in replacement_case.roots.values():
             path = root / ".boxteam/workspace.jsonc"
-            payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
-                "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
-            }}}
+            payload = read_jsonc_object(path)
+            mcp_servers(payload)["schema"] = {"enabled": True, "transport": "streamable_http", "url": old.url}
             path.write_text(json.dumps(payload), encoding="utf-8")
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
-            first, sibling = mounted_case.containers
+            first, sibling = replacement_case.containers
             service, owner = first.config_service, first.mcp_catalog_owner
             previous, sibling_binding = owner.binding_snapshot(), sibling.mcp_catalog_owner.binding_snapshot()
             original_target = previous.resolve("mcp__schema__probe")
@@ -268,11 +285,11 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
             )
             assert event is not None and event.result == "restart_required" and event.activation_scope == "restart_workspace"
             assert owner.binding_snapshot() == current
-    assert_closed(mounted_case)
+    assert_closed(replacement_case)
 
 
 async def test_source_api_add_header_reference_replace_disable_remove_and_reenable_use_real_connections(
-    mounted_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, source_config_writer,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, source_config_writer,
 ):
     replay, controller = inprocess_model_replay
     monkeypatch.setenv("MCP_TEST_OLD_CREDENTIAL", "test-old-credential")
@@ -281,18 +298,16 @@ async def test_source_api_add_header_reference_replace_disable_remove_and_reenab
         http_schema_endpoint_factory("headers-old", required_headers={"Authorization": "Bearer test-old-credential"}) as old,
         http_schema_endpoint_factory("headers-new", required_headers={"Authorization": "Bearer test-new-credential"}) as new,
     ):
-        root, sibling_root = mounted_case.roots.values()
-        for workspace in (root, sibling_root):
-            (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({"config_version": 6,
-                "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {}}}}}))
+        root, _ = replacement_case.roots.values()
         path = root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {"schema": {
+        payload = read_jsonc_object(path)
+        mcp_servers(payload)["schema"] = {
             "enabled": True, "transport": "streamable_http", "url": old.url,
             "headers": {"Authorization": "Bearer ${MCP_TEST_OLD_CREDENTIAL}"},
-        }}}}}}
+        }
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
-            first, sibling = mounted_case.containers
+            first, sibling = replacement_case.containers
             service, owner = first.config_service, first.mcp_catalog_owner
             sibling_binding = sibling.mcp_catalog_owner.binding_snapshot()
             with workspace_context(first.workspace_id, root, session_catalog=first.session_catalog):
@@ -345,18 +360,24 @@ async def test_source_api_add_header_reference_replace_disable_remove_and_reenab
                 source_bytes = path.read_bytes()
                 mcp_servers(payload)["schema"]["unknown"] = True
                 rejected = await source_config_writer(first, payload, "header-invalid", 422)
-                assert "配置验证失败" in rejected.text and path.read_bytes() == source_bytes
+                details = rejected.json()["detail"]["details"]
+                issue, = details["issues"]
+                assert issue["code"] == "oneOf"
+                assert issue["path"][-3:] == ["mcp", "servers", "schema"]
+                assert issue["path_exact"] is False  # 合并后配置路径不能当作原文坐标。
+                assert details["source_uri"].endswith(f"/{first.workspace_id}/resources/config/workspace_root_mutable_override")
+                assert path.read_bytes() == source_bytes
                 assert service.get_reload_status().active_revision == status.active_revision
                 assert service.get_snapshot() is active_snapshot and service.list_config_events() == events
                 assert owner.binding_snapshot() is current
                 assert sibling.mcp_catalog_owner.binding_snapshot() == sibling_binding
                 assert controller.transport.call_count == 4
-    assert_closed(mounted_case)
+    assert_closed(replacement_case)
 
 
 @pytest.mark.parametrize("boundary", ["turn", "model_call"])
 async def test_disabled_sealed_call_commits_failure_and_releases_qualification_before_next_model(
-    mounted_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, boundary, start_workspace_message,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, boundary, start_workspace_message,
 ):
     replay, controller = inprocess_model_replay
     ready, release = asyncio.Event(), asyncio.Event()
@@ -377,33 +398,17 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
             assert not any(lease.lease_id.startswith("mcp-prepared:") for lease in leases)
             assert not any(lease.lease_id.startswith("mcp-invocation:") for lease in leases)
 
-    # 此用例启动 Workspace 后端和真实 MCP HTTP Server，直接走 SDK 会话。
-    # Gateway 的 MCP 转发由独立的传输用例验证。
-    def open_test_mcp_session(server, on_change, **_):
-        return sdk_http_session_factory(server, on_change)
-
-    monkeypatch.setattr(
-        "app.services.infrastructure.mcp.catalog_owner.production_mcp_session_factory", open_test_mcp_session,
-    )
     monkeypatch.setattr("app.testing.model_stream.transport.observe_phase", observe_phase)
-    monkeypatch.setenv("BOXTEAM_E2E_MODEL_KEY", "e2e-local-model-key")
     async with http_schema_endpoint_factory(f"disabled-{boundary}") as endpoint:
-        root, sibling_root = mounted_case.roots.values()
+        root, _ = replacement_case.roots.values()
         path = root / ".boxteam/workspace.jsonc"
-        payload = read_jsonc_object(Path.cwd() / "configs/tests/workspace/default.jsonc")
-        workspace = payload["settings"]["workspace"]
-        workspace["mcp"] = {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": endpoint.url}}}
-        workspace["context"] = {"resource_activation": {"overrides": {"mcp_tool_catalog": boundary}}}
-        workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
-        payload["profiles"]["provider.primary"]["settings"]["model_options"].update(
-            endpoint="https://mcp-guidance-replay.invalid/v1", api_key="${BOXTEAM_E2E_MODEL_KEY}",
-        )
+        payload = read_jsonc_object(path)
+        mcp_servers(payload)["schema"] = {"enabled": True, "transport": "streamable_http", "url": endpoint.url}
+        payload["settings"]["workspace"]["context"] = {"resource_activation": {"overrides": {"mcp_tool_catalog": boundary}}}
         path.write_text(json.dumps(payload), encoding="utf-8")
-        (sibling_root / ".boxteam/workspace.jsonc").write_text(json.dumps({"config_version": 6,
-            "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {}}}}}), encoding="utf-8")
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
-            first, _sibling = mounted_case.containers
+            first, _sibling = replacement_case.containers
             owner = first.mcp_catalog_owner
             original_resource = owner.binding_snapshot().resolve("mcp__schema__probe").connection_ref
             assert original_resource is not None
@@ -486,4 +491,4 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
                     )["request"]["messages"]
                     assert replayed[:len(followup)] == followup
                     assert _wire_guidance(replayed) == [old, update]
-    assert_closed(mounted_case)
+    assert_closed(replacement_case)
