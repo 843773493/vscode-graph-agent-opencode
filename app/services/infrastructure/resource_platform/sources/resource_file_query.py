@@ -132,6 +132,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
     entries, matches, counts, contexts = [], [], [], {}
     skip_counts, examples = {}, []
     last_position: tuple[int, int, str, str] | None = None
+    scan_limit_cursor: str | None = None
     prefix = hashlib.sha256()
     checked = request.cursor is None
     output_count = 0
@@ -216,7 +217,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
             candidate.index, 0, candidate.next_prefix, '')
 
     def candidates() -> Iterator[Candidate]:
-        nonlocal checked
+        nonlocal checked, scan_limit_cursor
         if path is None or node.resource_shape == 'file':
             paths = (item for item in (path,))
         elif request.operation == 'list':
@@ -250,7 +251,9 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
         with closing(paths):
             for index, file in enumerate(paths, 1):
                 work.checkpoint()
-                if index > request.scan_limit:
+                # 已消费前缀只用于验证续点，仍受总期限约束，不占本页新候选额度。
+                if index - resume['offset'] > request.scan_limit:
+                    scan_limit_cursor = encode(index - 1, 0, after)
                     raise SearchStopped('scan_limit')
                 relative_parts = file.parts[len(path.parts):] if file is not None and node.resource_shape == 'directory' else ()
                 name = '/'.join(relative_parts) if node.resource_shape == 'directory' else parsed.tail_segments[-1]
@@ -333,9 +336,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
         current_counts = {}
         seen_matches = {}
         invalid_files = set()
-        completed_files = set()
-        matched_files = set()
-        deferred_skips = {}
+        file_outcomes: dict[str, str | None] = {}
         settled_files = 0
         cwd = path if path is not None and node.resource_shape == 'directory' else owner._project_root
         # 目标 cwd 已固定；相对 argv 避免深路径挤掉批次额度，不改变任何文件归属。
@@ -343,110 +344,124 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
         by_path = {str(argument): candidate for argument, candidate in zip(arguments, batch, strict=True)} if data is None else {}
         pending_contexts = {}
 
+        def publish_file(candidate: Candidate) -> bool:
+            outcome = file_outcomes.get(candidate.uri)
+            if outcome == 'match':
+                accept(candidate)
+            elif outcome is not None:
+                skip(candidate.uri, outcome)
+            return outcome is not None
+
         def settle_file_prefix(*, complete_batch: bool = False) -> None:
             nonlocal settled_files, last_position
-            if complete_batch:
-                completed_files.update(candidate.uri for candidate in batch)
             while settled_files < len(batch):
                 candidate = batch[settled_files]
-                if candidate.uri not in completed_files:
+                if not complete_batch and candidate.uri not in file_outcomes:
                     break
-                if reason := deferred_skips.get(candidate.uri):
-                    skip(candidate.uri, reason)
-                elif candidate.uri in matched_files:
-                    accept(candidate)
+                publish_file(candidate)
                 last_position = candidate.index, 0, candidate.next_prefix, ''
                 settled_files += 1
 
-        with closing(work.search(arguments, request, cwd, data=data)) as events:
-            for event in events:
-                work.checkpoint()
-                event_type = event['type']
-                if event_type == 'summary':
-                    if mode == 'files_with_matches':
-                        # rg 不为无命中文件发送 begin/end；summary 才确认整批剩余候选均已完成。
-                        settle_file_prefix(complete_batch=True)
-                    continue
-                body = event['data']
-                file = os.fsdecode(event_bytes(body['path']))
-                candidate = batch[0] if data is not None else by_path[file]
-                uri = candidate.uri
-                if event_type == 'begin':
-                    pending_contexts.clear()
-                    seen_matches[uri] = 0
-                    current_counts[uri] = (0, 0)
-                    continue
-                if event_type == 'end':
-                    if candidate.index == resume['offset'] + 1 and resume['matches'] > seen_matches[uri]:
-                        stale()
-                    if mode == 'files_with_matches':
-                        if body.get('binary_offset') is not None:
-                            deferred_skips[uri] = 'binary'
-                        elif uri in invalid_files:
-                            deferred_skips[uri] = 'invalid_encoding'
-                        elif body['stats']['matched_lines']:
-                            matched_files.add(uri)
-                        completed_files.add(uri)
-                        settle_file_prefix()
+        try:
+            with closing(work.search(arguments, request, cwd, data=data)) as events:
+                for event in events:
+                    work.checkpoint()
+                    event_type = event['type']
+                    if event_type == 'summary':
+                        if mode == 'files_with_matches':
+                            # rg 不为无命中文件发送 begin/end；summary 才确认整批剩余候选均已完成。
+                            settle_file_prefix(complete_batch=True)
                         continue
-                    if body.get('binary_offset') is not None:
-                        skip(uri, 'binary')
-                        output_count -= sum(match.uri == uri for match in matches)
-                        matches[:] = [match for match in matches if match.uri != uri]
-                        entries[:] = [entry for entry in entries if entry.uri != uri]
-                        for key in [key for key in contexts if key[0] == uri]:
-                            del contexts[key]
-                    elif uri not in invalid_files and body['stats']['matched_lines']:
-                        if mode == 'count':
-                            accept(candidate, count=current_counts[uri][1] if options is not None and options.is_multiline else body['stats']['matched_lines'])
-                    last_position = candidate.index, 0, candidate.next_prefix, ''
-                    continue
-                try:
-                    if event_type == 'context':
-                        line = context_from_event(uri, body, request.max_snippet_bytes)
-                        # 只保留最近 context_lines 行；不能按总量清空丢掉下一次命中前文。
-                        for key in tuple(pending_contexts):
-                            if key[0] != uri or key[1] < line.line - (options.context_lines if options else 0):
-                                del pending_contexts[key]
-                        pending_contexts[(uri, line.line)] = line
-                        # 原生只产生请求的相邻行；仅在已有该文件命中时提交。
-                        if any(entry.uri == uri for entry in entries):
-                            previous = contexts.get((uri, line.line))
-                            contexts[(uri, line.line)] = line
-                            added_bytes = wire_size(line.model_dump_json()) + 1 if previous is None else 0
-                            if response_bytes + added_bytes > request.max_response_bytes:
-                                if previous is None:
-                                    contexts.pop((uri, line.line))
-                                raise PageFull('response_byte_limit', encode(*last_position) if last_position is not None else None)
-                            response_bytes += added_bytes
+                    body = event['data']
+                    file = os.fsdecode(event_bytes(body['path']))
+                    candidate = batch[0] if data is not None else by_path[file]
+                    uri = candidate.uri
+                    if event_type == 'begin':
+                        pending_contexts.clear()
+                        seen_matches[uri] = 0
+                        current_counts[uri] = (0, 0)
                         continue
-                    if event_type != 'match':
-                        raise RipgrepError('ripgrep 返回未知正文事件')
-                    if mode == 'files_with_matches' or (mode == 'count' and not (options is not None and options.is_multiline)):
-                        event_bytes(body['lines']).decode('utf-8')
-                        continue
-                    if mode == 'count':
-                        previous_end, count = current_counts[uri]
-                        end, added = count_event_lines(body, previous_end)
-                        current_counts[uri] = (end, count + added)
-                        continue
-                    for hit in matches_from_event(uri, body, request):
-                        work.checkpoint()
-                        index = seen_matches[uri]
-                        seen_matches[uri] += 1
-                        if candidate.index == resume['offset'] + 1 and index < resume['matches']:
+                    if event_type == 'end':
+                        if candidate.index == resume['offset'] + 1 and resume['matches'] > seen_matches[uri]:
+                            stale()
+                        if mode == 'files_with_matches':
+                            if body.get('binary_offset') is not None:
+                                outcome = 'binary'
+                            elif uri in invalid_files:
+                                outcome = 'invalid_encoding'
+                            else:
+                                outcome = 'match' if body['stats']['matched_lines'] else None
+                            file_outcomes[uri] = outcome
+                            settle_file_prefix()
                             continue
-                        before_lines = tuple(line for (ref, number), line in pending_contexts.items()
-                            if ref == uri and hit.match.line - (options.context_lines if options else 0) <= number < hit.match.line)
-                        accept(candidate, ContentMatch(hit.match, (*before_lines, *hit.context)), match_index=index)
-                except UnicodeDecodeError:
-                    if uri not in invalid_files:
-                        invalid_files.add(uri)
-                        if mode != 'files_with_matches':
-                            skip(uri, 'invalid_encoding')
+                        if body.get('binary_offset') is not None:
+                            skip(uri, 'binary')
+                            output_count -= sum(match.uri == uri for match in matches)
+                            matches[:] = [match for match in matches if match.uri != uri]
+                            entries[:] = [entry for entry in entries if entry.uri != uri]
+                            for key in [key for key in contexts if key[0] == uri]:
+                                del contexts[key]
+                        elif uri not in invalid_files and body['stats']['matched_lines']:
+                            if mode == 'count':
+                                accept(candidate, count=current_counts[uri][1] if options is not None and options.is_multiline else body['stats']['matched_lines'])
+                        last_position = candidate.index, 0, candidate.next_prefix, ''
+                        continue
+                    try:
+                        if event_type == 'context':
+                            line = context_from_event(uri, body, request.max_snippet_bytes)
+                            # 只保留最近 context_lines 行；不能按总量清空丢掉下一次命中前文。
+                            for key in tuple(pending_contexts):
+                                if key[0] != uri or key[1] < line.line - (options.context_lines if options else 0):
+                                    del pending_contexts[key]
+                            pending_contexts[(uri, line.line)] = line
+                            # 原生只产生请求的相邻行；仅在已有该文件命中时提交。
+                            if any(entry.uri == uri for entry in entries):
+                                previous = contexts.get((uri, line.line))
+                                contexts[(uri, line.line)] = line
+                                added_bytes = wire_size(line.model_dump_json()) + 1 if previous is None else 0
+                                if response_bytes + added_bytes > request.max_response_bytes:
+                                    if previous is None:
+                                        contexts.pop((uri, line.line))
+                                    raise PageFull('response_byte_limit', encode(*last_position) if last_position is not None else None)
+                                response_bytes += added_bytes
+                            continue
+                        if event_type != 'match':
+                            raise RipgrepError('ripgrep 返回未知正文事件')
+                        if mode == 'files_with_matches' or (mode == 'count' and not (options is not None and options.is_multiline)):
+                            event_bytes(body['lines']).decode('utf-8')
+                            continue
+                        if mode == 'count':
+                            previous_end, count = current_counts[uri]
+                            end, added = count_event_lines(body, previous_end)
+                            current_counts[uri] = (end, count + added)
+                            continue
+                        for hit in matches_from_event(uri, body, request):
+                            work.checkpoint()
+                            index = seen_matches[uri]
+                            seen_matches[uri] += 1
+                            if candidate.index == resume['offset'] + 1 and index < resume['matches']:
+                                continue
+                            before_lines = tuple(line for (ref, number), line in pending_contexts.items()
+                                if ref == uri and hit.match.line - (options.context_lines if options else 0) <= number < hit.match.line)
+                            accept(candidate, ContentMatch(hit.match, (*before_lines, *hit.context)), match_index=index)
+                    except UnicodeDecodeError:
+                        if uri not in invalid_files:
+                            invalid_files.add(uri)
+                            if mode != 'files_with_matches':
+                                skip(uri, 'invalid_encoding')
+                if mode == 'files_with_matches':
+                    # 正常 EOF 也代表整批完成；兼容不带 summary 的等价原生输出。
+                    settle_file_prefix(complete_batch=True)
+        except SearchStopped:
             if mode == 'files_with_matches':
-                # 正常 EOF 也代表整批完成；兼容不带 summary 的等价原生输出。
-                settle_file_prefix(complete_batch=True)
+                # 并行匹配已结算的文件仍可交付；有前缀缺口时不能再给出会重复这些结果的游标。
+                for candidate in batch[settled_files:]:
+                    try:
+                        if publish_file(candidate):
+                            last_position = None
+                    except PageFull:
+                        break
+            raise
 
     try:
         with closing(candidates()) as stream:
@@ -485,7 +500,9 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
     except PageFull as stopped:
         return snapshot(truncated=True, coverage='partial', truncation_reason=stopped.reason, next_cursor=stopped.cursor)
     except SearchStopped as stopped:
+        # 候选到界时尾批已结算，故可跨过末尾已过滤的候选。尾批中止时仍使用实际续点。
         return snapshot(truncated=True, coverage='partial', truncation_reason=stopped.reason,
-                        next_cursor=encode(*last_position) if last_position is not None else None)
+                        next_cursor=(scan_limit_cursor if stopped.reason == 'scan_limit' else
+                                     encode(*last_position) if last_position is not None else None))
     except RipgrepError as error:
         raise ResourceFileOperationError('execution_failed', str(error), reason='native_search') from error

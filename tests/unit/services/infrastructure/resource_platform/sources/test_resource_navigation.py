@@ -4,9 +4,10 @@ import asyncio
 import base64
 import errno
 import json
+import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from app.core.failures import mark_public_failure, public_failure_message
 from app.core.resource_uri import resource_display_uri
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationOperation,
+    ResourceNavigationReadRule,
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
     ResourceNavigationSearchOptions,
@@ -25,6 +27,10 @@ from app.services.infrastructure.resource_platform.sources import resource_navig
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceFileOperationError,
     ResourceNavigation,
+)
+from app.services.infrastructure.resource_platform.sources.resource_ripgrep import (
+    Ripgrep,
+    SearchStopped,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -284,6 +290,83 @@ async def test_cursor_rejects_another_target_query_or_bound_limits(navigation_ca
     with pytest.raises(ResourceFileOperationError) as failure:
         await owner.navigate(ResourceNavigationRequest(**{**arguments, **changed, "cursor": page.next_cursor}), local_gateway_id=gateway_id)
     assert (failure.value.code, failure.value.reason) == ("execution_failed", "invalid_cursor")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [False, True])
+async def test_scan_limit_cursor_advances_with_same_budget(navigation_case, content):
+    owner, workspace, uri = navigation_case
+    for index in range(5):
+        (workspace / f"{index}.txt").write_text("needle" if index >= 2 else "unrelated", encoding="utf-8")
+    query = ResourceNavigationRequest(
+        uri=uri, operation="search" if content else "list", scan_limit=2,
+        **({"search_mode": "content", "query": "needle",
+            "search_options": ResourceNavigationSearchOptions(content_output="files_with_matches")} if content else {}),
+    )
+    cursor, seen = None, []
+    for index, expected_count in enumerate((0, 2, 1) if content else (2, 2, 1)):
+        page = await owner.navigate(query.model_copy(update={"cursor": cursor}), local_gateway_id=GATEWAY_ID)
+        assert len(page.entries) == expected_count
+        seen.extend(entry.uri for entry in page.entries)
+        if index < 2:
+            assert page.coverage == "partial" and page.truncation_reason == "scan_limit"
+            assert page.next_cursor and page.next_cursor != cursor
+        else:
+            assert page.coverage == "complete" and page.next_cursor is None
+        cursor = page.next_cursor
+    assert sorted(seen) == [f"{uri}/{name}.txt" for name in range(2 if content else 0, 5)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [False, True])
+async def test_scan_limit_cursor_crosses_fully_filtered_page(navigation_case, content):
+    owner, workspace, uri = navigation_case
+    names = ["a.txt", "b.txt", "c.txt"]
+    for name in names:
+        (workspace / name).write_text("needle", encoding="utf-8")
+    if not content:
+        with os.scandir(workspace) as children:
+            names = [child.name for child in children]
+    query = ResourceNavigationRequest(
+        uri=uri, operation="search" if content else "list", scan_limit=2,
+        read_rules=(ResourceNavigationReadRule(mode="deny", paths=tuple(f"/{name}" for name in names[:2])),),
+        **({"search_mode": "content", "query": "needle",
+            "search_options": ResourceNavigationSearchOptions(content_output="files_with_matches")} if content else {}),
+    )
+
+    first = await owner.navigate(query, local_gateway_id=GATEWAY_ID)
+    assert not first.entries
+    assert first.coverage == "partial" and first.truncation_reason == "scan_limit"
+    assert first.next_cursor
+    second = await owner.navigate(query.model_copy(update={"cursor": first.next_cursor}), local_gateway_id=GATEWAY_ID)
+    assert second.coverage == "complete"
+    assert [entry.uri for entry in second.entries] == [f"{uri}/{names[-1]}"]
+
+
+@pytest.mark.asyncio
+async def test_files_with_matches_preserves_settled_hit_after_unconfirmed_prefix(
+    navigation_case, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, workspace, uri = navigation_case
+    (workspace / "a.txt").write_text("unrelated", encoding="utf-8")
+    (workspace / "b.txt").write_text("needle", encoding="utf-8")
+    original = Ripgrep.search
+
+    def stop_before_summary(self, *args, **kwargs):
+        with closing(original(self, *args, **kwargs)) as events:
+            for event in events:
+                yield event
+                if event["type"] == "end":
+                    raise SearchStopped("raw_output_limit")
+
+    monkeypatch.setattr(Ripgrep, "search", stop_before_summary)
+    result = await owner.navigate(ResourceNavigationRequest(
+        uri=uri, operation="search", search_mode="content", query="needle",
+        search_options=ResourceNavigationSearchOptions(content_output="files_with_matches"),
+    ), local_gateway_id=GATEWAY_ID)
+    assert [entry.uri for entry in result.entries] == [f"{uri}/b.txt"]
+    assert result.coverage == "partial" and result.truncation_reason == "raw_output_limit"
+    assert result.next_cursor is None
 
 
 @pytest.mark.asyncio

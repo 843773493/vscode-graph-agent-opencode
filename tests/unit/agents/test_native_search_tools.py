@@ -64,6 +64,66 @@ async def test_grep_modes_keep_distinct_file_and_match_units(native_case, mode):
             assert [entry['matching_lines'] for entry in result['counts']] == [1000, 1]
 
 
+@pytest.mark.parametrize("gap_hit", [False, True])
+async def test_interrupted_parallel_file_matches_preserve_results_and_only_reliable_cursor(
+    native_case, monkeypatch, gap_hit,
+):
+    from app.services.infrastructure.resource_platform.sources import (
+        resource_ripgrep,
+    )
+    from app.services.infrastructure.resource_platform.sources.resource_ripgrep import (
+        SearchStopped,
+    )
+
+    root, _owner, _middleware, tools = native_case
+    for name in ('a.txt', 'b.txt', 'c.txt'):
+        (root / name).write_text('needle')
+
+    actual_calls = 0
+
+    def matched(path):
+        reference = {'text': str(path)}
+        return (
+            {'type': 'begin', 'data': {'path': reference}},
+            {'type': 'match', 'data': {'path': reference, 'lines': {'text': 'needle\n'}}},
+            {'type': 'end', 'data': {
+                'path': reference, 'binary_offset': None, 'stats': {'matched_lines': 1},
+            }},
+        )
+
+    def interrupted(_self, files, _request, _cwd, *, data=None):
+        nonlocal actual_calls
+        if not files:
+            yield {'type': 'summary', 'data': {}}
+            return
+        actual_calls += 1
+        by_name = {Path(str(file)).name: file for file in files}
+        if actual_calls == 1:
+            for name in (('c.txt', 'a.txt') if gap_hit else ('a.txt',)):
+                yield from matched(by_name[name])
+            raise SearchStopped('work_budget')
+        for file in reversed(files):
+            yield from matched(file)
+        yield {'type': 'summary', 'data': {}}
+
+    monkeypatch.setattr(resource_ripgrep.Ripgrep, 'search', interrupted)
+    first = await call(tools, 'grep', pattern='needle', output_mode='files_with_matches')
+
+    assert first['coverage'] == 'partial' and first['truncation_reason'] == 'work_budget'
+    assert [entry['uri'].rsplit('/', 1)[-1] for entry in first['entries']] == (
+        ['a.txt', 'c.txt'] if gap_hit else ['a.txt']
+    )
+    if gap_hit:
+        assert first['next_cursor'] is None
+        return
+    assert first['next_cursor']
+
+    second = await call(tools, 'grep', pattern='needle', output_mode='files_with_matches',
+                        cursor=first['next_cursor'])
+    assert second['coverage'] == 'complete'
+    assert [entry['uri'].rsplit('/', 1)[-1] for entry in second['entries']] == ['b.txt', 'c.txt']
+
+
 async def test_unicode_regex_context_and_cursor_use_real_coordinates(native_case):
     root, _owner, _middleware, tools = native_case
     (root / 'a.txt').write_text('before\n😀needle\nafter\nneedle\n', encoding='utf-8')
