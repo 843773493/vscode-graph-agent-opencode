@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -22,6 +23,10 @@ from app.gateway.runtime.consumer_protocol import (
     GatewayRuntimeConsumerApplyResult,
 )
 from app.services.infrastructure.config import ConfigFileWatcher, ConfigReloadStatus
+from app.services.infrastructure.config.apply_settlement import (
+    ConfigApplyOutcomeUnknown,
+    ConfigApplySettlement,
+)
 from app.services.infrastructure.config.policy import gateway_config_policy
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
@@ -283,18 +288,6 @@ class ReloadLifecycleMixin:
             promoted_generation="gateway-bootstrap",
             secret_bindings=build_secret_binding_summary(self._config.payload),
         )
-    async def _renew_apply_claim(self, apply_id: str, fencing_token: str) -> None:
-        """在 Gateway 外部 apply 期间续租 claim，丢失时由 promotion CAS 拒绝。"""
-
-        while True:
-            await asyncio.sleep(10)
-            await asyncio.to_thread(
-                self._state_store.renew_config_apply_claim,
-                config_domain=self._CONFIG_DOMAIN,
-                apply_id=apply_id,
-                fencing_token=fencing_token,
-                lease_seconds=30,
-            )
     async def start(self) -> None:
         if self._watcher is not None or self._event_prune_task is not None:
             raise RuntimeError("Gateway 配置监听器不允许重复启动")
@@ -444,7 +437,8 @@ class ReloadLifecycleMixin:
             apply_id = new_config_id("apply")
             registry_revision = self._state_store.get_registry_revision()
             assert_dependencies()
-            claim = self._state_store.begin_config_apply(
+            settlement = ConfigApplySettlement.begin(
+                self._state_store,
                 config_domain=self._CONFIG_DOMAIN,
                 candidate_id=pending.candidate_id,
                 attempt_id=attempt_id,
@@ -459,251 +453,286 @@ class ReloadLifecycleMixin:
                 active_baseline=(active.source_baseline if active is not None else {}),
                 registry_revision=registry_revision,
             )
-            claim_renewal_task = asyncio.create_task(
-                self._renew_apply_claim(claim.apply_id, claim.fencing_token)
-            )
+            settlement.start_renewal()
+            claim = settlement.claim
+
             def assert_apply_claim() -> None:
                 assert_dependencies()
-                self._state_store.assert_config_apply_claim(
-                    config_domain=self._CONFIG_DOMAIN,
-                    apply_id=claim.apply_id,
-                    fencing_token=claim.fencing_token,
-                )
+                settlement.assert_current()
 
-            restart_paths = gateway_config_policy().restart_paths(changed_paths)
-            if restart_paths:
-                self._state_store.update_pending_config_candidate_state(
-                    config_domain=self._CONFIG_DOMAIN,
-                    candidate_id=pending.candidate_id,
-                    expected_state="applying",
-                    state="pending_restart",
-                    last_error="Gateway 配置包含需要受控重启的运行时依赖",
-                    event=ConfigEventInput(
-                        event_id=f"config:{candidate_id}:restart_required",
+            try:
+                restart_paths = gateway_config_policy().restart_paths(changed_paths)
+                if restart_paths:
+                    settlement.assert_current()
+                    self._state_store.update_pending_config_candidate_state(
                         config_domain=self._CONFIG_DOMAIN,
+                        candidate_id=pending.candidate_id,
+                        expected_state="applying",
+                        state="pending_restart",
+                        last_error="Gateway 配置包含需要受控重启的运行时依赖",
+                        event=ConfigEventInput(
+                            event_id=f"config:{candidate_id}:restart_required",
+                            config_domain=self._CONFIG_DOMAIN,
+                            candidate_id=candidate_id,
+                            attempt_id=attempt_id,
+                            apply_id=apply_id,
+                            idempotency_key=pending.idempotency_key,
+                            commit_revision=None,
+                            active_revision=None,
+                            pending_revision=pending.pending_revision,
+                            source="gateway-config-watcher",
+                            result="restart_required",
+                            activation_scope="restart_gateway",
+                            changed_paths=changed_paths,
+                            deferred_paths=changed_paths,
+                            error="Gateway 配置包含需要受控重启的运行时依赖",
+                        ),
+                    )
+                    active_runtime_generation = (
+                        self._state_store.active_gateway_runtime_generation()
+                    )
+                    intent = self._state_store.request_gateway_restart(
+                        candidate_ref=new_config_id("candidate_ref"),
                         candidate_id=candidate_id,
+                        base_active_revision=(
+                            active.active_revision if active is not None else None
+                        ),
+                        old_generation=(
+                            (
+                                active_runtime_generation.generation_id
+                                if active_runtime_generation is not None
+                                else active.promoted_generation
+                            )
+                            if active is not None
+                            else None
+                        ),
+                        target_generation=new_config_id("gateway_generation"),
+                        requested_by="gateway-config-watcher",
+                        fencing_token=claim.fencing_token,
+                        gateway_id=self._gateway_id,
+                    )
+                    self._status = replace(
+                        self._status,
+                        healthy=True,
+                        revision=self._config.revision,
+                        last_attempt_at=now,
+                        last_error="Gateway 配置包含需要受控重启的运行时依赖",
+                        restart_required=True,
+                        reason="restart_required",
+                        changed_sections=("gateway_runtime",),
+                        state="pending_restart",
+                        pending_revision=pending.pending_revision,
+                        candidate_id=candidate_id,
+                        candidate_ref=intent.candidate_ref,
                         attempt_id=attempt_id,
                         apply_id=apply_id,
-                        idempotency_key=pending.idempotency_key,
-                        commit_revision=None,
-                        active_revision=None,
-                        pending_revision=pending.pending_revision,
-                        source="gateway-config-watcher",
-                        result="restart_required",
-                        activation_scope="restart_gateway",
-                        changed_paths=changed_paths,
                         deferred_paths=changed_paths,
-                        error="Gateway 配置包含需要受控重启的运行时依赖",
-                    ),
-                )
-                active_runtime_generation = (
-                    self._state_store.active_gateway_runtime_generation()
-                )
-                intent = self._state_store.request_gateway_restart(
-                    candidate_ref=new_config_id("candidate_ref"),
-                    candidate_id=candidate_id,
-                    base_active_revision=(
-                        active.active_revision if active is not None else None
-                    ),
-                    old_generation=(
-                        (
-                            active_runtime_generation.generation_id
-                            if active_runtime_generation is not None
-                            else active.promoted_generation
-                        )
-                        if active is not None
-                        else None
-                    ),
-                    target_generation=new_config_id("gateway_generation"),
-                    requested_by="gateway-config-watcher",
-                    fencing_token=claim.fencing_token,
-                    gateway_id=self._gateway_id,
-                )
-                self._status = replace(
-                    self._status,
-                    healthy=True,
-                    revision=self._config.revision,
-                    last_attempt_at=now,
-                    last_error="Gateway 配置包含需要受控重启的运行时依赖",
-                    restart_required=True,
-                    reason="restart_required",
-                    changed_sections=("gateway_runtime",),
-                    state="pending_restart",
-                    pending_revision=pending.pending_revision,
-                    candidate_id=candidate_id,
-                    candidate_ref=intent.candidate_ref,
-                    attempt_id=attempt_id,
-                    apply_id=apply_id,
-                    deferred_paths=changed_paths,
-                )
-                self._state_store.update_config_apply_journal(
-                    apply_id=claim.apply_id,
-                    expected_state="applying",
-                    state="failed",
-                    last_error="Gateway 配置等待受控重启",
-                )
-                claim_renewal_task.cancel()
-                await asyncio.gather(claim_renewal_task, return_exceptions=True)
-                self._state_store.release_config_apply_claim(
-                    config_domain=self._CONFIG_DOMAIN,
-                    apply_id=claim.apply_id,
-                    fencing_token=claim.fencing_token,
-                )
-                return
-            runtime_apply_started = False
-            runtime_result: GatewayRuntimeConsumerApplyResult | None = None
-            failure_stage = "runtime_apply"
-            promoted = False
-            try:
-                if self._on_runtime_config is not None:
-                    runtime_apply_started = True
-                    runtime_result = await self._on_runtime_config(
-                        candidate,
-                        self._config,
-                        claim.fencing_token,
-                        assert_apply_claim,
                     )
-                    self._state_store.append_config_apply_side_effect(
+                    self._state_store.update_config_apply_journal(
                         apply_id=claim.apply_id,
-                        side_effect={
+                        expected_state="applying",
+                        state="failed",
+                        last_error="Gateway 配置等待受控重启",
+                    )
+                    return
+
+                runtime_apply_started = False
+                runtime_result: GatewayRuntimeConsumerApplyResult | None = None
+                failure_stage = "runtime_apply"
+                promoted = False
+                try:
+                    if self._on_runtime_config is not None:
+                        runtime_apply_started = True
+                        runtime_result = await self._on_runtime_config(
+                            candidate,
+                            self._config,
+                            claim.fencing_token,
+                            assert_apply_claim,
+                        )
+                        settlement.record_side_effect({
                             "resource": "gateway-runtime-config",
                             "action": "apply",
                             "candidate_id": candidate_id,
                             "changed_paths": list(changed_paths),
                             "consumer_proofs": [
-                                {"consumer_id": proof.consumer_id, "generation": proof.generation,
-                                 "state": proof.state, "details": proof.details,
-                                 "fencing_token_digest": proof.fencing_token_digest}
+                                {
+                                    "consumer_id": proof.consumer_id,
+                                    "generation": proof.generation,
+                                    "state": proof.state,
+                                    "details": proof.details,
+                                    "fencing_token_digest": proof.fencing_token_digest,
+                                }
                                 for proof in runtime_result.proofs
                             ],
-                        },
+                        })
+                        await runtime_result.promote()
+                    failure_stage = "promotion"
+                    active = self._state_store.get_active_config_snapshot(
+                        self._CONFIG_DOMAIN
                     )
-                    await runtime_result.promote()
-                failure_stage = "promotion"
-                active = self._state_store.get_active_config_snapshot(
-                    self._CONFIG_DOMAIN
-                )
-                if active is None:
-                    raise RuntimeError("Gateway active snapshot 在 promotion 前丢失")
-                pending_layer_revisions = {
-                    str(key): int(detail["layer_revision"])
-                    for key, detail in pending.source_baseline.items()
-                    if isinstance(detail, dict)
-                    and detail.get("layer_revision") is not None
-                }
-                pending_layer_digests = {
-                    str(key): (
-                        str(detail.get("layer_digest"))
-                        if detail.get("layer_digest") is not None
-                        else None
+                    if active is None:
+                        raise RuntimeError("Gateway active snapshot 在 promotion 前丢失")
+                    pending_layer_revisions = {
+                        str(key): int(detail["layer_revision"])
+                        for key, detail in pending.source_baseline.items()
+                        if isinstance(detail, dict)
+                        and detail.get("layer_revision") is not None
+                    }
+                    pending_layer_digests = {
+                        str(key): (
+                            str(detail.get("layer_digest"))
+                            if detail.get("layer_digest") is not None
+                            else None
+                        )
+                        for key, detail in pending.source_baseline.items()
+                        if isinstance(detail, dict)
+                        and detail.get("layer_revision") is not None
+                    }
+
+                    def promote_active():
+                        assert_dependencies()
+                        return self._state_store.promote_active_config_snapshot(
+                            config_domain=self._CONFIG_DOMAIN,
+                            candidate_id=candidate_id,
+                            payload=payload,
+                            source_baseline=baseline,
+                            source_generation=source_generation,
+                            layer_revisions=revisions,
+                            layer_digests=digests,
+                            effective_digest=candidate.revision,
+                            schema_version=int(candidate.payload["config_version"]),
+                            expected_active_revision=active.active_revision,
+                            expected_pending_revision=pending.pending_revision,
+                            expected_source_baseline=pending.source_baseline,
+                            expected_source_generation=(
+                                pending.source_generation
+                                if pending.source_generation is not None
+                                else source_generation
+                            ),
+                            expected_layer_revisions=pending_layer_revisions,
+                            expected_layer_digests=pending_layer_digests,
+                            expected_registry_revision=registry_revision,
+                            expected_fencing_token=claim.fencing_token,
+                            promoted_apply_id=claim.apply_id,
+                            secret_bindings=build_secret_binding_summary(
+                                candidate.payload
+                            ),
+                            event=ConfigEventInput(
+                                event_id=f"config:{candidate_id}:active",
+                                config_domain=self._CONFIG_DOMAIN,
+                                candidate_id=candidate_id,
+                                attempt_id=attempt_id,
+                                apply_id=apply_id,
+                                idempotency_key=pending.idempotency_key,
+                                commit_revision=None,
+                                active_revision=None,
+                                pending_revision=pending.pending_revision,
+                                source="gateway-config-watcher",
+                                result="applied",
+                                activation_scope=(
+                                    gateway_config_policy().activation_scope_for(
+                                        changed_paths
+                                    )
+                                ),
+                                changed_paths=changed_paths,
+                                applied_paths=changed_paths,
+                            ),
+                        )
+
+                    settlement.commit(promote_active)
+                    promoted = True
+                except ConfigApplyOutcomeUnknown as error:
+                    error_detail = failure_detail(
+                        error,
+                        stage="recovery_required",
+                        label="Gateway 配置应用失败",
                     )
-                    for key, detail in pending.source_baseline.items()
-                    if isinstance(detail, dict)
-                    and detail.get("layer_revision") is not None
-                }
-                assert_dependencies()
-                self._state_store.promote_active_config_snapshot(
-                    config_domain=self._CONFIG_DOMAIN,
-                    candidate_id=candidate_id,
-                    payload=payload,
-                    source_baseline=baseline,
-                    source_generation=source_generation,
-                    layer_revisions=revisions,
-                    layer_digests=digests,
-                    effective_digest=candidate.revision,
-                    schema_version=int(candidate.payload["config_version"]),
-                    expected_active_revision=active.active_revision,
-                    expected_pending_revision=pending.pending_revision,
-                    expected_source_baseline=pending.source_baseline,
-                    expected_source_generation=(
-                        pending.source_generation
-                        if pending.source_generation is not None
-                        else source_generation
-                    ),
-                    expected_layer_revisions=pending_layer_revisions,
-                    expected_layer_digests=pending_layer_digests,
-                    expected_registry_revision=registry_revision,
-                    expected_fencing_token=claim.fencing_token,
-                    promoted_apply_id=claim.apply_id,
-                    secret_bindings=build_secret_binding_summary(candidate.payload),
-                    event=ConfigEventInput(
-                        event_id=f"config:{candidate_id}:active",
-                        config_domain=self._CONFIG_DOMAIN,
-                        candidate_id=candidate_id,
+                    reported_error = error
+                    raise
+                except Exception as error:
+                    error_detail = failure_detail(
+                        error,
+                        stage=failure_stage,
+                        label="Gateway 配置应用失败",
+                    )
+                    # 只允许仍绑定原身份的 owner 写旧 journal／candidate；
+                    # rollback 自身仍会用未过期 claim 做外部 fencing。
+                    settlement.assert_identity()
+                    (
+                        recovery_required,
+                        recovery_error,
+                    ) = await self._handle_runtime_apply_failure(
+                        apply_id=claim.apply_id,
+                        runtime_apply_started=runtime_apply_started,
+                        runtime_result=runtime_result,
+                        assert_rollback_allowed=settlement.assert_current,
+                        error_detail=error_detail,
+                        error=error,
+                    )
+                    error_detail = recovery_error or error_detail
+                    journal = self._state_store.get_config_apply_journal(
+                        apply_id=claim.apply_id
+                    )
+                    recovery_required = recovery_required or bool(
+                        journal
+                        and journal.side_effects
+                        and journal.state != "compensated"
+                    )
+                    if journal is not None and journal.state == "applying":
+                        self._state_store.update_config_apply_journal(
+                            apply_id=claim.apply_id,
+                            expected_state="applying",
+                            state=(
+                                "recovery_required"
+                                if recovery_required
+                                else "failed"
+                            ),
+                            last_error=error_detail,
+                        )
+                    conflict = isinstance(error, ConfigConflictError) or (
+                        isinstance(error, GatewayRuntimeConsumerApplyError)
+                        and isinstance(error.original_error, ConfigConflictError)
+                    )
+                    self._finish_gateway_candidate(
+                        pending,
                         attempt_id=attempt_id,
                         apply_id=apply_id,
-                        idempotency_key=pending.idempotency_key,
-                        commit_revision=None,
-                        active_revision=None,
-                        pending_revision=pending.pending_revision,
-                        source="gateway-config-watcher",
-                        result="applied",
-                        activation_scope=gateway_config_policy().activation_scope_for(
-                            changed_paths
+                        state=(
+                            "recovery_required"
+                            if recovery_required
+                            else "conflict"
+                            if conflict
+                            else "rejected"
                         ),
+                        result=(
+                            "recovery_required"
+                            if recovery_required
+                            else "conflict"
+                            if conflict
+                            else "apply_failed"
+                        ),
+                        error=error_detail,
                         changed_paths=changed_paths,
-                        applied_paths=changed_paths,
-                    ),
-                )
-                promoted = True
-            except Exception as error:
-                error_detail = failure_detail(error, stage=failure_stage, label="Gateway 配置应用失败")
-                (
-                    recovery_required,
-                    recovery_error,
-                ) = await self._handle_runtime_apply_failure(
-                    apply_id=claim.apply_id,
-                    runtime_apply_started=runtime_apply_started,
-                    runtime_result=runtime_result,
-                    error_detail=error_detail,
-                    error=error,
-                )
-                error_detail = recovery_error or error_detail
-                journal = self._state_store.get_config_apply_journal(
-                    apply_id=claim.apply_id
-                )
-                recovery_required = recovery_required or bool(
-                    journal and journal.side_effects and journal.state != "compensated"
-                )
-                if journal is not None and journal.state == "applying":
-                    self._state_store.update_config_apply_journal(
-                        apply_id=claim.apply_id,
-                        expected_state="applying",
-                        state=("recovery_required" if recovery_required else "failed"),
-                        last_error=error_detail,
                     )
-                conflict = isinstance(error, ConfigConflictError) or (
-                    isinstance(error, GatewayRuntimeConsumerApplyError)
-                    and isinstance(error.original_error, ConfigConflictError)
-                )
-                self._finish_gateway_candidate(
-                    pending,
-                    attempt_id=attempt_id,
-                    apply_id=apply_id,
-                    state=(
-                        "recovery_required" if recovery_required
-                        else "conflict" if conflict else "rejected"
-                    ),
-                    result=(
-                        "recovery_required" if recovery_required
-                        else "conflict" if conflict else "apply_failed"
-                    ),
-                    error=error_detail,
-                    changed_paths=changed_paths,
-                )
-                failure_type = ConfigConflictError if conflict else RuntimeError
-                reported_error = failure_type(error_detail)
-                raise reported_error from error
-            finally:
-                try:
-                    try:
-                        if runtime_result is not None:
+                    failure_type = ConfigConflictError if conflict else RuntimeError
+                    reported_error = failure_type(error_detail)
+                    raise reported_error from error
+                finally:
+                    if runtime_result is not None:
+                        try:
                             await runtime_result.finalize()
-                    finally:
-                        if promoted:
+                        except BaseException as finalize_error:  # noqa: BLE001 - active 结算必须继续执行其余收尾。
+                            settlement.record_settlement_error(finalize_error)
+                    if promoted:
+                        try:
                             self._config = candidate
                             if self._watcher is not None:
-                                self._watcher.replace_candidates(directories={path.parent for path in candidate.source_paths}, candidate_paths=candidate.source_paths)
+                                self._watcher.replace_candidates(
+                                    directories={
+                                        path.parent for path in candidate.source_paths
+                                    },
+                                    candidate_paths=candidate.source_paths,
+                                )
                             self._status = replace(
                                 self._status,
                                 healthy=True,
@@ -730,18 +759,26 @@ class ReloadLifecycleMixin:
                                 applied_paths=changed_paths,
                                 deferred_paths=(),
                             )
-                            if self._remove_released_plugin_private_inputs is not None and active is not None:
-                                self._remove_released_plugin_private_inputs(active.payload)
-                finally:
+                        except BaseException as activation_error:  # noqa: BLE001 - 已提交事实不能被单项收尾覆盖。
+                            settlement.record_settlement_error(activation_error)
+                        if (
+                            self._remove_released_plugin_private_inputs is not None
+                            and active is not None
+                        ):
+                            try:
+                                self._remove_released_plugin_private_inputs(
+                                    active.payload
+                                )
+                            except BaseException as cleanup_error:  # noqa: BLE001 - 私密输入退役错误独立结算。
+                                settlement.record_settlement_error(cleanup_error)
+                if promoted and self._on_committed_config is not None:
                     try:
-                        claim_renewal_task.cancel()
-                        await asyncio.gather(claim_renewal_task, return_exceptions=True)
-                    finally:
-                        self._state_store.release_config_apply_claim(
-                            config_domain=self._CONFIG_DOMAIN,
-                            apply_id=claim.apply_id,
-                            fencing_token=claim.fencing_token,
-                        )
+                        # active 已提交；运行消费失败不得改写配置提交事实。
+                        await self._on_committed_config(candidate)
+                    except BaseException as notification_error:  # noqa: BLE001 - 提交通知错误独立结算。
+                        settlement.record_settlement_error(notification_error)
+            finally:
+                await settlement.close(sys.exception())
         except Exception as error:
             self._status = replace(
                 self._status,
@@ -753,15 +790,13 @@ class ReloadLifecycleMixin:
                 reason=self._status.reason or "invalid_config",
             )
             raise
-        if self._on_committed_config is not None:
-            # active 已提交；运行消费失败不得改写配置提交事实。
-            await self._on_committed_config(candidate)
     async def _handle_runtime_apply_failure(
         self,
         *,
         apply_id: str,
         runtime_apply_started: bool,
         runtime_result: GatewayRuntimeConsumerApplyResult | None,
+        assert_rollback_allowed: Callable[[], None],
         error_detail: str,
         error: Exception,
     ) -> tuple[bool, str | None]:
@@ -801,6 +836,7 @@ class ReloadLifecycleMixin:
             last_error=error_detail,
         )
         try:
+            assert_rollback_allowed()
             await runtime_result.rollback()
         except Exception as rollback_error:  # noqa: BLE001 - 回退必须捕获所有运行时故障
             rollback_detail = failure_detail(rollback_error, stage="runtime_rollback", label="Gateway 配置应用失败")

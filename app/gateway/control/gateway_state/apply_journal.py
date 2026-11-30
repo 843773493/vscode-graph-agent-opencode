@@ -512,7 +512,7 @@ class ConfigApplyJournalMixin:
                 """
                 UPDATE config_pending_candidate
                 SET state = 'applying', fencing_token = ?,
-                    last_attempt_id = ?, last_apply_id = ?
+                    last_attempt_id = ?, last_apply_id = ?, last_error = NULL
                 WHERE config_domain = ? AND candidate_id = ? AND state = ?
                 """,
                 (

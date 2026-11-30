@@ -22,6 +22,7 @@ app/services/infrastructure/config/
 │   ├── state.py            状态记录、迁移、路径差异和密钥引用
 │   └── llm_resolution.py   生效配置到 Provider/模型的解析结果
 ├── 候选应用与重载
+│   ├── apply_settlement.py 配置 apply claim 身份、续租与三态提交结算
 │   ├── pending_restart.py  待重启候选的启动证明、重试和提交
 │   ├── recovery.py         两个状态库共用的过期执行权与停机事务恢复规则
 │   ├── reload_status.py    快照状态与 active/pending 记录聚合
