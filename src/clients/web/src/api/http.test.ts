@@ -40,6 +40,27 @@ test("刷新失效凭据撤销原连接，释放后的监听不再接收后续�
   } finally { release(); globalThis.fetch = originalFetch; invalidateGatewayToken(port); }
 });
 
+test("已被替换的凭据请求迟到失败时保留当前凭据", async () => {
+  const port = 49_397;
+  const oldResponse = Promise.withResolvers<Response>();
+  const failure = new TypeError("Failed to fetch");
+  let requests = 0;
+  globalThis.fetch = Object.assign(async () => {
+    requests += 1;
+    return requests === 1 ? oldResponse.promise : Response.json({ data: { token: "fresh" } });
+  }, { preconnect: originalFetch.preconnect });
+  try {
+    const old = getGatewayToken(port);
+    invalidateGatewayToken(port);
+    const current = getGatewayToken(port);
+    await expect(current).resolves.toBe("fresh");
+    oldResponse.reject(failure);
+    await expect(old).rejects.toBe(failure);
+    expect(getGatewayToken(port)).toBe(current);
+    expect(requests).toBe(2);
+  } finally { globalThis.fetch = originalFetch; invalidateGatewayToken(port); }
+});
+
 test("持续拒绝本机 token 时只刷新一次，不初始化游客或无限重试", async () => {
   const port = 49_399;
   const requests: string[] = [];

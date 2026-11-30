@@ -509,13 +509,27 @@ test('500、403、协议与消费错误都只尝试一次', async () => {
   for (const item of cases) {
     let attempts = 0;
     backend(() => { attempts += 1; return item.response(); });
+    const consumerFailure = new TypeError('Failed to fetch: 消费者处理失败');
     const events: Readonly<Record<string, RealtimeEventDefinition<unknown>>> = item.label === '消费'
-      ? { changed: defineRealtimeEvent(data => data, () => { throw new TypeError('consumer failed'); }) }
+      ? { changed: defineRealtimeEvent(data => data, () => { throw consumerFailure; }) }
       : {};
-    await expect(consumeRealtimeSubscription(item.port, () => ({ path: `/${item.label}` }), { events }))
-      .rejects.toBeInstanceOf(Error);
+    const pending = consumeRealtimeSubscription(item.port, () => ({ path: `/${item.label}` }), { events });
+    if (item.label === '消费') await expect(pending).rejects.toBe(consumerFailure);
+    else await expect(pending).rejects.toBeInstanceOf(Error);
     expect(attempts).toBe(1);
   }
+});
+
+test('请求工厂失败保留原错误，且未发起凭据读取或订阅', async () => {
+  let credentials = 0;
+  globalThis.fetch = Object.assign(async () => {
+    credentials += 1;
+    return Response.json({ data: { token: 'unused' } });
+  }, { preconnect: originalFetch.preconnect });
+  const failure = new TypeError('Failed to fetch: 无法构造请求');
+  await expect(consumeRealtimeSubscription(49_684, () => { throw failure; }, { events: {} })).rejects.toBe(failure);
+  expect(credentials).toBe(0);
+  expect(RealtimeTestSocket.sockets).toHaveLength(0);
 });
 
 test('退避期间取消一项不会再次请求，兄弟订阅继续消费原连接', async () => {

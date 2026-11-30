@@ -46,15 +46,15 @@ export async function consumeRealtimeSubscription(
     await runWithRealtimeReconnect(async (markEstablished) => {
       let refreshedCredential = false;
       while (!options.signal?.aborted) {
+        const subscription = request();
+        if (options.signal?.aborted) return;
         let response: RealtimeSubscription | undefined;
-        let subscription: RealtimeSubscriptionRequest | undefined;
         let consumed = false;
         const controller = new AbortController();
         const abort = () => controller.abort(options.signal?.reason);
         options.signal?.addEventListener("abort", abort, { once: true });
         const tokenPromise = getGatewayToken(port);
         try {
-          subscription = request();
           response = await openRealtimeSubscription(
             url.href,
             tokenPromise,
@@ -64,7 +64,7 @@ export async function consumeRealtimeSubscription(
           );
           if (!response.ok) {
             const body = await readHttpErrorDetail(new Response(response.errorBody, { status: response.status, headers: response.headers }), controller.signal);
-            throw classifyRealtimeError(new HttpRequestError(
+            throw new HttpRequestError(
               response.status,
               "Realtime rejected",
               body.detail,
@@ -72,7 +72,7 @@ export async function consumeRealtimeSubscription(
               response.headers.get("X-Request-ID"),
               response.headers.get("X-BoxTeam-Error-Context"),
               { body: body.diagnostic },
-            ));
+            );
           }
           options.onConnected?.(response.headers);
           markEstablished();
@@ -90,21 +90,26 @@ export async function consumeRealtimeSubscription(
             });
           return;
         } catch (failure) {
+          if (options.signal?.aborted) return;
+          // 成功响应后的普通异常来自领域消费；即使文案像网络错误，也应原样交付。
+          const transportFailure = !response?.ok
+            || failure instanceof RealtimeTransportError
+            || failure instanceof RealtimeDisconnectedError;
+          if (!transportFailure) throw failure;
           const error = classifyRealtimeError(
             failure instanceof RealtimeTransportError
               ? new HttpRequestError(
                   failure.status,
                   "Realtime failed",
                   failure.detail ?? failure.message,
-                  failure.path ?? url.pathname,
+                  failure.path ?? subscription.path,
                   failure.requestId,
                   null,
                   { cause: failure },
                 )
               : failure,
-            subscription?.path,
+            subscription.path,
           );
-          if (options.signal?.aborted) return;
           if (error instanceof RealtimeDisconnectedError) options.onDisconnected?.(error);
           if (
             !refreshedCredential &&
@@ -114,7 +119,7 @@ export async function consumeRealtimeSubscription(
           ) {
             refreshedCredential = true;
             // 同一旧连接的所有订阅都会收到 401，只能由仍持旧凭据的一项发起刷新。
-            if (getGatewayToken(port) === tokenPromise) invalidateGatewayToken(port, "refresh");
+            invalidateGatewayToken(port, "refresh", tokenPromise);
             continue;
           }
           throw error;

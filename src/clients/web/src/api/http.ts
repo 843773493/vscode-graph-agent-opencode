@@ -299,7 +299,8 @@ export function onGatewayTokenInvalidated(port: number, listener: (reason: Gatew
   };
 }
 
-export function invalidateGatewayToken(port: number, reason: GatewayTokenInvalidationReason = "invalidated"): void {
+export function invalidateGatewayToken(port: number, reason: GatewayTokenInvalidationReason = "invalidated", expected?: Promise<string>): void {
+  if (expected && gatewayTokenByPort.get(port) !== expected) return;
   gatewayTokenByPort.delete(port);
   for (const listener of gatewayTokenInvalidations.get(port) ?? []) listener(reason);
 }
@@ -335,7 +336,7 @@ export function getGatewayToken(port: number): Promise<string> {
       return token;
     })
     .catch((error) => {
-      gatewayTokenByPort.delete(port);
+      if (gatewayTokenByPort.get(port) === pending) gatewayTokenByPort.delete(port);
       if (abortState.didTimeout() && !(error instanceof HttpRequestError)) throw new Error(`请求超时: ${path}`);
       throw error;
     })
@@ -382,7 +383,7 @@ async function runGatewayRequest<T>(
         abortState.signal,
       );
       if (attempt === 0 && await awaitWithAbort(isInvalidGatewayToken(response), abortState.signal)) {
-        if (gatewayTokenByPort.get(port) === tokenPromise) invalidateGatewayToken(port, "refresh");
+        invalidateGatewayToken(port, "refresh", tokenPromise);
         tokenPromise = getGatewayToken(port);
         continue;
       }
