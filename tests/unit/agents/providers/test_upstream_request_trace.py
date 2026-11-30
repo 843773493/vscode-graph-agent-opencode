@@ -39,7 +39,7 @@ CHAT_CONFIG_PATH = (
     Path.cwd() / "configs" / "tests" / "model_stream" / "model_stream_chat_basic.jsonc"
 )
 RESPONSES_CONFIG_PATH = (
-    Path.cwd() / "configs" / "tests" / "model_stream" / "model_stream_responses.jsonc"
+    Path.cwd() / "configs" / "tests" / "model_stream" / "model_stream_responses_reasoning_text.jsonc"
 )
 
 
@@ -115,10 +115,13 @@ async def test_responses_attempts_do_not_accumulate_across_calls() -> None:
     if controller is None:
         raise RuntimeError("model stream replay controller 未安装")
     try:
+        request = controller.scenario.cassette.interactions[0].request
+        model_name = request.match["model"]
+        assert isinstance(model_name, str)
         model = BoxteamOpenAIResponsesModel(
-            model="gpt-5.6-luna",
+            model=model_name,
             api_key="test-key",
-            api_base="https://www.cctq.ai/v1",
+            api_base=request.url.removesuffix("/responses"),
             custom_llm_provider="openai",
             provider_id="backup_3",
             responses_store=False,
@@ -129,11 +132,11 @@ async def test_responses_attempts_do_not_accumulate_across_calls() -> None:
         for round_index in range(4):
             attempts = await _capture(
                 model,
-                [SystemMessage(content="s"), HumanMessage(content="请读取 README.md")],
+                [SystemMessage(content="s"), HumanMessage(content=f"第 {round_index} 轮")],
             )
             assert len(attempts) == 1, f"第 {round_index} 轮 attempts={len(attempts)}"
             assert attempts[0]["call_type"] == "aresponses"
-            assert attempts[0]["api_base"] == "https://www.cctq.ai/v1/responses"
+            assert attempts[0]["api_base"] == request.url
             assert attempts[0]["response"] is not None
     finally:
         await controller.aclose()

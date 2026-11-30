@@ -306,7 +306,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             and event_item_dict.get("type") == "reasoning"
         ):
             provider_item_id = event_item_dict.get("id")
-            if isinstance(provider_item_id, str) and event_item_dict.get("summary"):
+            if isinstance(provider_item_id, str) and extract_reasoning_summary(event_item_dict.get("summary")):
                 part_state.reasoning_summary_provider_ids.add(provider_item_id)
             output_index = int(event.output_index)
             if current_output_index != output_index:
@@ -480,41 +480,27 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
 
         if event_type in {
             "response.reasoning_summary_part.added",
-            "response.reasoning_summary_text.delta",
             "response.reasoning_summary_part.done",
         }:
+            # 分片边界不携带 delta；避免 SDK 注入会被当成历史摘要的占位块。
+            return current_index, current_output_index, current_sub_index, None
+        if event_type == "response.reasoning_summary_text.delta":
+            delta = event.delta
+            if not isinstance(delta, str) or not delta:
+                return current_index, current_output_index, current_sub_index, None
             provider_item_id = getattr(event, "item_id", None)
+            block: dict[str, Any] = {
+                "type": "reasoning",
+                "content": [{"type": "reasoning_text", "text": delta}],
+                "summary": [{"index": event.summary_index, "type": "summary_text", "text": delta}],
+            }
             if isinstance(provider_item_id, str):
                 part_state.reasoning_summary_provider_ids.add(provider_item_id)
-            if event_type == "response.reasoning_summary_text.delta":
-                delta = getattr(event, "delta", None)
-                if not isinstance(delta, str) or not delta:
-                    return (
-                        current_index,
-                        current_output_index,
-                        current_sub_index,
-                        None,
-                    )
-                block: dict[str, Any] = {
-                    "type": "reasoning",
-                    "content": [
-                        {
-                            "type": "reasoning_text",
-                            "text": delta,
-                        }
-                    ],
-                }
-                if isinstance(provider_item_id, str):
-                    block["id"] = provider_item_id
-                chunk = ChatGenerationChunk(
-                    message=AIMessageChunk(content=[part_state.decorate(block)])
-                )
-                return (
-                    current_index,
-                    current_output_index,
-                    current_sub_index,
-                    chunk,
-                )
+                block["id"] = provider_item_id
+            chunk = ChatGenerationChunk(
+                message=AIMessageChunk(content=[part_state.decorate(block)])
+            )
+            return current_index, current_output_index, current_sub_index, chunk
 
         # TODO: langchain-openai 暴露 Responses 事件转换公共 API 后移除私有 helper。
         (

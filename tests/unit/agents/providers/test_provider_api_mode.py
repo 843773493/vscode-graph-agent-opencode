@@ -790,19 +790,18 @@ def test_responses_history_drops_encrypted_reasoning_from_another_provider(direc
 
 
 @pytest.mark.parametrize("text", [None, "上一轮工具调用已完成"])
-def test_responses_native_summary_projects_reasoning_before_encoding_message_text(text):
+def test_responses_native_projection_omits_empty_reasoning_and_preserves_message_text(text):
     from app.services.infrastructure.rollout_context.provider.native_request import (
-        _summary_message_inputs,
+        project_message_inputs,
     )
 
     content = [{"type": "reasoning_items", "reasoning_items": [{"type": "reasoning", "summary": []}]}]
     if text is not None:
         content.append({"type": "text", "text": text})
-    # 私有块先经过共享投影，纯文本编码器只接收该投影的结果。
-    inputs, losses = _summary_message_inputs({
-        "message": {"type": "ai", "data": {"content": content}},
-        "item_ids": [], "retry_source_item_ids": [],
-    }, target_source=None, target_capabilities=frozenset({"reasoning_items"}))
+    inputs, losses = project_message_inputs(
+        {"type": "ai", "data": {"content": content}},
+        target_source=None, target_capabilities=frozenset({"reasoning_items"}),
+    )
     assert inputs == ([] if text is None else [{"role": "assistant", "content": [{"type": "output_text", "text": text}]}])
     assert losses == []
 
@@ -1297,6 +1296,7 @@ def test_responses_summary_delta_emits_reasoning_text_block(direct_proxy_routes)
     event = SimpleNamespace(
         type="response.reasoning_summary_text.delta",
         item_id="rs_summary",
+        summary_index=0,
         delta="先读取 README",
     )
 
@@ -1317,6 +1317,9 @@ def test_responses_summary_delta_emits_reasoning_text_block(direct_proxy_routes)
             "type": "reasoning_text",
             "text": "先读取 README",
         }
+    ]
+    assert block["summary"] == [
+        {"index": 0, "type": "summary_text", "text": "先读取 README"}
     ]
     assert isinstance(block["id"], str)
     assert block["index"] == 0

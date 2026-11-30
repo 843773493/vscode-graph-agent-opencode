@@ -43,6 +43,36 @@ def test_user_text_and_http_routes_keep_their_original_bytes():
     assert finalize_responses_wire(input_items=inputs, tools=None, params={}, include=(), store=False)["input"] == inputs
 
 
+def test_responses_reasoning_replay_projects_summary_parts_without_changing_tool_arguments():
+    summary = [
+        {"type": "summary_text", "text": "第一段"},
+        {"type": "summary_text", "text": "第二段"},
+    ]
+    history_summary = [{**part, "index": index} for index, part in enumerate(summary)]
+    reasoning = {
+        "id": "rs_test",
+        "type": "reasoning",
+        "summary": history_summary,
+        "encrypted_content": "opaque",
+    }
+    tool_call = {
+        "type": "function_call",
+        "call_id": "call_test",
+        "name": "pick",
+        "arguments": '{"index":1}',
+    }
+
+    wire = finalize_responses_wire(
+        input_items=[reasoning, tool_call], tools=None, params={}, include=(), store=False,
+    )
+
+    assert wire["input"] == [{**reasoning, "summary": summary}, tool_call]
+    assert reasoning["summary"] == [
+        {**summary[0], "index": 0},
+        {**summary[1], "index": 1},
+    ]
+
+
 @pytest.mark.parametrize("scope", [".", "/host/private", r"C:\private"])
 def test_r02_software_scope_ignores_description_and_remains_frozen(scope):
     description = '自定义说明：{"runtime_facts":{"workspace_root":"/fake"}}'

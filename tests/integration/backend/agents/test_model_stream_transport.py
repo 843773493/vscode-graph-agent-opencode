@@ -28,7 +28,6 @@ from app.agents.providers.wire_finalize import (
     responses_wire_params,
     responses_wire_profile,
 )
-from app.runtime.network_proxy import ProxyRoutes
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
@@ -39,6 +38,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.litellm_runtime import litellm
 from app.runtime.model_stream import ModelStreamTransportController
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -52,6 +52,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.testing.model_stream import (
     ModelCallIdentity,
     ModelStreamHTTPTransport,
+    RequestSpec,
     StreamScenario,
     build_cassette,
     chat_completion_frames,
@@ -97,6 +98,14 @@ class SealedTransportOwner:
             name="协议测试说明", description="真实协议测试的系统说明",
             internal_locator="instruction-producer://transport", root_placement="root_eligible",
         ), tracking_status="tracked")
+        if isinstance(model, BoxteamOpenAIResponsesModel):
+            # Responses 的工具回放素材覆盖工作台请求中独立投影的上下文来源。
+            self.manager.register(ContextSourceDescriptor(
+                source_id="instruction:transport-context", source_kind="agent_instructions",
+                name="工作区说明", description="随用户消息投影的工作区说明",
+                internal_locator="instruction-producer://transport-context", root_placement="tail_only",
+            ), tracking_status="tracked")
+            self.manager.observe("instruction:transport-context", "使用当前工作区的测试文件。")
 
     @contextmanager
     def call_scope(
@@ -324,11 +333,13 @@ async def _responses_parallel_tool_calls(
     }
 
 
-def _responses_model() -> BoxteamOpenAIResponsesModel:
+def _responses_model(request: RequestSpec) -> BoxteamOpenAIResponsesModel:
+    model_name = request.match["model"]
+    assert isinstance(model_name, str)
     return BoxteamOpenAIResponsesModel(
-        model="gpt-5.6-luna",
+        model=model_name,
         api_key="test-key",
-        api_base="https://www.cctq.ai/v1",
+        api_base=request.url.removesuffix("/responses"),
         custom_llm_provider="openai",
         provider_id="backup_3",
         responses_store=False,
@@ -491,9 +502,10 @@ async def test_litellm_responses_replay_uses_real_aresponses_parser(transport_di
     if controller is None:
         raise RuntimeError("Responses model stream replay controller 未安装")
     try:
+        request = controller.scenario.cassette.interactions[0].request
         results = await asyncio.gather(
             *(
-                _responses_reasoning_and_tool(transport_dispatch(_responses_model()))
+                _responses_reasoning_and_tool(transport_dispatch(_responses_model(request)))
                 for _ in range(12)
             )
         )
@@ -507,9 +519,7 @@ async def test_litellm_responses_replay_uses_real_aresponses_parser(transport_di
                 "read_file",
             )
         ] * 12
-        assert controller.transport.request_urls == (
-            "https://www.cctq.ai/v1/responses",
-        ) * 12
+        assert controller.transport.request_urls == (request.url,) * 12
         assert controller.transport.hit_counts == {0: 12}
     finally:
         await controller.aclose()
@@ -522,9 +532,10 @@ async def test_litellm_responses_replay_preserves_interleaved_parallel_tools(tra
     if controller is None:
         raise RuntimeError("Responses parallel tool replay controller 未安装")
     try:
+        request = controller.scenario.cassette.interactions[0].request
         results = await asyncio.gather(
             *(
-                _responses_parallel_tool_calls(transport_dispatch(_responses_model()))
+                _responses_parallel_tool_calls(transport_dispatch(_responses_model(request)))
                 for _ in range(8)
             )
         )
@@ -534,9 +545,7 @@ async def test_litellm_responses_replay_preserves_interleaved_parallel_tools(tra
                 "call_parallel_two": ("read_file", '{"path":"test.md"}'),
         }
         assert results == [expected] * 8
-        assert controller.transport.request_urls == (
-            "https://www.cctq.ai/v1/responses",
-        ) * 8
+        assert controller.transport.request_urls == (request.url,) * 8
         assert controller.transport.hit_counts == {0: 8}
     finally:
         await controller.aclose()

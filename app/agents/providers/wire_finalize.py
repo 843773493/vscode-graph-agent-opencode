@@ -48,7 +48,7 @@ from app.services.mapping.itemized.provider_request import (
 
 # 最终 wire 转换算法身份独立于 provider/model/capability profile。
 WIRE_PROJECTOR_ID = "itemized-context-provider"
-WIRE_PROJECTOR_VERSION = "v6"
+WIRE_PROJECTOR_VERSION = "v7"
 
 # 认证与本地传输只属于连接本身，不进入 request hash；其余真实语义参数
 # （含 model_kwargs 展开的 temperature/max_tokens/extra_body 等）必须参与。
@@ -214,33 +214,28 @@ def finalize_chat_wire(
     return payload
 
 
-def strip_responses_reasoning_output(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """移除 Responses reasoning 输入项的输出态 content。
-
-    封存与发送共用这一份最终边界清洗，adapter 不再各自复制。
-    TODO: 等所有兼容 Responses provider 支持 reasoning.content 的历史输入后，
-    再删除这个最终边界清洗。
-    """
+def _project_responses_reasoning_input(payload: dict[str, Any]) -> None:
+    """将历史 Responses reasoning 项投影为请求接受的内容。"""
     input_items = payload.get("input")
     if not isinstance(input_items, list):
-        return dict(payload)
-    cleaned: list[Any] = []
-    changed = False
-    for item in input_items:
-        if (
-            isinstance(item, dict)
-            and item.get("type") == "reasoning"
-            and "content" in item
-        ):
-            cleaned.append(
-                {key: value for key, value in item.items() if key != "content"}
-            )
-            changed = True
+        return
+    projected = list(input_items)
+    for position, item in enumerate(input_items):
+        if not isinstance(item, Mapping) or item.get("type") != "reasoning":
             continue
-        cleaned.append(item)
-    if not changed:
-        return dict(payload)
-    return {**payload, "input": cleaned}
+        # TODO: 所有兼容 Responses provider 支持 reasoning.content 回放后，移除该字段过滤。
+        reasoning = {key: value for key, value in item.items() if key != "content"}
+        summary = reasoning.get("summary")
+        if isinstance(summary, list):
+            # 请求摘要片段只接受 type 和 text，流式拼接位置由列表顺序表达。
+            reasoning["summary"] = [
+                {key: part[key] for key in ("type", "text") if key in part}
+                if isinstance(part, Mapping)
+                else part
+                for part in summary
+            ]
+        projected[position] = reasoning
+    payload["input"] = projected
 
 
 def merge_system_messages_into_instructions(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -307,7 +302,7 @@ def finalize_responses_body(
 
     SDK 负责 response_format→text.format、tool_choice、reasoning、verbosity
     与显式输出参数的映射；复制参数后调用，避免 SDK 原地修改冻结的输入。
-    sealed input/tools 已由 Saver 编码，必须逐字保留，不能用 SDK 反推；
+    Saver 提供的 input/tools 直接用于最终协议投影，无需用 SDK 重建；
     非 Agent 调用显式传入历史消息，继续使用原 SDK 输入与工具构造。
     """
     params = deepcopy(dict(payload))
@@ -322,7 +317,7 @@ def finalize_responses_body(
     if messages is None:
         body.pop("input")
         body.update(sealed_fields)
-    body = strip_responses_reasoning_output(body)
+    _project_responses_reasoning_input(body)
     if merge_system_to_instructions:
         body = merge_system_messages_into_instructions(body)
     validate_provider_system_scope(body)
@@ -341,7 +336,7 @@ def finalize_responses_wire(
 ) -> dict[str, Any]:
     """Responses 最终 wire：input/tools/include/store 与真实语义参数合并。
 
-    SDK 参数映射、reasoning 输出态 content 清洗与 chatgpt 的
+    SDK 参数映射、reasoning 输入投影与 chatgpt 的
     system/developer→instructions 属于同一转换，adapter 不得再复制一份。
     """
     reject_sealed_overrides(params, RESPONSES_SEALED_KEYS, protocol="Responses")
@@ -870,7 +865,6 @@ __all__ = [
     "responses_send_params",
     "responses_wire_params",
     "responses_wire_profile",
-    "strip_responses_reasoning_output",
     "wire_profile_identity",
     "wire_request_params",
 ]
