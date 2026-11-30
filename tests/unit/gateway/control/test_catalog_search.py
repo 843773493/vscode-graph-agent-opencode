@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from contextlib import closing
@@ -86,6 +87,38 @@ async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_s
             assert service._workspace_errors == {}
     finally:
         registry.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_drains_in_flight_reads_after_main_loop_failure(
+    catalog_service: GatewaySessionCatalogSearchService,
+) -> None:
+    main_error = RuntimeError("目录同步主循环原失败")
+    read_error = OSError("目录同步在途读取原失败")
+    read_cancelled = asyncio.Event()
+
+    async def failed_main() -> None:
+        raise main_error
+
+    async def blocked_read() -> _CatalogSnapshot:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            read_cancelled.set()
+            raise read_error
+
+    main = asyncio.create_task(failed_main())
+    read = asyncio.create_task(blocked_read())
+    await asyncio.sleep(0)
+    catalog_service._task = main
+    catalog_service._in_flight[OWNER] = read
+
+    with pytest.raises(BaseExceptionGroup) as caught:
+        await catalog_service.stop()
+
+    assert caught.value.exceptions == (main_error, read_error)
+    assert read_cancelled.is_set()
+    assert catalog_service._task is None and catalog_service._in_flight == {}
 
 
 @pytest.fixture

@@ -168,21 +168,31 @@ class GatewaySessionCatalogSearchService:
 
     async def stop(self) -> None:
         task = self._task
-        if task is None:
-            return
         self._stop_event.set()
         self._wake_event.set()
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        if task is not None and not task.done():
+            task.cancel()
         self._task = None
         pending = tuple(self._in_flight.values())
         for request in pending:
-            request.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+            if not request.done():
+                request.cancel()
+        outcomes = await asyncio.gather(
+            *((task,) if task is not None else ()),
+            *pending,
+            return_exceptions=True,
+        )
         self._in_flight.clear()
+        errors = [
+            outcome
+            for outcome in outcomes
+            if isinstance(outcome, BaseException)
+            and not isinstance(outcome, asyncio.CancelledError)
+        ]
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise BaseExceptionGroup("Gateway 会话目录同步关闭失败", errors)
 
     def browse_mirror(
         self, target: WorkspaceTarget, *, path: list[str], query: httpx.QueryParams, request_id: str,

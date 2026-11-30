@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -97,23 +96,6 @@ def _refresh_federation_workspace_ports(
     projected = tuple(local_workspaces)
     service.catalog.project_workspaces(projected)
     service.session_main.project_workspaces(projected)
-
-
-
-
-def _report_managed_runtime_restore_task(task: asyncio.Task[None]) -> None:
-    """记录后台恢复任务的取消或未处理异常，避免列表静默显示 offline。"""
-    if task.cancelled():
-        logger.error("Gateway 托管 Workspace 恢复任务被取消")
-        return
-    error = task.exception()
-    if error is not None:
-        logger.error(
-            "Gateway 托管 Workspace 恢复任务未处理异常",
-            exc_info=(type(error), error, error.__traceback__),
-        )
-
-
 async def _apply_gateway_runtime_config(
     app: FastAPI,
     candidate: GatewayConfig,

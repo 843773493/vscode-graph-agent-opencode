@@ -109,27 +109,6 @@ def _report_maintenance_failure(task_id: str, identity: object, elapsed_ms: floa
     ), diagnostic_logger=logger)
 
 
-def _report_periodic_failure(task: asyncio.Task[None]) -> None:
-    if task.cancelled():
-        return
-    error = task.exception()
-    if error is not None:
-        report_failure(error, detail=f"Workspace周期任务失败: task={task.get_name()}", diagnostic_logger=logger)
-
-
-async def _stop_periodic_tasks(tasks: list[asyncio.Task[None]]) -> None:
-    # 先关闭全部周期准入，再排空原任务；清理失败不能被普通取消掩盖。
-    for task in tasks:
-        task.cancel()
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    tasks.clear()
-    errors = [result for result in results
-              if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)]
-    if errors:
-        raise BaseExceptionGroup("Workspace周期任务关闭失败，保留后续依赖供重试", errors)
-
-
-
 async def _retry_pending_fork_exports_periodically(container: AppContainer) -> None:
     while True:
         try:
@@ -153,7 +132,6 @@ class WorkspaceLifespan:
     def __init__(self, container: AppContainer) -> None:
         self.container = container
         self._maintenance_scope = LifetimeScope(f"workspace-maintenance:{container.workspace_id}")
-        self._periodic_tasks: list[asyncio.Task[None]] = []
         self._close_requested = asyncio.Event()
         self._close_result: asyncio.Future[None] | None = None
         self._ready: asyncio.Future[None] | None = None
@@ -197,11 +175,11 @@ class WorkspaceLifespan:
 
     @property
     def closed(self) -> bool:
-        return not self._steps and not self._periodic_tasks and self._maintenance_scope.is_closed
+        return not self._steps and self._maintenance_scope.is_closed
 
     @property
     def pending_close_stage(self) -> str:
-        if self._periodic_tasks or not self._maintenance_scope.is_closed:
+        if not self._maintenance_scope.is_closed:
             return "periodic_tasks"
         return self._steps[0][0] if self._steps else "closed"
 
@@ -306,7 +284,6 @@ class WorkspaceLifespan:
             logger.info("Workspace关闭阶段 begin: workspace_id=%s stage=periodic_tasks",
                         self.container.workspace_id)
             await self._maintenance_scope.close()
-            await _stop_periodic_tasks(self._periodic_tasks)
             logger.info("Workspace关闭阶段 end: workspace_id=%s stage=periodic_tasks elapsed=%.3fs",
                         self.container.workspace_id, time.monotonic() - close_started)
             while self._steps:
@@ -546,13 +523,10 @@ class WorkspaceLifespan:
                 identity=container.workspace_id,
                 report_error=_report_maintenance_failure,
             )
-            fork_export_cleanup = asyncio.create_task(
-                _retry_pending_fork_exports_periodically(container),
-                name=f"fork-export-cleanup:{container.workspace_id}",
+            self._maintenance_scope.start_task(
+                partial(_retry_pending_fork_exports_periodically, container),
+                label="fork-export-cleanup",
             )
-            self._periodic_tasks.append(fork_export_cleanup)
-            for periodic in self._periodic_tasks:
-                periodic.add_done_callback(_report_periodic_failure)
 
     async def _start_mcp(self) -> None:
         container = self.container
