@@ -116,10 +116,13 @@ class ManagedHTTPServer(uvicorn.Server):
             await super().shutdown(sockets=sockets)
         except BaseException as error:
             failures.append(error)
+        if failures and self.http_startup_error is not None:
+            # 关闭本身抛错时，serve() 无法走正常返回后的启动错误检查。
+            failures.insert(0, self.http_startup_error)
         if len(failures) == 1:
             raise failures[0]
         if failures:
-            raise BaseExceptionGroup("HTTP 服务关闭的多个阶段失败", failures)
+            raise BaseExceptionGroup("HTTP 服务生命周期的多个阶段失败", failures)
 
 
 def main() -> None:

@@ -47,7 +47,7 @@ def record(event):
 class Owner:
     async def quiesce(self):
         record("quiesce-enter")
-        if mode == "quiesce_error":
+        if mode in {"quiesce_error", "startup_and_quiesce_error"}:
             raise RuntimeError("original-quiesce-failure")
         async with asyncio.timeout(5):
             while not (artifacts / "release").exists():
@@ -64,7 +64,7 @@ async def lifespan(app):
     record("startup")
 
     async def after_http_startup():
-        if mode == "after_http_startup_error":
+        if mode in {"after_http_startup_error", "startup_and_quiesce_error"}:
             record("after-http-startup-enter")
             raise RuntimeError("original-after-http-startup-failure")
         if mode == "after_http_startup_wait":
@@ -246,6 +246,18 @@ def test_after_http_startup_failure_runs_lifespan_cleanup_and_exits_nonzero(
         "startup", "after-http-startup-enter", "quiesce-enter", "quiesce-finish", "lifespan-exit",
     ]
     assert "original-after-http-startup-failure" in runner.stderr()
+
+
+@pytest.mark.parametrize("runner_process", [
+    ("startup_and_quiesce_error", "eof"), ("startup_and_quiesce_error", "direct"),
+], indirect=True)
+def test_runner_reports_both_listener_startup_and_quiesce_failures(runner_process: RunnerProcess) -> None:
+    runner = runner_process
+    assert runner.process.wait(timeout=8) != 0
+    assert runner.events() == ["startup", "after-http-startup-enter", "quiesce-enter", "lifespan-exit"]
+    stderr = runner.stderr()
+    assert "RuntimeError: original-after-http-startup-failure" in stderr
+    assert "RuntimeError: original-quiesce-failure" in stderr
 
 
 @pytest.mark.parametrize("runner_process", [
