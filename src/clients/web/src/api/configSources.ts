@@ -225,9 +225,50 @@ export async function discardConfigPending(port: number, target: GatewayWorkspac
 }
 
 /** 配置正文仍由原来源读取；提交事件只使订阅范围失效。 */
-type ConfigChange = { active_revision?: number | null; source: string; result: string; applied_paths: string[] };
+type ConfigChange = { active_revision?: number | null; source: string; result: string; changed_paths: string[]; applied_paths: string[] };
+type ConfigChangeObserver = {
+  changed: (event?: ConfigChange) => void;
+  finish: (error?: unknown) => void;
+};
+const configObservations = new Map<string, {
+  controller: AbortController;
+  observers: Set<ConfigChangeObserver>;
+  connected: boolean;
+}>();
 
-export async function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: (event?: ConfigChange) => void): Promise<void> {
+/** 同目标的配置消费者共用逻辑订阅与游标，各自退出时只释放自己的观察。 */
+export function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: ConfigChangeObserver["changed"]): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  const key = JSON.stringify([target.gateway_id, target.workspace_id, target.gateway_connection_id]);
+  const existing = configObservations.get(key);
+  const source = existing ?? { controller: new AbortController(), observers: new Set<ConfigChangeObserver>(), connected: false };
+  if (!existing) configObservations.set(key, source);
+  return new Promise((resolve, reject) => {
+    const observer: ConfigChangeObserver = { changed, finish: error => {
+      if (!source.observers.delete(observer)) return;
+      signal.removeEventListener("abort", abort);
+      if (!source.observers.size) {
+        configObservations.delete(key);
+        source.controller.abort();
+      }
+      if (error === undefined) resolve(); else reject(error);
+    } };
+    const abort = () => observer.finish();
+    source.observers.add(observer);
+    signal.addEventListener("abort", abort, { once: true });
+    const notify = (listener: ConfigChangeObserver, event?: ConfigChange) => {
+      try { listener.changed(event); } catch (error) { listener.finish(error); }
+    };
+    if (source.connected) notify(observer);
+    if (!existing) void streamConfigChanges({ ...target }, source.controller.signal, event => {
+      if (!event) source.connected = true;
+      for (const listener of [...source.observers]) notify(listener, event);
+    }).then(() => { for (const listener of [...source.observers]) listener.finish(); },
+      error => { for (const listener of [...source.observers]) listener.finish(error); });
+  });
+}
+
+async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: ConfigChangeObserver["changed"]): Promise<void> {
   let cursor = 0;
   const observe = () => consumeRealtimeSubscription(0, () => {
     const query = new URLSearchParams({ after: String(cursor) });
@@ -246,7 +287,6 @@ export async function watchConfigChanges(target: GatewayRequestTarget, signal: A
     // 已保留的提交窗口之外只重置一次游标；最新正文由原 owner 补读。
     if (!(error instanceof HttpRequestError) || error.status !== 410 || signal.aborted) throw error;
     cursor = 0;
-    changed();
     await observe();
   }
 }
