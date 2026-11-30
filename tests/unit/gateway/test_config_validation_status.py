@@ -223,6 +223,43 @@ async def test_watcher_callback_preserves_caller_cancellation(
     assert service.list_events() == ()
 
 
+async def test_stop_drains_config_event_pruner_after_watcher_failure(
+    validation_owner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, service, _, _, _, _ = validation_owner
+    fail_observer = asyncio.Event()
+    pruning = asyncio.Event()
+    pruner_stopped = asyncio.Event()
+    observer_error = OSError("目录观察关闭失败")
+
+    async def watch(*_directories, **_options):
+        yield set()
+        await fail_observer.wait()
+        raise observer_error
+
+    async def prune() -> None:
+        pruning.set()
+        try:
+            await asyncio.Future()
+        finally:
+            pruner_stopped.set()
+
+    monkeypatch.setattr("app.services.infrastructure.config.watcher.awatch", watch)
+    monkeypatch.setattr(service, "_prune_events_periodically", prune)
+    await service.start()
+    try:
+        async with asyncio.timeout(3):
+            await pruning.wait()
+            fail_observer.set()
+            with pytest.raises(OSError) as failure:
+                await service.stop()
+        assert failure.value is observer_error
+        assert pruner_stopped.is_set()
+    finally:
+        fail_observer.set()
+        await service.stop()
+
+
 @pytest.mark.parametrize("stage", ["apply", "promotion", "rollback"])
 @pytest.mark.parametrize("locator", ["/private/runtime/gateway.jsonc", r"C:\private\gateway.jsonc", r"\\server\private\gateway.jsonc"])
 async def test_runtime_failure_keeps_native_diagnostics_out_of_config_state(

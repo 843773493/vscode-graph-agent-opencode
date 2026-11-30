@@ -2485,6 +2485,39 @@ async def test_watcher_does_not_create_missing_user_config_directory(
 
 
 @pytest.mark.asyncio
+async def test_stop_watching_releases_directory_subscription_after_apply_recovery_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_API_KEY", "test-key")
+    config_path = _write_workspace_config(tmp_path, _base_config())
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
+    observer_closed = asyncio.Event()
+    recovery_error = RuntimeError("启动对账读取失败")
+
+    async def watch(*_directories, stop_event, **_options):
+        try:
+            yield set()
+            await stop_event.wait()
+        finally:
+            observer_closed.set()
+
+    async def recover() -> None:
+        raise recovery_error
+
+    monkeypatch.setattr("app.services.infrastructure.config.watcher.awatch", watch)
+    await service.start_watching()
+    try:
+        recovery = service._apply_recovery_task = asyncio.create_task(recover())
+        await asyncio.wait({recovery})
+        with pytest.raises(RuntimeError) as failure:
+            await service.stop_watching()
+        assert failure.value is recovery_error
+        assert observer_closed.is_set()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_config_watcher_does_not_recurse_into_runtime_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

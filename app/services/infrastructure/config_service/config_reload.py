@@ -1100,19 +1100,18 @@ class ConfigReloadMixin:
 
     async def stop_watching(self) -> None:
         recovery, self._apply_recovery_task = self._apply_recovery_task, None
-        if recovery is not None:
-            recovery.cancel()
-            try:
-                await recovery
-            except asyncio.CancelledError:
-                pass
-        watcher = self._watcher
-        self._watcher = None
-        if watcher is None:
+        try:
+            if recovery is not None:
+                recovery.cancel()
+                try:
+                    await recovery
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            watcher, self._watcher = self._watcher, None
+            if watcher is not None:
+                await watcher.stop()
             self._candidate_applier = None
-            return
-        await watcher.stop()
-        self._candidate_applier = None
 
     async def close(self) -> None:
         """停止文件监听并关闭 workspace 配置 shadow generation。"""

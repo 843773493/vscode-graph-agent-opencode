@@ -325,18 +325,21 @@ class ReloadLifecycleMixin:
 
     async def stop(self) -> None:
         watcher = self._watcher
-        if watcher is not None:
-            await watcher.stop()
-            self._watcher = None
-        prune = self._event_prune_task
-        if prune is not None:
-            prune.cancel()
-            try:
-                await prune
-            except asyncio.CancelledError:
-                pass
-            finally:
-                self._event_prune_task = None
+        try:
+            if watcher is not None:
+                await watcher.stop()
+                self._watcher = None
+        finally:
+            # 两个任务独立持有状态库，目录监听失败也必须等待事件清理退出。
+            prune = self._event_prune_task
+            if prune is not None:
+                prune.cancel()
+                try:
+                    await prune
+                except asyncio.CancelledError:
+                    pass
+                finally:
+                    self._event_prune_task = None
     async def _reload_from_watcher(self) -> None:
         try:
             await self.reload()
