@@ -344,6 +344,27 @@ async def test_scan_limit_cursor_crosses_fully_filtered_page(navigation_case, co
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("directory", [False, True])
+async def test_content_cursor_rejects_current_file_that_exceeds_byte_limit(navigation_case, directory):
+    owner, workspace, uri = navigation_case
+    current = workspace / "a.txt"
+    current.write_text("needle\nneedle\n", encoding="utf-8")
+    (workspace / "b.txt").write_text("needle\n", encoding="utf-8")
+    request = ResourceNavigationRequest(
+        uri=uri if directory else f"{uri}/a.txt", operation="search", search_mode="content",
+        query="needle", limit=1, scan_limit=1, max_bytes=32,
+    )
+    page = await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    assert [match.line for match in page.matches] == [1]
+    assert page.truncation_reason == "entry_limit" and page.next_cursor
+
+    current.write_text("needle\n" * 8, encoding="utf-8")
+    with pytest.raises(ResourceFileOperationError) as failure:
+        await owner.navigate(request.model_copy(update={"cursor": page.next_cursor}), local_gateway_id=GATEWAY_ID)
+    assert failure.value.reason == "stale_cursor"
+
+
+@pytest.mark.asyncio
 async def test_files_with_matches_preserves_settled_hit_after_unconfirmed_prefix(
     navigation_case, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

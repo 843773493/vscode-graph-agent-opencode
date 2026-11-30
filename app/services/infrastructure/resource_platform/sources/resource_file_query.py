@@ -251,6 +251,11 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
         with closing(paths):
             for index, file in enumerate(paths, 1):
                 work.checkpoint()
+                if index > resume['offset'] and not checked:
+                    if index != resume['offset'] + 1 or after != resume['prefix']:
+                        stale()
+                    # 文件内续点必须等原文件通过准入并核验版本后才能继续。
+                    checked = not resume['matches']
                 # 已消费前缀只用于验证续点，仍受总期限约束，不占本页新候选额度。
                 if index - resume['offset'] > request.scan_limit:
                     scan_limit_cursor = encode(index - 1, 0, after)
@@ -262,10 +267,6 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 after = prefix.hexdigest()
                 if index <= resume['offset']:
                     continue
-                if not checked:
-                    if before != resume['prefix']:
-                        stale()
-                    checked = True
                 if file is None:
                     child = parsed
                     directory = False
@@ -315,8 +316,10 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                     directory = stat.S_ISDIR(info.st_mode)
                     canonical_uri = node.canonical_uri + uri[len(node.uri):] if node.canonical_uri is not None else None
                 candidate = Candidate(child, directory, canonical_uri, file, index, before, after, version_source)
-                if index == resume['offset'] + 1 and resume['matches'] and candidate.version != resume['version']:
-                    stale()
+                if not checked:
+                    if candidate.version != resume['version']:
+                        stale()
+                    checked = True
                 yield candidate
         # 末尾游标没有下一个候选可核前缀；已完整消费的同一序列仍是合法结束。
         if not checked and (resume['matches'] or index != resume['offset'] or prefix.hexdigest() != resume['prefix']):
