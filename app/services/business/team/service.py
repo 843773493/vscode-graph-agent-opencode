@@ -90,10 +90,12 @@ class TeamCoordinationService:
 
     async def list_summaries(
         self, *, requester_session_id: str, requester_thread_id: str, include_details: bool = True,
+        visible_threads: frozenset[str] | None = None,
     ) -> list[TeamBoardSummaryDTO]:
-        return await run_sync_shielded(self._list_summaries, requester_session_id, requester_thread_id, include_details)
+        return await run_sync_shielded(self._list_summaries, requester_session_id, requester_thread_id, include_details, visible_threads)
 
-    def _list_summaries(self, session_id: str, thread_id: str, include_details: bool) -> list[TeamBoardSummaryDTO]:
+    def _list_summaries(self, session_id: str, thread_id: str, include_details: bool,
+                        visible_threads: frozenset[str] | None) -> list[TeamBoardSummaryDTO]:
         self._factory.validate_owner_thread(session_id, thread_id)
         with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
             boards = {}
@@ -114,7 +116,8 @@ class TeamCoordinationService:
         by_thread = defaultdict(set)
         for board in visible:
             for task in board.tasks:
-                if task.assigned_turn_id is not None and task_can_be_cancelled(task):
+                if (task.assigned_turn_id is not None and task_can_be_cancelled(task)
+                        and (visible_threads is None or task.assignee_thread_id in visible_threads)):
                     by_thread[task.assignee_thread_id].add(task.assigned_turn_id)
         states = {owner: self._saver.turn_execution_states(session_id, owner, turns) for owner, turns in by_thread.items()}
         for board in visible:

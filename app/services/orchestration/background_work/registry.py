@@ -52,9 +52,11 @@ class BackgroundTaskRegistry:
         residency_tracker: BackgroundResidencyPort,
         handlers: tuple[BackgroundTaskHandler, ...],
         admission_guard: Callable[[str], None] | None = None,
+        assert_new_work: Callable[[str, str], None] | None = None,
     ) -> None:
         self._store = store
         self._admission_guard = admission_guard
+        self._assert_new_work = assert_new_work
         self._residency = residency_tracker
         self._handlers = {(handler.kind, handler.version): handler for handler in handlers}
         if len(self._handlers) != len(handlers):
@@ -110,6 +112,8 @@ class BackgroundTaskRegistry:
             self._store.resolve_thread(session_id, thread_id)
             self._residency.assert_blocker_admission(session_id, thread_id)
             with self._store.control(session_id) as control:
+                if self._assert_new_work is not None and control.get_background_task(task_id) is None:
+                    self._assert_new_work(session_id, thread_id)
                 handle = control.create_background_task(
                     task_id=task_id, session_id=session_id, thread_id=thread_id, agent_id=agent_id,
                     descriptor=descriptor, checkpoint=checkpoint, preimage_hash=preimage_hash,
@@ -229,6 +233,8 @@ class BackgroundTaskRegistry:
                         self._residency.assert_blocker_admission(session_id, handle.thread_id)
                         if self._admission_guard is not None:
                             self._admission_guard(session_id)
+                        if self._assert_new_work is not None:
+                            self._assert_new_work(session_id, handle.thread_id)
                         if deadline.tzinfo is None:
                             raise ValueError("派生补尝试期限必须带时区")
                         if deadline <= datetime.now(UTC):

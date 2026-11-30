@@ -132,8 +132,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
     from tests.harness.python.run_context import TestRunContext
 
     saver, session, thread, connection, model, controller, activation, _freeze = generation_case
-    compactor, registry, handler, recipe, _preparations = compaction_runtime_case
-    handler._provider_wait = compactor.observe_provider_wait
+    compactor, registry, _handler, recipe, _preparations = compaction_runtime_case
     workload = getattr(request, "param", None)
     media_mode = workload if workload in {"old-media", "new-media"} else None
     if media_mode:
@@ -336,9 +335,12 @@ async def test_background_successor_inherits_unconsumed_manual_intent_before_nex
 
 
 @pytest.mark.asyncio
-async def test_model_preparation_starts_background_then_adopts_ready_without_second_summary(model_preparation_case, monkeypatch):
+@pytest.mark.parametrize("observation_failure", [False, True], ids=["normal", "observation-failure"])
+async def test_model_preparation_starts_background_then_adopts_ready_without_second_summary(model_preparation_case, monkeypatch, observation_failure):
     import math
 
+    from app.agents import model_call_execution
+    from app.agents.providers.request_budget import sealed_canonical_token_evidence
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
     )
@@ -350,6 +352,14 @@ async def test_model_preparation_starts_background_then_adopts_ready_without_sec
     saver = execution._checkpointer
     freeze = saver.freeze_context_for_provider
     preparations = []
+    observation_errors = []
+    if observation_failure:
+        def reject_observation(*_args, **_kwargs):
+            raise OSError("观测存储不可用")
+
+        monkeypatch.setattr(execution._compaction_runtime, "seed_observation", reject_observation)
+        monkeypatch.setattr(execution._compaction_runtime, "note_adoption", reject_observation)
+        monkeypatch.setattr(model_call_execution, "report_failure", lambda error, **_kwargs: observation_errors.append(error))
 
     def record_frozen(*args, **kwargs):
         prepared = freeze(*args, **kwargs)
@@ -387,15 +397,76 @@ async def test_model_preparation_starts_background_then_adopts_ready_without_sec
     allowance = math.floor(prepared.capacity.input_budget_tokens * target["policy"]["target_fraction"]) - retained.estimate.input_tokens
     assert "55%" in instruction and f"soft allowance of {allowance} input tokens" in instruction
     assert controller.transport.hit_counts == {0: 1}
-    model.profile = {**model.profile, "max_input_tokens": int(tokens / 0.95)}
+    model.profile = {**model.profile, "max_input_tokens": int(tokens / 0.85)}
+    if observation_failure:
+        # 原采用事务的错误仍须传播；不能因隔离诊断而吞掉真实业务失败。
+        original_error = RuntimeError("真实采用提交失败")
+
+        async def reject_adoption(*_args, **_kwargs):
+            raise original_error
+
+        with monkeypatch.context() as patch:
+            patch.setattr(saver, "aadopt_candidate", reject_adoption)
+            with execution.graph_request_scope(), pytest.raises(RuntimeError) as caught:
+                await execution._aprepare(incoming("failed-adoption"))
+        assert caught.value is original_error
+        assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?", (frozen.candidate_id,)).fetchone() == (None,)
+    preparations.clear()
     with execution.graph_request_scope() as adopted:
         compacted = await execution._aprepare(incoming("apply-threshold"))
         assert adopted() is not None
+    # ready 后低于最晚位置仍采用；同一控制准入只做采用前与最终 seal 两次投影。
+    assert len(preparations) == 2
     assert "保留新的最终目标" in str(compacted["snapshot"].request_hash_preimage)
     assert "需要保留的旧约束。" * 10 not in str(compacted["snapshot"].request_hash_preimage)
+    # 比较两份真实 seal 的同一保留尾部，不能以相同正文替代来源身份。
+    excluded = frozenset(ref.ref_id for ref in frozen.refs)
+    before_evidence = sealed_canonical_token_evidence(ready_to_send["snapshot"], excluded_item_ids=excluded)
+    after_evidence = sealed_canonical_token_evidence(compacted["snapshot"], excluded_item_ids=excluded)
+    assert before_evidence and after_evidence
+    repeated = before_evidence.keys() & after_evidence.keys()
+    assert repeated and sum(after_evidence[key] for key in repeated) > 0
     assert controller.transport.hit_counts == {0: 1}
     assert registry.get_handle(session, handles[0].task_id).status == "completed"
     assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?", (frozen.candidate_id,)).fetchone()[0]
+    if observation_failure:
+        assert len(observation_errors) == 3
+        assert all(str(error) == "观测存储不可用" for error in observation_errors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_optional_ready_capability_rejection_preserves_sendable_original_request(model_preparation_case, monkeypatch, required):
+    from app.agents import model_call_execution
+    from app.agents.model_capability_routing import ProviderCapabilityError
+
+    execution, incoming, model, tokens, enabled, compactor, registry, connection, controller, session, _thread = model_preparation_case
+    enabled[0] = True
+    model.profile = {**model.profile, "max_input_tokens": int(tokens / 0.85)}
+    with execution.graph_request_scope():
+        await execution._aprepare(incoming("capability-background"))
+    handle, = registry.list_handles(session)
+    frozen, summary = await compactor.wait(handle)
+    original_check = model_call_execution.require_provider_capabilities
+
+    def reject_summary(target, messages, **kwargs):
+        if any(summary.text in str(message.content) for message in messages):
+            raise ProviderCapabilityError("实际目标拒绝候选投影")
+        return original_check(target, messages, **kwargs)
+
+    monkeypatch.setattr(model_call_execution, "require_provider_capabilities", reject_summary)
+    model.profile = {**model.profile, "max_input_tokens": int(tokens / (0.95 if required else 0.85))}
+    with execution.graph_request_scope() as adopted:
+        if required:
+            with pytest.raises(ProviderCapabilityError, match="实际目标拒绝候选投影"):
+                await execution._aprepare(incoming("capability-required"))
+        else:
+            result = await execution._aprepare(incoming("capability-optional"))
+            assert "需要保留的旧约束。" * 10 in str(result["snapshot"].request_hash_preimage)
+        assert adopted() is None
+    assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
+                              (frozen.candidate_id,)).fetchone() == (None,)
+    assert controller.transport.hit_counts == {0: 1}
 
 
 @pytest.mark.asyncio
@@ -421,7 +492,7 @@ async def test_model_preparation_auto_disabled_preserves_capacity_boundary(model
 
 
 @pytest.mark.asyncio
-async def test_actual_background_model_wait_lowers_next_prepare_fraction_once(model_preparation_case, monkeypatch):
+async def test_actual_background_model_wait_keeps_policy_without_qualified_cycles(model_preparation_case, monkeypatch):
     from datetime import UTC, datetime
 
     from langchain_core.messages import AIMessage
@@ -462,7 +533,7 @@ async def test_actual_background_model_wait_lowers_next_prepare_fraction_once(mo
             await entered.wait()
         handles = registry.list_handles(session)
         assert len(handles) == 1
-        assert compactor.waiting_background(owner) == handles[0].task_id
+        assert handles[0].status in {"pending", "running"}
         # 稳定assistant增量推动阈值；容量、模型和策略代际均保持不变。
         admission = execution._request_preparation(incoming("append-reply")).admission
         items = LangChainMessageCodec().items_for_message(
@@ -483,13 +554,11 @@ async def test_actual_background_model_wait_lowers_next_prepare_fraction_once(mo
         assert "工具循环结束后的详细回复。" in str(result["snapshot"].request_hash_preimage)
         status = compactor.status(owner)
         assert status["policy"]["prepare_fraction"] == 0.80
-        assert status["effective_prepare_fraction"] == 0.75
-        assert status["feedback_task_id"] == handles[0].task_id
+        assert status["effective_prepare_fraction"] == 0.80
         assert controller.transport.hit_counts == {0: 1}
-        # 同task重复反馈不再下调；卸载原scope恢复配置基准。
+        # 一个阻断周期不构成工作负载证据，卸载仍保持工作区基准。
         generation = compactor._preparation_scopes[owner].generation
-        compactor.record_generation_wait(owner, generation, handles[0].task_id)
-        assert compactor.status(owner)["effective_prepare_fraction"] == 0.75
+        assert compactor.status(owner)["effective_prepare_fraction"] == 0.80
         assert current_selected_provider() is model
         await compactor.release_thread(session, thread, 1)
         assert compactor.effective_policy(owner, generation, CompactionPolicy()).prepare_fraction == 0.80
@@ -521,7 +590,7 @@ async def test_ready_old_media_summary_allows_text_model_but_new_media_still_req
     assert result.coverage == candidate.refs
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
     enabled[0] = True
-    monkeypatch.setattr(compactor, "policy", lambda: (CompactionPolicy(apply_policy="next_request"), True))
+    monkeypatch.setattr(compactor, "policy", lambda: (CompactionPolicy(), True))
     selected = _SELECTED_PROVIDER.set(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})))
     try:
         with execution.graph_request_scope() as adopted:
@@ -568,7 +637,8 @@ async def test_sealed_retry_rechecks_actual_model_capabilities_without_resealing
 
 
 @pytest.mark.asyncio
-async def test_insufficient_ready_candidate_is_only_simulated_before_one_complete_successor_adoption(model_preparation_case):
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_insufficient_ready_candidate_is_only_simulated_before_one_complete_successor_adoption(model_preparation_case, automatic):
     from app.domain.itemized.hashing import sha256_jcs
 
     execution, incoming, model, tokens, enabled, _compactor, _registry, connection, controller, session, thread = model_preparation_case
@@ -582,8 +652,10 @@ async def test_insufficient_ready_candidate_is_only_simulated_before_one_complet
     await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=execution._resource_activation).generate(
         first, budget=SummaryCallBudget(time.time() + 60),
     )
+    if not automatic:
+        saver._storage.compactions.request_application(session, thread, first.task_id)
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
-    enabled[0] = True
+    enabled[0] = automatic
     model.profile = {**model.profile, "max_input_tokens": int(tokens / 0.95)}
     with execution.graph_request_scope() as adopted:
         result = await execution._aprepare(incoming("complete-successor"))
@@ -597,6 +669,10 @@ async def test_insufficient_ready_candidate_is_only_simulated_before_one_complet
         "FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL",
     ).fetchall()
     assert len(applied) == 1 and applied[0][0] == first.candidate_id
+    if not automatic:
+        assert connection.execute(
+            "SELECT apply_on_next_request FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL",
+        ).fetchone() == (1,)
     assert connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall() != before
     assert controller.transport.hit_counts == {0: 2}
 

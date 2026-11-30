@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
 from app.abstractions.trace_event_sink import TraceEventSinkProtocol
@@ -24,6 +25,8 @@ from app.agents.model_capability_routing import (
     require_provider_capabilities,
 )
 from app.agents.model_retry_policy import allows_external_model_retry
+from app.agents.providers.request_budget import request_capacity
+from app.agents.providers.request_parameters import output_token_reservation
 from app.agents.summarization.retry import (
     build_summary_instruction,
     validate_summary_text,
@@ -39,7 +42,6 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.context_compaction import (
     ContextCapacityError,
-    ModelCapacity,
 )
 from app.domain.itemized.compaction import (
     CanonicalTextRange,
@@ -59,6 +61,11 @@ from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
+from app.services.infrastructure.compaction_policy.models import (
+    EndpointIdentity,
+    OutputObservation,
+    ResolvedPolicySnapshot,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -123,20 +130,88 @@ class CompactionGenerator:
 
     def __init__(
         self, *, saver: RolloutCheckpointSaver, candidates: Sequence[ProviderModelCandidate],
-        activation: ResourceActivationCoordinator, provider_wait: Callable[[bool], None] | None = None,
+        activation: ResourceActivationCoordinator,
         initial_sources: Sequence[ContextContribution] = (), initial_tool_set: ToolSetSnapshot | None = None,
         trace_sink: TraceEventSinkProtocol | None = None,
         target_constraint: Mapping[str, object] | None = None,
+        output_policies: Mapping[str, ResolvedPolicySnapshot] | None = None,
+        observe_output: Callable[[OutputObservation], None] | None = None,
+        observe_dispatch: Callable[[BaseChatModel], None] | None = None,
     ) -> None:
         if not candidates or any(getattr(candidate.model, "invocation_purpose", None) != "compaction" for candidate in candidates):
             raise ValueError("摘要生成必须使用已冻结的 compaction 模型，禁用隐藏 SDK 重试")
         self._saver = saver
         self._candidates = tuple(candidates)
         self._activation = activation
-        self._provider_wait = provider_wait
         self._trace_sink = trace_sink
         self._target_constraint = target_constraint
         self._initial_sources, self._initial_tool_set = tuple(initial_sources), initial_tool_set
+        self._output_policies = dict(output_policies or {})
+        self._observe_output = observe_output
+        self._observe_dispatch = observe_dispatch
+
+    def _output_policy(self, model: BaseChatModel) -> ResolvedPolicySnapshot | None:
+        endpoint = model.compaction_endpoint
+        return None if endpoint is None else self._output_policies.get(EndpointIdentity.model_validate(endpoint).stable_key)
+
+    def _stage_candidates(self, stage: Literal["chunk", "merge"]) -> tuple[ProviderModelCandidate, ...]:
+        candidates = []
+        for candidate in self._candidates:
+            snapshot = self._output_policy(candidate.model)
+            parameters = candidate.model.model_kwargs
+            fields = [key for key in ("max_tokens", "max_completion_tokens", "max_output_tokens") if parameters.get(key) is not None]
+            # 仅复用该端点原本已发送的长度字段，不为未知能力增加请求参数。
+            if snapshot is not None and len(fields) == 1:
+                field = fields[0]
+                limit = min(parameters[field], snapshot.output_for(stage).reservation_tokens)
+                candidate = replace(candidate, model=candidate.model.model_copy(update={"model_kwargs": {**parameters, field: limit}}))
+            candidates.append(candidate)
+        return tuple(candidates)
+
+    def _output_reservation(self, model: BaseChatModel, stage: Literal["chunk", "merge"]) -> int | None:
+        snapshot = self._output_policy(model)
+        if snapshot is None:
+            return None
+        output = snapshot.output_for(stage)
+        return output.reservation_tokens if output.hard_limit_tokens is not None else None
+
+    def _settle_output(
+        self,
+        model: BaseChatModel,
+        output: AIMessage,
+        call_id: str,
+        accepted: bool,
+        stage: Literal["chunk", "merge"],
+    ) -> None:
+        snapshot = self._output_policy(model)
+        if snapshot is None or self._observe_output is None:
+            return
+        metadata, usage = output.response_metadata, output.usage_metadata
+        exhausted = metadata.get("finish_reason") in {"length", "max_tokens"} or (
+            metadata.get("status") == "incomplete"
+            and (metadata.get("incomplete_details") or {}).get("reason") == "max_output_tokens"
+        )
+        complete = metadata.get("status") == "completed" or metadata.get("finish_reason") in {"stop", "end_turn"}
+        basis = snapshot.output_for(stage)
+        reasoning = None if usage is None else usage.get("output_token_details", {}).get("reasoning")
+        total = None if usage is None else usage.get("output_tokens")
+        endpoint = EndpointIdentity.model_validate(model.compaction_endpoint)
+        actual_limit = output_token_reservation(model.model_kwargs, protocol=endpoint.protocol)
+        self._observe_output(OutputObservation(
+            settlement_id=sha256_jcs({"kind": "compaction-output:v1", "call_id": call_id}),
+            basis=basis,
+            completion=(
+                "output_limit"
+                if exhausted
+                else "complete"
+                if accepted and complete
+                else "unknown"
+            ),
+            comparable=actual_limit == basis.reservation_tokens,
+            input_tokens=None if usage is None else usage.get("input_tokens"),
+            total_output_tokens=total, reasoning_output_tokens=reasoning,
+            visible_output_tokens=None if total is None or reasoning is None else max(0, total - reasoning),
+        ))
 
     async def generate(
         self, frozen: FrozenCompactionRange, *, budget: SummaryCallBudget,
@@ -264,9 +339,12 @@ class CompactionGenerator:
                 )
                 require_provider_capabilities(model, request.semantic_messages, candidate=candidate)
                 profile = model.profile or {}
-                budget = request.budget(ModelCapacity(
-                    max_input_tokens=profile.get("max_input_tokens"), context_window=profile.get("context_window"),
-                ))
+                protocol = "responses" if "input" in request.wire_request else "chat_completions"
+                capacity = request_capacity(profile, request.wire_request, protocol=protocol, summary=True)
+                reservation = self._output_reservation(model, stage)
+                if reservation is not None:
+                    capacity = capacity.model_copy(update={"output_reservation_tokens": reservation})
+                budget = request.budget(capacity)
                 if budget.exceeds_capacity:
                     raise ContextCapacityError(budget)
             except (ContextCapacityError, ProviderCapabilityError) as error:
@@ -282,18 +360,19 @@ class CompactionGenerator:
     ) -> list[_PlannedSummary]:
         """按真实 wire 预算选择闭合边界；仅独立纯文本允许完整有序分片。"""
         requests = []
+        candidates = self._stage_candidates(stage)
         start = 0
         while start < len(units):
             coordinates = {"stage": stage, "level": level, "ordinal": len(requests)}
             minimum = min(start + (2 if stage == "merge" else 1), len(units))
             try:
                 request = self._plan(frozen, owner, self._combine(units[start:minimum]),
-                                     candidates=self._candidates, **coordinates)
+                                     candidates=candidates, **coordinates)
             except (ContextCapacityError, ProviderCapabilityError):
                 source = units[start]
                 if stage == "merge" and start + 1 < len(units):
                     # 当前位置无法组成一对，保留本项并让后续相邻摘要尝试合并。
-                    requests.append(self._plan(frozen, owner, source, candidates=self._candidates, **coordinates))
+                    requests.append(self._plan(frozen, owner, source, candidates=candidates, **coordinates))
                     start += 1
                     continue
                 if (stage != "chunk" or len(source.items) != 1 or source.summaries
@@ -308,7 +387,7 @@ class CompactionGenerator:
                     try:
                         requests.append(self._plan(
                             frozen, owner, replace(source, text_range=part),
-                            stage=stage, level=level, ordinal=len(requests), candidates=self._candidates,
+                            stage=stage, level=level, ordinal=len(requests), candidates=candidates,
                         ))
                     except ContextCapacityError:
                         if part.end - part.start == 1:
@@ -372,6 +451,8 @@ class CompactionGenerator:
                     budget.calls_used += 1
 
                 def accept_output(output: AIMessage, planned: _PlannedSummary = request) -> None:
+                    if output.response_metadata.get("finish_reason") in {"length", "max_tokens"} or output.response_metadata.get("status") == "incomplete":
+                        raise RejectedModelResponse("摘要输出未完整结束，不能发布候选")
                     if output.tool_calls:
                         raise RejectedModelResponse("摘要模型返回了工具调用")
                     try:
@@ -387,8 +468,16 @@ class CompactionGenerator:
                     response = await run_derived_agent(DerivedModelRequest(
                         reference, admission, frozen.checkpoint_ns, request.candidate.model, request.plan, request.preparation,
                         request.bodies, activation, str(UUID(hex=create_uuid_hex(namespace=f"model_call/{frozen.session_id}/{frozen.thread_id}"))),
-                        provider_wait=self._provider_wait,
-                    ), execution=owner, max_model_calls=MAX_DERIVED_CALLS, candidates=self._candidates,
+                        output_reservation=lambda model, stage=request.stage: self._output_reservation(model, stage),
+                        observe_output=lambda model, output, call_id, accepted, stage=request.stage: self._settle_output(
+                            model,
+                            output,
+                            call_id,
+                            accepted,
+                            stage,
+                        ),
+                        observe_dispatch=self._observe_dispatch,
+                    ), execution=owner, max_model_calls=MAX_DERIVED_CALLS, candidates=self._stage_candidates(request.stage),
                         charge_dispatch=charge_dispatch, accept_output=accept_output,
                         completion_deadline=datetime.fromtimestamp(budget.deadline, UTC),
                         trace_sink=self._trace_sink)

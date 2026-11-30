@@ -72,6 +72,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.atomic_fs import (
     fsync_directory as _fsync_directory,
 )
@@ -97,7 +98,7 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.thread_creation import settle_thread_creations_for_deletion
+from app.core.thread_creation import settle_thread_creations
 
 __all__ = ["SessionSubtreeDeleteService", "SubtreeDeleteResult", "SubtreeDeleteWaitTimeout"]
 
@@ -383,8 +384,19 @@ class SessionSubtreeDeleteService:
         )
         if record.state == "preparing" or (transaction_hook is not None and record.state in ("deleting", "draining")):
             try:
+                if record.state == "preparing":
+                    for session_id, locator in record.frozen_session_locators.items():
+                        if self._store.session_archival_pending(session_id):
+                            raise SessionArchiveConflictError("archive_in_progress", session_id, None, "请等待会话归档收尾后再删除")
+                        path = self._date_bucket_dir(locator) / CONTROL_DATABASE_NAME
+                        with closing(SessionControlStore(path, read_only=True)) as control:
+                            pending = control.running_thread_archives()
+                        if pending:
+                            raise SessionArchiveConflictError(
+                                "archive_in_progress", session_id, pending[0]["thread_id"], "请等待 Thread 归档收尾后再删除",
+                            )
                 self._store.mark_subtree_deleting(idempotency_key, transaction_hook=transaction_hook)
-            except SubtreeDeleteMarkRejectedError as error:
+            except (SubtreeDeleteMarkRejectedError, SessionArchiveConflictError) as error:
                 self._store.abort_subtree_delete(idempotency_key, str(error))
                 raise
             record = self._store.get_subtree_delete_record(idempotency_key)
@@ -503,12 +515,13 @@ class SessionSubtreeDeleteService:
 
             try:
                 control = await run_sync_shielded(open_control, source, session_id, control_scope)
-                await settle_thread_creations_for_deletion(
+                await settle_thread_creations(
                     control=control,
                     session_id=session_id,
                     session_dir=source,
                     sessions_root=self._sessions_root,
                     session_gate=self._session_gate,
+                    reason="session_deletion_pending",
                     fork_abort=self._fork_child_abort_callback,
                 )
             finally:

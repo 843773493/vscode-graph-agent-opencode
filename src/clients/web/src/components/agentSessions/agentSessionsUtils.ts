@@ -58,10 +58,17 @@ export function workspaceFailurePresentation(
   workspace: GatewayWorkspace | undefined,
   error: string,
 ): WorkspaceFailurePresentation {
-  if (workspace?.connection_kind === 'remote_gateway') {
+  if (workspace?.runtime_action === 'reconnect_remote_gateway') {
     return {
       title: t('navigation.workspace.remoteReadFailed'),
       message: t('navigation.workspace.remoteUnavailable', remoteGatewayName(workspace)),
+      technicalDetail: error,
+    };
+  }
+  if (workspace?.status === 'offline' && workspace.managed) {
+    return {
+      title: t('navigation.workspace.stopped'),
+      message: t('navigation.workspace.backendStopped'),
       technicalDetail: error,
     };
   }
@@ -84,7 +91,7 @@ export function workspaceStatusPresentation(
     };
   }
   if (workspace.status !== 'offline') return null;
-  if (workspace.connection_kind === 'remote_gateway') {
+  if (workspace.runtime_action === 'reconnect_remote_gateway') {
     const summary = t('navigation.workspace.remoteDisconnected', remoteGatewayName(workspace));
     return {
       label: t('navigation.workspace.connectionFailed'),

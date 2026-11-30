@@ -1,5 +1,5 @@
 import { watchConfigChanges } from "../api/configSources";
-import { getApiBaseUrl } from "../api/http";
+import { getApiBaseUrl, HttpRequestError } from "../api/http";
 import { listAgents } from "../api/workspace";
 import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayWorkspaceRequestTarget } from "../api/workspaceIdentity";
 import type { Agent } from "../types/backend";
@@ -43,7 +43,13 @@ export class AgentDirectory {
           void this.refresh();
         }
       }).catch(error => {
-        if (!observation.signal.aborted) this.publish({ ...this.snapshot, error });
+        if (observation.signal.aborted) return;
+        if (error instanceof HttpRequestError && error.status === 403) {
+          // 远程对话可以读取 Agent 目录，即使连接没有配置管理权限。
+          void this.refresh();
+        } else {
+          this.publish({ ...this.snapshot, error });
+        }
       });
     }
     return () => {

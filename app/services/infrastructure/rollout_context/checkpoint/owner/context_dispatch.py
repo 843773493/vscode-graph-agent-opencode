@@ -341,27 +341,33 @@ class ContextDispatchOwnerMixin:
         callback_model_call_id: str | None = None, checkpoint_ns: str = "",
     ) -> ContextDispatchPayload:
         """封存同一次冻结值并登记唯一 dispatch；重试沿原 sealed receipt。"""
-        prepared = seal_prepared_context(self, context) if isinstance(context, PreparedProviderContext) else context
-        snapshot = prepared["snapshot"]
-        if not isinstance(snapshot, ContextAssemblySnapshot):
-            raise TypeError("sealed-assembly binding violation: Saver prepare 缺少 snapshot")
-        snapshot_namespace = self.context_owner_namespace(checkpoint_ns)
-        reference = self.issue_context_dispatch_ref(
-            snapshot, checkpoint_ns=snapshot_namespace,
-            attempt_key=snapshot.plan_id,
-            callback_model_call_id=callback_model_call_id if callback_model_call_id is not None else snapshot.model_call_id,
-        )
-        prepared["dispatch_ref"] = reference
-        with self._lock:
-            key = (snapshot.session_id, snapshot.thread_id, snapshot_namespace, snapshot.execution_id)
-            queue = self._prepared_dispatches.setdefault(key, [])
-            existing = [item for item in queue if isinstance(stored := item.get("dispatch_ref"), SealedContextDispatchRef)
-                        and stored.callback_model_call_id == reference.callback_model_call_id]
-            if existing and existing[0]["dispatch_ref"] != reference:
-                raise ValueError("sealed-assembly binding violation: 同 callback 绑定了不同请求")
-            if not existing:
-                queue.append(prepared)
-        return cast(ContextDispatchPayload, prepared)
+        # freeze 与 seal 拆开后，仍沿原同步操作复用 locator 和正文校验。
+        # 只保留本次同步调用的实际字节回执，不跨异步等待或复用旧事务。
+        with (
+            self._storage.storage._path_resolver.thread_resolution_scope(),
+            self._storage.storage.catalog_body_validation_scope(),
+        ):
+            prepared = seal_prepared_context(self, context) if isinstance(context, PreparedProviderContext) else context
+            snapshot = prepared["snapshot"]
+            if not isinstance(snapshot, ContextAssemblySnapshot):
+                raise TypeError("sealed-assembly binding violation: Saver prepare 缺少 snapshot")
+            snapshot_namespace = self.context_owner_namespace(checkpoint_ns)
+            reference = self.issue_context_dispatch_ref(
+                snapshot, checkpoint_ns=snapshot_namespace,
+                attempt_key=snapshot.plan_id,
+                callback_model_call_id=callback_model_call_id if callback_model_call_id is not None else snapshot.model_call_id,
+            )
+            prepared["dispatch_ref"] = reference
+            with self._lock:
+                key = (snapshot.session_id, snapshot.thread_id, snapshot_namespace, snapshot.execution_id)
+                queue = self._prepared_dispatches.setdefault(key, [])
+                existing = [item for item in queue if isinstance(stored := item.get("dispatch_ref"), SealedContextDispatchRef)
+                            and stored.callback_model_call_id == reference.callback_model_call_id]
+                if existing and existing[0]["dispatch_ref"] != reference:
+                    raise ValueError("sealed-assembly binding violation: 同 callback 绑定了不同请求")
+                if not existing:
+                    queue.append(prepared)
+            return cast(ContextDispatchPayload, prepared)
 
 
     def consume_prepared_context_for_dispatch(
@@ -488,7 +494,11 @@ class ContextDispatchOwnerMixin:
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
         # 独立准入只解析同一正文一次；Provider prepare 内借用外层作用域，
         # 避免重置已验证正文。作用域结束即释放，后续读取仍核实际字节与索引。
-        with self._lock, self._storage.storage.catalog_body_validation_scope():
+        with (
+            self._lock,
+            self._storage.storage._path_resolver.thread_resolution_scope(),
+            self._storage.storage.catalog_body_validation_scope(),
+        ):
             if turn_id is not None:
                 self._storage.checkpoints.ensure_active_view_contains_turn_root(
                     session_id, thread_id, turn_id=turn_id, checkpoint_ns=checkpoint_ns,

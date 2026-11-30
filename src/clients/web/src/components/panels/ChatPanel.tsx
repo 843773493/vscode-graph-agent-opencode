@@ -395,7 +395,8 @@ export default function ChatPanel({
   return (
     <TranscriptViewContext.Provider value={transcriptView}><MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, item: locatedItem,
       close: () => { cancelMessageNavigation(); onCloseMessageNavigation?.(); }, onMount: scheduleAnchorAlignment }}><section className="chat-stream-shell panel-feedback-host" aria-busy={loadingOlderMessages || historyLoading}>
-      {navigation ? <p className="panel-feedback" role={navigation.phase === "error" ? "alert" : "status"} {...navigationMenu}>
+      {navigation ? <p className={navigation.phase === "located" ? "visually-hidden" : "panel-feedback"}
+        role={navigation.phase === "error" ? "alert" : "status"} {...navigationMenu}>
         {navigation.message}
         {navigation.phase === "error" || navigation.phase === "unavailable" ? <button type="button" onClick={() => {
           cancelMessageNavigation(); onCloseMessageNavigation?.();

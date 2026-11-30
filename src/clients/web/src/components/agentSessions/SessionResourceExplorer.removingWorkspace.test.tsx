@@ -22,7 +22,7 @@ const OTHER_WORKSPACE_ID = "00000000-0000-0000-0000-000000000002";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });
 
 // 工作区删除期间（removingGatewayWorkspaceIds 已写入、删除请求在途）这一行的契约：
-// 必须先给出可见的「正在删除」状态，并且立刻失去激活、拖拽与右键菜单能力；
+// 必须先给出可见的「正在移除」状态，并且立刻失去激活、拖拽与右键菜单能力；
 // 否则用户可以对一个正在消失的工作区继续发起操作。
 // 用真实 useSessionResourceExplorer + fetch 桩，不替换 hook 模块。
 
@@ -102,7 +102,6 @@ async function mountExplorer(options: {
         searchOpen={false}
         searchQuery=""
         workspaceSwitching={false}
-        startingWorkspaceIds={new Set()}
         removingWorkspaceIds={options.removingWorkspaceIds}
         onActivateWorkspace={async () => undefined}
         onSetWorkspaceParent={async () => undefined}
@@ -121,7 +120,7 @@ async function mountExplorer(options: {
         onRequestAddWorkspace={() => undefined}
         onOpenConnectionManager={() => undefined}
         onReconnectWorkspace={async () => undefined}
-        onStartWorkspace={async () => undefined}
+        onManageBackend={async () => undefined}
       />,
     );
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
@@ -130,30 +129,12 @@ async function mountExplorer(options: {
 }
 
 function workspaceRow(tree: ReactTestRenderer): ReactTestInstance {
-  const rows = tree.root.findAll(
-    (instance) =>
-      typeof instance.props.className === "string"
-      && instance.props.className.includes("session-resource-row")
-      && instance.props.className.includes("workspace"),
-    { deep: true },
-  );
-  expect(rows.length).toBe(1);
-  return rows[0];
-}
-
-function activateButton(row: ReactTestInstance): ReactTestInstance {
-  const buttons = row.findAll(
-    (instance) =>
-      typeof instance.props.className === "string"
-      && instance.props.className.includes("workspace-label"),
-    { deep: true },
-  );
-  expect(buttons.length).toBe(1);
-  return buttons[0];
+  return tree.root.find((instance) => instance.type === "div"
+    && instance.props["data-testid"]?.startsWith("workspace-node-"));
 }
 
 describe("删除中的工作区在资源树里必须可见且不可交互", () => {
-  test("删除中：显示正在删除，禁用激活与拖拽，右键不再打开工作区菜单", async () => {
+  test("删除中：显示正在移除，禁用激活与拖拽，右键不再打开工作区菜单", async () => {
     let menuCalls = 0;
     const tree = await mountExplorer({
       workspaceId: WORKSPACE_ID,
@@ -164,11 +145,11 @@ describe("删除中的工作区在资源树里必须可见且不可交互", () =
     });
     const row = workspaceRow(tree);
 
-    expect(JSON.stringify(tree.toJSON())).toContain("正在删除");
+    expect(JSON.stringify(tree.toJSON())).toContain("正在移除");
     expect(row.props.className).toContain("removing");
     expect(row.props.draggable).toBe(false);
-    expect(activateButton(row).props.disabled).toBe(true);
-    expect(activateButton(row).props.disabled).not.toBe(false);
+    expect(row.findByProps({ "aria-label": "展开工作区 目标工作区" }).props.disabled).toBe(true);
+    expect(row.findAllByType("button")).toHaveLength(1);
 
     await act(async () => {
       row.props.onContextMenu({
@@ -181,7 +162,7 @@ describe("删除中的工作区在资源树里必须可见且不可交互", () =
     expect(menuCalls).toBe(0);
   });
 
-  test("未删除：仍可激活与拖拽，右键仍打开工作区菜单（对照，保证上面的禁用不是无差别禁用）", async () => {
+  test("未删除：仍可展开与拖拽，右键仍打开工作区菜单", async () => {
     let menuCalls = 0;
     const tree = await mountExplorer({
       workspaceId: OTHER_WORKSPACE_ID,
@@ -192,10 +173,11 @@ describe("删除中的工作区在资源树里必须可见且不可交互", () =
     });
     const row = workspaceRow(tree);
 
-    expect(JSON.stringify(tree.toJSON())).not.toContain("正在删除");
+    expect(JSON.stringify(tree.toJSON())).not.toContain("正在移除");
     expect(row.props.className).not.toContain("removing");
     expect(row.props.draggable).toBe(true);
-    expect(activateButton(row).props.disabled).toBe(false);
+    expect(row.findByProps({ "aria-label": "展开工作区 目标工作区" }).props.disabled).toBe(false);
+    expect(row.findAllByType("button")).toHaveLength(1);
 
     await act(async () => {
       row.props.onContextMenu({

@@ -16,6 +16,7 @@ from boxteam_plugin_sdk.request_context import (
 )
 from pydantic import ValidationError
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.session_control_communication_ledger.observations import (
     observation_error_code,
 )
@@ -33,9 +34,13 @@ from app.gateway.federation.workspace_port import (
     WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
+from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
+)
+from app.services.infrastructure.gateway_communication_client import (
+    GatewayCommunicationClient,
 )
 from app.services.infrastructure.resource_platform.sources import resource_navigation
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
@@ -97,6 +102,35 @@ async def http_context(monkeypatch: pytest.MonkeyPatch):
         reset_current_gateway_id(gateway_token)
         reset_current_request_id(token)
         await client.aclose()
+
+
+async def test_message_archive_refusal_survives_gateway_error_envelope(http_context, read_body, monkeypatch):
+    target = GlobalThreadAddress(**read_body["target"])
+    source = read_body["source"]
+    body = {"source": source, "target": read_body["target"], "communication_id": "comm_" + "1" * 32,
+            "payload": {"content": "新投递"}, "request_id": REQUEST_ID}
+    refusal = {"code": "archive_in_progress", "session_id": TARGET_SESSION, "thread_id": TARGET_THREAD,
+               "reason": "会话正在停止并归档"}
+    http_context.status = 409
+    http_context.data = {"request_id": REQUEST_ID, "detail": refusal}
+    with pytest.raises(FederationError) as forwarded:
+        await http_context.port.execute(operation="send", target=body["target"], body=body,
+                                        origin=source["gateway_id"], timeout=5)
+    assert forwarded.value.code == FEDERATION_TARGET_OWNER_REJECTED
+    assert forwarded.value.detail == refusal
+
+    async def relay(_client, _path, *, json):
+        assert json["body"] == body
+        return httpx.Response(409, headers={"X-Request-ID": REQUEST_ID},
+                              json={"request_id": REQUEST_ID, "detail": forwarded.value.to_wire()})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", relay)
+    client = GatewayCommunicationClient(gateway_url="http://gateway.test")
+    with pytest.raises(SessionArchiveConflictError) as rejected:
+        await client.operation(operation="send", body=body, target=target)
+    assert (rejected.value.code, rejected.value.session_id, rejected.value.thread_id, rejected.value.reason) == (
+        refusal["code"], TARGET_SESSION, TARGET_THREAD, refusal["reason"],
+    )
 
 
 @pytest.fixture

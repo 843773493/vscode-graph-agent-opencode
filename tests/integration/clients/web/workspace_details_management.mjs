@@ -192,15 +192,15 @@ try {
   result.phase = 'remove-registration';
   const confirm = page.locator('form.workspace-action-dialog');
   await showDetails(fixture.gatewayA, registered.workspace_id);
-  await details.getByRole('button', { name: '移除注册', exact: true }).click();
+  await details.getByRole('button', { name: '移除工作区登记', exact: true }).click();
   await expect(confirm).toContainText(registered.workspace_id);
   await confirm.getByRole('button', { name: '取消', exact: true }).click();
   assert.equal(result.requests.filter(item => item.method === 'DELETE').length, 0);
   await showDetails(fixture.gatewayA, registered.workspace_id);
-  await details.getByRole('button', { name: '移除注册', exact: true }).click();
-  await expect(confirm).toContainText('会话文件不会被删除');
+  await details.getByRole('button', { name: '移除工作区登记', exact: true }).click();
+  await expect(confirm).toContainText('工作区目录和会话文件会保留');
   const removed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/workspaces/' + registered.workspace_id && response.request().method() === 'DELETE', { timeout: 150000 });
-  await confirm.getByRole('button', { name: '删除', exact: true }).click();
+  await confirm.getByRole('button', { name: '移除', exact: true }).click();
   const removal = await removed;
   assert.equal(removal.status(), 409, await removal.text());
   const blocked = (await removal.json()).detail;
@@ -210,7 +210,7 @@ try {
   assert.equal(blocked.backend_generation, registered.backend_generation);
   assert.deepEqual(blocked.affected_workspace_ids, [registered.workspace_id]);
   assert(blocked.blockers.some(item => item.kind === 'proxy_stream' && item.workspace_id === registered.workspace_id));
-  await expect(confirm).toContainText('强制删除工作区');
+  await expect(confirm).toContainText('强制移除工作区');
   await confirm.getByRole('button', { name: '取消', exact: true }).click();
   result.observationReleaseLimitation = { status: removal.status(), requestId: removal.headers()['x-request-id'],
     blockers: blocked.blockers, release: '显式关闭 Settings 并折叠工作区仍持有目录观察流；取消强制操作后刷新释放' };
@@ -222,10 +222,10 @@ try {
   await expect(primaryRow).toBeVisible({ timeout: 30000 });
   await expect(row).toBeVisible();
   await showDetails(fixture.gatewayA, registered.workspace_id);
-  await details.getByRole('button', { name: '移除注册', exact: true }).click();
+  await details.getByRole('button', { name: '移除工作区登记', exact: true }).click();
   await expect(confirm).toContainText(registered.workspace_id);
   const safeRemoved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/workspaces/' + registered.workspace_id && response.request().method() === 'DELETE', { timeout: 150000 });
-  await confirm.getByRole('button', { name: '删除', exact: true }).click();
+  await confirm.getByRole('button', { name: '移除', exact: true }).click();
   const safeRemoval = await safeRemoved;
   assert.equal(safeRemoval.status(), 200, await safeRemoval.text());
   assert.deepEqual(safeRemoval.request().postDataJSON().expected_workspace_ids, [registered.workspace_id]);

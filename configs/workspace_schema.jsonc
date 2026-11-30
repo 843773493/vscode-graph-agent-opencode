@@ -472,6 +472,9 @@
         "agent": {
           "$ref": "#/$defs/agentRuntimeConfig"
         },
+        "compaction": {
+          "$ref": "#/$defs/compactionRuntimeConfig"
+        },
         "gateway": {
           "$ref": "#/$defs/gatewayRuntimeConfig"
         },
@@ -486,6 +489,59 @@
         },
         "debug": {
           "$ref": "#/$defs/debugRuntimeConfig"
+        }
+      }
+    },
+    "compactionRuntimeConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "trusted_sources": {
+              "type": "array",
+              "default": [],
+              "description": "可由用户主动获取的受信 HTTPS 压缩策略目录；不会自动拉取，也不会发送模型凭据、模型清单或工作区数据。修改后重启 Workspace 生效。",
+              "items": {
+                "$ref": "#/$defs/trustedCompactionCatalogSource"
+              }
+            }
+          }
+        }
+      }
+    },
+    "trustedCompactionCatalogSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "url"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1,
+          "description": "无凭据、query 和 fragment 的绝对 HTTPS URL。"
+        },
+        "timeout_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "default": 15
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152,
+          "default": 262144
         }
       }
     },
@@ -2064,13 +2120,10 @@
           "properties": {
             "compaction": {
               "type": "object",
-              "description": "上下文压缩策略，沿实际父链继承；下一次使用新配置快照的准备生效，在途摘要保留冻结策略。比例必须满足 target < prepare < apply。",
+              "description": "上下文压缩最晚位置，沿实际父链继承；省略时使用策略目录默认值。达到该位置但摘要尚未就绪时，下一模型请求可能等待。在途摘要保留冻结策略。",
               "additionalProperties": false,
               "properties": {
-                "prepare_fraction": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.80 },
-                "apply_fraction": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.90 },
-                "target_fraction": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.55 },
-                "apply_policy": { "type": "string", "enum": ["on_demand", "next_request"], "default": "on_demand" }
+                "apply_fraction": { "type": "number", "minimum": 0.60, "maximum": 0.99, "description": "最晚压缩位置（60%–99%）；删除本地值恢复继承。" }
               }
             },
             "source_messages": {
@@ -2276,7 +2329,7 @@
       "properties": {
         "config_version": {
           "type": "integer",
-          "const": 5
+          "const": 6
         },
         "network": {
           "$ref": "#/$defs/networkSettings"
@@ -2323,7 +2376,7 @@
     },
     "config_version": {
       "type": "integer",
-      "const": 5
+      "const": 6
     },
     "extends": {
       "type": "string",
@@ -2342,7 +2395,7 @@
       }
     }
   },
-  "$id": "https://boxteam.dev/schemas/workspace-config-v5.json",
+  "$id": "https://boxteam.dev/schemas/workspace-config-v6.json",
   "title": "BoxTeam Workspace Config Schema",
   "x-boxteam-config-domain": "workspace",
   "x-boxteam-policy-manifest": [
@@ -2464,6 +2517,18 @@
       "pattern": "/runtime/gateway/connection/**",
       "policy": "next_job",
       "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/compaction/catalog/trusted_sources",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/compaction/catalog/trusted_sources/**",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
       "identity_key": null
     },
     {

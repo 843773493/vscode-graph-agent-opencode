@@ -5,7 +5,7 @@ import { parseTree, printParseErrorCode } from 'jsonc-parser';
 export const actionTitleKeys = [
   'workbench.changes.openPatch', 'workbench.debug.startScript',
   'workbench.identityRecovery.import', 'localData.manage', 'workbench.mcp.openServer',
-  'workbench.workspaceAction.activate', 'workbench.workspaceAction.reconnect', 'workbench.workspaceAction.start',
+  'workbench.workspaceAction.activate', 'workbench.workspaceAction.reconnect',
   'workbench.workspaceAction.details',
   'gateway.control.connections', 'gateway.control.connectionsAndCredentials',
   'workbench.sessionAction.rename', 'workbench.sessionAction.fork', 'workbench.sessionAction.delete',

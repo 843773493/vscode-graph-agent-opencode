@@ -347,6 +347,58 @@ async def test_runtime_failure_keeps_native_diagnostics_out_of_config_state(
         assert "errno=13" in (pending.last_error or "")
 
 
+async def test_expired_claim_cannot_run_unfenced_gateway_rollback(
+    validation_owner,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime_apply_result_factory,
+) -> None:
+    _, service, store, config_path, _, original = validation_owner
+    active = store.get_active_config_snapshot("gateway")
+    calls: list[str] = []
+
+    async def apply(_candidate, _previous, _fencing_token, fence_check):
+        fence_check()
+        claim = store.get_config_apply_claim(config_domain="gateway")
+        assert claim is not None
+        store.renew_config_apply_claim(
+            config_domain="gateway",
+            apply_id=claim.apply_id,
+            fencing_token=claim.fencing_token,
+            lease_seconds=0.01,
+        )
+        calls.append("apply")
+        await asyncio.sleep(0.03)
+
+        async def rollback() -> None:
+            calls.append("rollback")
+
+        return runtime_apply_result_factory(rollback)
+
+    monkeypatch.setattr(service, "_on_runtime_config", apply)
+    payload = json.loads(original)
+    payload["settings"]["gateway"]["logging"] = {
+        "runtime": {"level": "debug", "pretty": True}
+    }
+    config_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ConfigConflictError, match="apply claim 已失效"):
+        await service.reload()
+
+    assert calls == ["apply"]
+    assert store.get_active_config_snapshot("gateway") == active
+    pending = store.get_pending_config_candidate(config_domain="gateway")
+    assert pending is not None and pending.state == "recovery_required"
+    assert pending.last_apply_id is not None
+    journal = store.get_config_apply_journal(apply_id=pending.last_apply_id)
+    assert journal is not None and journal.state == "recovery_required"
+    assert any(
+        effect.get("phase") == "compensation"
+        and effect.get("status") == "failed"
+        for effect in journal.side_effects
+    )
+    assert store.get_config_apply_claim(config_domain="gateway") is None
+
+
 @pytest.mark.parametrize(
     ("override", "location"),
     [

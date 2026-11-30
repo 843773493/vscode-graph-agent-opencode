@@ -161,7 +161,7 @@ test("状态摘要使用原提交存储，关闭详情后保留失败输入，�
   await act(async () => { renderer = create(draw(true)); await settle(); await settle(); });
   expect(summary?.count).toBe(1);
   expect(summary?.attention).toBe(true);
-  expect(summary?.rejection).toEqual({ kind: "submission", message: "后端拒绝" });
+  expect(summary?.rejection).toEqual({ id: "op_status_recovery", kind: "submission", message: "后端拒绝" });
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "重新编辑但不发送" } }));
   act(() => renderer.update(draw(false)));
   act(() => renderer.update(draw(true)));

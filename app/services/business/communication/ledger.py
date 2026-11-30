@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.session_control_store import (
     CommunicationInboxRecord,
     SessionControlStore,
@@ -56,11 +57,13 @@ class CommunicationLedgerService:
         store: SessionControlStore,
         write_admission: Callable[[str], AbstractAsyncContextManager[None]],
         lease_settlement: SessionLeaseSettlement,
+        assert_new_work: Callable[[str, str], None] | None = None,
     ) -> None:
         self._session_id = session_id
         self._store = store
         self._write_admission = write_admission
         self._lease_settlement = lease_settlement
+        self._assert_new_work = assert_new_work
 
     async def admit_outgoing_send(
         self,
@@ -76,8 +79,11 @@ class CommunicationLedgerService:
         """
         request_preimage_hash = resolve_request_preimage_hash(request)
         prior_lease = self._store.find_lease_by_operation(f"communication-source|{request.send_operation_id}")
-        scope = self._write_admission(self._session_id) if prior_lease is None else self.settlement(prior_lease)
+        scope = self.settlement(prior_lease) if prior_lease is not None and prior_lease.state in {"settling", "completed"} else self._write_admission(self._session_id)
         async with scope:
+            existing = self._store.get_communication_outbox(request.send_operation_id)
+            if existing is None and self._assert_new_work is not None:
+                self._assert_new_work(self._session_id, request.source.thread_id)
             lease = self._store.create_or_get_lease(
                 operation_kind="communication_source",
                 operation_identity=(
@@ -85,7 +91,8 @@ class CommunicationLedgerService:
                 ),
                 preimage_hash=strip_sha256_prefix(request_preimage_hash),
             )
-            self._begin_settlement(lease)
+            if lease.state != "cancelled":
+                self._begin_settlement(lease)
             record, created = self._store.create_or_get_communication_outbox(
                 session_id=self._session_id,
                 send_operation_id=request.send_operation_id,
@@ -105,6 +112,15 @@ class CommunicationLedgerService:
                 content=request.payload.content, queue_dispatch_policy=request.payload.queue_dispatch_policy,
                 request_id=request_id, target_ref=target_ref,
             )
+            if record.state == "cancelled" and record.abort_reason in {"source-archived", "target-archived"}:
+                raise SessionArchiveConflictError(
+                    "communication_cancelled_by_archive", self._session_id, record.source_thread_id,
+                    "原发送已在归档时停止，请发起新的发送",
+                )
+            if not created and record.state in {"accepted", "routing"} and self._assert_new_work is not None:
+                self._assert_new_work(self._session_id, request.source.thread_id)
+            if lease.state == "cancelled":
+                raise RuntimeError("通信 lifecycle lease 已失效")
         return CommunicationAdmissionDecision(
             communication_id=record.communication_id,
             payload_hash=request_preimage_hash,
@@ -134,13 +150,22 @@ class CommunicationLedgerService:
                 f"绑定的 Session: {target.session_id!r} != {self._session_id!r}"
             )
         payload_hash = communication_preimage_hash(target=target, payload=payload)
-        async with self._write_admission(self._session_id):
+        identity = f"communication-target|{communication_id}"
+        prior_lease = self._store.find_lease_by_operation(identity)
+        scope = self.settlement(prior_lease) if prior_lease is not None and prior_lease.state in {"settling", "completed"} else self._write_admission(self._session_id)
+        async with scope:
+            try:
+                self._store.get_communication_inbox(communication_id)
+            except KeyError:
+                if self._assert_new_work is not None:
+                    self._assert_new_work(self._session_id, target.thread_id)
             lease = self._store.create_or_get_lease(
                 operation_kind="communication_target",
-                operation_identity=f"communication-target|{communication_id}",
+                operation_identity=identity,
                 preimage_hash=strip_sha256_prefix(payload_hash),
             )
-            self._begin_settlement(lease)
+            if lease.state != "cancelled":
+                self._begin_settlement(lease)
             record, _created = self._store.create_or_get_communication_inbox(
                 session_id=self._session_id,
                 communication_id=communication_id,
@@ -176,9 +201,11 @@ class CommunicationLedgerService:
         """后续短写只结算原租约；不重新准入 communication 或 Job。"""
         return self._lease_settlement(self._session_id, self._store, lease)
 
-    def complete_lease(self, lease: SessionOperationLease) -> None:
+    def settle_lease(self, lease: SessionOperationLease, *, outcome: str = "completed") -> None:
         """主体已提交后以原 token 终结；调用方仍持有本端短 gate。"""
+        if lease.state == "active":
+            self._begin_settlement(lease)
         current = self._store.assert_lease_current(lease)
-        if current.state == "completed":
+        if current.state == outcome:
             return
-        self._store.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
+        self._store.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome=outcome)

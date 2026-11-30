@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Literal, Protocol
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -152,9 +153,10 @@ class JobControlService:
     async def change_advancement(
         self, session_id: str, thread_id: str, *, action: Literal["pause", "resume"],
         expected_execution_id: str | None,
+        admit: Callable[[], AbstractAsyncContextManager[None]],
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]] | None = None,
     ) -> ThreadExecutionControlDTO:
-        async with self._dispatch_lock:
+        async with admit(), self._dispatch_lock:
             observed = await self._snapshot(session_id, thread_id)
             if observed.execution_id != expected_execution_id:
                 raise JobControlValueError("执行已变化，请刷新控制状态后重试")
@@ -171,7 +173,7 @@ class JobControlService:
                 raise JobControlRuntimeError("跨进程继续缺少内部执行准入 owner")
             # 不持调度锁进入消息准入；持久暂停门在新输入接受完成前保持关闭。
             continuation_job_id = await resume_execution(pause)
-        async with self._dispatch_lock:
+        async with admit(), self._dispatch_lock:
             await self._change_gate(session_id, thread_id, action="resume", job=job,
                                     pause_id=pause.pause_id, continuation_job_id=continuation_job_id)
         await self._schedule_after_resume(session_id, thread_id)
@@ -223,14 +225,15 @@ class JobControlService:
         self.notify_changed(session_id)
 
     async def control(self, job_id: str, control_request: JobControlRequest, *,
-                      interrupt_request_id: str | None = None) -> JobControlResponseDTO:
+                      interrupt_request_id: str | None = None,
+                      admission: AbstractAsyncContextManager[None] | None = None) -> JobControlResponseDTO:
         action = control_request.action
         if action not in {ControlAction.pause, ControlAction.resume, ControlAction.cancel}:
             raise JobControlValueError(f"Job 控制动作尚未实现: {action.value}")
         task_to_cancel: asyncio.Task | None = None
         job_to_finalize: JobControlTarget | None = None
         pending_session_id: str | None = None
-        async with self._dispatch_lock:
+        async with admission or nullcontext(), self._dispatch_lock:
             job = self._get_jobs().get(job_id)
             if job is None:
                 raise JobControlValueError(f"Job {job_id} not found")

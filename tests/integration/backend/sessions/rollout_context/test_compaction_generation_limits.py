@@ -8,8 +8,16 @@ from dataclasses import replace
 
 import pytest
 
-from app.agents.providers.wire_finalize import chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params
-from app.agents.model_capability_routing import ProviderModelCandidate
+from app.agents.model_capability_routing import (
+    ProviderModelCandidate,
+    RejectedModelResponse,
+)
+from app.agents.providers.wire_finalize import (
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
+)
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.agents.summarization.state import (
     CompactionReductionError,
@@ -17,6 +25,10 @@ from app.agents.summarization.state import (
 )
 from app.domain.itemized.compaction import ReadyCompactionCandidate
 from app.domain.itemized.hashing import sha256_jcs
+from app.services.infrastructure.compaction_policy import (
+    CompactionPolicyOwner,
+    EndpointIdentity,
+)
 from app.testing.model_stream import chat_completion_frames
 from tests.integration.backend.sessions.rollout_context.test_compaction_generation import (
     generation_case as generation_case,  # noqa: PLC0414
@@ -35,6 +47,216 @@ pytestmark = [
     pytest.mark.parametrize("registry_db", ["protected"], indirect=True),
     pytest.mark.parametrize("summary_model", [("basic-text", "chat_completions", "openai", "/chat/completions")], indirect=True),
 ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit,hard_limit,expected", [
+    (65536, 65536, 16384), (65536, 8192, 8192), (None, 65536, None), (None, None, None),
+])
+async def test_summary_uses_frozen_output_tier_in_seal_and_keeps_normal_model(generation_case, tmp_path, explicit, hard_limit, expected):
+    saver, _session, _thread, _connection, model, controller, activation, freeze = generation_case
+    endpoint = EndpointIdentity.from_api_base(
+        provider_id="summary", model_id="summary", protocol="chat_completions",
+        api_base="https://opencode.ai/zen/v1", capability_generation="test-output-capacity-v1",
+        prompt_contract_version="context-compaction-v1",
+    )
+    model.compaction_endpoint = endpoint.model_dump(exclude_none=True)
+    model.model_kwargs = {key: value for key, value in model.model_kwargs.items()
+                          if key not in {"max_tokens", "max_completion_tokens", "max_output_tokens"}}
+    if explicit is not None:
+        model.model_kwargs["max_tokens"] = explicit
+    with CompactionPolicyOwner(tmp_path) as policies:
+        snapshot = policies.resolve(foreground=endpoint, summarizer=endpoint, explicit_apply=None, output_hard_limit_tokens=hard_limit)
+    observations, dispatches = [], []
+    frozen = freeze(count=1, payload_size=400)
+    result = await CompactionGenerator(
+        saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+        activation=activation, output_policies={endpoint.stable_key: snapshot},
+        observe_output=observations.append, observe_dispatch=dispatches.append,
+    ).generate(frozen, budget=SummaryCallBudget(time.time() + 30))
+    actual_model, = dispatches
+    request = saver.read_context_for_dispatch(
+        result.dispatch_ref, wire_profile=chat_wire_profile(actual_model),
+        wire_params=chat_wire_params(actual_model, kwargs={}, stream=True),
+    )["snapshot"].request_hash_preimage
+    assert request.get("max_tokens") == expected
+    assert actual_model.model_kwargs.get("max_tokens") == expected
+    assert model.model_kwargs.get("max_tokens") == explicit
+    assert controller.transport.hit_counts == {0: 1}
+    observation, = observations
+    assert observation.basis.reservation_tokens == min(16384, hard_limit or 16384)
+    assert observation.comparable is (expected is not None)
+    assert observation.completion == "complete"
+
+
+@pytest.mark.asyncio
+async def test_observation_failures_do_not_discard_real_summary_result(generation_case, monkeypatch):
+    saver, session, thread, _connection, model, controller, activation, freeze = generation_case
+    endpoint = EndpointIdentity.from_api_base(
+        provider_id="summary", model_id="summary", protocol="chat_completions",
+        api_base="https://opencode.ai/zen/v1", capability_generation="observation-failure-v1",
+        prompt_contract_version="context-compaction-v1",
+    )
+    model.compaction_endpoint = endpoint.model_dump(exclude_none=True)
+    calls = []
+
+    def fail_observation(*args):
+        calls.append(len(args))
+        raise OSError("观测写入失败")
+
+    from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecution
+
+    execute = ModelCallExecution.aexecute_derived
+
+    # 原派生发送入口的观测端口故障；模型与Saver仍走真实业务实现。
+    async def failing_observations(self, request: DerivedModelRequest, **kwargs):
+        return await execute(self, replace(request, observe_dispatch=fail_observation, observe_output=fail_observation), **kwargs)
+
+    frozen = freeze(count=1, payload_size=400)
+    monkeypatch.setattr(ModelCallExecution, "aexecute_derived", failing_observations)
+    result = await CompactionGenerator(
+        saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+        activation=activation,
+    ).generate(frozen, budget=SummaryCallBudget(time.time() + 30))
+    assert calls == [1, 4]
+    assert result == saver._storage.compactions.read_result(session, thread, frozen.candidate_id)
+    assert controller.transport.hit_counts == {0: 1}
+
+
+@pytest.mark.asyncio
+async def test_truncated_summary_with_usable_text_cannot_be_published(
+    generation_case,
+    tmp_path,
+):
+    saver, session, thread, connection, model, controller, activation, freeze = generation_case
+    endpoint = EndpointIdentity.from_api_base(
+        provider_id="summary",
+        model_id="summary",
+        protocol="chat_completions",
+        api_base="https://opencode.ai/zen/v1",
+        capability_generation="truncated-output-v1",
+        prompt_contract_version="context-compaction-v1",
+    )
+    model.compaction_endpoint = endpoint.model_dump(exclude_none=True)
+    model.model_kwargs = {
+        **model.model_kwargs,
+        "max_tokens": 16_384,
+    }
+    with CompactionPolicyOwner(tmp_path) as policies:
+        snapshot = policies.resolve(
+            foreground=endpoint,
+            summarizer=endpoint,
+            explicit_apply=None,
+            output_hard_limit_tokens=65_536,
+        )
+    observations = []
+    frozen = freeze(count=1, payload_size=400)
+    scenario = controller.scenario
+    interaction = scenario.cassette.interactions[0]
+    frames = chat_completion_frames(
+        response_id="truncated-summary", model=interaction.request.match["model"],
+        deltas=({"role": "assistant", "content": "已有可读正文，但输出未完成。"},), finish_reason="length",
+    )
+    controller.scenario = replace(scenario, cassette=replace(scenario.cassette, path=None, interactions=(
+        replace(interaction, response=replace(interaction.response, frames=frames)),
+    )))
+    before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
+    with pytest.raises(RejectedModelResponse, match="摘要输出未完整结束"):
+        await CompactionGenerator(
+            saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+            activation=activation,
+            output_policies={endpoint.stable_key: snapshot},
+            observe_output=observations.append,
+        ).generate(frozen, budget=SummaryCallBudget(time.time() + 30))
+    assert controller.transport.hit_counts == {0: 1}
+    assert saver._storage.compactions.read_result(session, thread, frozen.candidate_id) is None
+    assert connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall() == before
+    assert connection.execute("SELECT COUNT(*) FROM executions WHERE execution_origin='internal' AND outcome='running'").fetchone() == (0,)
+    observation, = observations
+    assert observation.completion == "output_limit"
+    assert observation.eligible
+
+
+@pytest.mark.asyncio
+async def test_business_rejected_complete_output_is_not_a_success_sample(
+    generation_case,
+    tmp_path,
+):
+    saver, session, thread, connection, model, controller, activation, freeze = generation_case
+    endpoint = EndpointIdentity.from_api_base(
+        provider_id="summary",
+        model_id="summary",
+        protocol="chat_completions",
+        api_base="https://opencode.ai/zen/v1",
+        capability_generation="rejected-complete-output-v1",
+        prompt_contract_version="context-compaction-v1",
+    )
+    model.compaction_endpoint = endpoint.model_dump(exclude_none=True)
+    model.model_kwargs = {
+        **model.model_kwargs,
+        "max_tokens": 16_384,
+    }
+    with CompactionPolicyOwner(tmp_path) as policies:
+        snapshot = policies.resolve(
+            foreground=endpoint,
+            summarizer=endpoint,
+            explicit_apply=None,
+            output_hard_limit_tokens=65_536,
+        )
+    observations = []
+    frozen = freeze(count=1, payload_size=400)
+    scenario = controller.scenario
+    interaction = scenario.cassette.interactions[0]
+    frames = chat_completion_frames(
+        response_id="business-rejected-summary",
+        model=interaction.request.match["model"],
+        deltas=({"role": "assistant", "content": " \n "},),
+        finish_reason="stop",
+    )
+    controller.scenario = replace(
+        scenario,
+        cassette=replace(
+            scenario.cassette,
+            path=None,
+            interactions=(
+                replace(
+                    interaction,
+                    response=replace(interaction.response, frames=frames),
+                ),
+            ),
+        ),
+    )
+    before = connection.execute(
+        "SELECT head_view_id FROM branches WHERE status='active'"
+    ).fetchall()
+    with pytest.raises(RejectedModelResponse, match="没有可接纳的正文"):
+        await CompactionGenerator(
+            saver=saver,
+            candidates=(
+                ProviderModelCandidate(
+                    "summary",
+                    "summary",
+                    model,
+                    frozenset({"text_input"}),
+                ),
+            ),
+            activation=activation,
+            output_policies={endpoint.stable_key: snapshot},
+            observe_output=observations.append,
+        ).generate(frozen, budget=SummaryCallBudget(time.time() + 30))
+    assert controller.transport.hit_counts == {0: 1}
+    assert saver._storage.compactions.read_result(
+        session,
+        thread,
+        frozen.candidate_id,
+    ) is None
+    assert connection.execute(
+        "SELECT head_view_id FROM branches WHERE status='active'"
+    ).fetchall() == before
+    observation, = observations
+    assert observation.completion == "unknown"
+    assert observation.comparable
+    assert not observation.eligible
 
 
 @pytest.mark.asyncio

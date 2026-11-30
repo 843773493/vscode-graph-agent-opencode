@@ -4,11 +4,8 @@
 .native-thread-conversation .chat-panel { flex: 1; min-height: 0; }
 .native-thread-conversation .composer { flex: 0 0 auto; }
 .native-thread-toolbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; min-height: 28px; padding: 0 8px; border-bottom: var(--bt-surface-border); background: var(--vscode-editor-background); }
-.native-thread-toolbar button { display: flex; align-items: center; background: transparent; border: 0; padding: 4px; }
-.native-thread-toolbar button:hover { background: var(--bt-toolbar-hover-background); }
-.native-thread-toolbar .native-thread-picker { min-width: 0; max-width: min(70%, 320px); gap: 6px; margin-right: auto; color: var(--vscode-foreground); font: inherit; cursor: pointer; }
-.native-thread-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.native-thread-picker .codicon { flex: 0 0 auto; }
+.native-thread-toolbar button { background: transparent; border: 0; padding: 4px; }
+.native-thread-toolbar .native-thread-picker { max-width: min(70%, 320px); margin-right: auto; color: var(--vscode-foreground); font: inherit; cursor: pointer; }
 .native-thread-cached-history { position: relative; height: 100%; }
 .native-thread-cached-content { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; margin: 0; padding: 0; border: 0; }
 
@@ -36,3 +33,6 @@
   .workspace-file-preview-toolbar .workspace-preview-scope,
   .workspace-file-preview-toolbar .workspace-preview-meta { display: none; }
 }
+
+.composer-read-only { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; color: var(--vscode-descriptionForeground); }
+.composer-read-only > button { margin-inline-start: auto; }

@@ -126,7 +126,7 @@ export default function WorkspaceEditorHeader({
             type="button"
             role="tab"
             draggable
-            className={`workspace-component-tab${auxiliaryTab === option.tab ? " active" : ""}${dropTargetTab === option.tab ? " drop-target" : ""}`}
+            className={`workspace-component-tab button-with-icon${auxiliaryTab === option.tab ? " active" : ""}${dropTargetTab === option.tab ? " drop-target" : ""}`}
             aria-selected={auxiliaryTab === option.tab}
             title={option.description}
             ref={auxiliaryTab === option.tab ? activeTabRef : undefined}
@@ -138,7 +138,7 @@ export default function WorkspaceEditorHeader({
             onDragEnd={handleDragEnd}
           >
             <span className={`codicon ${option.icon}`} aria-hidden="true" />
-            <span>{option.label}</span>
+            <span className="button-label">{option.label}</span>
           </button>
         ))}
       </nav>

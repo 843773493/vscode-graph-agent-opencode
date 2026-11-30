@@ -35,5 +35,16 @@ class ClientStateConflictError(RuntimeError):
     """
 
 
-__all__ = ["ClientStateConflictError"]
+ARCHIVE_ADMISSION_CODES = frozenset({"archive_in_progress", "session_archived", "thread_archived"})
+__all__ = ["ARCHIVE_ADMISSION_CODES", "ClientStateConflictError", "SessionArchiveConflictError"]
 
+
+class SessionArchiveConflictError(ClientStateConflictError):
+    """归档或新业务准入因权威归档状态发生冲突。"""
+
+    def __init__(self, code: str, session_id: str, thread_id: str | None, reason: str) -> None:
+        self.code = code
+        self.session_id = session_id
+        self.thread_id = thread_id
+        self.reason = reason
+        super().__init__(f"{reason}（Session {session_id}" + (f"，Thread {thread_id}）" if thread_id else "）"))

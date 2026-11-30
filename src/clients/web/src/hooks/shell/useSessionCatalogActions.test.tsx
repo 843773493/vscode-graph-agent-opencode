@@ -33,6 +33,7 @@ interface MountOptions {
   renameSession?: Parameters<typeof useSessionCatalogActions>[0]["renameSession"];
   forkSessionContext?: Parameters<typeof useSessionCatalogActions>[0]["forkSessionContext"];
   onForkCreated?: Parameters<typeof useSessionCatalogActions>[0]["onForkCreated"];
+  readSessionSelectionIntent?: () => number;
   renderForkDialog?: boolean;
 }
 
@@ -117,10 +118,10 @@ function mountHook(options: MountOptions = {}) {
       },
       forkSessionContext: options.forkSessionContext ?? (async () => { throw new Error("此目录测试未装配 fork"); }),
       onForkCreated: options.onForkCreated,
-      readSessionSelectionIntent: () => 0,
+      readSessionSelectionIntent: options.readSessionSelectionIntent ?? (() => 0),
       setSessionParent: async () => {},
     });
-    return options.renderForkDialog ? <SessionContextForkDialog state={hook.forkDialog}
+    return options.renderForkDialog ? <SessionContextForkDialog state={hook.forkDialog} workspaces={options.gatewayWorkspaces ?? []}
       onCancel={hook.closeForkDialog} onSubmit={hook.submitForkDialog} onSelectionChange={hook.updateForkDialogSelection} /> : null;
   }
 
@@ -376,10 +377,10 @@ describe("会话目录编排链路", () => {
     expect(precommitMount.confirmations).toEqual([]);
     expect(precommitMount.removed).toEqual([]);
     expect(precommitMount.statuses).toEqual([
-      `删除工作区失败: ${precommitFailure.message}`,
+      `移除工作区失败：${precommitFailure.message}`,
     ]);
     expect(precommitMount.errors).toEqual([
-      `删除工作区失败 (${workspaceKey("ws-managed")}): ${precommitFailure.message}`,
+      `移除工作区失败（${workspaceKey("ws-managed")}）：${precommitFailure.message}`,
     ]);
     expect(ownerFailureMount.errors).toEqual([]);
   });
@@ -508,10 +509,15 @@ describe("上下文分支候选与冻结重试", () => {
     const read = spyOn(sessionApi, "getSessionForkSourcePoint").mockResolvedValue(sourcePointFixture());
     spies.push(read);
     let finish!: (result: SessionForkResult) => void;
+    let selectionIntent = 0;
     const submitted: SessionForkRequest[] = [], opened: SessionForkResult[] = [];
     const mounted = mountHook({ forkSessionContext: async (_workspace, _source, request) => {
+      selectionIntent += 1;
       submitted.push(request); return new Promise(resolve => { finish = resolve; });
-    }, onForkCreated: async (_workspace, result) => { opened.push(result); } });
+    }, readSessionSelectionIntent: () => selectionIntent, onForkCreated: async (_workspace, result, intent) => {
+      expect(intent).toBe(selectionIntent);
+      opened.push(result);
+    } });
     await mounted.mount();
     let invalidated = false, completed = false;
     await act(async () => {
@@ -587,8 +593,10 @@ describe("上下文分支候选与冻结重试", () => {
     }); });
     let pendingOld!: Promise<void>;
     let pendingCurrent!: Promise<void>;
-    await act(async () => { pendingOld = mounted.hook().updateForkDialogSelection({ mode: "full_rollout_copy" }); });
-    await act(async () => { pendingCurrent = mounted.hook().updateForkDialogSelection({ targetContainerUri: "boxteam://gateway-c/workspace/ws-target/resources/session" }); });
+    await act(async () => { pendingOld = mounted.hook().updateForkDialogSelection({ mode: "last_completed_turn_fork" }); });
+    await act(async () => { pendingCurrent = mounted.hook().updateForkDialogSelection({ mode: "full_rollout_copy" }); });
+    await act(async () => { await mounted.hook().updateForkDialogSelection({ targetContainerUri: "boxteam://gateway-c/workspace/ws-target/resources/session" }); });
+    expect(read.mock.calls).toHaveLength(3);
     const request: SessionForkRequest = {
       idempotency_key: mounted.hook().forkDialog!.idempotencyKey,
       source_uri: sourcePointFixture().source_uri, source_view_id: "view-source", source_view_revision: 9,
@@ -603,7 +611,7 @@ describe("上下文分支候选与冻结重试", () => {
       content_type: "text/plain", availability: "available", required_for_context: false,
     }] });
     await act(async () => { finishCurrent(current); await pendingCurrent; });
-    await act(async () => { finishOld(sourcePointFixture({ anchor_item_id: null, resource_mode: "full_rollout_copy" })); await pendingOld; });
+    await act(async () => { finishOld(sourcePointFixture({ anchor_item_id: "item-completed", resource_mode: "last_completed_turn_fork" })); await pendingOld; });
     expect(mounted.hook().forkDialog!.sourcePoint).toBe(current);
     expect(mounted.hook().forkDialog!.targetContainerUri).toBe(request.target_container_uri);
     expect(read.mock.calls[2]![2]).toEqual({
@@ -700,6 +708,7 @@ describe("上下文分支候选与冻结重试", () => {
     const read = spyOn(sessionApi, "getSessionForkSourcePoint").mockImplementation(async (_port, _session, selection) => sourcePointFixture({
       title: "用户原始名称",
       resource_mode: selection?.mode ?? "view_prefix_fork",
+      resource_anchor_mode: selection?.anchorMode ?? "inclusive",
       anchor_item_id: selection?.mode === "full_rollout_copy" ? null : "item-source",
     }));
     spies.push(read);
@@ -716,16 +725,20 @@ describe("上下文分支候选与冻结重试", () => {
       });
       const paragraphs = mounted.renderer().root.findAllByType("p").map((paragraph) => paragraph.children
         .map((child) => typeof child === "string" ? child : child.children.join("")).join(""));
-      expect(paragraphs).toContain("Source session: 用户来源名称 · ses-source");
-      expect(paragraphs).toContain(`Source Thread: ${sourcePointFixture().source_uri}`);
-      expect(paragraphs).toContain("Selected history position: view-source, observed revision 9");
+      expect(mounted.renderer().root.findByType("strong").children).toEqual(["用户来源名称"]);
+      expect(paragraphs).toContain("Copy through ‘this history item’, including this item");
+      expect(mounted.renderer().root.findAllByType("code")).toHaveLength(0);
       const range = () => mounted.renderer().root.findByProps({ "aria-label": "Copy range" });
       expect(range().props.value).toBe("view_prefix_fork");
       expect(range().findAllByType("option").find((option) => option.props.value === "full_rollout_copy")!.children)
-        .toEqual(["Full history"]);
+        .toEqual(["Full Thread history"]);
+      await act(async () => { range().props.onChange({ target: { value: "before_selected_message" } }); });
+      expect(range().props.value).toBe("before_selected_message");
+      expect(range().props.title).toContain("excluding, the selected message");
+      expect(read.mock.calls[1]![2]).toMatchObject({ threadId: "tid-source", mode: "view_prefix_fork", anchorMode: "before" });
       await act(async () => { range().props.onChange({ target: { value: "full_rollout_copy" } }); });
       expect(range().props.value).toBe("full_rollout_copy");
-      expect(read.mock.calls[1]![2]).toMatchObject({ threadId: "tid-source", mode: "full_rollout_copy", anchorMode: "inclusive" });
+      expect(read.mock.calls[2]![2]).toMatchObject({ threadId: "tid-source", mode: "full_rollout_copy", anchorMode: "inclusive" });
       await act(async () => { mounted.renderer().root.findByType("form").props.onSubmit({ preventDefault() {} }); });
       expect(submitted).toHaveLength(1);
       expect(submitted[0]).toMatchObject({ source_uri: sourcePointFixture().source_uri,
@@ -840,7 +853,7 @@ describe("托管工作区删除的完整组确认", () => {
     expect(mounted.removalRequests[1]?.[1]).toBe(mounted.removalRequests[0]?.[1]);
     expect(mounted.removalRequests[1]?.[2]).toBe(true);
     expect(mounted.confirmations[1]?.message).toContain("Job 正在执行");
-    expect(mounted.confirmations[1]?.message).toContain("interrupted");
+    expect(mounted.confirmations[1]?.message).toContain("活动任务将记为已中断");
   });
   test("force 删除失败时由 owner 保持错误归属，caller 不二写通用失败状态", async () => {
     snapshot();
@@ -878,7 +891,7 @@ describe("托管工作区删除的完整组确认", () => {
     expect(mounted.removalRequests[0]?.[2]).toBeUndefined();
     expect(mounted.confirmations).toHaveLength(1);
     expect(mounted.statuses).toEqual([
-      "删除工作区失败: 删除阻塞回执与已确认的 Backend 完整合同不匹配",
+      "移除工作区失败：删除阻塞回执与已确认的 Backend 完整合同不匹配",
     ]);
   });
   test("取消 force 保留阻塞删除结果，陈旧409不触发 force", async () => {

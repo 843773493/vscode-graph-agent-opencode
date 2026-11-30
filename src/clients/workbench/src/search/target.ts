@@ -19,8 +19,12 @@ import { pluginCommandContextKeys } from '../extensions/pluginCommandRegistry.js
 import type { IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import type { AnythingQuickAccessProviderRunOptions, IQuickAccessOptions } from '../../upstream/src/vs/platform/quickinput/common/quickAccess.js';
 
+import { SearchInvocation } from "./quickAccessInvocation.js";
+export { SearchInvocation, bindSearchInvocation, handoffSearchInput } from "./quickAccessInvocation.js";
+
 /** 同一次模式转接保留发起归属，不重新采样后来获得焦点的编辑器。 */
 export interface SearchInvocationOptions extends AnythingQuickAccessProviderRunOptions {
+  searchInvocation?: SearchInvocation;
   searchGroup?: number;
   searchOwner?: WorkspaceOwner;
   /** 管理动作的只选择模式：接受不打开目标，也不提供写入或侧开按钮。 */
@@ -37,6 +41,7 @@ export function prepareSearchInvocation(options: IQuickAccessOptions | undefined
   const supplied = options?.providerOptions as SearchInvocationOptions | undefined;
   const providerOptions: SearchInvocationOptions = { ...supplied };
   providerOptions.searchGroup ??= sourceGroup;
+  providerOptions.searchInvocation ??= new SearchInvocation();
   if (!('fileSearchDelegate' in providerOptions) && !providerOptions.searchOwners && !providerOptions.searchOwner && !providerOptions.searchOwnerError) {
     try { providerOptions.searchOwner = captureSearchOwner(editors); }
     catch (error) { providerOptions.searchOwnerError = String(error); }

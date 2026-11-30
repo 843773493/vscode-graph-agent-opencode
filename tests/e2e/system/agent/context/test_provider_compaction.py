@@ -71,7 +71,7 @@ def provider_compaction_config(e2e_workspace_config_path: str) -> None:
     path = Path(e2e_workspace_config_path)
     config = commentjson.loads(path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
-    settings.setdefault("context", {})["compaction"] = {"apply_policy": "on_demand"}
+    settings.setdefault("context", {})["compaction"] = {}
     settings.setdefault("ui", {})["auto_summarize"] = False
     # 使用明确模型，避免免费路由每次切换模型令摘要语义验收不可复核。
     settings["llm"]["providers"]["backup_1"]["models"]["default"]["model"] = "inclusionai/ling-3.2-flash:free"

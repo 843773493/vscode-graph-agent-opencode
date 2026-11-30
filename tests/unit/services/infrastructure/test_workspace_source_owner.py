@@ -45,7 +45,7 @@ def _write_config(path: Path, *, model_name: str) -> None:
     path.write_text(
         json.dumps(
             {
-                "config_version": 5,
+                "config_version": 6,
                 "extends": "builtin:workspace",
                 "settings": {"workspace": {"llm": {
                     "model_plans": {"default": {"fallbacks": []}},
@@ -284,7 +284,7 @@ async def test_saved_restart_source_is_not_rematerialized_or_replayed_by_reload(
 
             root_config_path = get_workspace_config_path(workspace)
             root_config_path.write_text(json.dumps({
-                "config_version": 5,
+                "config_version": 6,
                 "extends": "user:workspace_local",
                 "settings": {"workspace": {"agents": {"default": {
                     "instructions": {"system_prompt": "workspace-root update"},
@@ -298,7 +298,7 @@ async def test_saved_restart_source_is_not_rematerialized_or_replayed_by_reload(
             assert root_source is not None
             assert root_source.presence == "present" and root_source.layer_digest == root_file.digest
             assert root_source.payload == {
-                "config_version": 5,
+                "config_version": 6,
                 "extends": "user:workspace_local",
                 "settings": {"workspace": {"agents": {"default": {
                     "instructions": {"system_prompt": "workspace-root update"},
@@ -547,7 +547,7 @@ async def test_shared_source_fanout_reports_candidate_application_not_layer_impo
         source_owner_workspace_id="workspace-a")
     if outcome == "unchanged":
         (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({
-            "config_version": 5, "extends": "user:workspace_local",
+            "config_version": 6, "extends": "user:workspace_local",
             "settings": {"workspace": {"default_agent": "default"}},
         }))
     service.validate_workspace_config()

@@ -19,6 +19,7 @@ from app.abstractions.session_context import (
     SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
 )
+from app.abstractions.state_conflict import ARCHIVE_ADMISSION_CODES
 from app.core.trace_middleware import require_current_gateway_id
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.federation.errors import (
@@ -255,6 +256,10 @@ class WorkspaceSessionMainPort:
             logger.error("工作区 HTTP 拒绝: workspace_id=%s, method=%s, path=%s, request_id=%s, stage=http_response, status=%s；原始响应=%s", workspace_id, method, path, request_id, response.status_code, response.text[:2000])
             if response.headers.get("X-Request-ID") != request_id or not isinstance(payload, dict) or payload.get("request_id") != request_id:
                 raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, f"工作区错误响应 request_id 漂移或信封无效: workspace_id={workspace_id}, method={method}, path={path}, request_id={request_id}, stage=http_response, status={response.status_code}")
+            if response.status_code == 409 and path.endswith("/inter-agent-messages") and isinstance(detail, dict):
+                code, reason = detail.get("code"), detail.get("reason")
+                if isinstance(code, str) and code in ARCHIVE_ADMISSION_CODES and isinstance(reason, str):
+                    raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, reason, detail=detail)
             if (path == "/api/v1/resources/navigation" and response.status_code == 404
                     and isinstance(detail, dict) and detail.get("owner") == "resource_file_operations"
                     and detail.get("code") == "file_not_found" and detail.get("reason") == "not_found"):

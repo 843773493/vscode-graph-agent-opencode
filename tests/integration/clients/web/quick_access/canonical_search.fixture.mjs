@@ -18,7 +18,7 @@ export async function canonicalSearchContract({ category, mismatch = false, omit
   const previous = workspaceContext.getSnapshot(), fetch = globalThis.fetch, lifetime = new DisposableStore();
   const cancellation = new CancellationTokenSource();
   const owners = ['a', 'b'].map(letter => ({ gatewayId: `gateway_${letter.repeat(32)}`, workspaceId: '019a0000-0000-7000-8000-000000000001' }));
-  const targets = owners.map(owner => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: '同名工作区', status: 'ready', connection_kind: 'local' }));
+  const targets = owners.map(owner => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: '同名工作区', status: 'ready', connection_kind: 'local', remote_gateways: [] }));
   const names = { '会话': 'catalog', 'Thread': 'thread', '文件': 'file', '会话消息': 'message', '工具结果': 'tool_result', 'LLM 请求记录': 'llm_request', 'Trace': 'trace' };
   const content = !['会话', 'Thread', '文件'].includes(category), operation = content ? 'content' : 'name';
   const roots = owners.map(owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`);

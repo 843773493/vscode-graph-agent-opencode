@@ -40,11 +40,20 @@ const providerPath = join(root, 'upstream/src/vs/workbench/contrib/search/browse
 const providerText = await sourceTransform(root, { commit: pinnedUpstreamCommit }, [])(providerPath, await readFile(providerPath, 'utf8'));
 const providerSource = ts.createSourceFile(providerPath, providerText, ts.ScriptTarget.Latest, true);
 const providerClass = providerSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SymbolsQuickAccessProvider')! as ts.ClassDeclaration;
+const invocationPath = join(root, 'src/search/quickAccessInvocation.ts');
+const invocationSource = ts.createSourceFile(invocationPath, await readFile(invocationPath, 'utf8'), ts.ScriptTarget.Latest, true);
+const invocationScript = ts.transpile(invocationSource.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(invocationSource).replace(/^export /, '')).join('\n'));
+// 身份通知是具名宿主边界；调用、查询与确认动作仍执行正式实现。
+const { SearchInvocation, bindSearchInvocation, runSearchAction } = new Function('CancellationTokenSource', 'DisposableStore', 'toDisposable', 'onGatewayTokenInvalidated', 'workspaceContext', 't',
+  invocationScript + '\nreturn { SearchInvocation, bindSearchInvocation, runSearchAction };')(
+  CancellationTokenSource, DisposableStore, toDisposable, () => () => {}, { getSnapshot: () => ({ gatewayId: 'g' }), subscribe: () => () => {} }, t,
+);
 const pickerPath = join(root, 'upstream/src/vs/platform/quickinput/browser/pickerQuickAccess.ts');
-const pickerSource = ts.createSourceFile(pickerPath, await readFile(pickerPath, 'utf8'), ts.ScriptTarget.Latest, true);
+const pickerText = await sourceTransform(root, { commit: pinnedUpstreamCommit }, [])(pickerPath, await readFile(pickerPath, 'utf8'));
+const pickerSource = ts.createSourceFile(pickerPath, pickerText, ts.ScriptTarget.Latest, true);
 const pickerScript = ts.transpile(pickerSource.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(pickerSource).replace(/^export /, '')).join('\n'));
-const Picker = new Function('Disposable', 'DisposableStore', 'MutableDisposable', 'CancellationTokenSource', 'timeout', 'isFunction', 'isKeyModified', pickerScript + '\nreturn PickerQuickAccessProvider;')(
-  Disposable, DisposableStore, MutableDisposable, CancellationTokenSource, timeout, (value: unknown) => typeof value === 'function', () => false,
+const Picker = new Function('Disposable', 'DisposableStore', 'MutableDisposable', 'CancellationTokenSource', 'timeout', 'isFunction', 'isKeyModified', 'runSearchAction', pickerScript + '\nreturn PickerQuickAccessProvider;')(
+  Disposable, DisposableStore, MutableDisposable, CancellationTokenSource, timeout, (value: unknown) => typeof value === 'function', () => false, runSearchAction,
 );
 const members = providerClass.members.filter(node => node.name && ['TREAT_AS_GLOBAL_SYMBOL_TYPES', 'configuration', '_getPicks', 'getSymbolPicks', 'doGetSymbolPicks', 'toSymbolPicks', 'compareSymbols', 'openSymbol'].includes(node.name.getText(providerSource)));
 const baseScript = ts.transpile(`class SymbolsQuickAccessProvider extends PickerQuickAccessProvider { constructor() { super('#'); } ${members.map(node => node.getText(providerSource)).join('\n')} }`);
@@ -57,11 +66,11 @@ const scopePath = join(root, 'src/search/symbolsQuickAccess.ts');
 const scopeSource = ts.createSourceFile(scopePath, await readFile(scopePath, 'utf8'), ts.ScriptTarget.Latest, true);
 const owner = scopeSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WorkspaceSymbolsQuickAccess')! as ts.ClassDeclaration;
 const javascript = ts.transpile(owner.getText(scopeSource).replace('export class', 'class'));
-const Scope = new Function('SymbolsQuickAccessProvider', 'WorkspaceSymbolProviderRegistry', 'gatewayWorkspaceKey', 'workspaceFileSource', 'toDisposable', 'prepareQuery', 'pieceToQuery', 'coalesceWorkspaceSymbols', 'getWorkspaceSymbols', 'ThemeIcon', 'Codicon', 'TriggerAction', 'CancellationTokenSource', 't', 'failureSummary', 'errorDiagnostic', 'errorMessage', 'errorSummary', 'copyTextToClipboard', javascript + '\nreturn WorkspaceSymbolsQuickAccess;')(
+const Scope = new Function('SymbolsQuickAccessProvider', 'WorkspaceSymbolProviderRegistry', 'gatewayWorkspaceKey', 'workspaceFileSource', 'toDisposable', 'prepareQuery', 'pieceToQuery', 'coalesceWorkspaceSymbols', 'getWorkspaceSymbols', 'ThemeIcon', 'Codicon', 'TriggerAction', 'CancellationTokenSource', 't', 'failureSummary', 'errorDiagnostic', 'errorMessage', 'errorSummary', 'copyTextToClipboard', 'DisposableStore', 'bindSearchInvocation', javascript + '\nreturn WorkspaceSymbolsQuickAccess;')(
   Base, original.WorkspaceSymbolProviderRegistry, gatewayWorkspaceKey,
   (uri: URI) => { const [, workspaceId] = uri.path.split('/'); return { gatewayId: uri.authority, workspaceId }; },
   toDisposable, prepareQuery, pieceToQuery, original.coalesceWorkspaceSymbols, original.getWorkspaceSymbols, ThemeIcon, Codicon, { NO_ACTION: 0 }, CancellationTokenSource,
-  t, failureSummary, errorDiagnostic, errorMessage, errorSummary, copyTextToClipboard,
+  t, failureSummary, errorDiagnostic, errorMessage, errorSummary, copyTextToClipboard, DisposableStore, bindSearchInvocation,
 ) as new () => { workspaceContextService: object; delayer: object; configurationService: object; labelService: object;
   editorGroupService: object;
   picker: { items: Pick[]; activeItems: Pick[]; busy: boolean }; settled: Promise<void>; getScopedSymbolPicks(query: string, options: object, token: CancellationToken, progress: (picks: Pick[], busy: boolean) => void, pickOptions?: object): Promise<void>; provide(picker: object, token: CancellationToken, options: object): { dispose(): void }; _getPicks(query: string, disposable: DisposableStore, token: CancellationToken, options: object): Promise<Pick[]> };
@@ -80,7 +89,7 @@ function fixture() {
   scope.delayer = { trigger: (callback: () => Promise<void>) => { scope.settled = Promise.resolve().then(callback); return scope.settled; } };
   scope.configurationService = { getValue: () => ({ workbench: { editor: {} } }) };
   scope.labelService = { getUriLabel: (uri: URI) => uri.path };
-  scope.editorGroupService = { activeGroup: { id: 7 } };
+  scope.editorGroupService = { activeGroup: { id: 7 }, getGroup: (id: number) => id === 7 ? { id } : undefined };
   return scope;
 }
 
@@ -268,7 +277,7 @@ function mixedFixture(options: object = {}, includeSymbols = true) {
   const Mixed = new Function('PickerQuickAccessProvider', 'DisposableStore', 'MutableDisposable', 'CancellationTokenSource', 'toDisposable',
     'workspaceContext', 'PickerEditorState', 'extractRangeFromFilter', 'rankResourcePicks', 'WorkspaceSymbolsQuickAccess',
     'queryFederatedSearchBranches', 'QuickInputHideReason', 'getCodeEditor', 'TriggerAction', 'Codicon', 'ThemeIcon', 'GroupDirection',
-    'createSearchRootLoader', 't', 'searchCategoryLabel', 'isEditorInput', 'RunOnceScheduler',
+    'createSearchRootLoader', 't', 'searchCategoryLabel', 'isEditorInput', 'RunOnceScheduler', 'SearchInvocation', 'bindSearchInvocation',
     accessScript + '\nreturn WorkspaceQuickAccess;')(
     Picker, DisposableStore, MutableDisposable, CancellationTokenSource, toDisposable,
     { getSnapshot: () => ({ gatewayId: 'g' }), subscribe: () => () => {} }, class {},
@@ -281,7 +290,7 @@ function mixedFixture(options: object = {}, includeSymbols = true) {
       busy(true);
       return [];
     }, { Gesture: 1 }, () => undefined, { NO_ACTION: 0 }, Codicon, ThemeIcon, { RIGHT: 1, DOWN: 2 },
-    () => () => { throw new Error('符号生命周期不应读取文件根'); }, t, (category: string) => category, () => false, RunOnceScheduler,
+    () => () => { throw new Error('符号生命周期不应读取文件根'); }, t, (category: string) => category, () => false, RunOnceScheduler, SearchInvocation, bindSearchInvocation,
   );
   const scope = new Mixed();
   const group = { id: 7 };
@@ -301,7 +310,6 @@ function mixedFixture(options: object = {}, includeSymbols = true) {
     return { dispose() {} };
   } };
   scope.quickChat = { enabled: false };
-  scope.watchIdentity = () => {}; // 身份通知为具名宿主边界；本装具验证符号查询与接受生命周期。
   scope.quickInput = {};
   scope.notifications = { error: (error: unknown) => { throw error; } };
   const picker = { value: '', items: [] as (Pick & { id: string; type?: string; accept?: (mods: object, event: object) => Promise<void> })[],
@@ -310,8 +318,9 @@ function mixedFixture(options: object = {}, includeSymbols = true) {
     onDidTriggerSeparatorButton: (() => toDisposable(() => {})), onDidTriggerButton: (() => toDisposable(() => {})),
     onDidHide: hide.event, onDidChangeActive: (() => toDisposable(() => {})) };
   const outer = new CancellationTokenSource();
-  const lifetime = scope.provide(picker, outer.token, { searchOwners: [a, b], ...options });
-  return { picker, opened, input(value: string) { picker.value = value; change.fire(); },
+  const invocationOptions = { searchInvocation: new SearchInvocation(), searchOwners: [a, b], ...options };
+  const lifetime = scope.provide(picker, outer.token, invocationOptions);
+  return { picker, opened, options: invocationOptions, input(value: string) { picker.value = value; change.fire(); },
     branches(label: string, busy: boolean) {
       branchBusy(busy);
       branchProgress([{ category: '文件', picks: [{ id: 'file', label, accept() {} }], status: { id: 'file-state', label: '文件完成' } }]);
@@ -428,7 +437,7 @@ test('默认符号确认关闭后原resolve仍完成，新查询和关闭取消�
     await until(() => f.picker.items.some(pick => !!pick.symbol));
     const pick = f.picker.items.find(pick => pick.symbol)!;
     f.accept(pick); f.dispose();
-    const opening = pick.accept!({ alt: false, ctrlCmd: false }, { inBackground: false });
+    const opening = runSearchAction(f.options, () => pick.accept!({ alt: false, ctrlCmd: false }, { inBackground: false }));
     expect(resolveToken.isCancellationRequested).toBe(false);
     release(symbol); await opening;
     expect(f.opened).toHaveLength(1);
@@ -438,24 +447,27 @@ test('默认符号确认关闭后原resolve仍完成，新查询和关闭取消�
 
 test('明确范围符号确认沿原调用token完成resolve，关闭仍取消未结算查询', async () => {
   let queryToken!: CancellationToken, actionToken!: CancellationToken;
+  let actionCancelledAtResolve = true;
   const symbol = { name: 'needle', kind: SymbolKind.Class, location: { uri: URI.parse('boxteam-file://g/a/root/main.ts') } };
   const registration = original.WorkspaceSymbolProviderRegistry.register({
     provideWorkspaceSymbols: (_query, token) => { queryToken = token; return [symbol]; },
-    resolveWorkspaceSymbol: async (_symbol: Symbol, token: CancellationToken) => { actionToken = token; return symbol; },
+    resolveWorkspaceSymbol: async (_symbol: Symbol, token: CancellationToken) => { actionToken = token; actionCancelledAtResolve = token.isCancellationRequested; return symbol; },
   });
   const scope = fixture(), outer = new CancellationTokenSource(), opened: object[] = [];
   (scope as unknown as { editorService: object }).editorService = { openEditor: async (input: object) => { opened.push(input); } };
   const picker = { value: '#needle', items: [] as Pick[], activeItems: [] as Pick[], selectedItems: [] as Pick[], keyMods: {},
     onDidChangeValue: () => toDisposable(() => {}), onDidAccept: () => toDisposable(() => {}),
     onDidTriggerItemButton: () => toDisposable(() => {}), onDidTriggerSeparatorButton: () => toDisposable(() => {}) };
-  const lifetime = scope.provide(picker, outer.token, { searchOwners: [a, b] });
+  const options = { searchOwners: [a, b] };
+  const lifetime = scope.provide(picker, outer.token, options);
   try {
     await scope.settled;
     const pick = picker.items[0] as Pick & { accept(mods: object, event: object): Promise<void> };
     picker.selectedItems = [pick]; lifetime.dispose();
-    await pick.accept({ alt: false, ctrlCmd: false }, { inBackground: false });
+    await runSearchAction(options, () => pick.accept({ alt: false, ctrlCmd: false }, { inBackground: false }));
     expect(queryToken.isCancellationRequested).toBe(true);
-    expect(actionToken.isCancellationRequested).toBe(false);
+    expect(actionCancelledAtResolve).toBe(false);
+    expect(actionToken.isCancellationRequested).toBe(true);
     expect(opened).toHaveLength(1);
   } finally { lifetime.dispose(); outer.dispose(true); registration.dispose(); }
 });

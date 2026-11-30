@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,6 +63,98 @@ async def test_grep_modes_keep_distinct_file_and_match_units(native_case, mode):
         assert not result['matches']
         if mode == 'count':
             assert [entry['matching_lines'] for entry in result['counts']] == [1000, 1]
+
+
+def test_files_with_matches_keeps_rg_threads_enabled(native_case, monkeypatch):
+    from app.services.infrastructure.resource_platform.sources import (
+        resource_ripgrep,
+    )
+
+    root, owner, _middleware, _tools = native_case
+    captured = []
+
+    def frames(_self, arguments, **_kwargs):
+        captured.append(arguments)
+        if False:
+            yield b''
+
+    monkeypatch.setattr(resource_ripgrep.Ripgrep, 'frames', frames)
+    request = ResourceNavigationRequest(
+        uri=owner.input_uri('.'), operation='search', search_mode='content', query='needle',
+        search_options={'content_output': 'files_with_matches'},
+    )
+    executor = resource_ripgrep.Ripgrep(owner._project_root, time.monotonic() + 1, lambda: None)
+    list(executor.search([], request, root, data=b''))
+
+    arguments = captured[0]
+    assert arguments[arguments.index('--threads') + 1] == '2'
+    assert '--sort' not in arguments
+
+
+async def test_content_search_batches_only_at_argv_byte_limit(native_case, monkeypatch):
+    from app.services.infrastructure.resource_platform.sources import (
+        resource_ripgrep,
+    )
+
+    root, owner, _middleware, _tools = native_case
+    paths = []
+    for index in range(300):
+        path = root / f'{index:03}.txt'
+        path.write_text('ordinary')
+        paths.append(path)
+    batches = []
+
+    def discover(_self, _root, _patterns, _excludes, _ignore_mode):
+        yield from paths
+
+    def search(_self, files, _request, _cwd, *, data=None):
+        if files:
+            batches.append(tuple(files))
+        yield {'type': 'summary', 'data': {}}
+
+    monkeypatch.setattr(resource_ripgrep.Ripgrep, 'discover', discover)
+    monkeypatch.setattr(resource_ripgrep.Ripgrep, 'search', search)
+    page = await owner.navigate(ResourceNavigationRequest(
+        uri=owner.input_uri('.'), operation='search', search_mode='content', query='absent',
+        search_options={'content_output': 'files_with_matches'}, timeout_ms=5000,
+    ), local_gateway_id='gateway_0123456789abcdef0123456789abcdef')
+
+    assert page.coverage == 'complete' and not page.entries
+    assert len(batches) == 1 and len(batches[0]) == len(paths)
+
+
+async def test_parallel_file_match_events_settle_in_candidate_order(native_case, monkeypatch):
+    from app.services.infrastructure.resource_platform.sources import (
+        resource_ripgrep,
+    )
+
+    root, _owner, _middleware, tools = native_case
+    for name in ('a.txt', 'b.txt', 'c.txt'):
+        (root / name).write_text('needle')
+
+    def matched(path):
+        reference = {'text': str(path)}
+        return (
+            {'type': 'begin', 'data': {'path': reference}},
+            {'type': 'match', 'data': {'path': reference, 'lines': {'text': 'needle\n'}}},
+            {'type': 'end', 'data': {
+                'path': reference, 'binary_offset': None, 'stats': {'matched_lines': 1},
+            }},
+        )
+
+    def unordered(_self, files, _request, _cwd, *, data=None):
+        if not files:
+            yield {'type': 'summary', 'data': {}}
+            return
+        for file in reversed(files):
+            yield from matched(file)
+        yield {'type': 'summary', 'data': {}}
+
+    monkeypatch.setattr(resource_ripgrep.Ripgrep, 'search', unordered)
+    page = await call(tools, 'grep', pattern='needle', output_mode='files_with_matches')
+
+    assert [entry['uri'].rsplit('/', 1)[-1] for entry in page['entries']] == ['a.txt', 'b.txt', 'c.txt']
+    assert page['coverage'] == 'complete'
 
 
 @pytest.mark.parametrize("gap_hit", [False, True])
@@ -259,6 +352,31 @@ async def test_real_model_search_can_reach_beyond_old_candidate_limit(native_cas
     result = await call(tools, 'grep', pattern='target')
     assert result['coverage'] == 'complete', result
     assert len(result['entries']) == 1 and result['entries'][0]['uri'].endswith('/11999.txt')
+
+
+async def test_model_work_budget_does_not_narrow_public_timeout(native_case, monkeypatch):
+    from app.services.infrastructure.resource_platform.sources import (
+        resource_file_query,
+    )
+
+    root, owner, _middleware, tools = native_case
+    (root / 'a.txt').write_text('ordinary')
+    deadlines = []
+    original = resource_file_query.Ripgrep
+
+    class ObservedRipgrep(original):
+        def __init__(self, project_root, deadline, check_request_deadline):
+            deadlines.append(deadline - time.monotonic())
+            super().__init__(project_root, deadline, check_request_deadline)
+
+    monkeypatch.setattr(resource_file_query, 'Ripgrep', ObservedRipgrep)
+    await call(tools, 'grep', pattern='absent')
+    await owner.navigate(ResourceNavigationRequest(
+        uri=owner.input_uri('.'), operation='search', query='absent', search_mode='content', timeout_ms=5000,
+    ), local_gateway_id='gateway_0123456789abcdef0123456789abcdef')
+
+    assert 1.5 < deadlines[0] <= 2.05
+    assert 4 < deadlines[1] <= 5.05
 
 
 @pytest.mark.parametrize('is_multiline,pattern,expected', [(False, 'needle', 2), (True, 'needle\\r?\\nneedle', 2)])

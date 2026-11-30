@@ -127,6 +127,23 @@ async def test_default_workspace_freezes_template_once_and_preserves_completed_c
     registry.close()
 
 
+@pytest.mark.asyncio
+async def test_external_default_does_not_publish_managed_creation_template(startup_case, monkeypatch):
+    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_URL", "http://127.0.0.1:41000")
+    binding = {"package_id": "boxteam.developer-tools", "package_version": "0.1.0", "plugin_id": "terminal", "enabled": True}
+    config = GatewayConfig(revision="builtin-v1", payload={"plugins": {"workspace_defaults": {"entries": [binding]}}})
+    for _ in range(2):
+        registry = await bootstrap.create_registry(gateway_config=config)
+        try:
+            target = next(target for target in registry.targets() if target.system_default)
+            assert target.managed is False
+            assert target.plugin_creation is None
+            assert target.backend_url == "http://127.0.0.1:41000"
+        finally:
+            registry.close()
+    assert not startup_case.started
+
+
 @pytest.fixture
 def persisted_targets(startup_case: StartupCase, managed_backend_factory, restore_state_store):
     case = startup_case

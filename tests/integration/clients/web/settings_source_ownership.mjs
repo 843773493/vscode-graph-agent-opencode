@@ -102,13 +102,12 @@ try {
   const remoteBefore = await api(pageB, rootPath, ownerB);
   result.phase = 'remote-draft-after-navigation';
   // 先真实激活 B，再编辑绑定 B 的来源；随后导航和设置焦点都回到 A。
-  const node = owner => pageB.getByTestId(`workspace-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}`);
-  await node(ownerB).locator('button.workspace-label').click();
+  await command(pageB, 'boxteam.workspace.activate', ownerB);
   await expect.poll(async () => (await api(pageB, '/api/gateway/workspaces', ownerA)).active_workspace.gateway_id).toBe(input.gatewayB);
   await openSource(pageB, 'workspace_root_mutable_override');
   const remoteDraft = remoteBefore.jsonc + '\n// 远端 B 草稿切换导航后保存\n';
   await replace(pageB, remoteDraft);
-  await node(ownerA).locator('button.workspace-label').click();
+  await command(pageB, 'boxteam.workspace.activate', ownerA);
   await expect.poll(async () => (await api(pageB, '/api/gateway/workspaces', ownerA)).active_workspace.gateway_id).toBe(input.gatewayA);
   await command(pageB, 'boxteam.settings.agents');
   await pageB.locator('.settings-editor:visible').getByRole('combobox', { name: '选择业务配置目标', exact: true }).selectOption({ label: '本地' });

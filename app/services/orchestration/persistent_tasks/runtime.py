@@ -22,6 +22,7 @@ from boxteam_plugin_sdk.request_context import (
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.exceptions import NotFoundError
 from app.core.failures import failure_detail
 from app.core.job_event_bus import EventType
@@ -212,9 +213,9 @@ class PersistentTaskRuntime:
         gateway_token = set_current_gateway_id(work.gateway_id)
         try:
             await process_goal_work(self, work)
-        except NotFoundError as error:
+        except (NotFoundError, SessionArchiveConflictError) as error:
             # 导航删除可能先排空 Job 并移除 Session；已排队工作不能拖垮其他任务。
-            logger.info("Goal 工作的 Session 已删除，结束该工作项: session_id=%s", work.session_id)
+            logger.info("Goal 工作无法进入目标: session_id=%s reason=%s", work.session_id, error)
             if done is not None and not done.done():
                 done.set_exception(error)
         except BaseException as error:
@@ -252,15 +253,20 @@ class PersistentTaskRuntime:
     def advancement_changed(self) -> None:
         self._wake.set()
 
-    def _configuration_threads(self, configuration: PersistentTaskConfigurationDTO) -> set[tuple[str, str]]:
-        uris = [configuration.trigger.source_uri]
+    def configuration_threads(
+        self, configuration: PersistentTaskConfigurationDTO, *, include_sources: bool = True,
+    ) -> set[tuple[str, str]]:
+        uris = [configuration.trigger.source_uri] if include_sources else []
         if configuration.condition.model is not None:
             uris.append(configuration.condition.model.thread_uri)
         action = configuration.action
         targets: set[tuple[str, str]] = set()
         if isinstance(action, SessionGenerationActionDTO):
             generation = action.generation
-            for target in (generation.session_strategy.target, generation.context_source):
+            references = [generation.session_strategy.target]
+            if include_sources:
+                references.append(generation.context_source)
+            for target in references:
                 if (target is not None and target.workspace_id == self.store.workspace_id
                         and target.session_id is not None and target.thread_id is not None):
                     targets.add((target.session_id, target.thread_id))
@@ -273,7 +279,8 @@ class PersistentTaskRuntime:
         return targets
 
     def _configuration_paused(self, configuration: PersistentTaskConfigurationDTO) -> bool:
-        return any(self.jobs.advancement_paused(*target) for target in self._configuration_threads(configuration))
+        return any(self.jobs.advancement_paused(*target)
+                   for target in self.configuration_threads(configuration, include_sources=False))
 
     async def pause_for_stop(self, session_id: str, thread_id: str | None) -> None:
         for task in self.store.list_automations():
@@ -281,7 +288,7 @@ class PersistentTaskRuntime:
                 current = self.store.get_automation(task.task_id)
                 if current.lifecycle == "active" and any(
                     owner_session == session_id and (thread_id is None or owner_thread == thread_id)
-                    for owner_session, owner_thread in self._configuration_threads(current.configuration)
+                    for owner_session, owner_thread in self.configuration_threads(current.configuration, include_sources=False)
                 ):
                     self.store.control(current.task_id, expected_revision=current.revision,
                                        lifecycle="paused", now=self.clock())
@@ -369,7 +376,18 @@ class PersistentTaskRuntime:
                 tasks = self.store.list_automations() if self._accepting else []
                 paused_tasks = {task.task_id for task in tasks if self._configuration_paused(task.configuration)}
                 if self._accepting:
-                    for task_id, run_id in self.store.schedule_due(self.clock(), excluded_task_ids=paused_tasks):
+                    # 在同一 topology 边界确认写入目标并接收计划运行。
+                    async with self._sessions.automation_admission(set()):
+                        for task in self.store.list_automations():
+                            if task.lifecycle != "active":
+                                continue
+                            try:
+                                for target in self.configuration_threads(task.configuration, include_sources=False):
+                                    self._sessions.assert_new_work(*target)
+                            except SessionArchiveConflictError:
+                                paused_tasks.add(task.task_id)
+                        scheduled = self.store.schedule_due(self.clock(), excluded_task_ids=paused_tasks)
+                    for task_id, run_id in scheduled:
                         self.notify(task_id, run_id)
                 for task in tasks:
                     if task.task_id in paused_tasks or task.task_id in self._inflight or task.task_id in self._waiting_checks:
@@ -457,8 +475,12 @@ class PersistentTaskRuntime:
                 return
             if page.records:
                 await observe_phase(task_id, "task.execution_source.read_before_accept", details={"task_id": task_id})
-            run_ids = self.store.accept_execution_completions(task_id, expected_revision=task.revision, after_commit_id=cursor,
-                                                             page=page, now=self.clock())
+            try:
+                async with self._sessions.automation_admission(self.configuration_threads(task.configuration, include_sources=False)):
+                    run_ids = self.store.accept_execution_completions(task_id, expected_revision=task.revision, after_commit_id=cursor,
+                                                                     page=page, now=self.clock())
+            except SessionArchiveConflictError:
+                return
             if page.records:
                 self.reconcile_execution_source(task_id)
                 for run_id in run_ids:

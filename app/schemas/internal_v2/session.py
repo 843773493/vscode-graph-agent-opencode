@@ -134,6 +134,7 @@ class SessionForkRequest(BaseModel):
     resources: list[SessionForkResourceChoice] = Field(default_factory=list)
     goal: SessionForkGoalSelection | None = None
     target_agent_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    persistent_task_ids: list[str] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_fork_point(self) -> Self:
@@ -154,6 +155,8 @@ class SessionForkRequest(BaseModel):
         ]
         if len(set(identities)) != len(identities):
             raise ValueError("同一 fork resource 不能重复选择")
+        if len(set(self.persistent_task_ids)) != len(self.persistent_task_ids):
+            raise ValueError("同一持续任务不能重复复制")
         return self
 
     @property
@@ -190,6 +193,16 @@ class SessionForkSourcePointDTO(BaseModel):
     resource_mode: SessionForkMode
     resource_anchor_mode: Literal["inclusive", "before"]
     live_resources: list[WorkspaceResourceDTO] = Field(default_factory=list)
+    anchor_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    anchor_preview: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ArchiveOperationDTO(BaseModel):
+    operation_id: str
+    sequence: int
+    state: Literal["running", "committed", "rejected", "cancelled", "dependency_failed"]
+    receipt_revision: int
+    error_detail: str | None = None
 
 
 class ThreadSelectionDTO(BaseModel):
@@ -198,6 +211,26 @@ class ThreadSelectionDTO(BaseModel):
     agent_id: str
     model_plan_id: ModelPlanId
     revision: int
+    session_node_revision: int | None = None
+    thread_catalog_revision: int | None = None
+    session_archived_at: datetime | None = None
+    archived_at: datetime | None = None
+    session_archive_operation: ArchiveOperationDTO | None = None
+    thread_archive_operation: ArchiveOperationDTO | None = None
+
+
+class ThreadArchiveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    archived: bool
+    operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
+    expected_session_node_revision: int = Field(ge=1)
+    expected_thread_catalog_revision: int = Field(ge=1)
+
+
+class ThreadArchiveResultDTO(BaseModel):
+    selection: ThreadSelectionDTO
+    operation: ArchiveOperationDTO
 
 
 class ThreadSelectionUpdateRequest(BaseModel):
@@ -229,6 +262,8 @@ class SessionDTO(TimestampedDTO):
     scope: SessionContextScope
     title: str
     title_source: TitleSource = "default"
+    node_revision: int | None = None
+    archived_at: datetime | None = None
     parent_session_id: str | None = Field(default=None, description="catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。")
     context_source_session_id: str | None = Field(default=None, description="创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。")
     kind: SessionKind = "normal"
@@ -270,6 +305,16 @@ class SessionForkResultDTO(BaseModel):
     resources: list[SessionForkResourceResult] = Field(default_factory=list)
     goal_id: str | None = None
     export_release: SessionForkExportReleaseDTO | None = None
+    pending_persistent_tasks: dict[str, str] = Field(default_factory=dict)
+
+
+class SessionForkOriginDTO(BaseModel):
+    source_uri: str
+    source_title: str | None = None
+    anchor_preview: str | None = None
+    mode: SessionForkMode
+    anchor_mode: Literal["inclusive", "before"]
+    pending_persistent_tasks: list[str] = Field(default_factory=list)
 
 
 class ChildThreadBlockerDTO(BaseModel):
@@ -287,6 +332,7 @@ class ChildThreadRuntimeDTO(BaseModel):
 
 
 class ChildThreadSummaryDTO(BaseModel):
+    archive_operation: ArchiveOperationDTO | None = None
     """owner Session 内 durable child thread 的只读投影。
 
     数据来自 owner session-control.sqlite 的 thread_catalog（child

@@ -12,7 +12,7 @@ from app.core.session_catalog_store._schema import (
     _IDX_NODES_SESSION_LIST_DDL,
     _IDX_NODES_WORKSPACE_DDL,
     _NAVIGATION_REVISION_TRIGGER_DDLS,
-    _NODE_COLUMNS,
+    _V14_NODE_COLUMNS,
 )
 from app.core.session_catalog_store.contracts import SessionCreationRecord
 from app.core.session_catalog_store.creation_envelope import (
@@ -30,7 +30,7 @@ from app.core.session_catalog_store.sqlite_integrity import (
 from app.core.sqlite_state import load_sql
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 
-_V12_NODE_COLUMNS = _NODE_COLUMNS.replace("session_kind, ", "session_kind, current_agent_id, current_model_json, ")
+_V12_NODE_COLUMNS = _V14_NODE_COLUMNS.replace("session_kind, ", "session_kind, current_agent_id, current_model_json, ")
 _V12_NODES_DDL = load_sql("app.core.session_catalog_store", "migrations/nodes_v12.sql")
 _V12_UPDATE_TRIGGER = load_sql("app.core.session_catalog_store", "migrations/nodes_navigation_revision_update_v12.sql")
 

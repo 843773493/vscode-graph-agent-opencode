@@ -303,7 +303,7 @@ async def test_delete_drains_existing_preparation_before_catalog_mark(
 
     async def deleting():
         delete_entered.set()
-        assert service._session_preparations.get(session_id, 0) == 0
+        assert not service.has_session_preparation(session_id)
         return await workspace.resolver.delete_subtree(
             idempotency_key="delete-after-preparation", root_node_id=session_id,
         )
@@ -314,7 +314,7 @@ async def test_delete_drains_existing_preparation_before_catalog_mark(
     try:
         # 经过同一调度锁确认删除已经关闭新准入，不能以 sleep 猜测执行顺序。
         async def admission_closed() -> None:
-            while session_id not in service._closed_sessions:
+            while (session_id, None) not in service._closed_scopes:
                 if deletion.done():
                     await deletion
                 await asyncio.sleep(0)
@@ -333,7 +333,7 @@ async def test_delete_drains_existing_preparation_before_catalog_mark(
             deletion.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await deletion
-            assert session_id not in service._closed_sessions
+            assert (session_id, None) not in service._closed_scopes
             assert not delete_entered.is_set()
             assert await service.run_session_preparation(session_id, sibling_preparation) == "sibling-open"
         release.set()
@@ -384,6 +384,7 @@ async def test_catalog_delete_settles_active_and_queued_jobs_before_isolation(
         return await service.start_job(
             session_id, content, thread_id=thread_id, execution_binding=identity,
             message_id=message_id, message_created_at=now.isoformat(),
+            message_metadata={"boxteam_model_plan_id": "default"},
         )
 
     active = await accept("旧 active 输入", "msg-active-delete")
@@ -495,7 +496,7 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
     assert cleanup_reads == [target_session_id]
     assert workspace.store.get_node(target_session_id).state == "deleting"
     assert workspace.session_dir(target_session_id).is_dir()
-    assert target_session_id not in job_service._closed_sessions
+    assert (target_session_id, None) not in job_service._closed_scopes
     assert workspace.store.get_node(active_session_id).state == "active"
     with pytest.raises(SessionDeletionPendingError):
         await message_bus.list_messages(target_session_id, target_thread_id, "default")
@@ -587,6 +588,7 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
         execution_binding=active_identity,
         message_id="msg-active-session",
         message_created_at=active_created_at.isoformat(),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     active_job = job_service._jobs[active_dispatch.job_id]
     assert active_job.session_id == active_session_id
@@ -625,5 +627,5 @@ async def test_missing_session_guard_rejects_before_preparation(
     with pytest.raises(NotFoundError, match="Session .* not found"):
         await admission_harness.job_service.run_session_preparation(missing, prepare)
     assert preparation_calls == []
-    assert admission_harness.job_service._session_preparations == {}
+    assert admission_harness.job_service._preparations == {}
     assert admission_harness.job_service._jobs == {}

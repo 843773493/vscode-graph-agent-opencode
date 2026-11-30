@@ -8,7 +8,10 @@ import type { Agent, GatewayWorkspace, SessionForkCreationKind, SessionForkMode,
 import type { SessionForkDialogSelection, SessionForkDialogState } from "../../hooks/shell/useSessionForkDialog";
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { listAgents } from "../../api/workspace";
+import { useForkPersistentTasks } from "../../hooks/shell/forkPersistentTasks";
 import { errorMessage } from "../../utils/errorMessage";
+import { SessionForkDestination } from "./SessionForkDestination";
+import { copyTextToClipboard } from "../../utils/clipboard";
 
 export default function SessionContextForkDialog({
   state, workspaces, onCancel, onSubmit, onSelectionChange,
@@ -27,17 +30,28 @@ export default function SessionContextForkDialog({
   const [liveChoices, setLiveChoices] = useState<Set<string>>(() => new Set());
   const [includeGoal, setIncludeGoal] = useState(false);
   const [tokenBudget, setTokenBudget] = useState("");
+  const [taskPreviewKey, setTaskPreviewKey] = useState<string>();
+  const [taskChoices, setTaskChoices] = useState<Set<string>>(() => new Set());
+  const [destination, setDestination] = useState<{ workspace: GatewayWorkspace; label: string }>();
+  const [locationFeedback, setLocationFeedback] = useState<{ error: string } | { copied: true }>();
   const [targetAgent, setTargetAgent] = useState<{ workspace: string; id: string }>();
   const [targetCatalog, setTargetCatalog] = useState<{ workspace: string; agents?: Agent[]; error?: string }>();
-  const parts = state?.targetContainerUri.trim().match(/^boxteam:\/\/(?:(gateway_[a-f0-9]{32})\/)?workspace\/([^/?#]+)\/resources\/(?:session|folder)(?:\/[^/?#]+)*$/);
-  const targetWorkspace = state && parts && creationKind === "new_session_main"
-    ? workspaces.find(workspace => workspace.gateway_id === (parts[1] ?? workspaceOwnerFromKey(state.sourceWorkspaceId).gatewayId)
-      && workspace.workspace_id === parts[2]) : undefined;
+  const sourceOwner = state ? workspaceOwnerFromKey(state.sourceWorkspaceId) : undefined;
+  const sourceWorkspace = sourceOwner ? workspaces.find(workspace => workspace.gateway_id === sourceOwner.gatewayId
+    && workspace.workspace_id === sourceOwner.workspaceId) : undefined;
+  const selectedWorkspace = destination?.workspace ?? sourceWorkspace;
+  const targetWorkspace = creationKind === "new_session_main" ? selectedWorkspace : undefined;
   const targetKey = targetWorkspace ? gatewayWorkspaceKey(targetWorkspace) : undefined;
   const targetAgents = targetKey && targetCatalog?.workspace === targetKey ? targetCatalog.agents : undefined;
   const explicitAgent = targetKey && targetAgent?.workspace === targetKey ? targetAgent.id : "";
   const effectiveAgent = explicitAgent || state?.sourcePoint?.source_agent_id;
   const readyAgent = creationKind !== "new_session_main" || Boolean(targetAgents?.some(agent => agent.agent_id === effectiveAgent));
+  const tasksSameWorkspace = !destination || gatewayWorkspaceKey(destination.workspace) === state?.sourceWorkspaceId;
+  const sourceTasks = useForkPersistentTasks(state?.sourcePoint && taskPreviewKey === state.idempotencyKey
+    && tasksSameWorkspace && !state.frozenRequest ? {
+    workspaceKey: state.sourceWorkspaceId, sessionId: state.sourceSessionId, uri: state.sourcePoint.source_uri,
+    dialogKey: state.idempotencyKey,
+  } : undefined);
   useEffect(() => {
     if (!targetWorkspace || !targetKey || state?.frozenRequest) return;
     const abort = new AbortController();
@@ -50,10 +64,13 @@ export default function SessionContextForkDialog({
   }, [targetKey, state?.idempotencyKey, state?.frozenRequest, state?.targetAgentError]);
   useEffect(() => {
     setCreationKind("new_child_thread");
+    setDestination(undefined);
+    setLocationFeedback(undefined);
     setResourceChoices({});
     setLiveChoices(new Set());
     setIncludeGoal(false);
     setTokenBudget("");
+    setTaskChoices(new Set());
     setTargetAgent(undefined);
     setTargetCatalog(undefined);
   }, [state?.idempotencyKey]);
@@ -89,13 +106,26 @@ export default function SessionContextForkDialog({
   if (!state) return null;
   const sourcePoint = state.sourcePoint;
   const { mode, anchorMode, targetContainerUri } = state;
+  const copyRange = mode === "view_prefix_fork" && anchorMode === "before" ? "before_selected_message" : mode;
+  const copyRangeDescription = {
+    view_prefix_fork: t('navigation.fork.selectedMessageDescription'),
+    before_selected_message: t('navigation.fork.beforeAnchorDescription'),
+    last_completed_turn_fork: t('navigation.fork.lastCompletedDescription'),
+    full_rollout_copy: t('navigation.fork.fullHistoryDescription'),
+  }[copyRange];
+  const anchorLabel = sourcePoint?.anchor_preview || t(`navigation.fork.anchorKind.${
+    ["user_input", "assistant_output", "tool_call", "tool_result"].includes(sourcePoint?.anchor_kind ?? "")
+      ? sourcePoint?.anchor_kind : "other"
+  }`);
   const locked = state.submitting || state.frozenRequest !== null;
+  const selection = sourceTasks.tasks?.filter(task => taskChoices.has(task.taskId)) ?? [];
+  const selectedTaskCount = selection.length + Number(creationKind === "new_session_main" && includeGoal);
   const resourcesReady = !state.loading && !state.error && sourcePoint?.resource_mode === mode
     && sourcePoint.resource_anchor_mode === anchorMode
     && (mode !== "view_prefix_fork" || Boolean(sourcePoint.anchor_item_id));
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!sourcePoint || state.submitting || (!state.frozenRequest && (!resourcesReady || !readyAgent))) return;
+    if (!sourcePoint || state.submitting || (!state.frozenRequest && (!resourcesReady || !readyAgent || !targetContainerUri.trim()))) return;
     void onSubmit(state.frozenRequest ?? {
       idempotency_key: state.idempotencyKey,
       source_uri: sourcePoint.source_uri,
@@ -113,67 +143,62 @@ export default function SessionContextForkDialog({
         ...sourcePoint.resources.flatMap((resource) => resourceChoices[resource.resource_uri]
           ? [{ resource_uri: resource.resource_uri, action: resourceChoices[resource.resource_uri] }] : []),
         ...sourcePoint.live_resources.flatMap((resource): SessionForkResourceChoice[] =>
-          liveChoices.has(`${resource.kind}:${resource.resource_id}`) && (resource.kind === "terminal" || resource.kind === "browser")
+          tasksSameWorkspace && liveChoices.has(`${resource.kind}:${resource.resource_id}`) && (resource.kind === "terminal" || resource.kind === "browser")
             ? [{ owner_reference: { kind: resource.kind, resource_id: resource.resource_id,
               workspace_id: resource.workspace_id, expected_revision: resource.owner_revision }, action: "reuse_reference" }]
             : []),
       ],
       goal: creationKind === "new_session_main" && includeGoal
         ? { token_budget: tokenBudget ? Number(tokenBudget) : undefined } : null,
+      persistent_task_ids: selection.map(task => task.taskId),
     });
   };
   return createPortal(
     <div className="session-name-overlay" role="dialog" aria-modal="true" aria-labelledby={labelId}>
-      <form className="session-name-dialog session-context-fork-dialog" aria-busy={state.loading} onSubmit={submit}>
+      <form className="session-name-dialog session-context-fork-dialog" aria-busy={state.loading || state.submitting} onSubmit={submit}>
         <div className="session-name-header">
           <h2 id={labelId}>{t('navigation.fork.title')}</h2>
           <button type="button" className="session-name-close" aria-label={t('navigation.close')} disabled={state.submitting} onClick={onCancel}>×</button>
         </div>
         <div className="session-context-fork-body">
 
-        {sourcePoint ? <>
-          {creationKind === "new_session_main"
-            ? <p>{t('navigation.fork.newSessionDescription')}</p>
-            : <p>{t('navigation.fork.newThreadDescription')}</p>}
-          <p>{t('navigation.fork.sourceSession')}{state.sourceTitle ? `${state.sourceTitle} · ` : null}<code>{state.sourceSessionId}</code></p>
-          <p style={{ overflowWrap: "anywhere" }}>{t('navigation.fork.sourceThread')}<code>{sourcePoint.source_uri}</code></p>
-          <p>{t('navigation.fork.historyPosition')}<code>{sourcePoint.source_view_id}</code>{t('navigation.fork.observedRevision')}{sourcePoint.source_view_revision}</p>
-          {mode === "view_prefix_fork" ? <p>{t('navigation.fork.anchorMessage')}<code>{sourcePoint.anchor_item_id ?? t('navigation.fork.noAnchor')}</code></p> : null}
-          {mode === "view_prefix_fork" && !sourcePoint.anchor_item_id ? <p role="status">{t('navigation.fork.noDefaultAnchor')}</p> : null}
-          <p>{t('navigation.fork.sourceGoal')}{sourcePoint.goal_available ? t('navigation.fork.goalAvailable') : t('navigation.fork.goalUnavailable')}</p>
-          <label className="session-name-field"><span>{t('navigation.fork.copyRange')}</span>
-            <select aria-label={t('navigation.fork.copyRange')} value={mode} disabled={locked} onChange={(event) => {
-              void onSelectionChange({ mode: event.target.value as SessionForkMode, anchorMode: "inclusive" });
-            }}>
-              <option value="view_prefix_fork">{t('navigation.fork.selectedMessage')}</option>
-              <option value="last_completed_turn_fork">{t('navigation.fork.lastCompleted')}</option>
-              <option value="full_rollout_copy">{t('navigation.fork.fullHistory')}</option>
-            </select>
+        {sourcePoint && !state.published ? <>
+          <div className="fork-source-summary">
+            <span className="codicon codicon-git-branch" aria-hidden="true" />
+            <div><span className="fork-secondary">{t('navigation.fork.sourceThreadLabel')}</span>
+              <strong title={state.sourceTitle ?? sourcePoint.title}>{state.sourceTitle ?? sourcePoint.title}</strong></div>
+            {sourceWorkspace ? <span className="fork-secondary" title={sourceWorkspace.name}>{sourceWorkspace.name}</span> : null}
+          </div>
+          <label className="session-name-field"><span>{t('navigation.fork.targetName')}</span>
+            <input value={title} disabled={locked} onChange={(event) => setTitle(event.target.value)} autoFocus />
           </label>
-          {mode === "view_prefix_fork" ? <label className="session-name-field"><span>{t('navigation.fork.anchorPosition')}</span>
-            <select aria-label={t('navigation.fork.anchorPosition')} value={anchorMode} disabled={locked} onChange={(event) => {
-              void onSelectionChange({ anchorMode: event.target.value as "inclusive" | "before" });
-            }}>
-              <option value="inclusive">{t('navigation.fork.includeAnchor')}</option><option value="before">{t('navigation.fork.beforeAnchor')}</option>
-            </select>
-          </label> : null}
+          <div className="fork-field-grid">
           <label className="session-name-field"><span>{t('navigation.fork.creationLocation')}</span>
             <select aria-label={t('navigation.fork.creationLocation')} value={creationKind} disabled={locked} onChange={(event) => {
               const kind = event.target.value as SessionForkCreationKind;
               setCreationKind(kind);
+              setDestination(undefined);
               void onSelectionChange({ targetContainerUri: kind === "new_child_thread" ? sourcePoint.child_container_uri : sourcePoint.main_container_uri });
-              setIncludeGoal(false);
+              if (kind === "new_child_thread") setIncludeGoal(false);
             }}>
               <option value="new_child_thread">{t('navigation.fork.newThread')}</option><option value="new_session_main">{t('navigation.sessions.newDefaultTitle')}</option>
             </select>
           </label>
-          <label className="session-name-field"><span>{t('navigation.fork.targetContainer')}</span>
-            <input value={targetContainerUri} disabled={locked} required onChange={(event) => {
-              void onSelectionChange({ targetContainerUri: event.target.value });
-            }} />
-          </label>
-          <label className="session-name-field"><span>{t('navigation.fork.targetName')}</span>
-            <input value={title} disabled={locked} onChange={(event) => setTitle(event.target.value)} autoFocus />
+          {mode === "view_prefix_fork" && !sourcePoint.anchor_item_id ? <p role="status">{t('navigation.fork.noDefaultAnchor')}</p> : null}
+          <label className="session-name-field"><span>{t('navigation.fork.copyRange')}</span>
+            <select aria-label={t('navigation.fork.copyRange')} title={copyRangeDescription}
+              aria-describedby={`${labelId}-fork-boundary`}
+              value={copyRange} disabled={locked} onChange={(event) => {
+              const value = event.target.value;
+              void onSelectionChange(value === "before_selected_message"
+                ? { mode: "view_prefix_fork", anchorMode: "before" }
+                : { mode: value as SessionForkMode, anchorMode: "inclusive" });
+            }}>
+              <option value="view_prefix_fork" disabled={!state.sourceAnchorItemId}>{t('navigation.fork.selectedMessage')}</option>
+              <option value="before_selected_message" disabled={!state.sourceAnchorItemId}>{t('navigation.fork.beforeAnchor')}</option>
+              <option value="last_completed_turn_fork">{t('navigation.fork.lastCompleted')}</option>
+              <option value="full_rollout_copy">{t('navigation.fork.fullHistory')}</option>
+            </select>
           </label>
           {creationKind === "new_session_main" && <label className="session-name-field">
             <span>{t('navigation.fork.targetAgent')}</span>
@@ -187,16 +212,72 @@ export default function SessionContextForkDialog({
             {state.targetAgentError && <small role="alert">{state.targetAgentError}</small>}
             {targetAgents && !readyAgent && <small role="status">{t('navigation.fork.chooseAvailableAgent', effectiveAgent ?? '')}</small>}
           </label>}
-          <fieldset disabled={locked || !resourcesReady}>
-            <legend>{t('navigation.fork.attachments')}</legend>
-            <p>{t('navigation.fork.attachmentsDescription')}</p>
+          </div>
+          <p id={`${labelId}-fork-boundary`} className="fork-secondary fork-boundary" title={copyRangeDescription}>
+            {state.loading ? t('navigation.fork.loadingHistory')
+              : state.error ? copyRangeDescription
+              : sourcePoint.anchor_item_id ? t(anchorMode === "inclusive"
+                ? 'navigation.fork.boundaryIncludes' : 'navigation.fork.boundaryExcludes',
+                anchorLabel)
+              : copyRangeDescription}
+          </p>
+          {state.loading ? <p className="fork-secondary" role="status">{t('navigation.fork.loadingAttachments')}</p> : null}
+          <div className="fork-options">
+          {sourceWorkspace && <details>
+            <summary>{t('navigation.fork.chooseDestination')} <span className="fork-secondary" title={destination?.label}>
+              {destination?.label ?? (creationKind === "new_child_thread" ? t('navigation.fork.currentSession') : sourceWorkspace.name)}
+            </span></summary>
+            <SessionForkDestination key={gatewayWorkspaceKey(destination?.workspace ?? sourceWorkspace)}
+              workspace={destination?.workspace ?? sourceWorkspace} workspaces={workspaces}
+              creationKind={creationKind} disabled={locked} onWorkspace={(workspace, uri) => {
+                setDestination({ workspace, label: uri ? workspace.name : t('navigation.fork.chooseSession') });
+                void onSelectionChange({ targetContainerUri: uri });
+              }} onChange={(uri, label) => {
+                setDestination({ workspace: destination?.workspace ?? sourceWorkspace, label });
+                void onSelectionChange({ targetContainerUri: uri });
+              }} />
+          </details>}
+          <details key={state.idempotencyKey} onToggle={event => {
+            if (event.currentTarget.open) setTaskPreviewKey(state.idempotencyKey);
+          }}>
+            <summary>{t('navigation.fork.persistentTasks')}
+              <span className="fork-secondary">{selectedTaskCount > 0
+                ? t('navigation.fork.tasksSelected', selectedTaskCount) : t('navigation.fork.tasksNotCopied')}</span>
+            </summary>
+            <div className="fork-option-content">
+              {creationKind === "new_session_main" && sourcePoint.goal_available ? <>
+                <label className="fork-task-choice"><input type="checkbox" checked={includeGoal} disabled={locked}
+                  onChange={event => setIncludeGoal(event.target.checked)} />{t('navigation.fork.inheritGoal')}</label>
+                {includeGoal ? <label className="session-name-field"><span>{t('navigation.fork.tokenBudget')}</span>
+                  <input type="number" min="1" step="1" value={tokenBudget} disabled={locked} onChange={event => setTokenBudget(event.target.value)} />
+                </label> : null}
+              </> : sourcePoint.goal_available ? <p>{t('navigation.fork.goalNewSessionOnly')}</p> : null}
+              {!tasksSameWorkspace ? <p>{t('navigation.fork.tasksSameWorkspace')}</p>
+                : state.frozenRequest ? null
+                : sourceTasks.error ? <p role="alert">{sourceTasks.error} <button type="button" onClick={sourceTasks.retry}>{t('navigation.fork.retryTasksRead')}</button></p>
+                : !sourceTasks.tasks ? <p role="status">{t('navigation.fork.loadingTasks')}</p>
+                : sourceTasks.tasks.length === 0 ? <p>{t('navigation.fork.noTasks')}</p>
+                : <><p>{t('navigation.fork.copyTasksHint')}</p>{sourceTasks.tasks.map(task => <label className="fork-task-choice" key={task.taskId}>
+                  <input type="checkbox" checked={taskChoices.has(task.taskId)} disabled={locked} onChange={event => {
+                    const checked = event.target.checked;
+                    setTaskChoices(previous => {
+                      const next = new Set(previous);
+                      if (checked) next.add(task.taskId); else next.delete(task.taskId);
+                      return next;
+                    });
+                  }} />{task.name}
+                </label>)}</>}
+            </div>
+          </details>
+          {sourcePoint.resources.length ? <details>
+            <summary>{t('navigation.fork.attachments')} <span className="fork-secondary">{sourcePoint.resources.length}</span></summary>
+            <fieldset className="fork-option-content" disabled={locked || !resourcesReady}>
             <p>{t('navigation.fork.attachmentStorageDescription')}</p>
-            {sourcePoint.resources.length === 0 ? <p>{t('navigation.fork.noAttachments')}</p> : sourcePoint.resources.map((resource) => (
+            {sourcePoint.resources.map((resource) => (
               <label className="session-name-field" key={resource.resource_uri}>
                 <span>{resource.name ?? resource.resource_uri} · {resource.required_for_context ? t('navigation.fork.requiredAttachment') : t('navigation.fork.optionalAttachment')}
                   {resource.availability === "unavailable" ? t('navigation.fork.sourceUnavailable') : t('navigation.fork.sourceAvailable')}
                   {resource.content_type ? ` · ${resource.content_type}` : null}</span>
-                <code style={{ overflowWrap: "anywhere" }}>{resource.resource_uri}</code>
                 <select value={resourceChoices[resource.resource_uri] ?? "default"} onChange={(event) => {
                   const choice = event.target.value;
                   setResourceChoices((prior) => {
@@ -212,16 +293,18 @@ export default function SessionContextForkDialog({
                 </select>
               </label>
             ))}
-          </fieldset>
-          <fieldset disabled={locked || !resourcesReady}>
-            <legend>{t('navigation.fork.runtimeResources')}</legend>
+            </fieldset>
+          </details> : null}
+          {tasksSameWorkspace && sourcePoint.live_resources.length ? <details>
+            <summary>{t('navigation.fork.runtimeResources')} <span className="fork-secondary">{liveChoices.size} / {sourcePoint.live_resources.length}</span></summary>
+            <fieldset className="fork-option-content" disabled={locked || !resourcesReady}>
             <p>{t('navigation.fork.runtimeResourcesDescription')}</p>
-            {sourcePoint.live_resources.length === 0 ? <p>{t('navigation.fork.noRuntimeResources')}</p> : sourcePoint.live_resources.map((resource) => {
+            {sourcePoint.live_resources.map((resource) => {
               const key = `${resource.kind}:${resource.resource_id}`;
               const eligible = resource.retention_scope === "workspace" && resource.reconciliation_status === "verified"
                 && resource.available_actions.includes("attach");
               return <label className="session-name-field" key={key}>
-                <span><input type="checkbox" aria-label={t('navigation.fork.attachResource', resource.kind === "terminal" ? t('navigation.fork.terminal') : t('navigation.fork.browser'), resource.resource_id)}
+                <span className="fork-task-choice"><input type="checkbox" aria-label={t('navigation.fork.attachResource', resource.kind === "terminal" ? t('navigation.fork.terminal') : t('navigation.fork.browser'), resource.resource_id)}
                   checked={liveChoices.has(key)} disabled={!eligible}
                   onChange={(event) => setLiveChoices((prior) => {
                     const next = new Set(prior);
@@ -229,25 +312,39 @@ export default function SessionContextForkDialog({
                     return next;
                   })} />{resource.kind === "terminal" ? t('navigation.fork.terminal') : t('navigation.fork.browser')} · {resource.resource_id}</span>
                 <span>{resource.retention_scope === "workspace" ? t('navigation.fork.workspaceRetained') : t('navigation.fork.sourceThreadOnly')} · {resource.status} · {resource.reconciliation_status}</span>
-                <span>{t('navigation.fork.source')}{resource.source_thread.session_id} / {resource.source_thread.thread_id}</span>
-                <span>{t('navigation.fork.currentAssociations')}{resource.thread_associations.map((ref) => `${ref.session_id} / ${ref.thread_id}`).join(t('navigation.listSeparator')) || t('navigation.fork.none')}</span>
                 {resource.error ? <span className="failure-summary" role="status">{failureSummary(resource.error)}</span> : null}
               </label>;
             })}
-          </fieldset>
-          {creationKind === "new_session_main" && sourcePoint.goal_available ? <>
-            <label><input type="checkbox" checked={includeGoal} disabled={locked} onChange={(event) => setIncludeGoal(event.target.checked)} />{t('navigation.fork.inheritGoal')}</label>
-            {includeGoal ? <label className="session-name-field"><span>{t('navigation.fork.tokenBudget')}</span>
-              <input type="number" min="1" step="1" value={tokenBudget} disabled={locked} onChange={(event) => setTokenBudget(event.target.value)} />
-            </label> : null}
-          </> : null}
-        </> : null}
-        {state.error ? <div className="session-name-error failure-summary" role="alert">{failureSummary(state.error)}</div> : null}
+            </fieldset>
+          </details> : null}
+          </div>
+          <div className="fork-footer-details">
+            {tasksSameWorkspace && <span className="fork-secondary">{t('navigation.fork.keepFilesNotice')}</span>}
+            {locationFeedback && <span role={"error" in locationFeedback ? "alert" : "status"} className="fork-secondary">
+              {"error" in locationFeedback ? locationFeedback.error : t('navigation.fork.locationCopied')}
+            </span>}
+            <button type="button" className="button-with-icon" onClick={() => {
+              void copyTextToClipboard([
+                sourcePoint.source_uri, `${sourcePoint.source_view_id} @ ${sourcePoint.source_view_revision}`,
+                sourcePoint.anchor_item_id, targetContainerUri,
+              ].filter(Boolean).join("\n")).then(() => setLocationFeedback({ copied: true }))
+                .catch(error => setLocationFeedback({ error: errorMessage(error) }));
+            }}><span className="codicon codicon-copy" aria-hidden="true" />{t('navigation.fork.copyLocation')}</button>
+          </div>
+        </> : state.published ? <p>{t('navigation.fork.createdWithFollowup', state.frozenRequest?.title ?? sourcePoint?.title)}</p>
+          : !state.error ? <p role="status">{t('navigation.fork.loadingHistory')}</p> : null}
+        {state.unsafeBoundary ? <div className="session-name-error" role="alert">
+          <p>{t('navigation.fork.incompleteTools')}</p>
+          <button type="button" onClick={() => void onSelectionChange({ mode: "last_completed_turn_fork", anchorMode: "inclusive" })}>
+            {t('navigation.fork.lastCompleted')}
+          </button>
+        </div> : state.error ? <div className="session-name-error failure-summary" role="alert">{failureSummary(state.error)}</div> : null}
         </div>
         <div className="session-name-actions">
-          <button type="button" disabled={state.submitting} onClick={onCancel}>{t('navigation.cancel')}</button>
+          <button type="button" disabled={state.submitting} onClick={onCancel}>{t(state.published ? 'navigation.close' : 'navigation.cancel')}</button>
           <button type="submit" className="session-name-confirm" disabled={!sourcePoint || (!state.frozenRequest && (!resourcesReady || !readyAgent)) || state.submitting || !targetContainerUri.trim()}>
-            {state.submitting ? t('navigation.fork.creating') : state.frozenRequest ? t('navigation.fork.retry') : t('navigation.fork.create')}
+            {state.published ? t(state.submitting ? 'navigation.fork.creating' : 'navigation.fork.retry')
+              : state.submitting ? t('navigation.fork.creating') : state.frozenRequest ? t('navigation.fork.retry') : t('navigation.fork.create')}
           </button>
         </div>
       </form>

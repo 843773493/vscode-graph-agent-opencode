@@ -1,5 +1,6 @@
 // Integration：真实 Gateway／Backend、正式 Workbench、目录 Provider 和 fork writer。
 import { writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
@@ -96,6 +97,19 @@ try {
     return job.status;
   }, { timeout: 45_000 }).toBe('completed');
   result.modelJobId = accepted.job_id;
+  const tasksPath = '/api/v1/persistent-tasks';
+  const originalTask = await api(tasksPath, owner, {
+    idempotency_key: newOperationId(),
+    configuration: {
+      name: '分支自动化验收',
+      trigger: { type_id: 'builtin.execution_end', version: '1', timezone: 'UTC',
+        source_uri: publicThreadUri(beta.session_id, betaMain.thread_id) },
+      condition: { type_id: 'builtin.always', version: '1' },
+      context: { type_id: 'builtin.literal', version: '1', mode: 'event', content: '分支验收上下文' },
+      action: { type_id: 'builtin.runtime_source', version: '1', delivery_mode: 'context_only',
+        queue_dispatch_policy: 'after_execution', target_uri: publicThreadUri(beta.session_id, betaMain.thread_id) },
+    },
+  });
   await command('_workbench.open', publicThreadUri(alpha.session_id, alphaMain.thread_id));
   await expect(page.locator(`section.boxteam-thread[data-session-id="${alpha.session_id}"][data-thread-id="${alphaMain.thread_id}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
@@ -109,7 +123,7 @@ try {
   const sessionPick = async () => {
     await command('workbench.action.quickOpen', 'session Quick Session Beta');
     await expect(input).toHaveValue('session Quick Session Beta');
-    const row = quick.locator('.monaco-list-row').filter({ hasText: 'Quick Session Beta' }).filter({ hasText: beta.session_id });
+    const row = quick.getByRole('option', { name: /Quick Session Beta/ }).filter({ hasText: 'Quick Session Beta' });
     await expect(row).toBeVisible();
     await row.hover();
     return row;
@@ -120,10 +134,108 @@ try {
     await expect(dialog).toBeHidden();
   };
 
+  const forkFromTree = async () => {
+    await treeRow.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '从上下文创建分支', exact: true }).click();
+  };
+  result.phase = 'navigation-cancel';
+  await forkFromTree();
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => forkReads().length).toBe(1);
+  expect(forkReads()[0].path).toContain(beta.session_id);
+  expect(new URLSearchParams(forkReads()[0].query).has('thread_id')).toBe(false);
+  await expect(dialog.getByLabel('复制范围', { exact: true })).toBeEnabled();
+  await expect(dialog.locator('.fork-boundary')).toContainText('用于分支验收的来源消息');
+  await page.screenshot({ path: join(dirname(output), 'session-fork-default.png') });
+  const destination = dialog.locator('details').filter({ hasText: '选择位置' });
+  await destination.locator('summary').click();
+  await destination.getByRole('button', { name: 'Quick Session Beta', exact: true }).click();
+  await expect(destination.locator('summary')).toContainText('Quick Session Beta');
+  await cancelDialog();
+  expect(forkWrites()).toEqual([]); result.navigationCancel = true;
+
+  result.phase = 'full-rollout-copy';
+  await page.setViewportSize({ width: 460, height: 660 });
+  const sidebarToggle = page.getByRole('button', { name: /切换主侧栏/ });
+  await expect(treeRow).toBeHidden();
+  await sidebarToggle.click();
+  await expect(treeRow).toBeVisible();
+  await forkFromTree();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('复制范围', { exact: true })).toBeEnabled();
+  const taskSection = dialog.locator('details').filter({ hasText: '持续任务' });
+  await expect(taskSection).not.toHaveAttribute('open');
+  await expect(taskSection.locator('summary')).toContainText('不复制');
+  await expect(dialog.getByText('所选历史位置：', { exact: false })).toBeHidden();
+  expect(result.requests.filter(item => item.phase === result.phase && item.path === tasksPath)).toEqual([]);
+  await taskSection.locator('summary').click();
+  const taskChoice = dialog.getByRole('checkbox', { name: originalTask.configuration.name, exact: true });
+  await expect(taskChoice).not.toBeChecked();
+  await taskChoice.check();
+  await expect(taskChoice).toBeChecked();
+  await expect(dialog.getByRole('button', { name: '创建分支', exact: true })).toBeInViewport();
+  await page.screenshot({ path: join(dirname(output), 'session-fork-compact.png') });
+  await page.setViewportSize({ width: 1700, height: 1080 });
+  await dialog.getByLabel('目标名称', { exact: true }).fill('Fork for progress check');
+  await taskSection.locator('summary').click();
+  const sourcePointCount = result.sourcePointReceipts.length;
+  const copyRange = dialog.getByLabel('复制范围', { exact: true });
+  await copyRange.selectOption('before_selected_message');
+  await expect(copyRange).toHaveAttribute('title', /排除该条消息/);
+  await expect.poll(() => forkReads().find(item => item.receipt?.data?.resource_anchor_mode === 'before')
+    ?.receipt.data.resource_mode).toBe('view_prefix_fork');
+  await copyRange.selectOption('full_rollout_copy');
+  await expect.poll(() => result.sourcePointReceipts.filter(item => item.phase === result.phase
+    && new URLSearchParams(item.query).get('mode') === 'full_rollout_copy').length).toBe(1);
+  await expect(dialog.getByRole('button', { name: '创建分支', exact: true })).toBeEnabled();
+  // 丢失已提交 fork 的响应，重试命中同一分支与任务副本。
+  await page.route(`**/api/v1/sessions/${beta.session_id}/fork-context`, async route => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort('failed');
+  }, { times: 1 });
+  await dialog.getByRole('button', { name: '创建分支', exact: true }).click();
+  const retryTasks = dialog.getByRole('button', { name: '重试原请求', exact: true });
+  await expect(retryTasks).toBeEnabled({ timeout: 60_000 });
+  await retryTasks.click();
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
+  await expect.poll(() => forkWrites().length).toBe(2, { timeout: 60_000 });
+  await expect.poll(() => forkWrites()[1]?.receipt?.status).toBe(200);
+  const [firstWrite, committedWrite] = forkWrites();
+  const child = committedWrite.receipt.data;
+  expect(firstWrite.body).toEqual(committedWrite.body);
+  expect(committedWrite.body).toMatchObject({ mode: 'full_rollout_copy', anchor_item_id: null,
+    creation_kind: 'new_child_thread', source_view_id: expect.any(String), source_view_revision: expect.any(Number),
+    persistent_task_ids: [originalTask.task_id] });
+  expect(committedWrite.body.source_uri).toContain(`/resources/session/${beta.session_id}/threads/${betaMain.thread_id}`);
+  expect(committedWrite.receipt).toMatchObject({ status: 200, requestId: committedWrite.receipt.header });
+  expect(child.session.session_id).toBe(beta.session_id);
+  expect(child.thread_id).toBeTruthy();
+  const copies = (await api(`${tasksPath}?session_id=${beta.session_id}`, owner)).items;
+  expect(copies).toHaveLength(2);
+  expect(copies.find(task => task.task_id === originalTask.task_id)).toMatchObject({
+    lifecycle: 'active', configuration: { action: { target_uri: publicThreadUri(beta.session_id, betaMain.thread_id) } },
+  });
+  expect(copies.find(task => task.task_id !== originalTask.task_id)).toMatchObject({
+    lifecycle: 'paused', tokens_used: 0, time_used_seconds: 0,
+    configuration: { name: originalTask.configuration.name,
+      trigger: { source_uri: publicThreadUri(beta.session_id, child.thread_id) },
+      action: { target_uri: publicThreadUri(beta.session_id, child.thread_id) } },
+  });
+  const taskWrites = result.requests.filter(item => item.path === tasksPath && item.phase === result.phase && item.method === 'POST');
+  expect(taskWrites).toHaveLength(0);
+  result.childThreadId = child.thread_id;
+  await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${child.thread_id}"] textarea[data-testid="composer-input"]`))
+    .toBeEnabled({ timeout: 30_000 });
+  await expect(page.getByRole('tab', { name: /Fork for progress check/ })).toBeVisible();
+  expect(sourcePointCount).toBeGreaterThan(0);
+  result.fullRolloutCopy = true;
+  result.persistentTaskCopy = true;
+
   result.phase = 'thread-candidate-cancel';
   await command('workbench.action.quickOpen', 'thread Quick Session Beta');
   await expect(input).toHaveValue('thread Quick Session Beta');
-  const unopenedMain = quick.locator('.monaco-list-row').filter({ hasText: betaMain.thread_id });
+  const unopenedMain = quick.getByRole('option', { name: new RegExp(betaMain.thread_id) });
   await expect(unopenedMain).toBeVisible();
   await unopenedMain.hover();
   await expect(unopenedMain.getByRole('button', { name: '从最近打开中移除', exact: true })).toHaveCount(0);
@@ -136,7 +248,7 @@ try {
   expect(forkWrites()).toEqual([]); result.threadCandidateCancel = true;
 
   result.phase = 'session-candidate-cancel';
-  let row = await sessionPick();
+  const row = await sessionPick();
   await row.getByRole('button', { name: '创建上下文分支', exact: true }).click();
   await expect(dialog).toBeVisible();
   await expect.poll(() => forkReads().length).toBe(1);
@@ -145,46 +257,6 @@ try {
   expect(sourceUriIn(forkReads())).toContain(`/resources/session/${beta.session_id}/threads/${betaMain.thread_id}`);
   await cancelDialog();
   expect(forkWrites()).toEqual([]); result.sessionCandidateCancel = true;
-
-  result.phase = 'navigation-cancel';
-  await treeRow.click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '从上下文创建分支', exact: true }).click();
-  await expect(dialog).toBeVisible();
-  await expect.poll(() => forkReads().length).toBe(1);
-  expect(forkReads()[0].path).toContain(beta.session_id);
-  expect(new URLSearchParams(forkReads()[0].query).has('thread_id')).toBe(false);
-  await cancelDialog();
-  expect(forkWrites()).toEqual([]); result.navigationCancel = true;
-
-  result.phase = 'full-rollout-copy';
-  row = await sessionPick();
-  await row.getByRole('button', { name: '创建上下文分支', exact: true }).click();
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel('复制范围', { exact: true })).toBeEnabled();
-  const sourcePointCount = result.sourcePointReceipts.length;
-  await dialog.getByLabel('复制范围', { exact: true }).selectOption('full_rollout_copy');
-  await expect.poll(() => result.sourcePointReceipts.filter(item => item.phase === result.phase
-    && new URLSearchParams(item.query).get('mode') === 'full_rollout_copy').length).toBe(1);
-  await expect(dialog.getByRole('button', { name: '创建分支', exact: true })).toBeEnabled();
-  await dialog.getByRole('button', { name: '创建分支', exact: true }).click();
-  await expect(dialog).toBeHidden({ timeout: 60_000 });
-  await expect.poll(() => forkWrites().length).toBe(1, { timeout: 60_000 });
-  if (!result.forkWrites[0].receipt) {
-    await expect.poll(() => result.requests.some(item => item === result.forkWrites[0] && item.receipt)).toBe(true);
-  }
-  const child = result.forkWrites[0].receipt?.data;
-  expect(result.forkWrites[0].body).toMatchObject({ mode: 'full_rollout_copy', anchor_item_id: null,
-    creation_kind: 'new_child_thread', source_view_id: expect.any(String), source_view_revision: expect.any(Number) });
-  expect(result.forkWrites[0].body.source_uri).toContain(`/resources/session/${beta.session_id}/threads/${betaMain.thread_id}`);
-  expect(result.forkWrites[0].receipt).toMatchObject({ status: 200,
-    requestId: result.forkWrites[0].receipt?.header });
-  expect(child.session.session_id).toBe(beta.session_id);
-  expect(child.thread_id).toBeTruthy();
-  result.childThreadId = child.thread_id;
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${child.thread_id}"] textarea[data-testid="composer-input"]`))
-    .toBeEnabled({ timeout: 30_000 });
-  expect(sourcePointCount).toBeGreaterThan(0);
-  result.fullRolloutCopy = true;
 
   result.phase = 'child-thread-f1';
   await command('_workbench.open', publicThreadUri(beta.session_id, child.thread_id));
@@ -203,11 +275,16 @@ try {
   expect(forkWrites()).toEqual([]);
   result.childThreadF1UsesExactSource = true;
 
+  result.phase = 'jump-to-fork-source';
+  await page.getByRole('button', { name: '跳转到来源', exact: true }).click();
+  await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"] textarea[data-testid="composer-input"]`))
+    .toBeEnabled({ timeout: 30_000 });
+
   await Promise.all(pendingReceipts);
   expect(receiptErrors).toEqual([]);
   expect(result.sourcePointReceipts.every(item => item.receipt?.status === 200
     && item.receipt.requestId === item.receipt.header)).toBe(true);
-  expect(result.forkWrites).toHaveLength(1);
+  expect(result.forkWrites).toHaveLength(2);
   expect(result.messageWrites).toHaveLength(1);
   expect(result.messageWrites[0].phase).toBe('create-history');
   expect(result.pageErrors).toEqual([]);

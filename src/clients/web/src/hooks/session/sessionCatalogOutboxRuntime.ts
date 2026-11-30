@@ -105,18 +105,13 @@ interface SessionCatalogOutboxRuntimeOptions {
   observeChanges?: typeof observeSessionCatalogChanges;
 }
 
-const OPERATION_POLL_INTERVAL_MS = 750;
-
-function waitForNextOperationPoll(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    globalThis.setTimeout(resolve, OPERATION_POLL_INTERVAL_MS);
-  });
-}
+const DISPATCH_RETRY_INTERVAL_MS = 750;
 
 interface RuntimeDriver extends SessionCatalogOutboxHandle {
   principal: string;
   opening: Promise<void>;
   activeRequests: Set<AbortController>;
+  observation: AbortController;
   navigationEventSequence: number | null;
   reads: ReturnType<typeof createSnapshotReadCoordinator>;
   confirmedCatalogRevision: number | null;
@@ -173,6 +168,7 @@ export function createSessionCatalogOutboxRuntime(
 
   const deactivateDriver = (runtimeDriver: RuntimeDriver): void => {
     if (runtimeDriver.dispatchRetryTimer !== null) clearTimeout(runtimeDriver.dispatchRetryTimer);
+    runtimeDriver.observation.abort();
     runtimeDriver.driver.deactivate();
     runtimeDriver.reads.dispose();
     for (const controller of runtimeDriver.activeRequests) controller.abort();
@@ -213,7 +209,7 @@ export function createSessionCatalogOutboxRuntime(
     assertCurrentDriver(runtimeDriver);
     const owners = [...failureOwners];
     if (owners.length === 0 && !options.refreshSessionOwner) {
-      await runtimeDriver.driver.reconcile();
+      await runtimeDriver.driver.reconcile({ afterInFlight: true });
       return;
     }
     const controller = new AbortController();
@@ -268,7 +264,7 @@ export function createSessionCatalogOutboxRuntime(
           cursor = page.next_cursor;
         }
       }
-      await runtimeDriver.driver.reconcile();
+      await runtimeDriver.driver.reconcile({ afterInFlight: true });
       assertCurrentDriver(runtimeDriver);
       // physical settlement 不新增 navigation 事件；原对账也核对标量 catalog 版本。
       // 仅当分页已读到通知之后的新事件时补读，在线空闲不再定时查询 snapshot。
@@ -321,7 +317,7 @@ export function createSessionCatalogOutboxRuntime(
 
   const scheduleDispatchRetry = (runtimeDriver: RuntimeDriver, outbox: CatalogOutbox): void => {
     if (!isCurrentDriver(runtimeDriver)) return;
-    // 尚未受理的请求可能完全没有服务端提交，不能只等 SSE 才重试同一 ID。
+    // 尚未确认受理的请求可能尚未出站，需要用同一 ID 继续派发。
     const needsRetry = outbox.operations.some(operation => operation.state === "persisted" || operation.state === "unknown");
     if (!needsRetry) {
       if (runtimeDriver.dispatchRetryTimer !== null) clearTimeout(runtimeDriver.dispatchRetryTimer);
@@ -334,19 +330,27 @@ export function createSessionCatalogOutboxRuntime(
         if (runtimeDriver.dispatchRetryTimer === timer) runtimeDriver.dispatchRetryTimer = null;
         scheduleDispatchRetry(runtimeDriver, runtimeDriver.driver.current());
       });
-    }, OPERATION_POLL_INTERVAL_MS);
+    }, DISPATCH_RETRY_INTERVAL_MS);
     runtimeDriver.dispatchRetryTimer = timer;
   };
 
   const startObservation = (runtimeDriver: RuntimeDriver): void => {
-    const controller = new AbortController();
-    runtimeDriver.activeRequests.add(controller);
-    const onError = (error: unknown) => reportReconciliationError(runtimeDriver, error);
+    const controller = runtimeDriver.observation;
+    const onError = (error: unknown) => {
+      reportReconciliationError(runtimeDriver, error);
+      controller.abort(error);
+    };
     void (options.observeChanges ?? observeSessionCatalogChanges)(options.apiPort, runtimeDriver.workspaceTarget, {
       signal: controller.signal,
-      onSnapshot: (snapshot) => reconcileWorkspace(runtimeDriver, snapshot),
+      async onSnapshot(snapshot) {
+        try {
+          await reconcileWorkspace(runtimeDriver, snapshot);
+        } catch (error: unknown) {
+          if (!(error instanceof CatalogReadSupersededError)) throw error;
+        }
+      },
       onError,
-    }).catch(onError).finally(() => runtimeDriver.activeRequests.delete(controller));
+    }).catch(onError);
   };
 
   const getPersistence = (): Promise<CatalogOutboxPersistencePort> => {
@@ -445,6 +449,7 @@ export function createSessionCatalogOutboxRuntime(
         principal,
         opening: Promise.resolve(),
         activeRequests: new Set(),
+        observation: new AbortController(),
         navigationEventSequence: null,
         reads: createSnapshotReadCoordinator(),
         confirmedCatalogRevision: null,
@@ -502,6 +507,7 @@ export function createSessionCatalogOutboxRuntime(
       );
     }
     const terminalKey = `${handle.partitionKey}\u0000${operationId}`;
+    const signal = runtimeDriver.observation.signal;
     for (;;) {
       assertCurrentDriver(runtimeDriver);
       const terminal = terminalOperations.get(terminalKey)
@@ -509,7 +515,7 @@ export function createSessionCatalogOutboxRuntime(
           (operation) => operation.client_operation_id === operationId
             && catalogOutboxOperationIsTerminal(operation),
         );
-      if (terminal) {
+      if (terminal && terminal.settlement !== "pending") {
         const TerminalError = reportedFailures.has(terminalKey) ? ReportedError : Error;
         if (terminal.state !== "committed") {
           throw new TerminalError(
@@ -528,22 +534,26 @@ export function createSessionCatalogOutboxRuntime(
           fetchSessionCatalogSnapshot(options.apiPort, handle.workspaceTarget, { signal, minimumCatalogRevision: minimum }));
         assertCurrentDriver(runtimeDriver);
         assertMinimumVersion(catalog.catalog_revision, minimum);
-        if (terminal.settlement !== "pending"
-          && catalog.catalog_revision >= terminal.committed_catalog_revision) {
-          return terminal;
-        }
+        return terminal;
       }
 
-      await handle.driver.reconcile();
-      assertCurrentDriver(runtimeDriver);
       const current = handle.driver.current().operations.find(
         (operation) => operation.client_operation_id === operationId,
       );
       if (!current && !terminalOperations.has(terminalKey)) {
         throw new Error(`会话目录操作已从 outbox 消失，缺少 terminal receipt: ${operationId}`);
       }
-      await waitForNextOperationPoll();
-      assertCurrentDriver(runtimeDriver);
+      signal.throwIfAborted();
+      // 受理后的回执跟随原目录推送；本地 outbox 更新也唤醒等待者。
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          listeners.delete(wake);
+          signal.removeEventListener("abort", wake);
+          resolve();
+        };
+        listeners.add(wake);
+        signal.addEventListener("abort", wake, { once: true });
+      });
     }
   };
 

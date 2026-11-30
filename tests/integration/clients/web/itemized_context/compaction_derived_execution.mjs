@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
@@ -46,9 +46,25 @@ try {
   assert.equal(owner.gateway_id, health.gateway_id);
   const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
   assert.equal((await api('/api/v1/workspace', { headers })).workspace_id, owner.workspace_id);
+  const setAutomatic = async enabled => {
+    const sourcePath = `/api/v1/workspaces/${owner.workspace_id}/config/sources/workspace_root_mutable_override`;
+    const document = await api(sourcePath, { headers });
+    const config = JSON.parse(document.jsonc);
+    config.settings.workspace.ui.auto_summarize = enabled;
+    const changed = await api(sourcePath, { method: 'PUT', headers, body: JSON.stringify({
+      gateway_id: owner.gateway_id, workspace_id: owner.workspace_id, source_key: 'workspace_root_mutable_override',
+      jsonc: JSON.stringify(config), base_file_digest: document.file_digest,
+      base_layer_revision: document.layer_revision, base_layer_digest: document.layer_digest,
+      expected_active_revision: document.active_revision, expected_active_digest: document.active_digest,
+      idempotency_key: crypto.randomUUID(),
+    }) });
+    assert.equal(changed.edit.state, 'active', JSON.stringify(changed));
+  };
+  await setAutomatic(true);
+  await mkdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, { recursive: true });
+  const initialCaptures = new Set(await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS));
   const session = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '压缩与派生真实入口验收' }) });
-  await api(`/api/v1/sessions/${session.session_id}`, { method: 'PATCH', headers,
-    body: JSON.stringify({ model: { provider_id: 'primary', model_id: 'default' } }) });
+  assert.equal((await api(`/api/v1/sessions/${session.session_id}/threads/${session.thread_id}/selection`, { headers })).model_plan_id, 'default');
   result.owner = { ...owner, session_id: session.session_id, thread_id: session.thread_id };
   const base = `/api/v1/sessions/${session.session_id}`, threadBase = `${base}/threads/${session.thread_id}`;
   const surface = (target = session) => page.locator(`section.boxteam-thread[data-session-id="${target.session_id}"][data-thread-id="${target.thread_id}"]`);
@@ -90,9 +106,16 @@ try {
   const planned = await planChatCalls(session.session_id, session.thread_id, [
     { label: 'compaction-history', text: '历史约束已记录。' },
     { label: 'compaction-current', text: '当前对话继续执行。' },
-    { label: 'compaction-summary', text: '历史约束摘要：保留记录的关键规则。' },
-    { label: 'compaction-concurrent', text: '后台准备期间的对话未被阻塞。' },
-    { label: 'compaction-applied', text: '已使用完整历史摘要继续。' },
+    { label: 'compaction-summary', text: '历史约束摘要：保留记录的关键规则。',
+      ...(process.env.BOXTEAM_BROWSER_CACHE_REPORTING === 'known' ? { usage: { input: 6000, output: 100 } } : {}) },
+    { label: 'compaction-concurrent', text: '后台准备期间的对话未被阻塞。',
+      ...(process.env.BOXTEAM_BROWSER_CACHE_REPORTING === 'known' ? {
+        usage: { input: 28000, output: 40, inputDetails: { cached_tokens: 24000, cache_creation_tokens: 1000 } },
+      } : {}) },
+    { label: 'compaction-applied', text: '已使用完整历史摘要继续。',
+      ...(process.env.BOXTEAM_BROWSER_CACHE_REPORTING === 'known' ? {
+        usage: { input: 3000, output: 40, inputDetails: { cached_tokens: 600, cache_creation_tokens: 2000 } },
+      } : {}) },
   ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
   await testControl({ action: 'arm', operation_id: planned[2], phase: 'model.response_ready' }); gates.add(planned[2]);
   result.phase = 'history-from-real-composer';
@@ -139,12 +162,22 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   }, { timeout: 30000 }).toBe('ready');
   const ready = await information();
   assert.equal(ready.thread_id, session.thread_id);
-  const applied = await send('最终输入保留：' + 'N'.repeat(Math.ceil(capacity * 0.16 * 4)));
+  // 保持原视图低于最晚位置：区分 ready 后首个安全采用与旧按阈值采用。
+  const applied = await send('最终输入保留：摘要就绪后继续一个很小的任务。');
   await done(applied, '已使用完整历史摘要继续。');
   const state = await information();
   assert.equal(state.candidate.status, 'applied', JSON.stringify(state));
   result.compaction.ready = ready; result.compaction.applied = state; result.compaction.summaryCalls = 1;
-  const compactionCaptures = (await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json'));
+  const beforeAdoption = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${planned[3]}.json`), 'utf8')).request;
+  const afterAdoption = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${planned[4]}.json`), 'utf8')).request;
+  assert(JSON.stringify(beforeAdoption).includes('HISTORICAL_RULE_'));
+  assert(!JSON.stringify(afterAdoption).includes('HISTORICAL_RULE_'));
+  assert(JSON.stringify(afterAdoption).includes('历史约束摘要：保留记录的关键规则。'));
+  for (const text of ['摘要生成时继续一个很小的任务。', '后台准备期间的对话未被阻塞。', '最终输入保留：摘要就绪后继续一个很小的任务。']) {
+    assert.equal(JSON.stringify(afterAdoption).split(text).length - 1, 1, text);
+  }
+  result.compaction.adoptionRequests = { before: planned[3], after: planned[4] };
+  const compactionCaptures = (await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json') && !initialCaptures.has(name));
   assert.deepEqual(compactionCaptures.sort(), planned.map(id => `${id}.json`).sort());
   await page.screenshot({ path: join(artifacts, '02-summary-applied.png') });
 
@@ -198,7 +231,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   assert.deepEqual(search.items, []);
   const source = await api(`${base}/fork-source-point`, { headers });
   const fork = await api(`${base}/fork-context`, { method: 'POST', headers, body: JSON.stringify({
-    idempotency_key: 'derived-scope-child', source_uri: source.source_uri, source_view_id: source.source_view_id,
+    idempotency_key: `${session.session_id}:derived-scope-child`, source_uri: source.source_uri, source_view_id: source.source_view_id,
     source_view_revision: source.source_view_revision, anchor_item_id: source.anchor_item_id,
     target_container_uri: source.child_container_uri, mode: 'view_prefix_fork', creation_kind: 'new_child_thread',
   }) });
@@ -252,15 +285,26 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     return failedJob.status;
   }, { timeout: 30000 }).toBe('failed');
   assert.match(failedJob.error_message, /context-capacity-exceeded/);
-  await expect(surface().locator(`[data-turn-id="${failed.turn_id}"]`).locator('.chat-inline-error[role="alert"]')
-    .filter({ hasText: 'context-capacity-exceeded' })).toBeVisible({ timeout: 30000 });
+  // 执行失败沿本轮错误图标打开统一状态栏，核对结构化容量详情和未派发事实。
+  const failedTurn = surface().locator(`[data-turn-id="${failed.turn_id}"]`);
+  await expect(failedTurn.locator('[data-status-kind="turn-failed"]')).toBeVisible({ timeout: 30000 });
+  await failedTurn.locator('.chat-process-notice-link').click();
+  const capacityNotice = surface().locator('[data-status-panel="system"]');
+  await expect(capacityNotice).toBeVisible();
+  await expect(capacityNotice.getByText('上下文准备受阻', { exact: true })).toBeVisible();
+  await expect(capacityNotice.getByText('本次模型请求在发出前被拦截。', { exact: true })).toBeVisible();
+  const estimate = /input_estimate=(\d+), input_budget=(\d+)/.exec(failedJob.error_message);
+  assert(estimate, failedJob.error_message);
+  for (const tokens of estimate.slice(1)) {
+    await expect(capacityNotice.locator('dd').filter({ hasText: Number(tokens).toLocaleString('zh-CN') })).toHaveCount(1);
+  }
   assert.deepEqual((await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json')).sort(), beforeCapacityFailure);
   result.compaction.capacityFailure = failedJob;
   await page.screenshot({ path: join(artifacts, '04-capacity-error-visible.png') });
 
   result.phase = 'ordinary-fork-delete-and-legal-cleanup';
   const ordinary = (await api(`${base}/fork-context`, { method: 'POST', headers, body: JSON.stringify({
-    idempotency_key: 'derived-scope-ordinary', source_uri: initialForkSource.source_uri, source_view_id: initialForkSource.source_view_id,
+    idempotency_key: `${session.session_id}:derived-scope-ordinary`, source_uri: initialForkSource.source_uri, source_view_id: initialForkSource.source_view_id,
     source_view_revision: initialForkSource.source_view_revision, anchor_item_id: initialForkSource.anchor_item_id,
     target_container_uri: initialForkSource.main_container_uri, mode: 'view_prefix_fork', creation_kind: 'new_session_main',
   }) })).session;
@@ -308,21 +352,9 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   result.derived.deleted = { ...ordinary, receipt: deleted, task: deletingTask };
 
   result.phase = 'manual-summary-with-automatic-disabled';
-  const sourcePath = `/api/v1/workspaces/${owner.workspace_id}/config/sources/workspace_root_mutable_override`;
-  const document = await api(sourcePath, { headers });
-  const manualConfig = JSON.parse(document.jsonc);
-  manualConfig.settings.workspace.ui.auto_summarize = false;
-  const changed = await api(sourcePath, { method: 'PUT', headers, body: JSON.stringify({
-    gateway_id: owner.gateway_id, workspace_id: owner.workspace_id, source_key: 'workspace_root_mutable_override',
-    jsonc: JSON.stringify(manualConfig), base_file_digest: document.file_digest,
-    base_layer_revision: document.layer_revision, base_layer_digest: document.layer_digest,
-    expected_active_revision: document.active_revision, expected_active_digest: document.active_digest,
-    idempotency_key: crypto.randomUUID(),
-  }) });
-  assert.equal(changed.edit.state, 'active', JSON.stringify(changed));
+  await setAutomatic(false);
   const manual = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '关闭自动压缩后的手动请求' }) });
-  await api(`/api/v1/sessions/${manual.session_id}`, { method: 'PATCH', headers,
-    body: JSON.stringify({ model: { provider_id: 'primary', model_id: 'default' } }) });
+  assert.equal((await api(`/api/v1/sessions/${manual.session_id}/threads/${manual.thread_id}/selection`, { headers })).model_plan_id, 'default');
   const manualCalls = await planChatCalls(manual.session_id, manual.thread_id, [
     { label: 'manual-history', text: '手动压缩的旧事实已记录。' },
     { label: 'manual-current', text: '保持当前独立目标。' },

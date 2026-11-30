@@ -17,7 +17,7 @@ export interface ChatTurnHandlers {
     workspaceId: string; sessionId: string; threadId: string; sourceViewId: string; sourceViewRevision: number;
     turnId?: string; itemId?: string;
   }) => void;
-  onReplayTurn: (
+  onReplayTurn?: (
     targetMessageId: string,
     action: MessageReplayRequest["action"],
     displayContent: string,

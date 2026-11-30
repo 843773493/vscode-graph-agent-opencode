@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -130,10 +131,13 @@ async def test_message_acceptance_waits_for_rollout_without_blocking_event_loop(
     entered = Event()
     original_accept = context.message_service.accept_user_message
 
-    def accept(message, *, execution_identity, queue_input):
+    def accept(message, *, execution_identity, queue_input, automation_source_id=None):
         entered.set()
         with _RolloutOperationLock(lock_path):
-            original_accept(message, execution_identity=execution_identity, queue_input=queue_input)
+            return original_accept(
+                message, execution_identity=execution_identity, queue_input=queue_input,
+                automation_source_id=automation_source_id,
+            )
 
     monkeypatch.setattr(context.message_service, "accept_user_message", accept)
     dispatch = None
@@ -272,6 +276,10 @@ class _FakeSessionService:
         self._current_agent_id = current_agent_id
         self._thread_id = thread_id
         self.path_resolver = MagicMock()
+
+    @asynccontextmanager
+    async def session_write_admission(self, _session_id, *, thread_id):
+        yield
 
     async def resolve_main_thread(self, session_id: str) -> str:
         result = f"thr_{session_id}" if self._thread_id is _UNSET else self._thread_id

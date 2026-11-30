@@ -1,5 +1,5 @@
 import { formatNumber, t } from '../../../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../../api/workspaceIdentity";
+import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AddManagedGatewayWorkspaceRequest,
@@ -69,6 +69,8 @@ interface AgentSessionsPanelProps {
     workspaceId: string,
     sourceSessionId: string,
   ) => Promise<void>;
+  onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
+  onOpenArchivedSessions?: (workspaceId: string) => void;
   onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
@@ -95,8 +97,7 @@ interface AgentSessionsPanelProps {
   onOpenWorkspaceSettings: (workspace: GatewayWorkspace, connectionId?: string) => Promise<void>;
   onOpenWorkspaceLogs: (workspace: GatewayWorkspace, connectionId?: string) => Promise<void>;
   onReconnectWorkspace: (workspaceId: string) => Promise<void>;
-  onStartWorkspace: (workspaceId: string) => Promise<void>;
-  onStopWorkspace: (workspaceId: string) => Promise<void>;
+  onManageBackend: (workspaceId: string) => Promise<void>;
   onRenameWorkspace: (workspaceId: string, name: string) => Promise<string>;
   onCopySessionInformation: (
     workspaceId: string,
@@ -122,7 +123,6 @@ interface AgentSessionsPanelProps {
     workspaceId: string,
     deletedCurrentSession: boolean,
   ) => Promise<void>;
-  onInvalidateSessionCatalog: (workspaceId: string) => void;
   catalogRefreshVersions: ReadonlyMap<string, number>;
   sessionCatalogOutboxRuntime?: SessionCatalogOutboxRuntime | null;
   sessionCatalogOutboxSnapshot?: SessionCatalogOutboxSnapshot;
@@ -149,7 +149,7 @@ export default function AgentSessionsPanel({
   onDeleteSession,
   onSetSessionParent,
   onForkSessionContext,
-  onBindChannel,
+  onBindChannel, onArchiveSession, onOpenArchivedSessions,
   onStatusChange,
   onError,
   onOpenDiagnostic,
@@ -172,8 +172,7 @@ export default function AgentSessionsPanel({
   onOpenWorkspaceSettings,
   onOpenWorkspaceLogs,
   onReconnectWorkspace,
-  onStartWorkspace,
-  onStopWorkspace,
+  onManageBackend,
   onRenameWorkspace,
   onCopySessionInformation,
   onCopyWorkspaceInformation,
@@ -186,7 +185,6 @@ export default function AgentSessionsPanel({
   onCreateSessionInFolder,
   onCreateSessionFolder,
   onSessionFolderDeleted,
-  onInvalidateSessionCatalog,
   catalogRefreshVersions,
   sessionCatalogOutboxRuntime,
   sessionCatalogOutboxSnapshot,
@@ -207,9 +205,6 @@ export default function AgentSessionsPanel({
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [workspaceAddOpen, setWorkspaceAddOpen] = useState(false);
-  const [startingWorkspaceIds, setStartingWorkspaceIds] = useState<Set<string>>(
-    new Set(),
-  );
   const [searchQuery, setSearchQuery] = useState('');
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -248,26 +243,6 @@ export default function AgentSessionsPanel({
     });
     return () => onActionsChange();
   }, [onActionsChange, onCreateSession]);
-  const handleStartWorkspace = async (workspaceId: string) => {
-    setStartingWorkspaceIds((previous) => new Set(previous).add(workspaceId));
-    try {
-      await onStartWorkspace(workspaceId);
-      try {
-        await onRefreshWorkspaceSessions(workspaceId);
-      } catch (error) {
-        onError(
-          t('navigation.workspace.startedRefreshFailed', workspaceId, errorMessage(error)),
-        );
-      }
-      onInvalidateSessionCatalog(workspaceId);
-    } finally {
-      setStartingWorkspaceIds((previous) => {
-        const next = new Set(previous);
-        next.delete(workspaceId);
-        return next;
-      });
-    }
-  };
   const filteredSessions = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
     const matchingSessions = sessions.filter((session) => {
@@ -349,10 +324,8 @@ export default function AgentSessionsPanel({
     setWorkspaceContextMenu({
       workspaceId: gatewayWorkspaceKey(workspace),
       name: workspace.name,
-      parentWorkspaceId: nullableGatewayWorkspaceKey(workspace.parent_workspace),
       removable: workspace.removable,
-      managed: workspace.managed,
-      systemDefault: workspace.system_default,
+      canManageBackend: workspace.managed && workspace.runtime_action !== "reconnect_remote_gateway",
       status: workspace.status,
       x,
       y,
@@ -414,7 +387,6 @@ export default function AgentSessionsPanel({
                 searchOpen={searchOpen}
                 searchQuery={searchQuery}
                 workspaceSwitching={workspaceSwitching}
-                startingWorkspaceIds={startingWorkspaceIds}
                 removingWorkspaceIds={removingGatewayWorkspaceIds}
                 onActivateWorkspace={onActivateWorkspace}
                 onSetWorkspaceParent={onSetWorkspaceParent}
@@ -436,7 +408,7 @@ export default function AgentSessionsPanel({
                 onRequestAddWorkspace={() => setWorkspaceAddOpen(true)}
                 onOpenConnectionManager={onOpenGatewayControl}
                 onReconnectWorkspace={onReconnectWorkspace}
-                onStartWorkspace={handleStartWorkspace}
+                onManageBackend={onManageBackend}
               />
             </React.Suspense>
           ) : null}
@@ -543,6 +515,7 @@ export default function AgentSessionsPanel({
           }
           onForkSessionContext={onForkSessionContext}
           onBindChannel={onBindChannel}
+          onArchiveSession={onArchiveSession} onOpenArchivedSessions={onOpenArchivedSessions}
           onCreateWorkspaceSession={async (workspaceId, targetWorkspaceName) => {
             if (workspaceId !== activeGatewayWorkspaceId) {
               await onActivateWorkspace(workspaceId);
@@ -567,9 +540,7 @@ export default function AgentSessionsPanel({
           onCopyWorkspaceInformation={onCopyWorkspaceInformation}
           onOpenWorkspaceDetails={onOpenWorkspaceDetails}
           onRemoveWorkspace={onRemoveWorkspace}
-          onStartWorkspace={handleStartWorkspace}
-          onStopWorkspace={onStopWorkspace}
-          startingWorkspaceIds={startingWorkspaceIds}
+          onManageBackend={onManageBackend}
           onStatusChange={onStatusChange}
           onError={onError}
         />

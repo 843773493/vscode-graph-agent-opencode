@@ -29,6 +29,29 @@ function visiblePanels(renderer: ReactTestRenderer) {
   return renderer.root.findAllByProps({ role: "region" }).filter(node => !node.props.hidden).map(node => node.props["data-status-panel"]);
 }
 
+test("系统提示折叠后可重开，逐条及清空只隐藏对应提示", () => {
+  const historical = { id: "old-turn", kind: "execution", message: "历史错误" } as const;
+  const latest = { id: "new-turn", kind: "execution", message: "最新错误" } as const;
+  type Notice = NonNullable<ThreadStatusBarProps["systemNotices"]>["selected"];
+  const view = (selected: Notice, notices: NonNullable<Notice>[]) =>
+    <ThreadStatusBar {...props()} systemNotices={{ notices, selected }} />;
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(view(historical, [historical, latest])); });
+  expect(visiblePanels(renderer)).toEqual(["system"]);
+  click(renderer, "system");
+  expect(panel(renderer, "system").props.hidden).toBe(true);
+  expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("系统提示 · 2");
+  click(renderer, "system");
+  act(() => panel(renderer, "system").findAllByProps({ "aria-label": "关闭提示" })[0].props.onClick());
+  expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["最新错误"]]);
+  act(() => panel(renderer, "system").findByProps({ "aria-label": "清空系统提示" }).props.onClick());
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view({ ...historical }, [historical, latest])));
+  expect(visiblePanels(renderer)).toEqual(["system"]);
+  expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["历史错误"]]);
+  act(() => renderer.unmount());
+});
+
 test("执行阶段、缓存恢复和同步失败均不会凭空增加业务入口", () => {
   const messages: string[] = [];
   const report = (message: string) => messages.push(message);

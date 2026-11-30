@@ -45,6 +45,9 @@ from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.communication.user_questions import UserQuestionService
+from app.services.business.compaction_policy_catalog_service import (
+    CompactionPolicyCatalogService,
+)
 from app.services.business.context_compaction_service import ContextCompactionService
 from app.services.business.derived_execution_service import DerivedExecutionService
 from app.services.business.job.service import JobService
@@ -420,6 +423,8 @@ class AppContainer:
     browser_resource_owner: BrowserResourceOwner
     browser_manager_client: BrowserManagerClient
     context_compaction_service: ContextCompactionService
+    compaction_policy_catalog_service: CompactionPolicyCatalogService
+    summarization_compactor: AgentSummarizationCompactor
     derived_execution_service: DerivedExecutionService
     session_service: SessionService
     session_orchestrator: SessionMessageOrchestrator
@@ -822,15 +827,32 @@ def _build_app_container(
         activation=ResourceActivationCoordinator(
             registry=ResourceRegistry(), saver=checkpointer, body_store=resource_activation_body,
         ), registry=lambda: background_task_registry,
-        provider_wait=lambda handle, waiting: summarization_compactor.observe_provider_wait(handle, waiting),
+        generation_completed=lambda handle: summarization_compactor.settle_generation(handle),
+        summary_dispatch=lambda handle, endpoint: summarization_compactor.observe_summary_dispatch(handle, endpoint),
+        observe_output=lambda handle, observation: summarization_compactor.observe_summary_output(handle, observation),
     )
     background_task_registry = BackgroundTaskRegistry(
         store=background_work_store, residency_tracker=thread_residency_tracker,
         handlers=(SystemTimeEmitterHandler(), mcp_connection_wait_handler, derived_handler, compaction_handler),
         admission_guard=lambda session_id: job_service.assert_session_control_open(session_id),
+        assert_new_work=session_service.assert_new_work,
+    )
+    from app.services.infrastructure.compaction_policy.service import (
+        CompactionPolicyOwner,
+    )
+
+    compaction_policy_owner = CompactionPolicyOwner(
+        resolved_workspace_root,
+        trusted_sources=config_service.get_compaction_trusted_catalog_sources(),
     )
     summarization_compactor = AgentSummarizationCompactor(
         config_service=config_service, saver=checkpointer, registry=background_task_registry, sessions=session_service,
+        policy_owner=compaction_policy_owner,
+    )
+    compaction_policy_catalog_service = CompactionPolicyCatalogService(
+        owner=compaction_policy_owner,
+        config_service=config_service,
+        workspace_activity_service=workspace_activity_service,
     )
     derived_execution_service = DerivedExecutionService(
         registry=background_task_registry, handler=derived_handler, store=background_work_store,
@@ -891,6 +913,7 @@ def _build_app_container(
         terminal_resource_owner=terminal_resource_owner,
         browser_resource_owner=browser_resource_owner,
         transport=workspace_session_context_transport,
+        persistent_tasks=lambda: persistent_task_service,
     )
     user_question_service = UserQuestionService(sessions=session_service, store=checkpointer.user_questions, events=job_event_bus.event_channel_service)
     dependency_provider = _AgentRuntimeDependencyProvider(
@@ -999,6 +1022,8 @@ def _build_app_container(
         job_executor=job_executor,
         execution_queue_service=execution_queue_service,
         session_lifecycle_guard=session_service.assert_session_active,
+        new_execution_guard=session_service.assert_new_work,
+        queue_write_admission=session_service.session_write_admission,
         job_timeout_seconds=config_service.get_agent_run_timeout_seconds(),
         job_timeout_seconds_provider=config_service.get_agent_run_timeout_seconds,
         terminal_status_writer=checkpointer,
@@ -1042,6 +1067,7 @@ def _build_app_container(
         goals=goal_service, jobs=job_service, generation=session_generation_service, messages=message_service, trace=trace_event_store,
     )
     persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service)
+
     session_communication_service = SessionCommunicationService(
         sessions=session_service, saver=checkpointer, dispatcher=runtime_source_dispatcher,
         transport=communication_transport, query_service=session_context_query_service,
@@ -1115,9 +1141,12 @@ def _build_app_container(
         provider_registry=session_resource_provider_registry,
     )
 
-    async def drain_session_collaboration(session_id: str) -> None:
-        await session_communication_service.observations.drain_session(session_id)
-        await team_fanout_service.drain_session(session_id)
+    async def drain_session_collaboration(session_id: str, thread_id: str | None, archiving: bool) -> None:
+        if archiving:
+            await session_communication_service.drain_for_archive(session_id, thread_id)
+        else:
+            await session_communication_service.observations.drain_session(session_id)
+        await team_fanout_service.drain_session(session_id, thread_id=thread_id, archiving=archiving)
 
     async def close_session_runtime(session_id: str, thread_id: str | None) -> None:
         await thread_residency_tracker.close(session_id=session_id, thread_id=thread_id)
@@ -1135,8 +1164,12 @@ def _build_app_container(
         pause_automations=persistent_task_runtime.pause_for_stop,
         resume_execution=runtime_source_dispatcher.resume_execution,
     )
+    session_service.bind_archive_stop(session_stop_service.stop_for_archive, checkpointer.forks.abort_prepared_child_fork)
     team_service = TeamCoordinationService(
-        store=TeamStore(factory=thread_creation_factory, write_admission=partial(session_service.session_write_admission, new_operation=True)),
+        store=TeamStore(
+            factory=thread_creation_factory, write_admission=partial(session_service.session_write_admission, new_operation=True),
+            assert_new_work=session_service.assert_new_work,
+        ),
         session_service=session_service,
         fanout=team_fanout_service,
         session_subagent_service=session_subagent_service,
@@ -1244,6 +1277,8 @@ def _build_app_container(
         workspace_session_context_transport=workspace_session_context_transport,
         session_resource_service=session_resource_service,
         context_compaction_service=context_compaction_service,
+        compaction_policy_catalog_service=compaction_policy_catalog_service,
+        summarization_compactor=summarization_compactor,
         derived_execution_service=derived_execution_service,
         terminal_resource_owner=terminal_resource_owner,
         terminal_manager_client=terminal_manager_client,

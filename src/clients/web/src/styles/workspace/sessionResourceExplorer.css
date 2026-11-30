@@ -114,7 +114,7 @@
   bottom: -2px;
 }
 
-.session-resource-expand-toggle,
+.session-resource-expand-toggle:not(.session-resource-main-action),
 .session-resource-node-icon {
   display: grid;
   width: 18px;
@@ -133,7 +133,8 @@
   min-height: 22px;
   flex: 1 1 auto;
   align-items: center;
-  gap: 5px;
+  gap: 2px;
+  overflow: hidden;
   border: 0;
   padding: 0;
   background: transparent;
@@ -141,6 +142,43 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.session-resource-row-action {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.session-resource-row:hover > .session-resource-row-action,
+.session-resource-row:focus-within > .session-resource-row-action,
+.session-resource-row-action[aria-busy="true"] {
+  opacity: 1;
+}
+
+.session-resource-row-action:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--bt-hover-background));
+}
+
+.session-resource-main-action:focus-visible,
+.session-resource-row-action:focus-visible {
+  outline: 1px solid var(--bt-focus-border);
+  outline-offset: -1px;
+}
+
+@media (hover: none) {
+  .session-resource-row-action {
+    opacity: 1;
+  }
 }
 
 .session-resource-opening-icon {
@@ -298,14 +336,6 @@
 .session-resource-error-actions button:disabled {
   cursor: wait;
   opacity: 0.6;
-}
-
-.session-resource-starting-icon {
-  flex: 0 0 auto;
-  margin-left: 4px;
-  color: var(--bt-progress-background);
-  font-size: 12px;
-  line-height: 1;
 }
 
 .session-resource-load-more {

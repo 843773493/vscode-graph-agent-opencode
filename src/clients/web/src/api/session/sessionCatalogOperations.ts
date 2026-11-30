@@ -6,7 +6,7 @@ import {
   requestJson,
   unwrapApiData,
 } from "../http";
-import type { NavigationSnapshotDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { NavigationSnapshotDTO, SessionCatalogPageDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
 /**
@@ -23,7 +23,9 @@ export type NavigationMutationKind =
   | "rename_node"
   | "move_node"
   | "delete_folder"
-  | "delete_session";
+  | "delete_session"
+  | "archive_session"
+  | "restore_session";
 
 /** operation 状态闭集；`dependency_failed` 只能由 `queued` 直接进入。 */
 export type NavigationMutationState =
@@ -248,4 +250,16 @@ export function streamSessionCatalogSnapshots(
       ),
     },
   });
+}
+
+export async function listArchivedSessions(
+  port: number, workspace: GatewayWorkspaceRequestTarget,
+  { query: filter, cursor, signal }: { query: string; cursor?: string; signal?: AbortSignal },
+): Promise<SessionCatalogPageDTO> {
+  const query = new URLSearchParams({ limit: "24" });
+  if (filter) query.set("query", filter);
+  if (cursor) query.set("cursor", cursor);
+  return unwrapApiData(await requestJson<APIResponse<SessionCatalogPageDTO>>(port,
+    `/api/v1/session-catalog/archived?${query}`,
+    { headers: gatewayWorkspaceRequestHeaders(workspace), signal }));
 }

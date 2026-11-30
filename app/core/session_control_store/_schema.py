@@ -52,6 +52,7 @@ from app.core.session_control_store.thread_creation_record import (
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     LIFECYCLE_FENCE_TABLE_DDL,
+    THREAD_ARCHIVE_DDLS,
     THREAD_CATALOG_TABLE_DDL,
 )
 from app.core.session_control_thread_owner_binding.thread_owner_binding import (
@@ -72,6 +73,9 @@ class SchemaInitMixin:
         self._begin_immediate()
         try:
             self._connection.execute(THREAD_CATALOG_TABLE_DDL)
+            if current == 0:
+                for statement in THREAD_ARCHIVE_DDLS:
+                    self._connection.execute(statement)
             self._require_thread_catalog_graph_binding_columns()
             self._connection.execute(LIFECYCLE_FENCE_TABLE_DDL)
             self._connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)

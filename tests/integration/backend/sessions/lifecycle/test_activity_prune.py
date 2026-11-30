@@ -386,14 +386,15 @@ async def test_startup_failure_after_periodic_setup_drains_real_sqlite_worker(
             tasks, scope=scope, identity=identity, report_error=report_error,
         )
 
-    def fail_followup_task(coroutine, *, name=None, context=None):
-        if name == f"fork-export-cleanup:{selected.workspace_id}":
-            coroutine.close()
+    original_scope_start_task = workspace._maintenance_scope.start_task
+
+    def fail_followup_task(operation, *, label):
+        if label == "fork-export-cleanup":
             raise startup_failure
-        return original_create_task(coroutine, name=name, context=context)
+        return original_scope_start_task(operation, label=label)
 
     monkeypatch.setattr(workspace_lifecycle, "start_maintenance", start_maintenance)
-    monkeypatch.setattr(asyncio, "create_task", fail_followup_task)
+    monkeypatch.setattr(workspace._maintenance_scope, "start_task", fail_followup_task)
     try:
         with pytest.raises(RuntimeError, match="维护任务装配后的启动步骤失败") as startup:
             await state["after_http_startup"]()

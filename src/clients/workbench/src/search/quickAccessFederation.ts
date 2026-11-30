@@ -23,8 +23,9 @@ import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessa
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { boundedFailureText } from '@boxteam/plugin-sdk/failures';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
+import { beginSearchPage, completeSearchPage, failSearchPage, mergeSearchPage, searchPageFailure, type SearchPageState } from './quickAccessPage.js';
 
-interface SearchBranch<Category extends SearchCategory = SearchCategory> {
+interface SearchBranch<Category extends SearchCategory = SearchCategory> extends SearchPageState<ResourcePick> {
   contextOwner: WorkspaceOwner;
   diagnostics?: FederatedDiagnosticLogTargetDTO;
   routeError?: string;
@@ -33,9 +34,8 @@ interface SearchBranch<Category extends SearchCategory = SearchCategory> {
   key: string;
   label: string;
   fileRoot?: string;
-  picks: ResourcePick[];
-  pending: boolean;
   status: ResourcePick;
+  requestFailure?: ResourcePick;
 }
 
 
@@ -139,27 +139,31 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
   const refresh = () => { if (alive()) { busy(branches.some(branch => branch.pending)); progress(branches); } };
   const moreButton = { iconClass: ThemeIcon.asClassName(Codicon.more), tooltip: t('quickAccess.moreCategory') };
   const retryButton = { iconClass: ThemeIcon.asClassName(Codicon.refresh), tooltip: t('quickAccess.retryCategory') };
+  const requeryButton = { iconClass: ThemeIcon.asClassName(Codicon.refresh), tooltip: t('quickAccess.requeryCategory') };
   const copyButton = { iconClass: ThemeIcon.asClassName(Codicon.copy), tooltip: t('shell.copyDiagnostic') };
   const status = (branch: SearchBranch<SearchCategory>, state: FederatedSearchBranchDTO, requestId: string) => {
     const failed = state.state === 'failed', cancelled = state.state === 'cancelled';
-    if (failed) branch.picks = [];
     const limited = state.state === 'limited';
-    const continuation = limited && (state.cursor !== undefined && state.cursor !== null || state.code === 'output_limit');
+    if (failed || cancelled) failSearchPage(branch, state);
+    else {
+      completeSearchPage(branch, limited ? state.cursor ?? undefined : undefined);
+      if (limited && state.code === 'output_limit' && !branch.action) branch.action = { kind: 'more' };
+    }
     const diagnostic = boundedFailureText([state.message, state.code && `code: ${state.code}`,
       state.error_owner && `error_owner: ${state.error_owner}`, state.reason && `reason: ${state.reason}`,
       ...(state.diagnostics ?? []).slice(0, 32).map(notice => `${notice.severity}: ${notice.message} · code: ${notice.code} · owner: ${notice.owner}`),
       typeof state.http_status === 'number' && `http_status: ${state.http_status}`, `request_id: ${requestId}`].filter(Boolean).join('\n'));
-    const action = continuation || ((failed || cancelled) && state.retryable);
+    const action = branch.action;
     branch.status = { id: `status-${branch.key}`,
       label: failureSummary(`${branch.label} · ${cancelled ? t('quickAccess.queryCancelled', state.message ?? '未提供错误原因')
         : failed ? t('quickAccess.queryFailed', (state.code === 'deadline' ? t('quickAccess.timeoutPrefix') : '') + (state.message ?? '未提供错误原因'))
         : limited ? t('quickAccess.queryLimited', state.code ?? t('quickAccess.moreResults')) : branch.picks.length ? t('quickAccess.queryComplete') : t('quickAccess.noResults')}`,
       ),
       detail: failureSummary(branch.diagnosticSummary ?? t('quickAccess.readCount', formatNumber(branch.picks.length))),
-      buttons: [...(action ? [continuation ? moreButton : retryButton] : []), copyButton],
+      buttons: [...(action ? [action.kind === 'more' ? moreButton : action.kind === 'requery' ? requeryButton : retryButton] : []), copyButton],
       trigger: async (index = 0) => {
         if (index === (action ? 1 : 0)) await copyTextToClipboard(diagnostic);
-        else await run([branch], continuation ? state.cursor : undefined);
+        else if (action) await run([branch], action.cursor);
         return TriggerAction.NO_ACTION;
       } };
   };
@@ -172,8 +176,8 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
     const timer = setTimeout(() => requestAbort.abort(new DOMException(t('quickAccess.timeoutRoots'), 'TimeoutError')), DEFAULT_API_REQUEST_TIMEOUT_MS);
     for (const branch of active) {
       inFlight.set(branch, operation);
-      branch.pending = true;
-      if (!cursor) branch.picks = [];
+      beginSearchPage(branch, cursor);
+      branch.requestFailure = undefined;
       branch.status = { id: `status-${branch.key}`, label: `${branch.label} · ${t('quickAccess.querying')}` };
     }
     refresh();
@@ -255,9 +259,8 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
               detail: `${gatewayLabel(logs.gateway_id)} · ${hit.source.source === 'gateway' ? t('quickAccess.gatewayControl') : t('quickAccess.managedProcess', workspaces.join(t('quickAccess.listSeparator')), workspaces.length > 1 ? t('quickAccess.sharedSourceSuffix') : '')} · ${formatNumber(hit.reference.line_start)}` };
           }) : searchItems(event.page!, branch.contextOwner, ownerLabel(branch.contextOwner));
           if (logs) branch.diagnosticSummary = t('quickAccess.logScanSummary', formatNumber(logs.scanned_sources), formatNumber(logs.scanned_lines), formatNumber(logs.scanned_bytes), logs.sources.some(source => source.status === 'unavailable') ? t('quickAccess.unavailableSourcesSuffix') : '');
-          const merged = new Map([...branch.picks, ...items.map(item => map(item, branch.contextOwner))].map(pick => [pick.id, pick]));
-          branch.picks = isContentSearchCategory(branch.category) ? [...merged.values()] : rankResourcePicks([...merged.values()], filter, cache);
-          status(branch, event.branch, event.request_id);
+          mergeSearchPage(branch, items.map(item => map(item, branch.contextOwner)));
+          if (!isContentSearchCategory(branch.category)) branch.picks = rankResourcePicks(branch.picks, filter, cache);
         } else if (event.type === 'branch') {
           settled.add(branch);
           branch.pending = false;
@@ -267,17 +270,24 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
       } });
     } catch (error) {
       if (!alive()) return;
-      const unfinished = active.filter(branch => !settled.has(branch));
-      for (const branch of unfinished.length ? unfinished : active) {
+      // 本地总期限可能先于 Gateway 终态到达；沿机器类型保留超时语义，不伪造领域终态。
+      const deadlineExceeded = error instanceof DOMException && error.name === 'TimeoutError';
+      const pageFailure = deadlineExceeded ? { code: 'deadline', retryable: true } : searchPageFailure(error);
+      for (const branch of active) {
         if (inFlight.get(branch) !== operation) continue;
-        if (cursor) branch.picks = [];
         const failureId = error instanceof HttpRequestError || error instanceof IncompleteSearchStreamError || error instanceof SearchStreamReadError ? error.requestId : requestId;
-        branch.status = { id: `status-${branch.key}`, label: failureSummary(`${branch.label} · ${t('quickAccess.queryFailed', errorMessage(error))}`),
-          buttons: [retryButton, copyButton], trigger: async (index = 0) => {
-            if (index === 1) await copyTextToClipboard(`${errorDiagnostic(error)}${failureId ? `\nrequest_id: ${boundedFailureText(failureId, { maxBytes: 256 })}` : ''}`);
-            else await run(scope ? [branch] : branches);
+        const terminal = settled.has(branch);
+        if (!terminal) failSearchPage(branch, pageFailure);
+        const action = terminal ? undefined : branch.action;
+        const failure: ResourcePick = { id: `${terminal ? 'request' : 'status'}-${branch.key}`, label: failureSummary(`${branch.label} · ${t('quickAccess.queryFailed', (deadlineExceeded ? t('quickAccess.timeoutPrefix') : '') + errorMessage(error))}`),
+          detail: !terminal && branch.picks.length ? failureSummary(branch.diagnosticSummary ?? t('quickAccess.readCount', formatNumber(branch.picks.length))) : undefined,
+          buttons: [...(action ? [action.kind === 'requery' ? requeryButton : retryButton] : []), copyButton], trigger: async (index = 0) => {
+            if (index === (action ? 1 : 0)) await copyTextToClipboard(`${errorDiagnostic(error)}${deadlineExceeded ? '\ncode: deadline' : ''}${failureId ? `\nrequest_id: ${boundedFailureText(failureId, { maxBytes: 256 })}` : ''}`);
+            else if (action) await run(scope ? [branch] : active, action.cursor);
             return TriggerAction.NO_ACTION;
           } };
+        if (terminal) branch.requestFailure = failure;
+        else branch.status = failure;
       }
     } finally {
       clearTimeout(timer); abort.signal.removeEventListener('abort', cancel);

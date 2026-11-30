@@ -19,6 +19,7 @@ from boxteam_plugin_sdk.request_context import (
 )
 from pydantic import ValidationError
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
@@ -26,7 +27,10 @@ from app.core.session_control_store import (
     CommunicationOutboxRecord,
     SessionControlStore,
 )
-from app.core.session_lifecycle_gate import OperationHolderGate
+from app.core.session_lifecycle_gate import (
+    OperationHolderGate,
+    SessionDeletionPendingError,
+)
 from app.core.trace_middleware import (
     require_current_gateway_id,
     reset_current_gateway_id,
@@ -91,7 +95,7 @@ class SessionCommunicationService:
         self._transport = transport
         self._locks = KeyLockPool()
         self._holder = OperationHolderGate(sessions.path_resolver.sessions_root, namespace="communication")
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: dict[asyncio.Task[None], CommunicationOutboxRecord | None] = {}
         self._failure: BaseException | None = None
         self._started = False
         self.observations = CommunicationObservationService(
@@ -105,6 +109,7 @@ class SessionCommunicationService:
         return CommunicationLedgerService(
             session_id=session_id, store=store, write_admission=partial(self._sessions.session_write_admission, new_operation=True),
             lease_settlement=self._sessions.session_lease_settlement,
+            assert_new_work=self._sessions.assert_new_work,
         )
 
     @property
@@ -171,10 +176,16 @@ class SessionCommunicationService:
                     request_id=outbox.request_id,
                 )
                 # 每次实际调用都重查 Gateway policy；已 acceptance 的重放不会重新准入 Job。
-                data = await self._transport.operation(
-                    operation="reply" if payload.kind == "reply" else "send", target=target,
-                    body=acceptance.model_dump(mode="json"),
-                )
+                try:
+                    data = await self._transport.operation(
+                        operation="reply" if payload.kind == "reply" else "send", target=target,
+                        body=acceptance.model_dump(mode="json"),
+                    )
+                except SessionArchiveConflictError:
+                    async with ledger.settlement(lease):
+                        store.advance_communication_outbox_state(send_operation_id, new_state="cancelled", abort_reason="target-archived")
+                        ledger.settle_lease(lease, outcome="cancelled")
+                    raise
                 try:
                     receipt = CommunicationReceipt.model_validate(data)
                 except (ValidationError, CommunicationContractError) as error:
@@ -195,7 +206,7 @@ class SessionCommunicationService:
                 await observe_phase(send_operation_id, "communication.source.receipt_received")
                 async with ledger.settlement(lease):
                     store.advance_communication_outbox_state(send_operation_id, new_state="target_accepted", receipt_json=receipt_json)
-                    ledger.complete_lease(lease)
+                    ledger.settle_lease(lease)
                 return receipt
 
     async def accept(self, request: CommunicationAcceptanceRequest) -> CommunicationReceipt:
@@ -205,14 +216,21 @@ class SessionCommunicationService:
             raise ValueError("target acceptance gateway/workspace 与受信路由不一致")
         async with self._holder.lock_for(target.session_id, exclusive=False):
             with closing(self._store(target.session_id)) as store:
-                inbox = await self._ledger(target.session_id, store).accept_incoming_send(
-                    communication_id=request.communication_id, source=request.source, target=target,
-                    payload=request.payload, request_id=request.request_id,
-                )
+                try:
+                    inbox = await self._ledger(target.session_id, store).accept_incoming_send(
+                        communication_id=request.communication_id, source=request.source, target=target,
+                        payload=request.payload, request_id=request.request_id,
+                    )
+                except SessionDeletionPendingError:
+                    # 普通停止也会关闭 Job 准入。只以持久归档状态拒绝远端重放。
+                    async with self._sessions.session_read_admission(target.session_id):
+                        self._sessions.assert_new_work(target.session_id, target.thread_id)
+                    raise
             await observe_phase(request.communication_id, "communication.target.accepted")
             # worker 已取得同一 shared holder 后才交出 acceptance 持有期；
             # 删除不能在调度空隙隔离原库，取消也不会遗留转交的 fd。
-            await self._schedule(target.session_id)
+            if inbox.state == "target_accepted":
+                await self._schedule(target.session_id)
         return CommunicationReceipt(
             communication_id=inbox.communication_id, source=request.source, target=target,
             payload_hash=inbox.payload_hash, admission_id=inbox.admission_id, accepted_at=inbox.created_at,
@@ -274,14 +292,14 @@ class SessionCommunicationService:
             raise RuntimeError("通信 inbox worker 未启动，acceptance 已持久化可恢复")
         ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         task = asyncio.create_task(self.admit_session(session_id, holder_ready=ready), name="communication-inbox-admission")
-        self._tasks.add(task)
+        self._tasks[task] = None
         task.add_done_callback(lambda done: self._finished(done, holder_ready=ready))
         await asyncio.shield(ready)
 
     def _finished(
         self, task: asyncio.Task[None], *, holder_ready: asyncio.Future[None] | None = None,
     ) -> None:
-        self._tasks.discard(task)
+        self._tasks.pop(task)
         if holder_ready is not None and not holder_ready.done():
             if task.cancelled():
                 holder_ready.cancel()
@@ -301,7 +319,7 @@ class SessionCommunicationService:
     async def start(self) -> None:
         self._started = True
         gc_task = asyncio.create_task(self.observations.gc_loop(), name="communication-observation-gc")
-        self._tasks.add(gc_task)
+        self._tasks[gc_task] = None
         gc_task.add_done_callback(self._finished)
         _revision, nodes = self._sessions.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
         for node in nodes:
@@ -311,7 +329,7 @@ class SessionCommunicationService:
                     pending = store.list_pending_communication_outboxes()
                 for outbox in pending:
                     task = asyncio.create_task(self._recover_outbox(outbox), name="communication-outbox-recovery")
-                    self._tasks.add(task)
+                    self._tasks[task] = outbox
                     task.add_done_callback(self._finished)
 
     async def _recover_outbox(self, outbox: CommunicationOutboxRecord) -> None:
@@ -330,9 +348,50 @@ class SessionCommunicationService:
                     queue_dispatch_policy=outbox.queue_dispatch_policy,
                 ),
             )
+        except SessionArchiveConflictError:
+            # 归档 owner 会结算或已结算原 outbox；恢复 worker 不重新发送。
+            return
         finally:
             reset_current_request_id(request_token)
             reset_current_gateway_id(gateway_token)
+
+    async def drain_for_archive(self, session_id: str, thread_id: str | None) -> None:
+        """持原通信 holder 结算待派发的读写两端；保留已接收的历史和只读观察。"""
+        cancelled_sends = set()
+        async with self._sessions.session_write_admission(session_id):
+            with closing(self._store(session_id)) as store:
+                ledger = self._ledger(session_id, store)
+                for lease in store.list_non_terminal_leases():
+                    if lease.operation_kind == "communication_source":
+                        send_id = lease.operation_identity.removeprefix("communication-source|")
+                        outbox = store.get_communication_outbox(send_id)
+                        if outbox is None or (thread_id is not None and outbox.source_thread_id != thread_id):
+                            continue
+                        if outbox.state in {"accepted", "routing"}:
+                            outbox = store.advance_communication_outbox_state(
+                                send_id, new_state="cancelled", abort_reason="source-archived",
+                            )
+                        if outbox.abort_reason == "source-archived":
+                            ledger.settle_lease(lease, outcome="cancelled")
+                            cancelled_sends.add(send_id)
+                        elif outbox.state == "target_accepted":
+                            ledger.settle_lease(lease)
+                    elif lease.operation_kind == "communication_target" and thread_id is None:
+                        communication_id = lease.operation_identity.removeprefix("communication-target|")
+                        try:
+                            inbox = store.get_communication_inbox(communication_id)
+                        except KeyError:
+                            continue  # 仅租约已登记，目标尚未留下接收事实。
+                        if inbox.state == "target_accepted":
+                            store.drain_communication_inboxes(communication_id=communication_id, reason="target-archived")
+                            ledger.settle_lease(lease, outcome="cancelled")
+                        elif inbox.state == "cancelled" and inbox.terminal_outcome == "target-archived":
+                            ledger.settle_lease(lease, outcome="cancelled")
+                        elif inbox.state == "execution_bound":
+                            ledger.settle_lease(lease)
+        for task, outbox in self._tasks.items():
+            if outbox is not None and outbox.session_id == session_id and outbox.send_operation_id in cancelled_sends:
+                task.cancel()
 
     async def stop(self) -> None:
         self._started = False

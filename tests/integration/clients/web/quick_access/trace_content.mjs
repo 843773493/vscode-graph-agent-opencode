@@ -166,7 +166,7 @@ try {
   await expect(quick).not.toBeVisible();
   const transcript = pane.locator('[data-virtuoso-scroller]');
   await expect(transcript).toBeVisible();
-  // 短会话可能整页可见，目标无法贴顶；核真实目标及原定位状态。
+  // 短会话可能整页可见，目标无法贴顶；核真实目标及屏幕阅读器反馈。
   const targetVisible = () => transcript.evaluate((element, turnId) => {
     const target = [...element.querySelectorAll('[data-turn-id]')].find(item => item.dataset.turnId === turnId);
     if (!target) return false;
@@ -174,14 +174,14 @@ try {
     return bounds.bottom > view.top && bounds.top < view.bottom;
   }, childTurn.turn_id);
   await expect.poll(targetVisible).toBe(true);
-  await expect(pane).toContainText('已定位指定轮次');
+  await expect(pane.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
   await command('workbench.action.navigateBack');
   await expect.poll(() => result.locations.at(-1)?.body).toEqual(second);
   await expect(mark).toBeVisible();
   await command('workbench.action.navigateForward');
   await expect(transcript).toBeVisible();
   await expect.poll(targetVisible).toBe(true);
-  await expect(pane).toContainText('已定位指定轮次');
+  await expect(pane.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
   result.outlineSelectionHistory = true;
   await command('workbench.action.navigateBack');
   await expect(mark).toBeVisible();

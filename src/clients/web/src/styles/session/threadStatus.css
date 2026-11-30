@@ -18,9 +18,11 @@
 .thread-status-detail-body:not([hidden]) ~ .thread-status-detail-body:not([hidden]) { border-top: 1px solid var(--bt-panel-border); }
 .thread-status-detail-body p { margin: 0 0 4px; white-space: pre-wrap; }
 .thread-status-detail-body p:last-child { margin-bottom: 0; }
+.thread-status-list-actions { display: flex; justify-content: flex-end; }
 .thread-system-notices { list-style: none; margin: 0; padding: 0; }
 .thread-system-notice { display: grid; gap: 4px; padding: 6px; }
 .thread-system-notice + .thread-system-notice { border-top: 1px solid var(--bt-panel-border); }
+.thread-system-notice-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .thread-system-notice strong { color: var(--vscode-editorWarning-foreground); }
 .thread-system-notice dl { display: grid; gap: 2px 12px; grid-template-columns: minmax(0, auto) minmax(0, 1fr); margin: 0; }
 .thread-system-notice dl > div { display: contents; }

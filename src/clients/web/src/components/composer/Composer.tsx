@@ -74,7 +74,7 @@ function nextQueueDispatchPolicy(policy: QueueDispatchPolicy): QueueDispatchPoli
   return policy === "after_execution" ? "after_execution_interrupt" : "after_execution";
 }
 
-function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, status }: { threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, status, readOnly }: { readOnly?: { message: string; action?: { label: string; run: () => void } }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId">;
   onManageConfiguration?: (kind: 'providers' | 'agents' | 'modelPlans', id: string, modelId?: string, revealAgentTools?: boolean) => void;
   onPickModel?: (request: ModelPickerRequest) => Promise<void> }) {
@@ -102,6 +102,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   >([]);
   const [attachmentError, setAttachmentError] = useState("");
   const [sendFailure, setSendFailure] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
+  const sendFailureSequence = useRef(0);
   const [composerNotice, setComposerNotice] = useState("");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -140,9 +141,9 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   );
   const draftScopeKey = composerDraftScopeKey(currentWorkspaceId, currentSessionId, state.browserViewScope, threadId);
   useEffect(() => {
-    onDraftReady?.(draftController);
+    onDraftReady?.(readOnly ? undefined : draftController);
     return () => onDraftReady?.(undefined);
-  }, [onDraftReady, draftController]);
+  }, [onDraftReady, draftController, Boolean(readOnly)]);
   const [attachments, setAttachments] = useComposerAttachments(draftScopeKey, setAttachmentError);
   // 最近一次渲染的会话作用域键。提交失败回填必须按「发起提交时的作用域」归属，
   // 否则用户在发送在途期间切走会话后，失败回填会把上一个会话的输入写进新会话。
@@ -482,6 +483,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   }, [matchingSlashCommands]);
 
   const handleSend = (queueDispatchPolicy: QueueDispatchPolicy = defaultQueueDispatchPolicy, executionId?: string) => {
+    if (readOnly) return;
     if (executionId === undefined && submitSlashInput(slashCommandIndex)) {
       return;
     }
@@ -555,7 +557,8 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
         setSelectedBrowserElements((currentSelections) => (
           currentSelections.length > 0 ? currentSelections : sentBrowserElementSelections
         ));
-        if (latestSubmission) setSendFailure({ scope: submission.scopeKey, notice: { kind: "submission", message: errorMessage(error) } });
+        if (latestSubmission) setSendFailure({ scope: submission.scopeKey,
+          notice: { id: `send-failure-${++sendFailureSequence.current}`, kind: "submission", message: errorMessage(error) } });
         return;
       }
       // 用户已切走会话：把未发出的输入写回发起会话自己的持久草稿，避免把它
@@ -818,16 +821,24 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
           onAccepted={refreshTurnHistory} render={submission => {
             const conversations = status?.conversations ?? [];
             const failure = (sendFailure?.scope === currentSessionCacheKey ? sendFailure.notice : undefined) ?? submission.rejection;
-            const execution = status?.systemNotices?.selected ?? latestThreadExecutionNotice(conversations, Boolean(status?.timeline?.hasAfter));
-            return <ThreadStatusBar key={currentSessionCacheKey} {...status}
+            const selectedNotice = status?.systemNotices?.selected;
+            const latestNotice = latestThreadExecutionNotice(conversations, Boolean(status?.timeline?.hasAfter));
+            const notices = [failure, selectedNotice, latestNotice?.id === selectedNotice?.id ? null : latestNotice]
+              .filter((notice): notice is ThreadSystemNotice => Boolean(notice));
+            return <ThreadStatusBar key={currentSessionCacheKey} {...(readOnly ? undefined : status)}
               conversations={conversations} timeline={status?.timeline ?? null}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
               syncError={state.sessionExecutionSyncError} submission={submission}
-              systemNotices={{ ...status?.systemNotices, notices: [failure, execution].filter((notice): notice is ThreadSystemNotice => Boolean(notice)),
+              systemNotices={{ ...status?.systemNotices, notices,
                 onInspectContext: currentSessionId ? status?.systemNotices?.onInspectContext : undefined,
-                onPickModel: onPickModel && directory && selection && !selectionBlocked ? handleModelPicker : undefined }} />;
+                onPickModel: !readOnly && onPickModel && directory && selection && !selectionBlocked ? handleModelPicker : undefined }} />;
           }} />
-        <div className="composer-surface new-chat-input-container">
+        {readOnly ? <div className="composer-read-only" role="status">
+          <span className="codicon codicon-lock" aria-hidden="true" />
+          <span>{readOnly.message}</span>
+          {readOnly.action ? <button type="button" className="button-with-icon" onClick={readOnly.action.run}>{readOnly.action.label}</button> : null}
+        </div> : null}
+        <div className="composer-surface new-chat-input-container" style={readOnly ? { display: "none" } : undefined}>
           <div className="new-chat-input-area">
             <span className="composer-ornament" aria-hidden="true">
               <span className="composer-ornament-band"><span className="composer-ornament-cap" /><span className="composer-ornament-body" /><span className="composer-ornament-cap right" /></span>
@@ -837,7 +848,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
             </span>
             <div className="composer-copy sessions-chat-editor">
               <ComposerSlashCommandMenu
-                query={slashQuery}
+                query={readOnly ? null : slashQuery}
                 commands={matchingSlashCommands}
                 activeIndex={slashCommandIndex}
                 anchorRef={textareaRef}
@@ -921,7 +932,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
                   controlRef={viewMenuRef}
                   currentView={currentView}
                   selectedView={state.contentView}
-                  open={viewMenuOpen}
+                  open={!readOnly && viewMenuOpen}
                   onToggle={() => setViewMenuOpen((open) => !open)}
                   onClose={() => setViewMenuOpen(false)}
                   onSelect={handleViewSelect}
@@ -937,7 +948,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
                     currentAgent={currentAgent}
                     invalid={agentInvalid}
                     pending={planSelection === "pending"}
-                    open={agentMenuOpen}
+                    open={!readOnly && agentMenuOpen}
                     onToggle={() => setAgentMenuOpen((open) => !open)}
                     onClose={() => setAgentMenuOpen(false)}
                     onSelect={handleAgentSelect}
@@ -992,7 +1003,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
         </div>
       </footer>
       <SessionNameDialog
-        open={renameDialogOpen}
+        open={!readOnly && renameDialogOpen}
         title={t("composer.nameSession")}
         label={t("composer.sessionName")}
         initialValue={state.currentSession?.title || t("composer.newSession")}
@@ -1003,7 +1014,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
         onSubmit={submitRenameDialog}
       />
       <WarmActionDialog
-        open={goalEditOpen && visibleGoal !== null}
+        open={!readOnly && goalEditOpen && visibleGoal !== null}
         title={t("composer.editGoal")}
         description={t("composer.editGoalDescription")}
         inputLabel={t("composer.objective")}

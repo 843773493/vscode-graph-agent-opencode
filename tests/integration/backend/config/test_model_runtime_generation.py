@@ -53,7 +53,7 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     config_root = tmp_path / "home/config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     source = config_root / "workspace.jsonc"
-    document = {"config_version": 5, "extends": "builtin:workspace", "settings": {
+    document = {"config_version": 6, "extends": "builtin:workspace", "settings": {
         "network": {"proxy": {"mode": "explicit", "url": "http://127.0.0.1:1", "auth": {
             "username": "owner", "password": "secret:" + PROXY_SECRET,
         }}},

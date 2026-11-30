@@ -45,6 +45,13 @@ export class ChatItemActions extends Disposable {
     finally { releaseToken(); releaseGateway(); }
   }
 
+  openForkSource(uri: string, groupId: number, label?: string): Promise<void> {
+    return this.run(groupId, async () => {
+      const options: ResourceOpenOptions = { boxteamResourceLabel: label, editorOptions: { sourceGroup: groupId } };
+      await this.opener.open(uri, options);
+    });
+  }
+
   private async selectContextSource(sources: NonNullable<ChatItemTarget['contextSources']>) {
     return sources.length === 1 ? sources[0] : (await this.quick.pick(sources.map(value => ({
       label: value.name, description: value.reference.contribution_id ?? value.reference.item_id, value,

@@ -86,6 +86,75 @@ message ConfigDTO {
   optional google.protobuf.Struct metadata = 7;
 }
 
+message CompactionCatalogStateDTO {
+  int64 generation = 1;
+  string source = 2;
+  string source_id = 3;
+  string revision = 4;
+  string content_hash = 5;
+  optional string match_hash = 6;
+  optional google.protobuf.Timestamp adopted_at = 7;
+}
+
+message CompactionCatalogStatusDTO {
+  CompactionCatalogStateDTO state = 1;
+  repeated string trusted_source_ids = 2;
+  bool remote_available = 3;
+  optional double explicit_apply_fraction = 4;
+  int64 verifiable_endpoint_count = 5;
+}
+
+message CompactionCatalogFetchRequest {
+  string source_id = 1;
+}
+
+message CompactionCatalogFetchDTO {
+  string preview_id = 1;
+  string source_id = 2;
+  string revision = 3;
+  string content_hash = 4;
+  google.protobuf.Timestamp fetched_at = 5;
+}
+
+message CompactionCatalogPreviewRequest {
+  string preview_id = 1;
+}
+
+message CompactionCatalogMatchDTO {
+  string provider_id = 1;
+  string model_id = 2;
+  string protocol = 3;
+  optional string deployment_id = 4;
+  string entry_id = 5;
+  double prepare_fraction = 6;
+  double catalog_apply_fraction = 7;
+  double effective_apply_fraction = 8;
+  int64 output_reservation_tokens = 9;
+}
+
+message CompactionCatalogPreviewDTO {
+  string preview_id = 1;
+  string source_id = 2;
+  string revision = 3;
+  string content_hash = 4;
+  string match_hash = 5;
+  optional double explicit_apply_fraction = 6;
+  repeated CompactionCatalogMatchDTO matches = 7;
+  google.protobuf.Timestamp fetched_at = 8;
+}
+
+message CompactionCatalogAdoptRequest {
+  string preview_id = 1;
+  string expected_revision = 2;
+  string expected_content_hash = 3;
+  string expected_match_hash = 4;
+}
+
+message CompactionCatalogMutationDTO {
+  CompactionCatalogStatusDTO status = 1;
+  bool changed = 2;
+}
+
 message ConfigReloadStatusDTO {
   bool healthy = 1;
   string revision = 2;
@@ -531,6 +600,8 @@ message SessionCatalogNodeDTO {
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
   SessionDTO session = 12;
+  google.protobuf.Timestamp archived_at = 13;
+  optional string archive_parent_path = 14;
 }
 
 message SessionCatalogPageDTO {
@@ -680,6 +751,16 @@ message SessionThreadSearchResultDTO {
   string title = 6;
   string session_title = 7;
   google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp archived_at = 9;
+}
+
+message SessionThreadDirectoryDTO {
+  int64 session_node_revision = 1;
+  int64 thread_catalog_revision = 2;
+  google.protobuf.Timestamp session_archived_at = 3;
+  repeated SessionThreadSearchResultDTO items = 4;
+  repeated SessionThreadSearchResultDTO recent = 5;
+  optional string cursor = 6;
 }
 
 message SessionThreadSearchResultsDTO {
@@ -707,6 +788,7 @@ message ChildThreadSummaryDTO {
   optional string report_execution_id = 11;
   optional string report_status = 12;
   optional string report_turn_id = 13;
+  ArchiveOperationDTO archive_operation = 14;
 }
 
 message ChildThreadBlockerDTO {
@@ -1903,6 +1985,8 @@ message SessionDTO {
   reserved "current_model";
   reserved 19;
   reserved "current_model_plan_id";
+  optional int64 node_revision = 20;
+  google.protobuf.Timestamp archived_at = 21;
 }
 
 message SessionCreatedDTO {
@@ -1935,6 +2019,8 @@ message SessionCreatedDTO {
   reserved 19;
   reserved "current_model_plan_id";
   ThreadSelectionDTO initial_thread_selection = 20;
+  optional int64 node_revision = 21;
+  google.protobuf.Timestamp archived_at = 22;
 }
 
 message SessionExecutionSnapshotDTO {
@@ -2008,6 +2094,7 @@ message SessionForkRequest {
   repeated SessionForkResourceChoice resources = 15;
   optional SessionForkGoalSelection goal = 16;
   optional string target_agent_id = 17;
+  repeated string persistent_task_ids = 18;
 }
 
 message SessionForkGoalSelection {
@@ -2064,6 +2151,7 @@ message SessionForkResultDTO {
   optional SessionForkExportReleaseDTO export_release = 12;
   // 由实际发布 owner 冻结的 Gateway 身份，客户端不拆解 URI 推导路由。
   string target_gateway_id = 13;
+  map<string, string> pending_persistent_tasks = 14;
 }
 
 message SessionForkResourceSourceDTO {
@@ -2091,6 +2179,17 @@ message SessionForkSourcePointDTO {
   // 当前工作区领域 owner 的实时投影，不属于冻结历史快照。
   repeated WorkspaceResourceDTO live_resources = 12;
   string source_agent_id = 13;
+  optional string anchor_kind = 14;
+  optional string anchor_preview = 15;
+}
+
+message SessionForkOriginDTO {
+  string source_uri = 1;
+  optional string source_title = 2;
+  optional string anchor_preview = 3;
+  string mode = 4;
+  string anchor_mode = 5;
+  repeated string pending_persistent_tasks = 6;
 }
 
 message SessionGenerationOriginDTO {
@@ -2727,12 +2826,38 @@ message SessionTurnBootstrapDTO {
   ThreadSelectionDTO thread_selection = 12;
 }
 
+message ArchiveOperationDTO {
+  string operation_id = 1;
+  int64 sequence = 2;
+  string state = 3;
+  int64 receipt_revision = 4;
+  optional string error_detail = 5;
+}
+
 message ThreadSelectionDTO {
   string session_id = 1;
   string thread_id = 2;
   string agent_id = 3;
   string model_plan_id = 4;
   int64 revision = 5;
+  optional int64 session_node_revision = 6;
+  optional int64 thread_catalog_revision = 7;
+  google.protobuf.Timestamp session_archived_at = 8;
+  google.protobuf.Timestamp archived_at = 9;
+  ArchiveOperationDTO session_archive_operation = 10;
+  ArchiveOperationDTO thread_archive_operation = 11;
+}
+
+message ThreadArchiveRequest {
+  bool archived = 1;
+  int64 expected_session_node_revision = 2;
+  int64 expected_thread_catalog_revision = 3;
+  string operation_id = 4;
+}
+
+message ThreadArchiveResultDTO {
+  ThreadSelectionDTO selection = 1;
+  ArchiveOperationDTO operation = 2;
 }
 
 message ThreadSelectionUpdateRequest {
@@ -4199,4 +4324,8 @@ message ThreadItemInspectionDTO {
 // 工作区终端资源失效通知；null 表示重新取得完整列表。
 message WorkspaceResourceChangesDTO {
   google.protobuf.ListValue resource_ids = 1;
+}
+
+message TeamCreateRequest {
+  string name = 1;
 }

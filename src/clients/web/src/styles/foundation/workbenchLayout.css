@@ -79,12 +79,8 @@ body.is-layout-resizing {
 }
 
 .workspace-component-tab {
-  display: inline-flex;
   flex: 0 0 auto;
-  align-items: center;
   justify-content: center;
-  gap: 5px;
-  min-width: 0;
   height: 33px;
   margin: 0;
   padding: 0 10px;
@@ -99,19 +95,13 @@ body.is-layout-resizing {
   cursor: pointer;
 }
 
-.workspace-component-tab > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .workspace-component-tab:hover,
 .workspace-component-tab.active {
-  background: color-mix(in srgb, var(--bt-panel-background) 92%, transparent);
   color: var(--bt-text-primary);
 }
 
 .workspace-component-tab.active {
+  background: color-mix(in srgb, var(--bt-panel-background) 92%, transparent);
   border-bottom-color: var(--bt-accent);
 }
 

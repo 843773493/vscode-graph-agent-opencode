@@ -1426,8 +1426,8 @@ async def test_crash_during_abort_cleanup_converges(
     # 与本次 operation 无关的外部 child row（2.3-A 下 sibling 增长合法）：
     # 定点清理与 abort 都不得触碰它。
     owner.control.connection.execute(
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), OWNER_CREATED_AT.isoformat()),
     )
     # 手工清掉 final2（模拟清理中途崩溃：staging 残留、final 已清）
@@ -1679,8 +1679,8 @@ async def test_publish_tolerates_sibling_growth(
     materialize_node(staging_dir, record, owner, make_artifacts())
     # 直接插入另一条 child row（并发其它创建已发布的最小模拟）
     owner.control.connection.execute(
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), OWNER_CREATED_AT.isoformat()),
     )
     result = await do_create(service, owner)

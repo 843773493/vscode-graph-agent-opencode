@@ -198,7 +198,8 @@ export function ExecutionLostRecoveryPart({
   running: boolean;
 }): React.ReactNode {
   if (
-    running
+    !actions.canReplay
+    || running
     || conversation.pending
     || !conversation.userMessage
     || !needsExecutionRecovery(conversation)

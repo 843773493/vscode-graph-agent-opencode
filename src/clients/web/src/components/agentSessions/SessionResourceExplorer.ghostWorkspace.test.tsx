@@ -22,7 +22,6 @@ import SessionResourceExplorer, { type SessionResourceExplorerActions } from "./
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { FederatedSearchEventDTO } from "../../types/protocol_generated/boxteam/search/v1/public";
 import { setLocaleResources } from "../../../../shared/core/i18n/index.js";
-import english from "../../../../shared/core/i18n/messages/en.json";
 import chinese from "../../../../shared/core/i18n/messages/zh-cn.json";
 
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
@@ -183,7 +182,6 @@ async function renderExplorer(options: {
         searchOpen={options.searchOpen ?? false}
         searchQuery={options.searchQuery ?? ""}
         workspaceSwitching={false}
-        startingWorkspaceIds={new Set()}
         removingWorkspaceIds={new Set()}
         onActivateWorkspace={options.onActivateWorkspace ?? (async () => undefined)}
         onSetWorkspaceParent={async () => undefined}
@@ -202,7 +200,7 @@ async function renderExplorer(options: {
         onRequestAddWorkspace={() => undefined}
         onOpenConnectionManager={() => undefined}
         onReconnectWorkspace={async () => undefined}
-        onStartWorkspace={async () => undefined}
+        onManageBackend={async () => undefined}
       />,
     );
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
@@ -230,15 +228,15 @@ async function expandFirstWorkspace(tree: ReactTestRenderer): Promise<void> {
 }
 
 describe("工作区导航树对已消失工作区的渲染", () => {
-  test("导航索引残留但工作区已不在列表时明确标记不可用并禁用激活", async () => {
-    const { html } = await renderExplorer({
+  test("导航索引残留但工作区已不在列表时明确标记不可用，隐藏切换入口", async () => {
+    const { html, tree } = await renderExplorer({
       nodes: [navigationNode(GONE_WORKSPACE_ID, "已删除的工作区")],
       workspaces: [],
     });
     expect(html).toContain("已不可用");
     expect(html).toContain("已删除的工作区");
-    // 激活按钮必须被禁用，避免点到已不存在的 workspace_id
-    expect(html).toContain('"disabled":true');
+    const toggle = tree.root.findByProps({ "aria-label": "展开工作区 已删除的工作区" });
+    expect(toggle.parent?.findAllByType("button")).toHaveLength(1);
   });
 
   test("工作区仍在列表且就绪时不显示不可用提示", async () => {
@@ -392,8 +390,9 @@ describe("会话目录分支的加载失败与空态", () => {
     });
     await expandFirstWorkspace(tree);
     const html = JSON.stringify(tree.toJSON());
-    // branch.error 为空，但工作区自身连接错误必须优先：否则用户无法区分「真没会话」和「读不到」。
-    expect(html).toContain("无法读取工作区目录");
+    // 工作区后端离线时展示运行入口，即使目录镜像为空。
+    expect(html).toContain("后端离线");
+    expect(html).toContain("管理后端");
   });
 
   test("节点缺 node_id 时显示可见错误卡，而不是走 React key 警告或无限递归", async () => {
@@ -478,19 +477,17 @@ describe("会话目录更新保持树行稳定", () => {
 
   test("会话图标显示展开状态，折叠与展开同步更新提示和子节点", async () => {
     const { tree } = await mountCatalog("session");
-    const toggle = () => tree.root.findByProps({ className: "session-resource-expand-toggle", "aria-expanded": true, "aria-label": "折叠会话 parent" });
-    expect(toggle().props.title).toBe("折叠会话 parent");
-    expect(toggle().findByType("span").props.className).toBe("codicon codicon-chevron-down");
+    const toggle = () => tree.root.findByProps({ "aria-label": "折叠会话 parent" });
+    expect(toggle().findByProps({ className: "codicon codicon-chevron-down" })).toBeDefined();
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(1);
-    expect(tree.root.findByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-stable` }).findByProps({ className: "session-resource-expand-toggle" }).props['aria-expanded']).toBe(false);
+    expect(tree.root.findByProps({ "aria-label": "展开会话 stable" }).props['aria-expanded']).toBe(false);
     await act(async () => toggle().props.onClick());
     const collapsed = tree.root.findByProps({ "aria-label": "展开会话 parent" });
     expect(collapsed.props["aria-expanded"]).toBe(false);
-    expect(collapsed.props.title).toBe("展开会话 parent");
-    expect(collapsed.findByType("span").props.className).toBe("codicon codicon-chevron-right");
+    expect(collapsed.findByProps({ className: "codicon codicon-chevron-right" })).toBeDefined();
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(0);
     await act(async () => collapsed.props.onClick());
-    expect(toggle().findByType("span").props.className).toBe("codicon codicon-chevron-down");
+    expect(toggle().findByProps({ className: "codicon codicon-chevron-down" })).toBeDefined();
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(1);
     act(() => tree.unmount());
   });
@@ -543,16 +540,37 @@ describe("会话目录更新保持树行稳定", () => {
     }
   });
 
-  test("首次展开保留加载提示，空结果返回后移除提示行", async () => {
+  test("首次展开会话在原行显示加载状态，空结果不插入子项", async () => {
     const deferred = createDeferredResult<Response>();
+    const items = [catalogNode("parent", "session"), catalogNode("stable", "session")];
+    let childReads = 0;
     const { tree } = await renderExplorer({
       nodes: [navigationNode(WORKSPACE_ID, "gw_1")], workspaces: [gatewayWorkspace(WORKSPACE_ID, "ready")],
-      branchResponse: () => deferred.promise,
+      catalogItems: items,
+      branchResponse: (parent, request) => {
+        if (parent === null) return catalogReadResponse(request, catalogPage(null, items));
+        childReads += 1;
+        return deferred.promise;
+      },
     });
     await expandFirstWorkspace(tree);
-    expect(JSON.stringify(tree.toJSON())).toContain("正在加载…");
-    await act(async () => deferred.release(apiSuccessResponse(catalogPage(null, []))));
-    expect(tree.root.findByProps({ role: "group" }).findAllByType("li")).toHaveLength(0);
+    const toggle = tree.root.findByProps({ "aria-label": "展开会话 parent" });
+    const item = toggle.parent!.parent!;
+    const stable = tree.root.findByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-stable` });
+    await act(async () => toggle.props.onClick());
+    expect(toggle.props["aria-expanded"]).toBe(true);
+    expect(toggle.props["aria-busy"]).toBe(true);
+    expect(toggle.findByProps({ className: "codicon codicon-loading codicon-modifier-spin" })).toBeDefined();
+    expect(item.findAllByProps({ className: "session-resource-state" })).toHaveLength(0);
+    expect(item.findAllByProps({ role: "treeitem" })).toHaveLength(1);
+    expect(tree.root.findByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-stable` })).toBe(stable);
+    await act(async () => deferred.release(apiSuccessResponse(catalogPage("parent", []))));
+    expect(toggle.props["aria-busy"]).toBeUndefined();
+    expect(item.findByProps({ role: "group" }).findAllByType("li")).toHaveLength(0);
+    act(() => toggle.props.onClick());
+    act(() => toggle.props.onClick());
+    expect(toggle.props["aria-busy"]).toBeUndefined();
+    expect(childReads).toBe(1);
     act(() => tree.unmount());
   });
 
@@ -627,122 +645,33 @@ describe("定位当前会话失败的错误归属", () => {
   });
 });
 
-describe("工作区错误提示合并与恢复", () => {
-  test("切换与目录失败在同一工作区合并，日志保留两个请求的详情", async () => {
-    const { tree, diagnostics } = await renderExplorer({
-      nodes: [navigationNode(WORKSPACE_ID, "目标工作区")],
-      workspaces: [gatewayWorkspace(WORKSPACE_ID, "ready")],
-      branchError: "请求超时: /api/v1/session-catalog/children",
-      onActivateWorkspace: async () => { throw new Error(`请求超时: /api/gateway/workspaces/${WORKSPACE_ID}/activate`); },
-    });
-    await expandFirstWorkspace(tree);
-    await act(async () => {
-      tree.root.findByProps({ className: "session-resource-label workspace-label" }).props.onClick();
-    });
-    expect(tree.root.findAllByProps({ role: "alert" })).toHaveLength(1);
-    expect(JSON.stringify(tree.toJSON())).toContain("切换工作区失败");
-    expect(JSON.stringify(tree.toJSON())).not.toContain("请求超时:");
-    viewDiagnostic(tree);
-    expect(diagnostics[0].title).toContain(WORKSPACE_ID);
-    expect(diagnostics[0].detail).toContain(`/api/gateway/workspaces/${WORKSPACE_ID}/activate`);
-    expect(diagnostics[0].detail).toContain("/api/v1/session-catalog/children");
-    act(() => tree.unmount());
+test("工作区行只展开和折叠，目录错误按工作区显示", async () => {
+  const activations: string[] = [];
+  const { tree, refresh } = await renderExplorer({
+    nodes: [navigationNode(WORKSPACE_ID, "甲"), navigationNode(OTHER_WORKSPACE_ID, "乙")],
+    workspaces: [gatewayWorkspace(WORKSPACE_ID, "ready"), gatewayWorkspace(OTHER_WORKSPACE_ID, "ready")],
+    branchError: "目录请求失败",
+    activeWorkspaceId: OTHER_WORKSPACE_ID,
+    onActivateWorkspace: async id => { activations.push(id); },
   });
-
-  test("目标未展开时切换失败仍可见，重试成功后清除提示", async () => {
-    let attempts = 0;
-    const { tree } = await renderExplorer({
-      nodes: [navigationNode(WORKSPACE_ID, "目标工作区")],
-      workspaces: [gatewayWorkspace(WORKSPACE_ID, "ready")],
-      onActivateWorkspace: async () => {
-        if (++attempts === 1) throw new Error("网络已断开");
-      },
-    });
+  try {
     await act(async () => {
-      tree.root.findByProps({ className: "session-resource-label workspace-label" }).props.onClick();
-    });
-    expect(tree.root.findAllByProps({ role: "alert" })).toHaveLength(1);
-    await act(async () => {
-      tree.root.findAllByType("button").find((button) => button.props.children === "重试切换")!.props.onClick();
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-    });
-    expect(attempts).toBe(2);
-    expect(tree.root.findAllByProps({ role: "alert" })).toHaveLength(0);
-    act(() => tree.unmount());
-  });
-
-  test("英文下重试切换失败保留激活入口，激活成功后目录失败改为只重读目录", async () => {
-    setLocaleResources("en", english);
-    const activations: string[] = [];
-    let catalogReads = 0;
-    const { tree } = await renderExplorer({
-      nodes: [navigationNode(WORKSPACE_ID, "用户保留的工作区名")],
-      workspaces: [gatewayWorkspace(WORKSPACE_ID, "ready")],
-      onActivateWorkspace: async (workspaceId) => {
-        activations.push(workspaceId);
-        if (activations.length < 3) throw new Error("原始激活诊断");
-      },
-      branchResponse: (parent, request) => ++catalogReads === 1
-        ? apiErrorResponse("原始目录诊断")
-        : catalogReadResponse(request, { revision: "catalog-3", catalog_revision: 3, parent_node_id: parent,
-          items: [], cursor: null, total: 0, consistency_warning: null }),
-    });
-    const press = async (label: string) => {
-      await act(async () => {
-        tree.root.findAllByType("button").find((button) => button.props.children === label)!.props.onClick();
-        await new Promise<void>((resolve) => setTimeout(resolve, 20));
-      });
-    };
-    try {
-      await act(async () => {
-        tree.root.findByProps({ className: "session-resource-label workspace-label" }).props.onClick();
-      });
-      expect(JSON.stringify(tree.toJSON())).toContain("Switching workspace failed");
-      expect(JSON.stringify(tree.toJSON())).toContain("用户保留的工作区名");
-      await press("Retry switch");
-      expect(activations).toEqual([WORKSPACE_KEY, WORKSPACE_KEY]);
-      expect(catalogReads).toBe(0);
-      expect(JSON.stringify(tree.toJSON())).toContain("Retry switch");
-
-      await press("Retry switch");
-      expect(activations).toEqual([WORKSPACE_KEY, WORKSPACE_KEY, WORKSPACE_KEY]);
-      expect(catalogReads).toBe(1);
-      expect(JSON.stringify(tree.toJSON())).toContain("Refreshing the session catalog failed");
-      expect(JSON.stringify(tree.toJSON())).not.toContain("Retry switch");
-
-      await press("Reload catalog");
-      expect(activations).toHaveLength(3);
-      expect(catalogReads).toBe(2);
-      expect(tree.root.findAllByProps({ role: "alert" })).toHaveLength(0);
-    } finally {
-      act(() => tree.unmount());
-    }
-  });
-
-  test("另一工作区的目录错误仍独立显示，刷新不叠加全局错误横幅", async () => {
-    const { tree, refresh } = await renderExplorer({
-      nodes: [navigationNode(WORKSPACE_ID, "甲"), navigationNode(OTHER_WORKSPACE_ID, "乙")],
-      workspaces: [gatewayWorkspace(WORKSPACE_ID, "ready"), gatewayWorkspace(OTHER_WORKSPACE_ID, "ready")],
-      branchError: "目录请求失败",
-      activeWorkspaceId: OTHER_WORKSPACE_ID,
-      onActivateWorkspace: async () => { throw new Error("切换请求失败"); },
-    });
-    await act(async () => {
-      const collapsedWorkspaces = tree.root.findAllByType("button").filter((button) =>
+      const collapsedWorkspaces = tree.root.findAllByType("button").filter(button =>
         String(button.props["aria-label"]).startsWith("展开工作区 "));
       for (const button of collapsedWorkspaces) button.props.onClick();
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     });
     await act(async () => {
-      tree.root.findAllByProps({ className: "session-resource-label workspace-label" })[0].props.onClick();
       refresh();
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     });
     expect(tree.root.findAllByProps({ role: "alert" })).toHaveLength(2);
-    const text = JSON.stringify(tree.toJSON());
-    expect(text).toContain("切换工作区失败");
-    expect(text).toContain("无法读取工作区目录");
-    expect(text).not.toContain("session-resource-error-card global session-resource-error");
+    expect(JSON.stringify(tree.toJSON())).not.toContain("session-resource-error-card global session-resource-error");
+    act(() => tree.root.findByProps({ "aria-label": "折叠工作区 甲" }).props.onClick());
+    expect(tree.root.findByProps({ "aria-label": "展开工作区 甲" }).props["aria-expanded"]).toBe(false);
+    expect(tree.root.findByProps({ "aria-label": "折叠工作区 乙" }).props["aria-expanded"]).toBe(true);
+    expect(activations).toEqual([]);
+  } finally {
     act(() => tree.unmount());
-  });
+  }
 });

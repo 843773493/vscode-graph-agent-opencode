@@ -7,13 +7,23 @@ import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 /** 当前编辑器把历史失败交给同一会话状态栏呈现。 */
 export const ThreadSystemNoticeContext = createContext<((notice: ThreadSystemNotice) => void) | null>(null);
 
-export function ThreadSystemNotices({ notices, onLocate, onPickModel, onInspectContext }: {
+export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onPickModel, onInspectContext }: {
   notices: readonly ThreadSystemNotice[];
+  onDismiss: (id: string) => void;
+  onClear: () => void;
   onLocate?: (location: TranscriptNodeKey) => void;
   onPickModel?: (anchor: HTMLButtonElement) => void;
   onInspectContext?: () => void;
 }) {
-  return <ul className="thread-system-notices">
+  const clearLabel = t("thread.status.clearNotices");
+  const dismissLabel = t("child.dismiss");
+  return <>
+    <div className="thread-status-list-actions">
+      <button type="button" className="composer-status-icon" aria-label={clearLabel} title={clearLabel} onClick={onClear}>
+        <span className="codicon codicon-clear-all" aria-hidden="true" />
+      </button>
+    </div>
+    <ul className="thread-system-notices">
     {notices.map(notice => {
       const value = notice.details?.context_budget;
       const budget = value && typeof value === "object" ? value as Record<string, unknown> : null;
@@ -21,9 +31,13 @@ export function ThreadSystemNotices({ notices, onLocate, onPickModel, onInspectC
       const available = budget?.input_budget_tokens;
       const hasBudget = typeof input === "number" && typeof available === "number";
       const location = notice.location;
-      return <li key={notice.kind} className="thread-system-notice">
-        <strong>{t(hasBudget ? "thread.status.contextBlocked" : notice.kind === "submission"
-          ? "thread.status.sendBlocked" : "chat.status.turnFailed")}</strong>
+      return <li key={notice.id} className="thread-system-notice">
+        <div className="thread-system-notice-heading">
+          <strong>{t(hasBudget ? "thread.status.contextBlocked" : notice.kind === "submission"
+            ? "thread.status.sendBlocked" : "chat.status.turnFailed")}</strong>
+          <button type="button" className="composer-status-icon" aria-label={dismissLabel} title={dismissLabel}
+            onClick={() => onDismiss(notice.id)}><span className="codicon codicon-close" aria-hidden="true" /></button>
+        </div>
         {hasBudget ? <>
           <dl>
             <div><dt>{t(budget?.scope === "retained" ? "thread.status.retainedInput" : "thread.status.requestInput")}</dt>
@@ -45,5 +59,6 @@ export function ThreadSystemNotices({ notices, onLocate, onPickModel, onInspectC
         </div> : null}
       </li>;
     })}
-  </ul>;
+    </ul>
+  </>;
 }

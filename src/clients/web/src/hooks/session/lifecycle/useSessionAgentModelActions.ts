@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { getThreadSelection, updateThreadSelection } from "../../../api";
+import { mergeThreadSelection } from "../../../state/session/sessions";
 import { UnconfirmedPlanSelectionError } from "../../../state/modelPicker";
 import type { ThreadSelectionDTO, ThreadSelectionUpdateRequest } from "../../../types/backend";
 import { errorMessage } from "../../../utils/errorMessage";
@@ -15,8 +16,9 @@ export function useSessionAgentModelActions(context: SessionLifecycleContext) {
       setState(previous => {
         const current = previous.threadSelection;
         if (previous.currentSessionWorkspaceId !== workspace || current?.thread_id !== thread
-          || current.session_id !== session || current.revision >= selection.revision) return previous;
-        return { ...previous, threadSelection: selection };
+          || current.session_id !== session) return previous;
+        const next = mergeThreadSelection(current, selection);
+        return next === current ? previous : { ...previous, threadSelection: next };
       });
     };
     const refresh = async () => apply(await getThreadSelection(apiPort, workspace, session, thread));

@@ -142,6 +142,7 @@ class WorkspaceLifespan:
         self._steps: deque[tuple[str, CloseAction]] = deque([
             ("search.close", container.workspace_search_service.aclose),
             ("navigation_operations.stop", container.session_catalog_service.operations.stop),
+            ("thread_archives.close", container.session_service.close_thread_archives),
             ("jobs.close_admission", partial(_drain_workspace_jobs, container)),
             ("jobs.drain_finalizations", container.job_service.drain_finalizations),
             ("persistent_tasks.stop", container.persistent_task_runtime.stop),
@@ -156,6 +157,7 @@ class WorkspaceLifespan:
             ("background_tasks.stop", container.background_task_registry.stop),
             ("team_fanout.stop", container.team_fanout_service.stop),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
+            ("compaction_policy.close", container.summarization_compactor.close),
             ("resource_platform.close", container.resource_platform.close),
             ("tool_test.shutdown", container.tool_test_service.shutdown),
             ("trace_recorder.stop", container.trace_event_recorder.stop),
@@ -478,8 +480,15 @@ class WorkspaceLifespan:
                 await container.runtime_source_dispatcher.start()
             with _workspace_startup_stage(container, "persistent_task_runtime.start"):
                 await container.persistent_task_runtime.start()
+                await container.session_context_fork_service.recover_fork_tasks()
             with _workspace_startup_stage(container, "terminal_completion_notification_service.start"):
                 await container.terminal_completion_notification_service.start()
+            with _workspace_startup_stage(container, "job_service.start_restored_executions"):
+                resumed = await container.job_service.start_restored_executions()
+            if resumed:
+                logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
+            with _workspace_startup_stage(container, "thread_archives.recover"):
+                await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
             logger.info(
@@ -487,10 +496,6 @@ class WorkspaceLifespan:
                 container.workspace_id,
                 operations.worker_state,
             )
-            with _workspace_startup_stage(container, "job_service.start_restored_executions"):
-                resumed = await container.job_service.start_restored_executions()
-            if resumed:
-                logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
             interval_ms = 3_600_000
             start_maintenance(
                 [
@@ -513,6 +518,10 @@ class WorkspaceLifespan:
                     MaintenanceTask(
                         "workspace-context-plan-detail-prune", interval_ms, False,
                         partial(_prune_context_plan_details, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-compaction-policy-prune", interval_ms, False,
+                        container.summarization_compactor.prune_policy,
                     ),
                     MaintenanceTask(
                         "browser-orphan-sweep", 1000, True,

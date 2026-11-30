@@ -108,7 +108,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
             })))
             try:
                 await asyncio.wait_for(entered.wait(), 5)
-                assert jobs._session_preparations == {session_id: 2 if stage == "job" else 1}
+                assert sum(jobs._preparations.values()) == (2 if stage == "job" else 1)
                 assert jobs._jobs == {}
                 # 只缩短本次观察预算，不推进全局时钟或取消原关闭执行。
                 monkeypatch.setattr(backend_lifecycle, "timeout", lambda seconds: asyncio.timeout(0.1))
@@ -131,7 +131,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
                 assert owner.session_catalog.resolver.catalog_store.connection is not None
                 assert owner.attachment_blob_store._catalog.connection is not None
                 assert not request.done()
-                assert jobs._session_preparations == {session_id: 2 if stage == "job" else 1}
+                assert sum(jobs._preparations.values()) == (2 if stage == "job" else 1)
                 rejected = await client.post(base + f"/sessions/{session_id}/messages", json=with_message_run_operation_id({
                     "message": {"content": "关闭后拒绝的新输入"}, "run": {},
                 }))
@@ -147,7 +147,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
             assert result.status_code == (200 if stage == "job" else 503), result.text
             assert result.headers["X-Request-ID"] == result.json()["request_id"]
             assert backend._close_owner is close_owner and close_owner.done()
-            assert jobs._session_preparations == {}
+            assert jobs._preparations == {}
             if stage == "job":
                 job, = jobs._jobs.values()
                 assert job.status == JobStatus.cancelled

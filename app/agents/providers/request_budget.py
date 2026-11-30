@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from langchain_core.messages import SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
 
-from app.domain.context_compaction import InputTokenEstimate
+from app.agents.provider_api_mode import ApiProtocol
+from app.agents.providers.request_parameters import output_token_reservation
+from app.domain.context_compaction import InputTokenEstimate, ModelCapacity
+from app.domain.itemized.hashing import sha256_jcs
+
+if TYPE_CHECKING:
+    from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 
 # 三种协议实际携带模型输入的字段；model、stream、输出长度等不是输入正文。
 _INPUT_FIELDS = frozenset({
@@ -20,6 +27,67 @@ _OPAQUE_BLOCKS = frozenset({
     "input_video", "file", "input_file", "item_reference",
     "redacted_thinking",
 })
+
+
+def sealed_canonical_token_evidence(
+    snapshot: ContextAssemblySnapshot, *, excluded_item_ids: frozenset[str],
+) -> dict[str, int] | None:
+    """从既有 seal 提取可比较的 canonical 投影及文本估算，不读历史正文。
+
+    身份保留 Provider profile、来源 Item 及实际封存投影，忽略采用后会改变的
+    ordinal。数值沿用请求预算的近似计数，不表示供应商缓存命中或精确 token。
+    无 seal、不可解释投影或媒体未知时整体报告 unknown，不能把未知当零。
+    """
+    binding = snapshot.seal_binding
+    if binding is None:
+        return None
+    evidence: dict[str, int] = {}
+    for frame in binding.prefix.state.frames:
+        if any(ref.ref_type != "canonical_item" for ref in frame.item_refs):
+            continue
+        content = frame.content
+        if not isinstance(content, Mapping):
+            return None
+        item_ids = content.get("item_ids")
+        message = content.get("message")
+        if not isinstance(item_ids, list) or not all(isinstance(item, str) for item in item_ids):
+            return None
+        if excluded_item_ids.intersection(item_ids):
+            continue
+        data = message.get("data") if isinstance(message, Mapping) else None
+        if not isinstance(data, Mapping):
+            return None
+        estimate = estimate_wire_input({"messages": [{
+            "role": frame.role,
+            **{key: data[key] for key in ("content", "tool_calls", "tool_call_id", "name") if key in data},
+        }]})
+        if estimate.input_tokens is None:
+            return None
+        projection_hash = sha256_jcs({
+            "schema": "compaction-canonical-projection:v1",
+            "provider_profile": frame.provider_profile,
+            "role": frame.role,
+            "payload_kind": frame.payload_kind,
+            "content": content,
+        })
+        evidence[projection_hash] = estimate.input_tokens
+    return evidence
+
+
+def request_capacity(
+    profile: Mapping[str, object], parameters: Mapping[str, object], *,
+    protocol: ApiProtocol, summary: bool = False,
+) -> ModelCapacity:
+    """请求输出参数和摘要内部规划分开；未知上限不能由上下文窗口推导。"""
+    reservation = output_token_reservation(parameters, protocol=protocol)
+    if summary and reservation is None:
+        hard_limit = profile.get("max_output_tokens")
+        if type(hard_limit) is int and hard_limit > 0:
+            reservation = min(16384, hard_limit)
+    return ModelCapacity(
+        max_input_tokens=profile.get("max_input_tokens"), context_window=profile.get("context_window"),
+        output_reservation_tokens=reservation,
+    )
 
 
 def estimate_wire_input(wire_request: Mapping[str, object]) -> InputTokenEstimate:

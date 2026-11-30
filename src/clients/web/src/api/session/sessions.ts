@@ -8,6 +8,7 @@ import type {
   CursorPage,
   Session,
   SessionCompactResult,
+  SessionForkOrigin,
   SessionForkRequest,
   SessionForkResult,
   SessionForkSourcePoint,
@@ -23,12 +24,13 @@ import {
   normalizePageResult,
   requestJson,
   unwrapApiData,
+  unwrapApiDataOrNull,
   workspaceHeader,
 } from "../http";
 
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
-import type { SessionCreateRequest, SessionCreatedDTO, TeamEventDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, SessionCreateRequest, SessionCreatedDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 
 export type CreatedSession = Session & { initial_thread_selection: ThreadSelectionDTO };
 export type SessionCreationOptions = Pick<SessionCreateRequest, "agent_id" | "operation_id">;
@@ -181,6 +183,16 @@ export async function listChildThreads(
   );
 }
 
+export async function createSessionTeam(
+  port: number, workspaceId: string, sessionId: string, payload: TeamCreateRequest,
+): Promise<TeamBoardDTO> {
+  return unwrapApiData(await requestJson<APIResponse<TeamBoardDTO>>(
+    port,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams`,
+    { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload) },
+  ));
+}
+
 export async function changeChildThreadMembership(
   port: number, workspaceId: string, sessionId: string, threadId: string,
   teamId: string, action: "join" | "leave",
@@ -285,6 +297,20 @@ export async function getSessionForkSourcePoint(
   ));
 }
 
+export async function getSessionForkOrigin(workspaceId: string, sessionId: string, threadId: string, signal?: AbortSignal) {
+  return unwrapApiDataOrNull(await requestJson<APIResponse<SessionForkOrigin | null>>(
+    0, `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/fork-origin`,
+    { headers: workspaceHeader(workspaceId), signal },
+  ));
+}
+
+export async function retrySessionForkTasks(workspaceId: string, sessionId: string, threadId: string) {
+  return unwrapApiData(await requestJson<APIResponse<Record<string, string>>>(
+    0, `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/fork-task-retry`,
+    { method: "POST", headers: workspaceHeader(workspaceId) },
+  ));
+}
+
 function parseThreadSelection(value: unknown, sessionId: string, threadId: string): ThreadSelectionDTO {
   const selection = value as Partial<ThreadSelectionDTO> | null;
   if (!selection || selection.session_id !== sessionId || selection.thread_id !== threadId
@@ -312,12 +338,40 @@ export async function updateThreadSelection(port: number, workspaceId: string, s
   return parseThreadSelection(data, sessionId, threadId);
 }
 
+export async function listThreadDirectory(port: number, workspaceId: string, sessionId: string, options: {
+  query?: string; cursor?: string; recent?: readonly string[]; limit?: number;
+  scope?: "active" | "archived" | "all"; signal?: AbortSignal;
+} = {}): Promise<SessionThreadDirectoryDTO> {
+  const params = new URLSearchParams({ limit: String(options.limit ?? 24), scope: options.scope ?? "active" });
+  if (options.query) params.set("query", options.query);
+  if (options.cursor) params.set("cursor", options.cursor);
+  for (const id of options.recent ?? []) params.append("recent", id);
+  const page = unwrapApiData(await requestJson<APIResponse<SessionThreadDirectoryDTO>>(port,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/thread-directory?${params}`,
+    { headers: workspaceHeader(workspaceId), signal: options.signal }));
+  if ([...page.items, ...page.recent].some(row => row.session_id !== sessionId)) {
+    throw new Error("Thread 目录响应不属于请求会话");
+  }
+  return page;
+}
+
+export async function setThreadArchived(port: number, workspaceId: string, sessionId: string, threadId: string,
+  payload: ThreadArchiveRequest) {
+  const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/archival`;
+  const data = unwrapApiData(await requestJson<APIResponse<ThreadArchiveResultDTO>>(port, path,
+    { method: "PUT", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload) }));
+  if (data.operation?.operation_id !== payload.operation_id) {
+    throw new RealtimeProtocolError("Thread 归档回执不属于当前操作");
+  }
+  return { selection: parseThreadSelection(data.selection, sessionId, threadId), operation: data.operation };
+}
+
 export function observeThreadSelection(port: number, workspaceId: string, sessionId: string, threadId: string,
-  signal: AbortSignal, apply: (selection: ThreadSelectionDTO) => void) {
+  signal: AbortSignal, apply: (selection: ThreadSelectionDTO) => void, onDisconnected?: () => void) {
   return consumeRealtimeSubscription(port, () => ({
     path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads/events?${new URLSearchParams({ thread_id: threadId })}`,
     headers: workspaceHeader(workspaceId),
-  }), { signal, events: { thread_selection: defineRealtimeEvent(
+  }), { signal, onDisconnected, events: { thread_selection: defineRealtimeEvent(
     data => parseThreadSelection(data, sessionId, threadId),
     apply,
   ) } });

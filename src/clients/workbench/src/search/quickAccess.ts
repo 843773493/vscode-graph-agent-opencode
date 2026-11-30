@@ -33,12 +33,11 @@ import { GotoSymbolQuickAccessProvider } from '../../upstream/src/vs/workbench/c
 import { getCodeEditor } from '../../upstream/src/vs/editor/browser/editorBrowser.js';
 import { IQuickChatService } from '../../upstream/src/vs/workbench/contrib/chat/browser/chat.js';
 import { ASK_QUICK_QUESTION_ACTION_ID } from '../../upstream/src/vs/workbench/contrib/chat/browser/actions/chatQuickInputActions.js';
-import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { isSessionUnavailableError, listThreadDirectory } from '../../../web/src/api/session/sessions.js';
 import { gateway } from '../agentApi.js';
-import { workspaceContext } from '../workspaceContext.js';
 import { ThreadInput } from '../threadInput.js';
-import { captureSearchOwner, createSearchRootLoader, type loadSearchRoots, type SearchInvocationOptions } from './target.js';
+import { bindSearchInvocation, captureSearchOwner, createSearchRootLoader, handoffSearchInput, SearchInvocation, type loadSearchRoots, type SearchInvocationOptions } from './target.js';
 import { editorResourceOwner, rankResourcePicks, sameSearchOwner, type ResourcePick } from './quickAccessPicks.js';
 import { searchCategoryLabel, type NameSearchCategory, type ContentSearchCategory, type SearchCategory } from './quickAccessQuery.js';
 import { queryFederatedSearchBranches } from './quickAccessFederation.js';
@@ -80,10 +79,13 @@ interface AccessRun {
   globalPicks?: { items: Pick<ResourcePick>[]; active: ResourcePick };
   symbolMode?: boolean;
   token: CancellationToken;
+  signal: AbortSignal;
   query?: { disposables: DisposableStore; busy: boolean; publish?: () => void };
   restoreId?: string;
   publishing?: boolean;
   invalidated?: boolean;
+  invocation: SearchInvocation;
+  visibleRecentThreads?: Promise<ReadonlySet<string>>;
 }
 interface AccessOptions extends IAnythingQuickAccessProviderRunOptions, SearchInvocationOptions {
   contentCategories?: readonly ContentSearchCategory[];
@@ -129,7 +131,8 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     const rootAbort = new AbortController();
     lifetime.add(access.token.onCancellationRequested(() => rootAbort.abort()));
     lifetime.add(toDisposable(() => rootAbort.abort()));
-    const run: AccessRun = { picker, token: access.token, group: options.searchGroup ?? this.groups.activeGroup.id, owners: [], editorState, options, cache: {},
+    options.searchInvocation ??= new SearchInvocation();
+    const run: AccessRun = { picker, invocation: options.searchInvocation, token: access.token, signal: rootAbort.signal, group: options.searchGroup ?? this.groups.activeGroup.id, owners: [], editorState, options, cache: {},
       loadRoots: createSearchRootLoader(rootAbort.signal),
       restoreId: options.searchRestore?.query === picker.value ? options.searchRestore.activeId : undefined };
     // Controller 在 provide 之后才 show，不能等异步请求后再读取焦点。
@@ -143,7 +146,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     }
     this.run = run;
     // 已接受的符号仍由原 resolver 完成；所有列表查询另由 query／Picker 释放。
-    lifetime.add(toDisposable(() => access.dispose(picker.selectedItems.length === 0)));
+    lifetime.add(toDisposable(() => access.dispose(true)));
     lifetime.add(toDisposable(() => run.query?.disposables.dispose()));
     lifetime.add(toDisposable(() => { picker.busy = false; }));
     const invalidate = () => {
@@ -155,7 +158,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       picker.items = [{ id: 'identity-invalidated', label: t('quickAccess.identityChangedReopen') }];
       picker.busy = false;
     };
-    this.watchIdentity(lifetime, invalidate);
+    bindSearchInvocation(options, lifetime, invalidate);
     picker.placeholder = options.placeholder ?? (this.contentMode
       ? t('quickAccess.contentPlaceholder', options.contentCategories?.map(searchCategoryLabel).join(t('quickAccess.listSeparator')) || t('quickAccess.chooseCategories'), run.owners.map(owner => owner.workspaceId).join(t('quickAccess.listSeparator')))
       : options.filesOnly ? t('quickAccess.findFiles') : t('quickAccess.findPlaceholder', this.category ? searchCategoryLabel(this.category) : t('quickAccess.defaultCategories'), run.owners.map(owner => owner.workspaceId).join(t('quickAccess.listSeparator')) || t('quickAccess.chooseWorkspace')));
@@ -215,7 +218,10 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       const picks = run.options.filter ? items.filter(run.options.filter) : items;
       return run.picker.canSelectMany ? picks.map(item => item.type === 'separator' ? item : { ...item, pickable: !!item.resource }) : picks;
     };
-    if (run.picker.quickNavigate) return accepted(this.recent(run, filter));
+    if (run.picker.quickNavigate) {
+      const recent = this.recent(run, filter);
+      return recent.pending ? recent.pending.then(accepted) : accepted(recent.items);
+    }
     const active = run.picker.activeItems[0];
     if (!run.symbolMode && active?.resource) run.globalPicks = { items: [...run.picker.items], active };
     const global = run.globalPicks?.active;
@@ -239,10 +245,13 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     run.query = undefined;
     const extras = (run.options.additionPicks ?? []).flatMap((pick, index): Pick<ResourcePick>[] => pick.type === 'separator'
       ? [pick] : rankResourcePicks([{ ...pick, id: `addition-${index}` }], filter, run.cache));
-    const recent = this.contentMode ? [] : this.recent(run, filter);
-    const fast = accepted([...extras, ...(!filter && run.options.includeHelp ? this.help(run) : []),
+    const initial = [...extras, ...(!filter && run.options.includeHelp ? this.help(run) : [])];
+    const withRecent = (recent: ResourcePick[]) => accepted([...initial,
       ...(recent.length ? [{ type: 'separator' as const, label: t('quickAccess.recent') }, ...recent] : [])]);
-    if (!filter && !run.options.filesOnly && !run.options.fileSearchDelegate && !this.contentMode) return fast;
+    if (!filter && !run.options.filesOnly && !run.options.fileSearchDelegate && !this.contentMode) {
+      const recent = this.recent(run, filter);
+      return recent.pending ? recent.pending.then(withRecent) : withRecent(recent.items);
+    }
     if (openLink) {
       return accepted([{ id: 'link:' + filter, label: t('quickAccess.openLink'), description: filter,
         accept: (mods, event) => {
@@ -255,9 +264,11 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
               editorOptions: { sourceGroup: run.group, pinned: mods.ctrlCmd || event.inBackground || this.openPinned(), preserveFocus: event.inBackground } };
             await this.opener.open(filter, options);
           };
-          this.report(open());
+          return this.report(open());
         } }]);
     }
+    const recent = this.recent(run, filter);
+    let fast = withRecent(recent.items);
     if (run.options.fileSearchDelegate) {
       const alive = () => !token.isCancellationRequested && this.run === run;
       run.picker.busy = true;
@@ -275,7 +286,8 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
 
     const categories: readonly SearchCategory[] = this.contentMode ? run.options.contentCategories! : this.category ? [this.category]
       : run.options.filesOnly || run.options.handleAccept ? ['文件'] : ['会话', 'Thread', '文件'];
-    const seen = new Set(recent.map(pick => pick.id));
+    const seen = new Set<string>();
+    for (const pick of recent.items) seen.add(pick.id);
     // 文件名查询在追加行列／符号时仍是同一次查询；只有新名称或浮层结束才释放其续查操作。
     const queryDisposables = new DisposableStore(), queryCancellation = new CancellationTokenSource(run.token);
     queryDisposables.add(toDisposable(() => queryCancellation.dispose(true)));
@@ -298,6 +310,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
         items.push({ type: 'separator', label: searchCategoryLabel(category) });
         for (const branch of branches.filter(branch => branch.category === category)) {
           items.push(...branch.picks.filter(pick => !seen.has(pick.id)), branch.status);
+          if (branch.requestFailure) items.push(branch.requestFailure);
         }
       }
       if (includeSymbols && !run.range) items.push({ type: 'separator', label: t('quickAccess.workspaceSymbols') }, ...symbolPicks);
@@ -311,6 +324,12 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       else if (!updates.isScheduled()) updates.schedule();
     };
     query.publish = () => { updates.cancel(); publish(); };
+    if (recent.pending) void recent.pending.then(recent => {
+      if (!queryAlive()) return;
+      for (const pick of recent) seen.add(pick.id);
+      fast = withRecent(recent);
+      refresh();
+    });
     const search = () => {
       branches = queryFederatedSearchBranches(run.owners, categories, filter, queryDisposables, queryCancellation.token, run.cache,
         (item, owner) => item.kind === 'resource' ? this.resourcePick(run, item.resource, item.description, item.title, item.detail, undefined, item.message, item.trace, { uri: item.uri, owner })
@@ -330,7 +349,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
             id: pick.symbol ? `workspace-symbol:${JSON.stringify([pick.symbol.location.uri.toString(), pick.symbol.location.range, pick.symbol.name, pick.symbol.kind, pick.symbol.containerName])}`
               : `workspace-symbol-status:${index}:${pick.description ?? pick.label}` }));
           refresh();
-        }, { skipLocal: true, sourceGroup: run.group, openToken: run.token });
+        }, { skipLocal: true, sourceGroup: run.group, openToken: run.invocation.token, invocation: run.invocation });
       }
     };
     // 打开时已给定查询就立即发出；后续键入沿原 Anything 的延迟合并连续输入。
@@ -360,29 +379,23 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
   private async chooseContentCategories(run: AccessRun, initial = run.options.contentCategories ?? []): Promise<void> {
     this.assertAccess(run);
     const query = run.picker.value, activeId = run.picker.activeItems[0]?.id;
-    const lifetime = new DisposableStore(), cancellation = new CancellationTokenSource();
-    this.watchIdentity(lifetime, () => { run.invalidated = true; cancellation.cancel(); });
-    let selected: ContentSearchCategory[] | undefined;
-    try {
+    await handoffSearchInput(run.invocation, this.quickInput, async token => {
       const result = await this.quickInput.pick(contentChoices.map(choice => ({ id: choice.id, category: choice.category,
         label: searchCategoryLabel(choice.category), description: t(choice.descriptionKey), picked: initial.includes(choice.category) })), {
         canPickMany: true, title: t('quickAccess.chooseContentCategories'), placeHolder: t('quickAccess.contentSelectionHint'),
-      }, cancellation.token);
-      this.assertAccess(run);
+      }, token);
       if (result) {
         if (!result.length) throw new Error(t('quickAccess.requireContentCategory'));
-        selected = result.map(choice => choice.category);
+        return result.map(choice => choice.category);
       }
-    } finally {
-      lifetime.dispose(); cancellation.dispose();
-      if (!run.invalidated && !this.quickInput.currentQuickInput) {
+      return undefined;
+    }, selected => {
         const providerOptions: AccessOptions = {
           ...run.options, contentCategories: selected ?? run.options.contentCategories, searchOwners: run.owners, searchGroup: run.group,
           searchRestore: selected ? undefined : { query, activeId },
         };
         this.quickInput.quickAccess.show(query, { preserveValue: true, providerOptions });
-      }
-    }
+    });
   }
 
   private failure(category: string, label: string, error: unknown): ResourcePick {
@@ -424,8 +437,8 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     } finally { run.picker.keepScrollPosition = keep; run.publishing = false; }
   }
 
-  private recent(run: AccessRun, filter: string): ResourcePick[] {
-    if (this.category === '会话' || run.options.filesOnly || this.configuration.getValue<boolean>('search.quickOpen.includeHistory') === false) return [];
+  private recent(run: AccessRun, filter: string): { items: ResourcePick[]; pending?: Promise<ResourcePick[]> } {
+    if (this.contentMode || this.category === '会话' || run.options.filesOnly || this.configuration.getValue<boolean>('search.quickOpen.includeHistory') === false) return { items: [] };
     const picks = new Map<string, ResourcePick>();
     for (const editor of this.history.getHistory()) {
       const resource = editor.resource;
@@ -439,8 +452,44 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
         isEditorInput(editor) ? editor.getName() : editor.label, undefined, editor);
       if (!picks.has(pick.id)) picks.set(pick.id, pick);
     }
-    return rankResourcePicks([...picks.values()], filter, run.cache,
+    const items = [...picks.values()], threads = items.filter(pick => pick.resource?.scheme === 'boxteam-thread');
+    const rank = (items: ResourcePick[]) => rankResourcePicks(items, filter, run.cache,
       this.configuration.getValue<string>('search.quickOpen.history.filterSortOrder') === 'recency');
+    // 文件与来源沿原历史同步展示；只有 Thread 等待权威可见性确认。
+    if (!threads.length) return { items: rank(items) };
+    run.visibleRecentThreads ??= this.confirmRecentThreads(run, threads.slice(0, 12));
+    return { items: rank(items.filter(pick => pick.resource?.scheme !== 'boxteam-thread')),
+      pending: run.visibleRecentThreads.then(visible => rank(items.filter(pick => pick.resource?.scheme !== 'boxteam-thread' || visible.has(pick.id)))) };
+  }
+
+  private async confirmRecentThreads(run: AccessRun, picks: readonly ResourcePick[]): Promise<ReadonlySet<string>> {
+    const groups = new Map<string, { workspaceKey: string; sessionId: string; threads: Map<string, string> }>();
+    for (const pick of picks) {
+      const owner = pick.editor instanceof ThreadInput ? pick.editor.owner : ThreadInput.ownerFromResource(pick.resource!);
+      const workspaceKey = gatewayWorkspaceKey(owner);
+      const key = JSON.stringify([workspaceKey, owner.sessionId]);
+      const group = groups.get(key) ?? { workspaceKey, sessionId: owner.sessionId, threads: new Map() };
+      group.threads.set(owner.threadId, pick.id);
+      groups.set(key, group);
+    }
+    const visible = new Set<string>();
+    await Promise.all([...groups.values()].map(async ({ workspaceKey, sessionId, threads }) => {
+      try {
+        const page = await listThreadDirectory(0, workspaceKey, sessionId, {
+          recent: [...threads.keys()], limit: 1, signal: run.signal,
+        });
+        for (const thread of page.recent) {
+          const id = threads.get(thread.thread_id);
+          if (id) visible.add(id);
+        }
+      } catch (error) {
+        if (run.signal.aborted) return;
+        // 权威不存在时仍沿原删除历史入口解释原因并允许移除。
+        if (isSessionUnavailableError(error)) for (const id of threads.values()) visible.add(id);
+        else this.notifications.error(errorSummary(error));
+      }
+    }));
+    return visible;
   }
 
   private resourcePick(run: AccessRun, resource: URI, description?: string, title = basename(resource), detail?: string,
@@ -539,19 +588,11 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
   private async chooseScope(run: AccessRun): Promise<void> {
     this.assertAccess(run);
     const query = run.picker.value, activeId = run.picker.activeItems[0]?.id;
-    const lifetime = new DisposableStore(), cancellation = new CancellationTokenSource();
-    this.watchIdentity(lifetime, () => { run.invalidated = true; cancellation.cancel(); });
-    let selected: WorkspaceOwner[] | undefined;
-    try { selected = await chooseSearchOwners(this.quickInput, run.owners, cancellation.token); this.assertAccess(run); }
-    finally {
-      lifetime.dispose(); cancellation.dispose();
-      // 新的独立 Quick Input 已经打开时，不抢回焦点或改写其查询。
-      if (!run.invalidated && !this.quickInput.currentQuickInput) {
+    await handoffSearchInput(run.invocation, this.quickInput, token => chooseSearchOwners(this.quickInput, run.owners, token), selected => {
         const providerOptions: AccessOptions = { ...run.options, searchGroup: run.group, searchOwners: selected ?? run.owners,
           searchRestore: selected ? undefined : { query, activeId } };
         this.quickInput.quickAccess.show(query, { preserveValue: true, providerOptions });
-      }
-    }
+    });
   }
 
   private openPinned(): boolean {
@@ -565,45 +606,42 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       tooltip: t(down ? 'workbench.fileMenu.openBelow' : 'quickAccess.openToSide') };
   }
 
-  private watchIdentity(lifetime: DisposableStore, invalidate: () => void): void {
-    lifetime.add(toDisposable(onGatewayTokenInvalidated(0, invalidate)));
-    const gatewayId = workspaceContext.getSnapshot().gatewayId;
-    lifetime.add(toDisposable(workspaceContext.subscribe(() => {
-      const current = workspaceContext.getSnapshot().gatewayId;
-      if (gatewayId && current !== gatewayId) invalidate();
-    })));
-  }
-
   private assertAccess(run: AccessRun): void {
-    if (run.invalidated) throw new Error(t('quickAccess.identityChangedSelect'));
+    run.invocation.assert();
   }
 
   private async openResource(run: AccessRun, uri: string, owner: WorkspaceOwner, title: string, mods: IKeyMods, background: boolean, side: boolean, location?: ResourceOpenOptions['editorOptions']): Promise<void> {
+    return run.invocation.run(async () => {
     this.assertAccess(run);
     const openToSide = side || mods.alt || this.openPinned() && mods.ctrlCmd;
+    const options: ResourceOpenOptions = { fromUserGesture: true, boxteamResourceOwner: { ...owner }, boxteamResourceLabel: title,
+      openToSide,
+      editorOptions: { ...location, sourceGroup: run.group, pinned: mods.ctrlCmd || background || this.openPinned(), preserveFocus: background } };
     if (openToSide) {
       await run.editorState.restore();
       this.assertAccess(run);
     }
     // 搜索只交原 owner 的公开地址与独立位置；解析、路由及精确 Thread 归原 Opener。
-    const options: ResourceOpenOptions = { fromUserGesture: true, boxteamResourceOwner: owner, boxteamResourceLabel: title,
-      openToSide,
-      editorOptions: { ...location, sourceGroup: run.group, pinned: mods.ctrlCmd || background || this.openPinned(), preserveFocus: background } };
+    if (!this.groups.getGroup(run.group)) throw new Error(t('quickAccess.invokingGroupClosed'));
     await this.opener.open(uri, options);
+    });
   }
 
   private async open(run: AccessRun, editor: EditorInput | IResourceEditorInput, mods: IKeyMods, background: boolean, side = false, selection?: IRange): Promise<void> {
+    return run.invocation.run(async () => {
     this.assertAccess(run);
     if (!this.groups.getGroup(run.group)) throw new Error(t('quickAccess.invokingGroupClosed'));
     const group = side || mods.alt || this.openPinned() && mods.ctrlCmd ? SIDE_GROUP : ACTIVE_GROUP;
+    const options = { sourceGroup: run.group, pinned: mods.ctrlCmd || background || this.openPinned(), preserveFocus: background,
+      selection: editor.resource?.scheme === 'boxteam-thread' ? undefined : selection ?? run.range };
     if (group === SIDE_GROUP) {
       await run.editorState.restore();
       this.assertAccess(run);
     }
-    const options = { sourceGroup: run.group, pinned: mods.ctrlCmd || background || this.openPinned(), preserveFocus: background,
-      selection: editor.resource?.scheme === 'boxteam-thread' ? undefined : selection ?? run.range };
+    if (!this.groups.getGroup(run.group)) throw new Error(t('quickAccess.invokingGroupClosed'));
     if (isEditorInput(editor)) await this.editors.openEditor(editor, options, group);
     else await this.editors.openEditor({ ...editor, options: { ...editor.options, ...options } }, group);
+    });
   }
 
   private help(run: AccessRun): ResourcePick[] {
@@ -624,7 +662,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     return picks.sort((left, right) => left.order - right.order);
   }
 
-  private report(operation: Promise<unknown>): void { void operation.catch(error => this.notifications.error(error)); }
+  private report(operation: Promise<unknown>): Promise<unknown> { return operation.catch(error => this.notifications.error(error)); }
 }
 
 export function selectDefaultSearchDescriptor(descriptor: IQuickAccessProviderDescriptor): IQuickAccessProviderDescriptor {

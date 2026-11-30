@@ -1,3 +1,8 @@
+import { Action2, registerAction2 } from '../upstream/src/vs/platform/actions/common/actions.js';
+import { ContextKeyExpr } from '../upstream/src/vs/platform/contextkey/common/contextkey.js';
+import type { ServicesAccessor } from '../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { IEditorService } from '../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { t } from '../../shared/core/i18n/index.js';
 import { Registry } from '../upstream/src/vs/platform/registry/common/platform.js';
 import { SyncDescriptor } from '../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../upstream/src/vs/workbench/browser/editor.js';
@@ -33,3 +38,16 @@ class ThreadEditorContribution extends Disposable {
 }
 registerWorkbenchContribution2('boxteam.threadEditor', ThreadEditorContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2('boxteam.threadOutline', ThreadOutlineCreator, WorkbenchPhase.BlockRestore);
+
+registerAction2(class extends Action2 {
+  constructor() {
+    super({ id: 'boxteam.thread.switch', f1: true,
+      title: { value: t('thread.host.selectThread'), original: 'Switch thread in this session' },
+      precondition: ContextKeyExpr.equals('activeEditor', ThreadInput.ID),
+    });
+  }
+  run(accessor: ServicesAccessor): void {
+    const pane = accessor.get(IEditorService).activeEditorPane;
+    if (pane instanceof ThreadPane) pane.openThreadQuickPick();
+  }
+});

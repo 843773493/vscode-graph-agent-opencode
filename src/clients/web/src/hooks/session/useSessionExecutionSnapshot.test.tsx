@@ -100,10 +100,25 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
   });
   expect(state.turnTimelinesBySession.get(key)?.turnsById.turn.user_messages?.map(input => input.steer?.status))
     .toEqual(["applied", "applied"]);
-  await act(async () => publish("control", { session_id: "session", thread_id: "child", execution_id: "execution",
+  const running = { session_id: "session", thread_id: "child", execution_id: "execution",
     job_id: "job", turn_id: "turn", state: "running", advancement_paused: false, can_resume: false,
-    can_steer: true, pending_steers: [], steer_revision: 11 }));
+    can_steer: true, pending_steers: [], steer_revision: 11 };
+  await act(async () => publish("control", running));
   await until(() => refreshes.includes("turn"));
   expect(state.sessionExecutionSyncError).toBeNull();
   expect(state.turnTimelinesBySession.get(key)?.turnsById.turn).toMatchObject({ final_response: "已展开正文" });
+  await until(() => controller.liveTurn?.turnId === "turn");
+  await act(async () => publish("control", { ...running, steer_revision: 12 }));
+  await until(() => refreshes.length === 2);
+  await act(async () => {
+    publish("control", { session_id: "session", thread_id: "child", state: "idle",
+      job_id: null, execution_id: null, turn_id: null, advancement_paused: false, can_resume: false,
+      can_steer: false, steer_unavailable_reason: "idle", pending_steers: [], steer_revision: 13 });
+    publish("pending", { session_id: "session", thread_id: "child",
+      active_job_id: null, requests: [], snapshot_version: 13 });
+  });
+  await until(() => state.pendingQueueVersions.get(key)?.get("child") === 13);
+  expect(state.sessionExecutionSyncError).toBeNull();
+  expect(controller.liveTurn?.turnId).toBe("turn");
+  expect(refreshes).toEqual(["turn", "turn"]);
 });

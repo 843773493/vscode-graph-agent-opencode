@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from app.api.agents import model_plans_router
 from app.api.agents import router as agents_router
 from app.api.artifacts import router as artifacts_router
+from app.api.compaction_policy import router as compaction_policy_router
 from app.api.config import router as config_router
 from app.api.context import router as context_router
 from app.api.deps import get_workspace_container, workspace_container_scope
@@ -271,6 +272,7 @@ workspace_routers = (
     tools_router,
     artifacts_router,
     config_router,
+    compaction_policy_router,
     node_debug_router,
     message_stream_router,
 )

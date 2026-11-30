@@ -15,8 +15,10 @@ from boxteam_plugin_sdk.request_context import (
 from langchain_core.messages import HumanMessage
 
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.job_event_bus import EventType
 from app.core.key_lock_pool import KeyLockPool
+from app.core.session_control_store import ThreadExecutionIntent
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
@@ -98,6 +100,13 @@ class ThreadInitialExecutionService:
         )
         return InitialExecutionBindOutcome(execution_binding_id=intent.execution_binding_id, job_id=intent.job_id)
 
+    def _can_bind(self, intent: ThreadExecutionIntent) -> bool:
+        try:
+            self._sessions.assert_new_work(intent.session_id, intent.thread_id)
+        except SessionArchiveConflictError:
+            return False
+        return True
+
     async def bind_owner(self, session_id: str) -> None:
         async with self._locks.lock_for(session_id):
             async with self._sessions.session_write_admission(session_id):
@@ -106,15 +115,14 @@ class ThreadInitialExecutionService:
                     worker = InitialExecutionBindingWorker(store=control, claim_owner="initial-execution", binder=self.binder)
                     worker.start()
                     try:
-                        worker.bind_pending_once()
+                        worker.bind_pending_once(eligible=self._can_bind)
                     finally:
                         worker.stop()
                     intents = control.list_initial_execution_intents()
             for intent in intents:
-                if intent.initial_state == "idle":
+                # 本轮可绑定项均已结算。归档中的 pending 由原停止操作终结。
+                if intent.initial_state == "idle" or intent.state != "bound":
                     continue
-                if intent.state != "bound":
-                    raise RuntimeError(f"child initial execution 未绑定: {intent.admission_idempotency_key}")
                 target = InitialExecutionBindingTarget(intent=intent, execution_binding_id=intent.execution_binding_id, job_id=intent.job_id)
                 outcome = self._saver.runtime_execution_outcome(session_id, intent.thread_id, intent.execution_binding_id)
                 if outcome != "unknown":

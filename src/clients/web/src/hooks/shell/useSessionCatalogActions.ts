@@ -246,7 +246,7 @@ export function useSessionCatalogActions({
       const confirmed = await confirm({
         title: t('navigation.workspace.delete'),
         message: t('navigation.workspace.deleteDescription', workspaceName || workspaceId, impact),
-        confirmText: t('navigation.delete'),
+        confirmText: t('navigation.workspace.removeConfirm'),
         danger: true,
       });
       if (!confirmed) return;

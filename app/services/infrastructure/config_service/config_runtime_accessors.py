@@ -8,6 +8,10 @@ from typing import Any, Literal
 
 from app.domain.context_compaction import CompactionPolicy
 from app.domain.session_stop import SessionStopPolicy
+from app.services.infrastructure.compaction_policy.models import (
+    TrustedCatalogSource,
+    parse_trusted_catalog_sources,
+)
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
 )
@@ -66,9 +70,18 @@ class ConfigRuntimeAccessorsMixin:
 
     def get_compaction_policy(self) -> CompactionPolicy:
         """读取当前冻结快照的策略；在途摘要不重新读取磁盘。"""
-        return CompactionPolicy.model_validate(
-            self._get_effective_config()["context"].get("compaction", {})
+        return CompactionPolicy.from_override(self.get_compaction_apply_override())
+
+    def get_compaction_apply_override(self) -> float | None:
+        return self._get_effective_config()["context"].get("compaction", {}).get("apply_fraction")
+
+    def get_compaction_trusted_catalog_sources(
+        self,
+    ) -> tuple[TrustedCatalogSource, ...]:
+        raw_sources = self._read_runtime_value(
+            ("compaction", "catalog", "trusted_sources")
         )
+        return parse_trusted_catalog_sources(raw_sources)
 
     def is_automatic_compaction_enabled(self) -> bool:
         return self._get_effective_config()["ui"]["auto_summarize"]

@@ -23,7 +23,7 @@ import { readWorkbenchBackground } from '../theme.js';
 import { createManagementTargetLifecycle, listManagementTargets } from '../managementTarget.js';
 import { workspaceContext } from '../workspaceContext.js';
 import { workspaceActionCommands } from '../search/workspaceActions.js';
-import { workspaceOwnerFromKey, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceOwnerFromKey, type GatewayRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { notifyPluginCommandGatewayReconnected } from '../extensions/pluginCommands.js';
 import { watchChannelSnapshot } from '../../../web/src/api/gateway/channels.js';
 import { ConfigurationProxyFields } from '../../../web/src/components/settings/ConfigurationProxyFields.js';
@@ -32,6 +32,8 @@ import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import type { SessionNavigation } from '../sessionNavigation.js';
 import type { SourceSettings } from './editor.js';
 import { settingsCategories, type SettingsCategory, type SettingsCategoryOptions } from './categories.js';
+import { settingsSourceScope } from './sourceOwner.js';
+import { CompactionPolicyCatalog } from './compactionPolicyCatalog.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import styles from './management.css?text';
 import './management.css';
@@ -40,6 +42,16 @@ const pageCategory = { connections: 'connections', credentials: 'connections', r
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
   runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', theme: 'gateway.theme.backgroundImage',
   channels: 'channels.title', network: 'settings.category.network' } as const;
+
+function compactionCatalogTarget(source: SourceSettings | undefined, request: SettingsCategoryOptions,
+  page: GatewaySettingsPage | 'network' | undefined): GatewayWorkspaceRequestTarget | undefined {
+  const location = source?.location;
+  if (page || request.settingsSection !== 'context' || !location?.workspace_id || !source) return undefined;
+  const document = source.document;
+  const uri = 'source_baseline' in document ? document.source_baseline[location.source_key]?.uri : undefined;
+  if (settingsSourceScope(location, { layer: document.layer, uri }) !== 'workspace') return undefined;
+  return { gateway_id: location.gateway_id, gateway_connection_id: location.gateway_connection_id, workspace_id: location.workspace_id };
+}
 
 /** 管理内容与配置树共用同一 Settings Pane；原生工具栏只切换内容，不再创建控制中心。 */
 export class SettingsManagementView extends Disposable {
@@ -62,6 +74,7 @@ export class SettingsManagementView extends Disposable {
   private readonly body = document.createElement('div');
   constructor(private readonly element: HTMLElement, private readonly visible: (active: boolean) => void,
     private readonly openGatewayConfiguration: (target: GatewayRequestTarget) => Promise<void>,
+    private readonly layout: () => void,
     @ICommandService private readonly commands: ICommandService,
     @IConfigurationService private readonly configuration: IConfigurationService,
     @INotificationService private readonly notifications: INotificationService,
@@ -83,6 +96,14 @@ export class SettingsManagementView extends Disposable {
         ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
     }));
     this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message)));
+    let observedHeight = -1;
+    const resize = new ResizeObserver(() => {
+      const height = element.offsetHeight;
+      if (!element.classList.contains('is-inline') || height === observedHeight) return;
+      observedHeight = height; this.layout();
+    });
+    resize.observe(element);
+    this._register({ dispose: () => resize.disconnect() });
     this._register({ dispose: workspaceContext.subscribe(() => { if (this.page) this.render(); }) });
     this._register(configuration.onDidChangeConfiguration(event => { if (this.page === 'theme' && event.affectsConfiguration(APPEARANCE_SETTING)) this.render(); }));
     this.ready = workspaceContext.ensureReady().then(() => {
@@ -96,7 +117,7 @@ export class SettingsManagementView extends Disposable {
     this._register({ dispose: () => this.channelObservation?.controller.abort() });
   }
   get active(): boolean { return this.page !== undefined; }
-  get headerHeight(): number { return this.element.style.display === 'none' ? 0 : this.header.offsetHeight; }
+  get headerHeight(): number { return this.element.style.display === 'none' ? 0 : this.element.offsetHeight; }
   show(category: SettingsCategory, source: SourceSettings | undefined, request: SettingsCategoryOptions = {}, searching = false): void {
     const preservePage = this.category === category && (this.source !== undefined || this.page !== undefined);
     const previousPage = this.page;
@@ -162,6 +183,12 @@ export class SettingsManagementView extends Disposable {
         if (this.page === 'connections' && this.surface.focus('.gateway-connection-editor')) return;
         this.dialog = this.page === 'credentials' ? 'external-device' : 'ssh'; this.render();
       }));
+    if (this.page === 'runtime' && this.request.revealRuntimeWorkspace?.gatewayId === this.source?.location.gateway_id
+        && this.request.revealRuntimeWorkspace) actions.push(action('settings.management.showAllBackends',
+      t('gateway.runtime.showAllBackends'), 'list-flat', () => {
+        this.request = { ...this.request, revealRuntimeWorkspace: undefined };
+        this.updateActions(); this.render();
+      }));
     if (this.page) {
       secondary.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
         if (this.page !== 'channels') await this.navigation('refresh');
@@ -202,21 +229,31 @@ export class SettingsManagementView extends Disposable {
   }
   private render(): void {
     if (!this.lifetime || this.lifetime.signal.aborted) return;
+    const location = this.source?.location;
+    const catalogTarget = compactionCatalogTarget(this.source, this.request, this.page);
+    const inlineCatalog = catalogTarget !== undefined;
     this.heading.textContent = this.page ? t(pageTitle[this.page]) : t(settingsCategories.find(category => category.id === this.category)!.label);
     this.heading.title = this.heading.textContent;
-    this.element.style.display = this.paneVisible && (this.page || this.toolbar.getItemsLength()) ? '' : 'none';
+    this.element.style.display = this.paneVisible && (this.page || inlineCatalog || this.toolbar.getItemsLength()) ? '' : 'none';
     this.element.classList.toggle('is-active', !!this.page);
-    this.body.style.display = this.page ? '' : 'none';
+    this.element.classList.toggle('is-inline', inlineCatalog);
+    this.header.style.display = inlineCatalog ? 'none' : '';
+    this.body.style.display = this.page || inlineCatalog ? '' : 'none';
     this.visible(!!this.page);
-    if (!this.page || !this.paneVisible) { this.surface.render(null); return; }
+    if (!this.paneVisible) { this.surface.render(null); return; }
+    if (catalogTarget) {
+      this.surface.render(<CompactionPolicyCatalog target={catalogTarget} />);
+      return;
+    }
+    if (!this.page) { this.surface.render(null); return; }
     if (this.page === 'network') { this.renderNetwork(this.source!); return; }
-    const location = this.source?.location;
     const snapshot = workspaceContext.getSnapshot();
     const workspaces = this.page === 'runtime' ? snapshot.workspaces.filter(workspace => workspace.gateway_id === location?.gateway_id) : snapshot.workspaces;
     this.surface.render(<WarmConfirmProvider><GatewaySettingsContent key={JSON.stringify([this.page, location?.gateway_id, location?.workspace_id])}
       page={this.page} entryGatewayId={this.lifetime.entryGatewayId} workspaces={workspaces} revision={this.revision}
       target={location ?? { gateway_id: this.lifetime.entryGatewayId }}
       revealConnection={this.request.revealConnection}
+      revealRuntimeWorkspace={this.request.revealRuntimeWorkspace}
       dialog={this.dialog} onCloseDialog={() => { this.dialog = undefined; this.render(); }}
       onChanged={() => { this.revision++; this.render(); }}
       onAddRemoteGatewayConnection={payload => this.navigation(payload)} onRefresh={() => this.navigation('refresh')}

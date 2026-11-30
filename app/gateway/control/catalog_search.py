@@ -41,7 +41,7 @@ from app.services.mapping.session_catalog_search import (
 )
 
 logger = logging.getLogger(__name__)
-_CATALOG_CACHE_SCHEMA_VERSION = 4
+_CATALOG_CACHE_SCHEMA_VERSION = 5
 
 @dataclass(frozen=True)
 class _CatalogSnapshot:
@@ -440,7 +440,7 @@ class GatewaySessionCatalogSearchService:
 
     def _cache_path(self, owner: GatewaySearchWorkspaceOwnerDTO) -> Path:
         digest = hashlib.sha256(f"{owner.gateway_id}\n{owner.workspace_id}".encode()).hexdigest()
-        # 模型方案改变了 Session DTO。新镜像从工作区权威目录重建，旧文件保留。
+        # 归档改变了普通候选集，新镜像从工作区权威目录重建。
         return self._cache_dir / f"owner-v{_CATALOG_CACHE_SCHEMA_VERSION}" / f"{digest}.json"
 
     def _target_request(

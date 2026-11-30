@@ -179,5 +179,5 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
   </div>;
   const rejected = records.findLast(record => record.state === "rejected");
   return render ? render({ count: records.length, attention, content,
-    rejection: rejected ? { kind: "submission", message: rejected.error ?? "" } : undefined }) : content;
+    rejection: rejected ? { id: rejected.request.operation_id, kind: "submission", message: rejected.error ?? "" } : undefined }) : content;
 }

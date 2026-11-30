@@ -24,9 +24,11 @@ def _observe_read(session_id: str) -> None:
 
 class TeamStore:
     def __init__(self, *, factory: OwnerThreadCreationFactoryProtocol,
-                 write_admission: Callable[[str], AbstractAsyncContextManager[None]]) -> None:
+                 write_admission: Callable[[str], AbstractAsyncContextManager[None]],
+                 assert_new_work: Callable[[str, str], None] | None = None) -> None:
         self._factory = factory
         self._write_admission = write_admission
+        self._assert_new_work = assert_new_work
 
     @contextmanager
     def control(self, session_id: str, *, read_only: bool = False) -> Iterator[SessionControlStore]:
@@ -40,6 +42,13 @@ class TeamStore:
                      *, wakeup: dict[str, object] | None = None) -> int:
         self._validate_team_id(board.team_id)
         async with self._write_admission(board.session_id):
+            if self._assert_new_work is not None:
+                self._assert_new_work(board.session_id, event.actor_thread_id)
+                target = event.payload.get("assignee_thread_id") if event.type == "task.assigned" else (
+                    wakeup.get("target_thread_id") if wakeup else None
+                )
+                if isinstance(target, str) and target != event.actor_thread_id:
+                    self._assert_new_work(board.session_id, target)
             with self.control(board.session_id) as control:
                 return control.commit_collaboration_board(
                     session_id=board.session_id, team_id=board.team_id, version=board.version,

@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.phase_observer import observe_phase
 from app.core.session_control_primitives import validate_claim_fields
 from app.core.session_control_store import (
@@ -229,13 +230,14 @@ class InboxAdmissionWorker:
                 current_lease = self._store.assert_lease_current(lease)
                 if current_lease.state == "settling":
                     self._store.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
-        except SessionDeletionPendingError:
+        except (SessionDeletionPendingError, SessionArchiveConflictError) as error:
             # fresh binder 的 active 门拒绝迟到 Job；原 inbox 必须在原 gate
             # 明确落下取消事实，再把 holder 交给删除 owner。
             async with self._lease_settlement(self._session_id, self._store, lease) as active:
-                if active:
+                if active and not isinstance(error, SessionArchiveConflictError):
                     raise
-                return self._cancel_inbox(inbox, lease)
+                reason = "target-archived" if isinstance(error, SessionArchiveConflictError) else "target-deleted"
+                return self._cancel_inbox(inbox, lease, reason=reason)
         except asyncio.CancelledError:
             await self._record_failure(communication_id, lease, "inbox worker 已停止，原 admission 保留待恢复")
             raise
@@ -256,10 +258,10 @@ class InboxAdmissionWorker:
         )
 
     def _cancel_inbox(
-        self, inbox: CommunicationInboxRecord, lease: SessionOperationLease,
+        self, inbox: CommunicationInboxRecord, lease: SessionOperationLease, *, reason: str = "target-deleted",
     ) -> InboxAdmissionAttempt:
         """调用方持原 lease 结算 gate；只取消这一条原通信，不建立新 binding。"""
-        self._store.drain_communication_inboxes(communication_id=inbox.communication_id)
+        self._store.drain_communication_inboxes(communication_id=inbox.communication_id, reason=reason)
         current = self._store.assert_lease_current(lease)
         if current.state == "settling":
             self._store.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="cancelled")

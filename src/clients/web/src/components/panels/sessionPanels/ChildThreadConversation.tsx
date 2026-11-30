@@ -19,6 +19,7 @@ import type { LoadTurnDetails } from "../../chat/turn/types";
 import { ChatItemOwnerContext, copyItemAction, useChatItemMenu } from "../../chat/itemContextMenu";
 import MessageSubmissionRecovery from "../../composer/MessageSubmissionRecovery";
 import ContextNotice, { TurnLeadingContext } from "../../chat/ContextNotice";
+import { ForkOriginActions } from "../../chat/ForkOriginActions";
 
 import { childExecutionStatusLabel } from "../../../state/childThreadDisplay";
 
@@ -124,6 +125,8 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
         <button type="button" onClick={() => void conversation.refresh()} disabled={snapshot.loading}><span className={`codicon codicon-refresh${snapshot.loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />{t("child.latest")}</button>
         <button type="button" onClick={() => void conversation.openReport()} disabled={snapshot.loading || !thread.report_turn_id || !thread.report_status || thread.report_status === "unknown"}>{t("child.viewReport")}</button>
         {onFork ? <button type="button" onClick={() => onFork({})}>{t("child.fork")}</button> : null}
+        {conversation.owner && <ForkOriginActions key={thread.thread_id} workspaceId={conversation.media.workspaceId}
+          sessionId={conversation.owner.sessionId} threadId={thread.thread_id} />}
         {page?.has_before ? <button type="button" onClick={() => void conversation.loadEarlier()} disabled={snapshot.loading}>{t("child.earlier")}</button> : null}
       </div>
       {snapshot.error ? <p className="panel-feedback failure-summary" role="alert">{failureSummary(snapshot.error)}</p> : null}

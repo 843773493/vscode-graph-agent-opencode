@@ -42,6 +42,20 @@ def bridge(registered_tool_set_producer_factory):
     )
 
 
+@pytest.mark.parametrize("active", [False, True])
+def test_foreground_observation_failure_keeps_original_call_result(bridge, monkeypatch, active):
+    errors = []
+
+    def invalid_observer(*_args, **_kwargs):
+        raise OSError("观测失败")
+
+    bridge._compaction_runtime = SimpleNamespace(observe_foreground=invalid_observer)
+    monkeypatch.setattr(model_call_execution, "report_failure", lambda error, **_kwargs: errors.append(error))
+    prepared = {"bound_model": SimpleNamespace(bound=SimpleNamespace(compaction_endpoint=None)), "snapshot": object()}
+    bridge._observe_foreground(prepared, active, AIMessage(content="正常结果"))
+    assert len(errors) == 1 and str(errors[0]) == "观测失败"
+
+
 @pytest.fixture
 def response_dispatch(bridge, monkeypatch):
     model_call_id = "00000000-0000-4000-8000-000000000001"

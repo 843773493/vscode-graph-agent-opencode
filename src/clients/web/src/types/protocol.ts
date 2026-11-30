@@ -117,7 +117,7 @@ export type SessionForkResourceChoice = {
   action: "reuse_reference" | "omit";
 };
 export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
-  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title"
+  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title" | "persistent_task_ids"
 > & {
   mode: SessionForkMode;
   anchor_mode: "inclusive" | "before";
@@ -127,7 +127,9 @@ export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
   goal?: WorkspaceProtocol.SessionForkGoalSelection | null;
   anchor_item_id: string | null;
   title?: string | null;
+  persistent_task_ids?: string[];
 };
+export type SessionForkOrigin = WorkspaceProtocol.SessionForkOriginDTO;
 export type SessionForkSourcePoint = Omit<WorkspaceProtocol.SessionForkSourcePointDTO,
   "resource_mode" | "resource_anchor_mode" | "anchor_item_id" | "live_resources"
 > & {
@@ -138,13 +140,14 @@ export type SessionForkSourcePoint = Omit<WorkspaceProtocol.SessionForkSourcePoi
 };
 /** 顶层 thread_id/thread_uri 是本次 fork 的目标 Thread；session 是其所属 Session，session.thread_id 标识该 Session 的 main Thread。 */
 export type SessionForkResult = Omit<WorkspaceProtocol.SessionForkResultDTO,
-  "session" | "creation_kind" | "mode" | "resources" | "anchor_item_id" | "goal_id"
+  "session" | "creation_kind" | "mode" | "resources" | "anchor_item_id" | "goal_id" | "pending_persistent_tasks"
 > & {
   session: Session;
   creation_kind: SessionForkCreationKind;
   mode: SessionForkMode;
   anchor_item_id: string | null;
   goal_id: string | null;
+  pending_persistent_tasks?: Record<string, string>;
   resources: Array<Omit<WorkspaceProtocol.SessionForkResourceResult,
     "resource_uri" | "action" | "availability" | "target_uri" | "reason" | "owner_reference" | "owner_resource" | "operation_state" | "committed_revision"
   > & {

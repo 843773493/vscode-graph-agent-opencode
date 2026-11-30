@@ -31,6 +31,7 @@ class JobPendingRequestService:
         get_current_jobs: Callable[[], dict[tuple[str, str], str]],
         persist_terminal_status: Callable[[PendingJob, str], Awaitable[bool]],
         input_owner: JobInputOwnerProtocol | None,
+        guard: Callable[[str, str], None] | None,
         on_changed: Callable[[str], None],
     ) -> None:
         self._execution_queue = execution_queue
@@ -45,6 +46,7 @@ class JobPendingRequestService:
             get_current_jobs=get_current_jobs,
             persist_terminal_status=persist_terminal_status,
             input_owner=input_owner, execution_queue=execution_queue,
+            guard=guard,
         )
 
     async def load(self, session_id: str) -> ExecutionQueueLoad:
@@ -56,8 +58,6 @@ class JobPendingRequestService:
     async def list(
         self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
     ) -> PendingRequestListDTO:
-        if thread_id is None:
-            await self.refresh_version(session_id)
         snapshot = await self._controller.list(session_id, thread_id=thread_id, selected=selected)
         if snapshot.snapshot_version > self._pending_queue.snapshot_version(session_id):
             self._pending_queue.set_snapshot_version(session_id, snapshot.snapshot_version)

@@ -11,9 +11,14 @@ class CompactionPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     prepare_fraction: float = Field(default=0.80, gt=0, lt=1)
-    apply_fraction: float = Field(default=0.90, gt=0, lt=1)
+    apply_fraction: float = Field(default=0.90, ge=0.60, le=0.99)
     target_fraction: float = Field(default=0.55, gt=0, lt=1)
-    apply_policy: Literal["on_demand", "next_request"] = "on_demand"
+
+    @classmethod
+    def from_override(cls, apply_fraction: float | None = None) -> Self:
+        """配置只指定最晚位置，其余阈值由同一策略计算。"""
+        apply = 0.90 if apply_fraction is None else apply_fraction
+        return cls(apply_fraction=apply, prepare_fraction=min(0.80, apply - 0.02))
 
     @model_validator(mode="after")
     def validate_threshold_order(self) -> Self:

@@ -238,6 +238,43 @@ async def test_member_abort_after_fence_close_settles_without_new_fanout(team_ca
     assert case.control.abort_thread_creation_record("closed-member", "其他原因") == aborted
 
 
+@pytest.mark.parametrize("delivered_before_archive", [False, True])
+async def test_archive_reconciles_original_wakeup_without_later_dispatch(team_case, delivered_before_archive):
+    case = team_case
+    child = await create_member(case, "archive-member")
+    sibling = await create_member(case, "available-member")
+    await case.fanout.start()
+    await case.fanout.stop()
+    revision = await commit_board(case, name="归档前通知", wakeup={
+        "target_thread_id": child, "source_id": "archive-team-source", "idempotency_key": "archive-original-wakeup",
+        "content": "归档前创建的唤醒", "metadata": {"source": "team_task_update"},
+    })
+    if delivered_before_archive:
+        await case.fanout.reconcile(SESSION)
+
+    def set_archived(archived):
+        return case.control.begin_thread_archive(
+            SESSION, child, identity=("gateway_test", "user:archive-test", uuid4().hex), session_revision=1,
+            thread_revision=case.control.get_thread_catalog_revision(), archived=archived,
+        )
+
+    operation = set_archived(True)
+    async with case.fanout.deletion_holder.lock_for(SESSION):
+        await case.fanout.drain_session(SESSION, thread_id=child, archiving=True)
+    case.control.update_thread_archive(operation["sequence"], state="committed")
+    assert set_archived(False)["state"] == "committed"
+    record = case.control.get_collaboration_fanout(revision)
+    assert record.state == "cancelled" and record.wakeup_receipt_json is None
+    assert {item.thread_id: item.state for item in record.recipients} == {
+        case.main: "delivered", sibling: "delivered",
+        child: "delivered" if delivered_before_archive else "fence_closed",
+    }
+    await case.fanout.start()
+    assert await case.fanout.dispatch(SESSION, revision) is None
+    assert all(item.available for item in subscribe(case, thread=child)[0].snapshots())
+    assert (revision in {row[0] for row in observation_rows(case, child)}) == delivered_before_archive
+
+
 def subscribe(case, *, thread=None, fanout=None):
     registry = ResourceRegistry(publication_lock=case.lock)
     scope = LifetimeScope("team-generation")

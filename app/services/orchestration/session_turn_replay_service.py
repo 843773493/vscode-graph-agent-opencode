@@ -181,18 +181,22 @@ class SessionTurnReplayService:
                         },
                     ),
                 )
-                with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
-                    removed_message_count = await self._rewind_and_write_checkpoint(
-                        owner=owner,
-                        latest=latest,
-                        target_message_id=target_message_id,
-                        target_turn_id=target_turn_id,
-                        action=request.action,
-                    )
+                removed_message_count = 0
+
+                async def rewind() -> None:
+                    nonlocal removed_message_count
+                    with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
+                        removed_message_count = await self._rewind_and_write_checkpoint(
+                            owner=owner,
+                            latest=latest,
+                            target_message_id=target_message_id,
+                            target_turn_id=target_turn_id,
+                            action=request.action,
+                        )
                 accepted = await self._dispatcher.dispatch_prepared_message(
                     session_id,
                     replacement,
-                    selection=selection,
+                    selection=selection, prepare_context=rewind,
                 )
                 return MessageReplayAccepted(
                     **accepted.model_dump(),

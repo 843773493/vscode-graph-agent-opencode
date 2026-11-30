@@ -63,6 +63,7 @@ class JobPendingRequestController:
         persist_terminal_status: Callable[[PendingJob, str], Awaitable[bool]],
         input_owner: JobInputOwnerProtocol | None,
         execution_queue: ExecutionQueueProtocol | None,
+        guard: Callable[[str, str], None] | None,
     ) -> None:
         self._pending_queue = pending_queue
         self._lock = lock
@@ -71,6 +72,7 @@ class JobPendingRequestController:
         self._persist_terminal_status = persist_terminal_status
         self._input_owner = input_owner
         self._execution_queue = execution_queue
+        self._guard = guard
 
     def _job_by_message_id(self, session_id: str, message_id: str) -> PendingJob:
         jobs = self._get_jobs()
@@ -133,7 +135,7 @@ class JobPendingRequestController:
     async def list(
         self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
     ) -> PendingRequestListDTO:
-        if thread_id is not None and self._execution_queue is not None:
+        if self._execution_queue is not None:
             # 先读取权威顺序和 CAS 版本，再短暂读取本地等待原因。
             snapshot = await self._execution_queue.snapshot(session_id, thread_id, selected=selected)
             async with self._lock:
@@ -222,6 +224,8 @@ class JobPendingRequestController:
                 raise ValueError("待处理消息不属于目标 Thread")
             if self._execution_queue is None:
                 raise RuntimeError("待处理消息控制缺少持久执行队列 owner")
+            if self._guard is not None:
+                self._guard(session_id, thread_id)
             await self._execution_queue.update_policy(
                 session_id, thread_id, job.job_id, queue_dispatch_policy,
                 expected_thread_revision=expected_thread_revision,
@@ -235,6 +239,8 @@ class JobPendingRequestController:
     async def remove(self, session_id: str, message_id: str) -> str:
         async with self._lock:
             job = self._job_by_message_id(session_id, message_id)
+            if self._guard is not None:
+                self._guard(session_id, job.thread_id)
             await self._persist_terminal_status(job, "cancelled")
             self._pending_queue.remove(session_id, job.job_id)
             transition_job_status(
@@ -246,12 +252,16 @@ class JobPendingRequestController:
 
     async def clear(self, session_id: str, *, thread_id: str | None = None) -> None:
         async with self._lock:
-            jobs = self._get_jobs()
+            jobs_by_id = self._get_jobs()
+            jobs = [jobs_by_id[job_id] for job_id in self._pending_queue.queued_job_ids(session_id, thread_id)]
+            if self._guard is not None:
+                targets = dict.fromkeys(job.thread_id for job in jobs) if thread_id is None else (thread_id,)
+                for target in targets:
+                    self._guard(session_id, target)
             now = datetime.now()  # noqa: DTZ005
-            for job_id in self._pending_queue.queued_job_ids(session_id, thread_id):
-                job = jobs[job_id]
+            for job in jobs:
                 await self._persist_terminal_status(job, "cancelled")
-                self._pending_queue.remove(session_id, job_id)
+                self._pending_queue.remove(session_id, job.job_id)
                 transition_job_status(
                     job,
                     JobStatus.cancelled,

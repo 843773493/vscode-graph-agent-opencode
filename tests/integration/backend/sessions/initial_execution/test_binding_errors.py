@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing
+from threading import Event
 
 import pytest
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
+from app.core.identifier import create_prefixed_id
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
-from app.schemas.internal_v2.session import SessionCreateRequest
+from app.core.trace_middleware import (
+    reset_current_gateway_id,
+    reset_current_navigation_actor,
+    set_current_gateway_id,
+    set_current_navigation_actor,
+)
+from app.schemas.internal_v2.session import SessionCreateRequest, ThreadArchiveRequest
+from app.services.business import archive_stop
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBinder,
     InitialExecutionBindingAttempt,
@@ -169,5 +181,247 @@ async def test_binding_error_preserves_diagnostics_and_recovers_same_execution(
             (original.session_id, original.thread_id),
         ).fetchall()
         assert [tuple(row) for row in rows] == [(original.execution_binding_id, original.job_id)]
-    seed = saver.internal_seed_source(original.session_id, original.thread_id, original.execution_binding_id)
-    assert seed is not None
+        root_item_id, = snapshot.connection.execute(
+            "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
+        ).fetchone()
+    seed = saver.get_canonical_item(original.session_id, thread_id=original.thread_id, item_id=root_item_id)
+    assert seed is not None and seed.semantic_kind == "task_input"
+    assert seed.payload["trigger"] == "seed"
+    assert seed.payload["reference"]["creation_idempotency_key"] == original.creation_idempotency_key
+
+
+async def test_archival_settles_unbound_initial_execution_without_replaying_it(
+    startup_container: AppContainer,
+    published_intent: tuple[SessionControlStore, ThreadExecutionIntent],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, intent = published_intent
+    container = startup_container
+    sessions = container.session_service
+    session_id, thread_id = intent.session_id, intent.thread_id
+    entered, release = asyncio.Event(), asyncio.Event()
+    stop_for_archive = sessions.stop_for_archive
+
+    async def wait_before_stop(session_id: str, thread_id: str | None) -> None:
+        entered.set()
+        await release.wait()
+        await stop_for_archive(session_id, thread_id)
+
+    monkeypatch.setattr(sessions, "stop_for_archive", wait_before_stop)
+
+    async def request_archival(archived: bool):
+        selection = await sessions.thread_selection(session_id, thread_id)
+        return await sessions.set_thread_archived(session_id, thread_id, ThreadArchiveRequest(
+            archived=archived, operation_id=create_prefixed_id("op"),
+            expected_session_node_revision=selection.session_node_revision,
+            expected_thread_catalog_revision=selection.thread_catalog_revision,
+        ))
+
+    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
+    actor = set_current_navigation_actor("user:archive-initial-execution")
+    try:
+        result = await request_archival(True)
+        assert result.operation.state == "running"
+        await asyncio.wait_for(entered.wait(), 5)
+        await container.thread_initial_execution_service.start()
+        assert store.get_initial_execution_intent(intent.admission_idempotency_key).state == "pending"
+        release.set()
+        async with asyncio.timeout(5):
+            while not (await sessions.thread_selection(session_id, thread_id)).archived_at:
+                await asyncio.sleep(0.01)
+        assert (await request_archival(False)).operation.state == "committed"
+        await container.thread_initial_execution_service.start()
+        terminal = store.get_initial_execution_intent(intent.admission_idempotency_key)
+        assert (terminal.state, terminal.job_id, terminal.execution_binding_id) == (
+            "cancelled", intent.job_id, intent.execution_binding_id,
+        )
+        assert await container.execution_queue_service.records() == ()
+    finally:
+        release.set()
+        await sessions.close_thread_archives()
+        reset_current_navigation_actor(actor)
+        reset_current_gateway_id(gateway)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_thread_archive_settles_unpublished_delegation(
+    startup_container: AppContainer,
+    published_intent: tuple[SessionControlStore, ThreadExecutionIntent],
+    interrupted: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core import thread_creation
+
+    store, intent = published_intent
+    container = startup_container
+    sessions = container.session_service
+    session_id, parent_id = intent.session_id, intent.thread_id
+    source = store.get_thread_creation_record(intent.creation_idempotency_key)
+    entered, release, stopping = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original_stop = sessions.stop_for_archive
+    observe = thread_creation.observe_phase
+    key = "archive-before-publication"
+
+    async def gate(operation_id, phase, **kwargs):
+        if operation_id == key and phase == "thread.creation.prepared":
+            entered.set()
+            await release.wait()
+        await observe(operation_id, phase, **kwargs)
+
+    async def stop(session, thread):
+        stopping.set()
+        await original_stop(session, thread)
+
+    async def create(creation_key):
+        with container.thread_initial_execution_service._factory.for_owner_session(session_id) as owner:
+            return await owner.create(
+                idempotency_key=creation_key, session_id=session_id, thread_id=None,
+                delegation_id=creation_key, initial_state="running", artifact_manifest={},
+                collaboration_member={"role": "delegated_subagent", "subagent_type": "general-purpose", "title": "归档竞争"},
+                session_metadata={
+                    "graph_binding": json.loads(source.graph_binding),
+                    "capability_profile": json.loads(source.capability_profile),
+                    "task_seed": json.loads(source.task_seed),
+                    "task_reference": {"parent_session_id": session_id, "parent_thread_id": parent_id,
+                                       "delegation_id": creation_key},
+                },
+            )
+
+    async def archive(archived):
+        selection = await sessions.thread_selection(session_id, parent_id)
+        return await sessions.set_thread_archived(session_id, parent_id, ThreadArchiveRequest(
+            archived=archived, operation_id=create_prefixed_id("op"),
+            expected_session_node_revision=selection.session_node_revision,
+            expected_thread_catalog_revision=selection.thread_catalog_revision,
+        ))
+
+    monkeypatch.setattr(thread_creation, "observe_phase", gate)
+    monkeypatch.setattr(sessions, "stop_for_archive", stop)
+    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
+    actor = set_current_navigation_actor("user:archive-delegation")
+    task = asyncio.create_task(create(key))
+    try:
+        reached = asyncio.create_task(entered.wait())
+        try:
+            done, _ = await asyncio.wait((reached, task), timeout=5, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                task.result()
+            assert reached in done
+        finally:
+            reached.cancel()
+            await asyncio.gather(reached, return_exceptions=True)
+        if interrupted:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        result = await archive(True)
+        assert result.operation.state == "running"
+        await asyncio.wait_for(stopping.wait(), 5)
+        if not interrupted:
+            with pytest.raises(SessionArchiveConflictError, match="正在归档"):
+                await create("archive-blocked-delegation")
+            with pytest.raises(SessionArchiveConflictError, match="等待 Thread 归档"):
+                await sessions.path_resolver.delete_subtree(
+                    idempotency_key="delete-during-thread-archive", root_node_id=session_id,
+                )
+            release.set()
+            with pytest.raises(SessionArchiveConflictError, match="正在归档"):
+                await task
+        async with asyncio.timeout(5):
+            while (await sessions.thread_selection(session_id, parent_id)).archived_at is None:
+                await asyncio.sleep(0.01)
+        original = store.get_thread_creation_record(key)
+        assert original.state == "aborted"
+        assert {row.thread_id for row in store.list_child_thread_rows()} == {parent_id}
+        assert [row.creation_idempotency_key for row in store.list_initial_execution_intents()] == [
+            intent.creation_idempotency_key,
+        ]
+        assert (await archive(False)).operation.state == "committed"
+        with pytest.raises(RuntimeError, match="已取消"):
+            await create(key)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await sessions.close_thread_archives()
+        reset_current_navigation_actor(actor)
+        reset_current_gateway_id(gateway)
+
+
+@pytest.mark.parametrize("fault", ["stop", "progress_write", "terminal_ack"])
+async def test_thread_archival_keeps_original_admission_until_stop_settles(
+    startup_container: AppContainer,
+    published_intent: tuple[SessionControlStore, ThreadExecutionIntent],
+    fault: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, intent = published_intent
+    sessions = startup_container.session_service
+    session_id, thread_id = intent.session_id, intent.thread_id
+    release = asyncio.Event()
+    progress = Event()
+    update = SessionControlStore.update_thread_archive
+    stop_count = 0
+
+    async def blocked_stop(_session_id: str, _thread_id: str | None) -> None:
+        nonlocal stop_count
+        stop_count += 1
+        await release.wait()
+        if fault != "terminal_ack":
+            raise RuntimeError("注入原停止失败")
+
+    def observe_progress(self, sequence: int, *, state: str, error_detail: str | None = None) -> None:
+        if state == "running" and fault == "progress_write":
+            progress.set()
+            raise sqlite3.OperationalError("注入收尾进度写入失败")
+        update(self, sequence, state=state, error_detail=error_detail)
+        if state == "running":
+            progress.set()
+        if state == "committed" and fault == "terminal_ack":
+            raise sqlite3.OperationalError("注入归档提交确认丢失")
+
+    monkeypatch.setattr(archive_stop, "STOP_CONFIRMATION_SECONDS", 0)
+    monkeypatch.setattr(sessions, "stop_for_archive", blocked_stop)
+    monkeypatch.setattr(SessionControlStore, "update_thread_archive", observe_progress)
+    selected = await sessions.thread_selection(session_id, thread_id)
+    request = ThreadArchiveRequest(
+        archived=True, operation_id=create_prefixed_id("op"),
+        expected_session_node_revision=selected.session_node_revision,
+        expected_thread_catalog_revision=selected.thread_catalog_revision,
+    )
+    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
+    actor = set_current_navigation_actor("user:archive-stop-test")
+    try:
+        original = await sessions.set_thread_archived(session_id, thread_id, request)
+        assert original.operation.state == "running"
+        assert await asyncio.to_thread(progress.wait, 5)
+        pending = await sessions.thread_selection(session_id, thread_id)
+        assert pending.archived_at is None
+        assert pending.thread_archive_operation is not None
+        assert pending.thread_archive_operation.state == "running"
+        if fault != "progress_write":
+            assert "停止未完成" in (pending.thread_archive_operation.error_detail or "")
+        with pytest.raises(SessionArchiveConflictError):
+            sessions.assert_new_work(session_id, thread_id)
+        release.set()
+        async with asyncio.timeout(5):
+            while True:
+                settled = await sessions.set_thread_archived(session_id, thread_id, request)
+                if settled.operation.state != "running":
+                    break
+                await asyncio.sleep(0.01)
+        replay = await sessions.set_thread_archived(session_id, thread_id, request)
+        assert replay.operation == settled.operation
+        assert stop_count == 1
+        if fault == "terminal_ack":
+            assert replay.operation.state == "committed"
+            assert replay.selection.archived_at is not None
+        else:
+            assert replay.operation.state == "rejected"
+            assert replay.operation.error_detail == "注入原停止失败"
+            assert replay.selection.archived_at is None
+            sessions.assert_new_work(session_id, thread_id)
+    finally:
+        release.set()
+        await sessions.close_thread_archives()
+        reset_current_navigation_actor(actor)
+        reset_current_gateway_id(gateway)

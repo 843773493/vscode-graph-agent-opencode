@@ -94,11 +94,12 @@ class ProviderContextRequest:
         from app.agents.providers.request_budget import estimate_wire_input
         from app.agents.providers.request_parameters import output_token_reservation
 
+        reservation = output_token_reservation(
+            self.wire_request, protocol="responses" if "input" in self.wire_request else "chat_completions",
+        )
         capacity = ModelCapacity(
             max_input_tokens=capacity.max_input_tokens, context_window=capacity.context_window,
-            output_reservation_tokens=output_token_reservation(
-                self.wire_request, protocol="responses" if "input" in self.wire_request else "chat_completions",
-            ),
+            output_reservation_tokens=reservation if reservation is not None else capacity.output_reservation_tokens,
         )
         return ContextBudget(capacity=capacity, estimate=estimate_wire_input(self.wire_request))
 

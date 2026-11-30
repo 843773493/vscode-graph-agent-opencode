@@ -34,7 +34,7 @@ class SessionLifecycleReader(Protocol):
     """NodeDebug mutation 共享的 Session 生命周期准入。"""
 
     def session_write_admission(
-        self, session_id: str, *, new_operation: bool = False,
+        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
     ) -> AbstractAsyncContextManager[None]: ...
 
     async def get(self, session_id: str) -> SessionDTO: ...

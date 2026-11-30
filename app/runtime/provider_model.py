@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import asdict
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,7 @@ from app.domain.itemized.identity.model_source import ModelSource
 
 if TYPE_CHECKING:
     from app.agents.sealed_assembly_dispatch import ProviderInvocationPurpose
+    from app.services.infrastructure.compaction_policy.models import EndpointIdentity
 
 
 PROVIDER_REQUEST_OPTION_KEYS = {"parameters", "default_headers"}
@@ -166,7 +168,34 @@ def build_model_from_provider(
             ) if capacity is not None
         },
     }
+    endpoint = compaction_endpoint(provider, invocation_purpose=invocation_purpose)
+    model.compaction_endpoint = None if endpoint is None else endpoint.model_dump(exclude_none=True)
     return model
+
+
+def compaction_endpoint(provider: Mapping[str, Any], *, invocation_purpose: str = "agent") -> EndpointIdentity | None:
+    """从已经解析的实际配置生成稳定身份；设置读取不构造模型 SDK。"""
+    from app.services.infrastructure.compaction_policy.models import (
+        EndpointIdentity,
+        stable_digest,
+    )
+
+    if not provider.get("endpoint"):
+        return None
+    endpoint = httpx.URL(provider["endpoint"])
+    if endpoint.userinfo or endpoint.query or endpoint.fragment:
+        return None
+    mode = parse_provider_api_mode(provider)
+    parameters = provider.get("request_options", {}).get("parameters", {})
+    return EndpointIdentity.from_api_base(
+        provider_id=provider["provider_id"], model_id=provider["model_id"],
+        protocol=mode.protocol, api_base=provider["endpoint"],
+        capability_generation=stable_digest("compaction-capabilities:v1", {
+            "mode": asdict(mode), "model": provider["model"],
+            "parameters": normalize_request_parameters(parameters, protocol=mode.protocol),
+        }),
+        prompt_contract_version="context-compaction-v1" if invocation_purpose == "compaction" else "itemized-context-provider:v7",
+    )
 
 
 def provider_configuration_error(

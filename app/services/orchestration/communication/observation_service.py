@@ -715,7 +715,7 @@ class CommunicationObservationService:
                     continue
                 task = asyncio.create_task(self._recover_observation(*key, wait=True), name="communication-observation-recovery")
                 self._recoveries[key] = task
-                service._tasks.add(task)
+                service._tasks[task] = None
                 task.add_done_callback(service._finished)
                 task.add_done_callback(lambda _task, key=key: self._recoveries.pop(key))
 

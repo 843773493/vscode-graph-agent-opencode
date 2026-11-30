@@ -39,8 +39,10 @@ function SupplementalUserMessage({ input, parent, sessionId, media, waitingForTo
 }) {
   const { item_id, status } = input.steer;
   const text = "content" in input ? input.content : input.preview ?? "";
+  const canFork = status === "applied" && Boolean(onForkItem);
   const menu = useChatItemMenu(() => [copyItemAction(text), {
-    id: "forkItem", label: t("chat.itemMenu.fork"), tooltip: t("chat.itemMenu.forkHint"), enabled: Boolean(onForkItem),
+    id: "forkItem", label: t("chat.itemMenu.fork"),
+    tooltip: t(canFork ? "chat.itemMenu.forkHint" : "chat.itemMenu.forkUnavailableHint"), enabled: canFork,
     run: () => onForkItem?.(item_id),
   }], true, () => ({ itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id }));
   return <div className="chat-user-row"><div className="chat-user-bubble"
@@ -330,7 +332,7 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
       terminalCancellation: settled && interrupted,
     }))}
     showTiming={first} stats={stats} showRawDetails={showRawDetails} loadDetails={loadDetails}
-    systemNotice={first && execution.failure ? { kind: "execution", ...execution.failure, location:
+    systemNotice={first && execution.failure ? { ...execution.failure, id: execution.execution_id, kind: "execution", location:
       nodeKey({ kind: "execution", id: execution.execution_id }, item.kind === "execution_response" ? `header:${item.itemId}` : "header") } : null}
     outline={first ? execution.activityOutline : undefined}
     status={first ? {

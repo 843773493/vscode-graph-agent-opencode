@@ -153,7 +153,7 @@ class ThreadCreationPublishMixin:
         发布、record 保持 preparing（调用方定点清理后 abort）。
         """
         validate_thread_creation_key(idempotency_key)
-        with self._write_transaction() as connection:
+        with self._write_transaction(notify=False) as connection:
             row = self._fetch_thread_creation_record(connection, idempotency_key)
             if row is None:
                 raise KeyError(
@@ -372,7 +372,9 @@ class ThreadCreationPublishMixin:
                     "thread creation record 发布后不可见（事务异常）: "
                     f"key={idempotency_key!r}"
                 )
-            return self._thread_creation_record_from_row(updated)
+            published = self._thread_creation_record_from_row(updated)
+        self.notify_thread_directory_change(self.database_path)
+        return published
 
     def abort_thread_creation_record(
         self,

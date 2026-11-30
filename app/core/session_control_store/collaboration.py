@@ -230,7 +230,7 @@ class CollaborationMixin:
     # ------------------------------------------------------------------
 
     def list_collaboration_member_summaries(
-        self, *, coordinator_session_id: str | None = None,
+        self, *, coordinator_session_id: str | None = None, active_threads_only: bool = False,
     ) -> tuple[CollaborationMemberSummary, ...]:
         """普通投影只读归属和状态；任务正文的完整核验留给执行、发布及恢复。"""
         self._ensure_open()
@@ -240,7 +240,10 @@ class CollaborationMixin:
             "m.child_thread_id,m.role,m.subagent_type,m.title,m.team_id,m.work_mode,m.state,"
             "m.registered_at,m.updated_at,i.state AS admission_state "
             "FROM collaboration_members m LEFT JOIN thread_execution_intents i "
-            "ON i.thread_id=m.child_thread_id ORDER BY m.registered_at,m.delegation_id"
+            "ON i.thread_id=m.child_thread_id "
+            + ("WHERE m.child_thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL) "
+               if active_threads_only else "")
+            + "ORDER BY m.registered_at,m.delegation_id"
         ).fetchall()
         if coordinator_session_id is not None and any(
             row["coordinator_session_id"] != coordinator_session_id for row in rows

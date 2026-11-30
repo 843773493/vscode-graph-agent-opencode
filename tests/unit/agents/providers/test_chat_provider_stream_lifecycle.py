@@ -105,6 +105,32 @@ def _chat_tool_call_chunk(arguments: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_tokens", [None, 12])
+async def test_real_invocation_keeps_terminal_reason_and_known_reasoning_usage(monkeypatch, reasoning_tokens):
+    usage = {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
+    if reasoning_tokens is not None:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
+
+    async def complete(self, **kwargs):
+        return _ChatCompletionChunkStream([
+            _chat_text_chunk("部分正文"),
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
+            {"choices": [], "usage": usage},
+        ], received_finish_reason="length")
+
+    monkeypatch.setattr(BoxteamLiteLLMChatModel, "acompletion_with_retry", complete)
+    model = BoxteamLiteLLMChatModel(
+        model="test-model", api_key="test-key", custom_llm_provider="openai",
+        streaming=True, invocation_purpose="tool_test", proxy_routes=DIRECT_PROXY_ROUTES,
+    )
+    output = await model.ainvoke([HumanMessage(content="hi")])
+    assert output.text == "部分正文"
+    assert output.response_metadata["finish_reason"] == "length"
+    assert output.usage_metadata["output_tokens"] == 20
+    assert output.usage_metadata.get("output_token_details", {}).get("reasoning") == reasoning_tokens
+
+
+@pytest.mark.asyncio
 async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -143,7 +169,8 @@ async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
     try:
         chunks = []
         async for chunk in model._astream([HumanMessage(content="hi")]):
-            observed.append(f"yield:{chunk.message.content[0]['type']}")
+            if chunk.message.content:
+                observed.append(f"yield:{chunk.message.content[0]['type']}")
             chunks.append(chunk)
     finally:
         reset_current_model_delta_sink(token)
@@ -154,7 +181,9 @@ async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
         "hook:text",
         "yield:text",
     ]
-    assert len(chunks) == 2
+    assert len(chunks) == 3
+    assert chunks[-1].message.content == ""
+    assert chunks[-1].generation_info == {"finish_reason": "stop"}
 
 
 @pytest.mark.asyncio
@@ -510,4 +539,6 @@ async def test_synthetic_finish_reason_exposes_partial_tool_call_then_fails(
             published_chunks.append(chunk)
 
     assert request_count == 1
-    assert len(published_chunks) == 1
+    assert len(published_chunks) == 2
+    assert published_chunks[-1].message.content == ""
+    assert published_chunks[-1].generation_info == {"finish_reason": "stop"}

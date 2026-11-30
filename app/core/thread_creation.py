@@ -82,6 +82,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.atomic_fs import (
     atomic_write_bytes as _atomic_write_bytes,
 )
@@ -562,30 +563,29 @@ def verify_node_directory(
         return actual_dirs == expected_dir_set and set(actual_files) == expected_file_set and not atomic_temporary_present
 
 
-async def settle_thread_creations_for_deletion(
+async def settle_thread_creations(
     *,
     control: SessionControlStore,
     session_id: str,
     session_dir: Path,
     sessions_root: Path,
     session_gate: SessionLifecycleGate,
+    reason: str,
+    thread_id: str | None = None,
     fork_abort: Callable[[str, ThreadCreationRecord], Awaitable[bool]] | None = None,
 ) -> None:
-    """在删除 gate 外等待原 holder，再按同记录取消无执行者的创建。
-
-    catalog 已整体 deleting，禁止新准入；旧执行者仍可短时取得原 gate
-    完成 publish 拒绝与定点取消。进程退出释放 holder 后，本入口按冻结
-    locator/清单接管取消，不扫盘、不重建或更换创建 identity。
-    """
+    """关闭创建准入后，在 gate 外等待原 holder，再按冻结记录结算未发布的创建。"""
     holders = OperationHolderGate(sessions_root, namespace="thread_creation")
 
     def abort_record(expected: ThreadCreationRecord) -> None:
         key = expected.thread_creation_idempotency_key
         if control.get_thread_creation_record(key) != expected:
-            raise RuntimeError("删除取消的创建 record 在 holder 内变化")
-        control.abort_thread_creation_record(key, "session_deletion_pending")
+            raise RuntimeError("待取消的创建 record 在 holder 内变化")
+        control.abort_thread_creation_record(key, reason)
 
     for pending in await run_sync_shielded(control.list_pending_thread_creations):
+        if thread_id is not None and pending.delegating_thread_id != thread_id:
+            continue
         key = pending.thread_creation_idempotency_key
         async with holders.lock_for(f"{session_id}/{key}"):
             async with session_gate.exclusive(session_id):
@@ -598,7 +598,7 @@ async def settle_thread_creations_for_deletion(
 
             async def abort_fork(current: ThreadCreationRecord) -> bool:
                 if fork_abort is None:
-                    raise RuntimeError("删除 fork child 缺少原资源 owner 清理回调")
+                    raise RuntimeError("取消 fork child 缺少原资源 owner 清理回调")
                 return await fork_abort(session_id, current)
 
             await ThreadCreationService._cleanup_after_failed_publish(
@@ -717,6 +717,11 @@ class ThreadCreationService:
         """Session execution worker 的唯一 control owner 端口。"""
         return self._control_store
 
+    def _assert_archive_open(self, node: SessionCatalogNode, parent_thread_id: str | None) -> None:
+        self._store.require_session_archive_open(node.node_id, node.archived_at, parent_thread_id)
+        if parent_thread_id is not None:
+            self._control_store.require_thread_archive_open(node.node_id, parent_thread_id)
+
     # ------------------------------------------------------------------
     # 公开入口
     # ------------------------------------------------------------------
@@ -797,6 +802,17 @@ class ThreadCreationService:
                 self._control_store.verify_matches_catalog_main_thread(
                     str(node.main_thread_id)
                 )
+                reference = session_metadata["task_reference"]
+                parent_thread_id = reference.get("parent_thread_id") if delegation_id is not None and isinstance(reference, dict) else None
+                try:
+                    self._assert_archive_open(node, parent_thread_id)
+                except SessionArchiveConflictError as error:
+                    try:
+                        original = self._control_store.get_thread_creation_record(idempotency_key)
+                    except KeyError:
+                        raise error from None
+                    if original.state == "preparing":
+                        raise
                 # 落盘前先校验路径预算与 artifact 语义：超限/冲突的输入若
                 # 拖到 staging 准备阶段才失败，会留下裸 OSError 与半成品
                 # staging，且 record 已按同 preimage 冻结、重入永久 fail
@@ -1387,6 +1403,7 @@ class ThreadCreationService:
                     "节点非 active（创建/删除双顺序红线，fail closed）: "
                     f"session_id={session_id!r}, state={node.state!r}"
                 )
+            self._assert_archive_open(node, record.delegating_thread_id)
             return self._control_store.publish_thread_creation_record(
                 idempotency_key, session_id=session_id
             )
@@ -1394,7 +1411,7 @@ class ThreadCreationService:
         async with self._gate.shared(), self._session_gate.exclusive(session_id):
             try:
                 published = await run_sync_shielded(publish)
-            except SessionDeletionPendingError as error:
+            except (SessionDeletionPendingError, SessionArchiveConflictError) as error:
                 publish_error = error
             except RuntimeError as error:
                 current = await run_sync_shielded(self._control_store.get_thread_creation_record, idempotency_key)
@@ -1428,10 +1445,11 @@ class ThreadCreationService:
         # 清理会进入其它 owner，必须先释放发布 gate。
         assert publish_error is not None
         current = await run_sync_shielded(self._control_store.get_thread_creation_record, idempotency_key)
-        if isinstance(publish_error, SessionDeletionPendingError):
-            # 2.3-D：删除先行的收敛 = 定点清理 + abort（取消原 operation），
+        if isinstance(publish_error, (SessionDeletionPendingError, SessionArchiveConflictError)):
+            # 生命周期关闭后取消原 operation，
             # 错误类型原样传播（调用方据此终止，不换 key 重放）。
-            reason = "session_deletion_pending: " + _thread_failure_detail(
+            code = publish_error.code if isinstance(publish_error, SessionArchiveConflictError) else "session_deletion_pending"
+            reason = code + ": " + _thread_failure_detail(
                 session_id, record.child_thread_id, "publish", publish_error,
             )
             if current.state == "preparing":
@@ -1443,7 +1461,9 @@ class ThreadCreationService:
                     before_abort=before_abort,
                 )
                 await run_sync_shielded(self._control_store.abort_thread_creation_record, idempotency_key, reason)
-            raise SessionDeletionPendingError(reason) from publish_error
+            if isinstance(publish_error, SessionDeletionPendingError):
+                raise SessionDeletionPendingError(reason) from publish_error
+            raise publish_error
         # TODO(8.5): 发布前 RuntimeError 仍按确定性冲突处理；新增可重试错误时明确区分。
         reason = _thread_failure_detail(session_id, record.child_thread_id, "publish", publish_error)
         if current.state != "preparing":

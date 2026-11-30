@@ -241,6 +241,7 @@ class CreationJournalMixin:
                 return session_creation_record_from_row(existing)
             # 插入路径：事务内先验证后写入。
             self._require_mutable_parent(connection, parent_node_id, workspace_id)
+            self._require_unarchived_ancestors(connection, parent_node_id)
             parent_revision: int | None = None
             if parent_node_id is not None:
                 parent_row = self._fetch_node(connection, parent_node_id)

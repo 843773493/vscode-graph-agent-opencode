@@ -120,6 +120,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
     provider_id: str | None = None
     model_source: ModelSource | None = None
     cooldown_identity: str = Field(default="", exclude=True, repr=False)
+    compaction_endpoint: dict[str, str] | None = Field(default=None, exclude=True, repr=False)
     redacted_thinking_replay: bool = False
     reasoning_content_replay: bool = False
     thinking_blocks_replay: bool = False
@@ -891,6 +892,11 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     )
                 )
             )
+        if choice.get("finish_reason") is not None:
+            # 终止原因即使与空 delta 同帧也必须参与 LangChain 聚合，不能丢掉截断证据。
+            if not result:
+                result.append(ChatGenerationChunk(message=AIMessageChunk(content="")))
+            result[-1].generation_info = {"finish_reason": choice["finish_reason"]}
         return result
 
     def _canonicalize_chat_result(

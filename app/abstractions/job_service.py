@@ -68,6 +68,8 @@ class JobServiceProtocol(Protocol):
 
     def accept_user_interrupt(self, admission: ExecutionAdmission, request_id: str) -> JobInterrupt: ...
 
+    def has_session_preparation(self, session_id: str) -> bool: ...
+
     def thread_input_admission(
         self, session_id: str, thread_id: str, *, require_open_admission: bool = True,
     ) -> AbstractAsyncContextManager[None]: ...
@@ -92,7 +94,8 @@ class JobServiceProtocol(Protocol):
         session_id: str,
         operation: Callable[[], Awaitable[T]],
         *,
-        deadline: float,
+        deadline: float | None,
+        thread_id: str | None = None,
     ) -> T: ...
 
     def assert_session_control_open(self, session_id: str) -> None: ...

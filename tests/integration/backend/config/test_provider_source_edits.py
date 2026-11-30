@@ -80,7 +80,7 @@ async def provider_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Asyn
     providers = {f"edit-{name}": {"config_ref": f"#/profiles/{name}",
         "models": {"main": {"model": f"{name}-model", "config_ref": f"context:provider/edit-{name}"}}}
         for name in options}
-    payload = {"config_version": 5, "extends": "builtin:workspace", "settings": {"workspace": {
+    payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
         "llm": {"providers": providers, "model_plans": {
             "edit-main": {"name": "编辑测试", "primary": PRIMARY, "fallbacks": [FALLBACK]},
         }}, "default_agent": "default",
@@ -207,7 +207,7 @@ async def test_agent_source_crud_and_remove_override_reveal_lower_definition(
     assert [(model["provider_id"], model["model_id"]) for model in runtime["models"]] == [("edit-primary", "main"), ("edit-fallback", "main")]
 
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
-    override = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
+    override = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
         "name": "本工作区显示名", "instructions": {"system_prompt": "本工作区提示词"},
     }}}}}
     saved = await case.save(override, "agent-override", url=workspace_url)
@@ -330,7 +330,7 @@ async def test_public_secret_reference_can_follow_endpoint_edit_and_source_copy(
     # 来源管理只保存公开引用；缺失的 vault 内容留给执行准备解析。
     copied_provider = {**deepcopy(provider), "config_ref": "#/profiles/copied"}
     copied_provider["models"]["main"]["config_ref"] = "context:provider/copied"
-    copied = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {
+    copied = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"copied": copied_provider}}}},
         "profiles": {"copied": deepcopy(payload["profiles"]["primary"])}}
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
@@ -356,7 +356,7 @@ async def test_selected_model_preflight_reports_values_and_both_origins_without_
     await case.save(payload, "inspection-lower-source")
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
     document = await case.document(url=workspace_url)
-    draft = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/draft-provider",
             "models": {"main": {"config_ref": "#/profiles/draft-model"}},
         }}}}}, "profiles": {
@@ -421,7 +421,7 @@ async def test_active_model_origins_survive_source_changes_and_service_restart(
     document = await case.document(url=workspace_url)
     original_revision = document["active_revision"]
     temperature = 0.75 if pending else 0.25
-    draft = {"config_version": 5, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/workspace-primary"}}}}},
         "profiles": {"workspace-primary": {"extends": "user:workspace#/profiles/primary", "settings": {
             "model_options": {"request_options": {"parameters": {"temperature": temperature}}},

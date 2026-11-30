@@ -9,6 +9,7 @@ import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
 import { testControl } from "../../../support/e2e_control/browser_client.mjs";
+import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
 const required = name => { assert(process.env[name], `缺少 ${name}`); return process.env[name]; };
 const base = required("BOXTEAM_SYNC_BASE_URL");
@@ -31,12 +32,33 @@ async function timed(action) {
   return { value, ms: performance.now() - start };
 }
 
+async function observeIdle(clients) {
+  // 等本轮事件的必要补读结清，再按实际请求计数。
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  const requests = [];
+  const record = request => {
+    const { pathname } = new URL(request.url());
+    if (!pathname.startsWith("/api/")) return;
+    const query = pathname.endsWith("/history") ? request.postDataJSON() : null;
+    requests.push({ method: request.method(), path: pathname, client: request.frame().page().url(),
+      at: new Date().toISOString(), ...(query ? { direction: query.direction, include: query.include,
+        executionId: query.execution_id, turnIds: query.turn_ids } : {}) });
+  };
+  for (const page of clients) page.on("request", record);
+  const startedAt = new Date().toISOString();
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  const finishedAt = new Date().toISOString();
+  for (const page of clients) page.off("request", record);
+  assert.deepEqual(requests, [], "空闲时不得持续产生业务 HTTP 请求，失败与取消也计入");
+  return { clients: clients.length, startedAt, finishedAt, businessHttpRequests: requests };
+}
+
 async function api(page, pathname, init = {}, expectedStatus = 200) {
   const value = await page.evaluate(async ({ pathname, init, ownerHeaders }) => {
-    const start = performance.now();
     const credential = await fetch("/api/gateway/auth/local-credential");
     if (!credential.ok) throw new Error(`本机认证 ${credential.status}`);
     const token = (await credential.json()).data.token;
+    const start = performance.now();
     const response = await fetch(pathname, { ...init, headers: { ...ownerHeaders, ...init.headers, "X-Local-Token": token } });
     const text = await response.text();
     return { status: response.status, body: JSON.parse(text), requestId: response.headers.get("x-request-id"), bytes: new TextEncoder().encode(text).length, ms: performance.now() - start };
@@ -78,20 +100,25 @@ async function showTasks(pane) {
   return pane.locator('.composer-task-list [role="listitem"]');
 }
 
-async function navigation(page, kind, fields) {
+async function navigation(page, kind, fields, targetThread = owner.threadId) {
   const snapshot = (await api(page, "/api/v1/session-catalog/snapshot")).body.data;
   const intent = { client_operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`, client_sequence: 1, kind,
     base_catalog_revision: snapshot.catalog_revision, ...fields };
   if (fields.target_node_id) {
-    const nodes = (await api(page, `/api/v1/session-catalog/export?node_id=${fields.target_node_id}`)).body.data.items;
-    intent.expected_revision = nodes.find(node => node.node_id === fields.target_node_id).node_revision;
+    if (kind === "archive_session" || kind === "restore_session") {
+      const root = `/api/v1/sessions/${fields.target_node_id}/threads/${targetThread}/selection`;
+      intent.expected_revision = (await api(page, root)).body.data.session_node_revision;
+    } else {
+      const nodes = (await api(page, `/api/v1/session-catalog/export?node_id=${fields.target_node_id}`)).body.data.items;
+      intent.expected_revision = nodes.find(node => node.node_id === fields.target_node_id).node_revision;
+    }
   }
   await api(page, "/api/v1/session-catalog/operations:enqueue", { method: "POST", body: JSON.stringify({ intents: [intent] }) }, 202);
   let receipt;
   await expect.poll(async () => {
     receipt = (await api(page, `/api/v1/session-catalog/operations?operation_id=${intent.client_operation_id}`)).body.data.items[0];
     return receipt?.state;
-  }, { timeout: 30_000 }).toBe("committed");
+  }, { timeout: 30_000, intervals: [30, 60, 120, 250] }).toBe("committed");
   return receipt;
 }
 
@@ -264,6 +291,245 @@ try {
     await pages[0].unroute("**/api/v1/**", fault);
     result.message = { acceptance, recovered, posts, draftBPreserved: true };
   }
+  if (scope === "archive") {
+    const pageSize = 24;
+    const root = `/api/v1/sessions/${owner.sessionId}`;
+    const main = owner.threadId;
+    const interactions = JSON.parse(required("BOXTEAM_SYNC_MODEL_INTERACTIONS"));
+    const expectReply = async (pane, content) => {
+      const turn = pane.locator(".chat-turn").filter({ hasText: content });
+      await expect(turn.getByText("原身份消息只执行一次。", { exact: true })).toBeVisible({ timeout: 35_000 });
+    };
+    const send = async (page, pane, threadId, content) => {
+      await testControl({ action: "plan_model", session_id: owner.sessionId, thread_id: threadId, interactions });
+      const input = pane.getByTestId("composer-input");
+      await input.fill(content);
+      await expect(pane.getByTestId("composer-send")).toBeEnabled({ timeout: 15_000 });
+      const posted = page.waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === `${root}/threads/${threadId}/messages`);
+      await pane.getByTestId("composer-send").click();
+      const accepted = await posted;
+      assert.equal(accepted.status(), 200, await accepted.text());
+      const { job_id: job } = (await accepted.json()).data;
+      await expect.poll(async () => (await api(page, "/api/v1/jobs/" + job)).body.data.status, { timeout: 35_000 }).toBe("completed");
+      await expectReply(pane, content);
+    };
+    const sample = async endpoints => {
+      result.samples = {};
+      for (const endpoint of endpoints) {
+        const samples = [];
+        for (let index = 0; index <= 20; index++) {
+          const { ms, bytes, requestId } = await api(pages[0], endpoint);
+          samples.push({ ms, bytes, requestId });
+        }
+        result.samples[endpoint] = { first: samples[0], warm: samples.slice(1) };
+      }
+    };
+    result.phase = "archive-fork";
+    await send(pages[0], first, main, "待归档的原消息");
+    const point = (await api(pages[0], root + "/fork-source-point")).body.data;
+    const fork = async key => (await api(pages[0], root + "/fork-context", { method: "POST", body: JSON.stringify({
+      idempotency_key: key, source_uri: point.source_uri, source_view_id: point.source_view_id,
+      source_view_revision: point.source_view_revision, anchor_item_id: point.anchor_item_id,
+      target_container_uri: point.child_container_uri, mode: "view_prefix_fork", creation_kind: "new_child_thread",
+    }) })).body.data.thread_id;
+    const child = await fork("archive-product-child"), sibling = await fork("archive-product-sibling");
+    const directory = root + "/thread-directory";
+    const setArchive = async (threadId, archived, page = pages[0], verifyReplay = true) => {
+      const path = `${root}/threads/${threadId}`;
+      const selected = (await api(page, path + "/selection")).body.data;
+      const payload = {
+        operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`, archived,
+        expected_session_node_revision: selected.session_node_revision,
+        expected_thread_catalog_revision: selected.thread_catalog_revision,
+      };
+      const write = (body = payload, status = 200) => api(page, path + "/archival",
+        { method: "PUT", body: JSON.stringify(body) }, status);
+      let operation = (await write()).body.data.operation;
+      assert.equal(operation.operation_id, payload.operation_id);
+      if (operation.state !== "committed") await expect.poll(async () => {
+        operation = (await write()).body.data.operation;
+        return operation.state;
+      }, { intervals: [20, 50, 100] }).toBe("committed");
+      if (verifyReplay) await write({ ...payload, archived: !archived }, 409);
+    };
+    for (const name of ["分支甲", "分支乙"]) {
+      await navigation(pages[0], "create_folder", { name, parent_node_id: owner.sessionId });
+    }
+    const branch = async () => {
+      const { catalog_revision: revision } = (await api(pages[0], "/api/v1/session-catalog/version")).body.data;
+      return `/api/v1/session-catalog/children?limit=1&parent_node_id=${owner.sessionId}&minimum_catalog_revision=${revision}`;
+    };
+    const branchPage = (await api(pages[0], await branch())).body.data;
+    assert(branchPage.cursor, JSON.stringify(branchPage));
+    const saved = (await api(pages[0], directory + "?limit=1")).body.data.cursor;
+    assert(saved);
+    result.phase = "archive-thread-picker";
+    await pages[0].setViewportSize({ width: 760, height: 850 });
+    const menu = pages[0].locator(".action-widget:visible");
+    const filter = menu.getByRole("combobox");
+    const firstMenu = await timed(async () => {
+      await first.locator(".native-thread-picker").click();
+      await expect(filter).toBeFocused();
+      await expect(menu.getByRole("option").filter({ hasText: "主线程" })).toBeVisible();
+    });
+    const candidate = menu.getByRole("option").filter({ hasText: child });
+    const filtered = await timed(async () => {
+      await filter.fill(child);
+      await expect(candidate).toBeVisible();
+      // 目标也可能已在初始页内，等筛选完成再计时和选择。
+      await expect(menu.getByRole("option")).toHaveCount(2);
+    });
+    const domRows = await menu.getByRole("option").count();
+    const picked = await timed(async () => {
+      await expect(filter).toBeFocused();
+      const candidateId = await candidate.getAttribute("id");
+      assert(candidateId);
+      if (await filter.getAttribute("aria-activedescendant") !== candidateId) {
+        await filter.press("ArrowDown");
+      }
+      await expect(filter).toHaveAttribute("aria-activedescendant", candidateId);
+      await filter.press("Enter");
+      const pane = pages[0].locator(`section.boxteam-thread[data-thread-id="${child}"]`);
+      await expect(pane.getByTestId("composer-input")).toBeEditable();
+      return pane;
+    });
+    result.threadPicker = { firstMs: firstMenu.ms, filterMs: filtered.ms, ms: picked.ms,
+      domRows, child, sibling, width: 760, keyboard: true };
+    await pages[0].setViewportSize({ width: 1600, height: 1000 });
+    const childMessage = "归档前可从搜索定位的独立子线程正文";
+    await send(pages[0], picked.value, child, childMessage);
+    await picked.value.getByTestId("composer-input").fill("归档期间保留的草稿");
+    owner.threadId = child;
+    const remote = await thread(pages[1]);
+    await remote.getByTestId("composer-input").fill("另一个浏览器的独立草稿");
+    result.phase = "archive-thread-observers";
+    const quick = pages[0].locator(".quick-input-widget");
+    await pages[0].evaluate(query => globalThis.workbench.commands.executeCommand("workbench.action.quickOpen", "content " + query), childMessage);
+    await quick.locator('[data-quick-input-id="content-category-message"]').click();
+    await confirmContentCategories(quick, ["message"]);
+    const threadUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${child}`;
+    const oldHit = quick.locator(`[data-quick-input-id^="${threadUri}#"]`).filter({ hasText: childMessage });
+    await expect(oldHit).toHaveCount(1);
+    await remote.getByRole("button", { name: "切换会话资源", exact: true }).click();
+    await remote.getByRole("tab", { name: "Thread", exact: true }).click();
+    const archivalRoute = `**${root}/threads/${child}/archival`;
+    let droppedArchiveResponse = false;
+    await pages[1].route(archivalRoute, async route => {
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      droppedArchiveResponse = true;
+      await route.abort("failed");
+    }, { times: 1 });
+    await remote.locator(`article[data-thread-id="${child}"] .child-thread-main`).click({ button: "right" });
+    await pages[1].getByRole("menuitem", { name: "归档 Thread", exact: true }).click({ delay: 150 });
+    await expect(remote).toContainText("Thread 已归档", { timeout: 15_000 });
+    assert(droppedArchiveResponse);
+    await remote.getByRole("button", { name: "切换会话资源", exact: true }).click();
+    await oldHit.click();
+    await expect(picked.value.locator(".chat-message-location mark")).toHaveText(childMessage);
+    await picked.value.getByRole("button", { name: "关闭定位原文", exact: true }).click();
+    const freshSearch = await api(pages[0], "/api/v1/sessions/history/search", {
+      method: "POST", body: JSON.stringify({ query: childMessage }),
+    });
+    assert.deepEqual(freshSearch.body.data.items, []);
+    for (const pane of [picked.value, remote]) {
+      await expect(pane).toContainText("Thread 已归档");
+      await expect(pane.getByTestId("composer-input")).toBeHidden();
+      await expect(pane.locator(".native-thread-picker .codicon-archive")).toBeVisible();
+    }
+    await api(pages[0], directory + "?limit=1&cursor=" + encodeURIComponent(saved), {}, 409);
+    const active = (await api(pages[0], directory)).body.data.items;
+    assert(active.some(item => item.thread_id === sibling));
+    assert(!active.some(item => item.thread_id === child));
+    const summaries = (await api(pages[0], root + "/child-threads")).body.data.items;
+    assert.deepEqual(summaries.map(item => item.thread_id), [sibling]);
+    // 在丢失响应的同一标签上反向操作，必须一次恢复而非重发归档。
+    await remote.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+    await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿");
+    await setArchive(child, true);
+    await expect(remote).toContainText("Thread 已归档");
+    result.phase = "archive-scale-setup";
+    const archivedThreads = [], archivedSessions = [];
+    for (let index = 0; index <= pageSize; index++) {
+      const threadId = await fork("archive-scale-thread-" + index);
+      await setArchive(threadId, true, pages[0], false);
+      archivedThreads.push(threadId);
+      const session = (await api(pages[0], "/api/v1/sessions", {
+        method: "POST", body: JSON.stringify({ title: `归档分页样本 ${index}` }),
+      })).body.data;
+      const { thread_id: mainId } = (await api(pages[0], `/api/v1/sessions/${session.session_id}/main-thread`)).body.data;
+      await navigation(pages[0], "archive_session", { target_node_id: session.session_id }, mainId);
+      archivedSessions.push(session.session_id);
+    }
+    result.dataset = { archivedThreads: archivedThreads.length, archivedSessions: archivedSessions.length, pageSize };
+    await sample([directory, directory + "?scope=archived", "/api/v1/session-catalog/archived?limit=" + pageSize]);
+    assert.deepEqual((await api(pages[0], root + "/child-threads")).body.data.items.map(item => item.thread_id), [sibling]);
+    result.phase = "archive-thread-pagination";
+    await picked.value.getByRole("button", { name: "切换会话资源", exact: true }).click();
+    await picked.value.getByRole("tab", { name: "Thread", exact: true }).click();
+    const threads = picked.value.locator(".child-thread-panel");
+    const threadPage = await timed(async () => {
+      await threads.getByRole("button", { name: "已归档 Thread", exact: true }).click();
+      await expect(threads.locator("article[data-thread-id]")).toHaveCount(pageSize);
+    });
+    const nextThreads = await timed(async () => {
+      await threads.getByRole("button", { name: "加载更多", exact: true }).click();
+      await expect(threads.locator("article[data-thread-id]")).toHaveCount(archivedThreads.length + 1);
+    });
+    const threadFilter = threads.getByRole("searchbox");
+    await threadFilter.fill(child);
+    await expect(threads.locator("article[data-thread-id]")).toHaveCount(1);
+    await expect(threads.locator(`article[data-thread-id="${child}"]`)).toBeVisible();
+    await picked.value.getByRole("button", { name: "切换会话资源", exact: true }).click();
+    await pages[1].context().setOffline(true);
+    await expect.poll(() => pages[1].evaluate(async () => {
+      try { await fetch("/api/gateway/health"); return false; } catch { return true; }
+    })).toBe(true);
+    await picked.value.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+    await expect(picked.value.getByTestId("composer-input")).toHaveValue("归档期间保留的草稿");
+    await pages[1].context().setOffline(false);
+    await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿", { timeout: 35_000 });
+    result.phase = "archive-session-observers";
+    owner.threadId = main;
+    const row = pages[0].getByTestId(`catalog-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}-${owner.sessionId}`);
+    await expect(row).toBeVisible();
+    await row.getByText("跨端同步验收", { exact: true }).click({ button: "right" });
+    await pages[0].getByRole("menuitem", { name: "归档会话", exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await expect(remote).toContainText("会话已归档");
+    await api(pages[0], await branch(), {}, 404);
+    const workspace = pages[0].getByTestId(`workspace-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}`);
+    await workspace.click({ button: "right" });
+    const archive = pages[0].locator(".archive-session-list");
+    const sessionPage = await timed(async () => {
+      await pages[0].getByRole("menuitem", { name: "已归档会话", exact: true }).click();
+      await expect(archive.locator(".archive-session-row")).toHaveCount(pageSize);
+    });
+    const nextSessions = await timed(async () => {
+      await archive.getByRole("button", { name: "加载更多", exact: true }).click();
+      await expect(archive.locator(".archive-session-row")).toHaveCount(archivedSessions.length + 1);
+    });
+    const archiveFilter = archive.getByRole("searchbox");
+    await archiveFilter.fill("不存在的会话");
+    await expect(archive).toContainText("没有匹配的归档会话");
+    await archiveFilter.fill(owner.sessionId);
+    await expect(archive).toContainText("跨端同步验收");
+    await archive.getByRole("button", { name: "恢复会话", exact: true }).click();
+    await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿");
+    await expect(row).toBeVisible();
+    await api(pages[0], (await branch()) + "&cursor=" + encodeURIComponent(branchPage.cursor), {}, 409);
+    await archive.getByRole("button", { name: "关闭", exact: true }).click();
+    await send(pages[1], remote, child, "恢复后从原标签发送");
+    await expectReply(picked.value, "恢复后从原标签发送");
+    result.archivePages = {
+      threads: { firstMs: threadPage.ms, nextMs: nextThreads.ms, domRows: archivedThreads.length + 1 },
+      sessions: { firstMs: sessionPage.ms, nextMs: nextSessions.ms, domRows: archivedSessions.length + 1 },
+    };
+    result.archive = { restoredDrafts: true, oldCursorRejected: true, oldSearchHitLocated: true,
+      reopenedThroughSameLabel: true, recoveredAfterLostArchiveResponse: true };
+    await thread(pages[1]);
+  }
   if (scope === "queue_configuration") {
     result.phase = "queue-sync";
     const controlPath = `/api/v1/jobs/control?session_id=${owner.sessionId}&thread_id=${owner.threadId}`;
@@ -328,6 +594,10 @@ try {
     // 回到原会话，后续继续验证关闭一端及空闲请求预算。
     for (const page of pages) await thread(page);
   }
+  if (scope === "archive") {
+    result.phase = "dual-observer-idle";
+    result.dualIdle = await observeIdle(pages);
+  }
   result.phase = "close-one-observer";
   await closeObservers[0]?.();
   await pages[0].context().close();
@@ -339,14 +609,8 @@ try {
   }) });
   await expect(await showTasks(second)).toContainText("关闭另一端后继续更新", { timeout: 35_000 });
   result.closedObserver = { survivingClientUpdated: true };
-  await pages[1].waitForLoadState("networkidle");
-  const idleRequests = [];
-  const recordIdle = request => { if (new URL(request.url()).pathname.startsWith("/api/")) idleRequests.push({ method: request.method(), url: request.url() }); };
-  pages[1].on("request", recordIdle);
-  await new Promise(resolve => setTimeout(resolve, 3000));
-  pages[1].off("request", recordIdle);
-  assert.deepEqual(idleRequests, [], "空闲时不得持续产生业务 HTTP 请求，失败与取消也计入");
-  result.idle = { observationMs: 3000, businessHttpRequests: idleRequests };
+  result.phase = "surviving-observer-idle";
+  result.idle = await observeIdle([pages[1]]);
   await pages[1].screenshot({ path: path.join(artifacts, "surviving-client.png"), fullPage: true });
   assert.deepEqual(errors, []);
   result.status = "passed";

@@ -25,10 +25,6 @@ from tests.integration.backend.sessions.rollout_context.test_execution_history_s
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
-)
 
 
 def _source_interaction(workspace: Path) -> dict[str, object]:
@@ -88,7 +84,6 @@ def session_fork_web_assets(resource_web_assets: Path) -> Path:
 async def test_session_and_thread_fork_actions_keep_the_exact_source(
     request: pytest.FixtureRequest,
     history_target: HistoryTarget,
-    prepared_developer_tools_package: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -111,9 +106,6 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
         sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
         "--timeout-seconds", "210", "--", *command,
     ]
-    copy_prepared_developer_tools_package(
-        prepared_developer_tools_package, workspace.parent / "boxteam-home",
-    )
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{history_target.gateway_port}",
         headers=LOCAL_TOKEN_HEADERS,
@@ -129,10 +121,6 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
         assert owner["gateway_id"] == health_payload["data"]["gateway_id"]
         await _configure_gateway_url(
             client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
-        )
-        await enable_developer_tools_plugins(
-            client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
-            plugin_ids=("terminal", "browser"),
         )
         with chromium_temporary_environment(
             context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp",
@@ -183,8 +171,10 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     assert result["sessionCandidateCancel"] is True
     assert result["navigationCancel"] is True
     assert result["fullRolloutCopy"] is True
+    assert result["persistentTaskCopy"] is True
     assert result["childThreadF1UsesExactSource"] is True
-    assert len(result["forkWrites"]) == 1
+    assert len(result["forkWrites"]) == 2
+    assert result["forkWrites"][0]["body"] == result["forkWrites"][1]["body"]
     assert result["forkWrites"][0]["body"]["mode"] == "full_rollout_copy"
     assert result["forkWrites"][0]["body"]["anchor_item_id"] is None
     assert result["forkWrites"][0]["body"]["creation_kind"] == "new_child_thread"

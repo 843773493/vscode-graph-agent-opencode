@@ -1,3 +1,26 @@
+.button-with-icon {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.button-with-icon:hover:enabled {
+  background-color: var(--bt-button-hover-background, var(--bt-toolbar-hover-background));
+}
+
+.button-with-icon > .codicon {
+  flex: none;
+  font-size: 16px;
+}
+
+.button-with-icon > .button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .panel-view {
   position: relative;
   display: flex;
@@ -175,3 +198,16 @@
 .panel-feedback[role="alert"], .panel-feedback [role="alert"] { color: var(--vscode-errorForeground, var(--bt-status-danger)); }
 .panel-feedback > p { margin: 0; }
 .panel-feedback:empty { display: none; }
+.archive-filter {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0;
+  padding: 5px 8px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+}
+.archive-filter:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}

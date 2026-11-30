@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import replace
 
@@ -13,6 +14,7 @@ from app.abstractions.internal_message import (
 )
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.job_event_bus import EventType
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
@@ -155,6 +157,7 @@ class SessionMessageOrchestrator:
         selection: ThreadSelection | None = None,
         background: bool = False,
         automation_source_id: str | None = None,
+        prepare_context: Callable[[], Awaitable[None]] | None = None,
     ) -> MessageRunAccepted:
         """派发已经持久化的消息；重启恢复时保持同一个 message_id。"""
         async def dispatch() -> MessageRunAccepted:
@@ -177,15 +180,19 @@ class SessionMessageOrchestrator:
         self._reject_internal_metadata_on_user_path(payload.message.metadata)
         submission_hash = sha256_jcs(payload.model_dump(mode="json", by_alias=True))
 
+        async def original(target: str) -> ExecutionQueueRecord | None:
+            return await run_sync_shielded(
+                self._message_service.message_submission, session_id, target, payload.operation_id,
+                submission_hash=submission_hash,
+            )
+
+        target = thread_id if thread_id is not None else await self.resolve_main_thread(session_id)
+
         async def submit() -> MessageRunAccepted:
-            target = thread_id if thread_id is not None else await self.resolve_main_thread(session_id)
             self._session_service.path_resolver.resolve_thread_node(session_id, target)
             async with (self._attachment_holder.lock_for(session_id, exclusive=False),
                         self._job_service.thread_input_admission(session_id, target)):
-                record = await run_sync_shielded(
-                    self._message_service.message_submission, session_id, target, payload.operation_id,
-                    submission_hash=submission_hash,
-                )
+                record = await original(target)
                 if record is not None:
                     return await self._accepted_submission(record)
                 selection = await self._session_service.resolve_thread_input_selection(
@@ -199,7 +206,15 @@ class SessionMessageOrchestrator:
                     thread_id=target, submission_hash=submission_hash,
                 )
 
-        return await self._job_service.run_session_preparation(session_id, submit)
+        try:
+            return await self._job_service.run_session_preparation(session_id, submit)
+        except SessionArchiveConflictError:
+            async with self._session_service.session_read_admission(session_id):
+                await self._session_service.resolve_thread(session_id, target)
+                record = await original(target)
+                if record is not None:
+                    return await self._accepted_submission(record)
+            raise
 
     async def submit_execution_steer(self, session_id: str, thread_id: str, execution_id: str,
                                       payload: ExecutionSteerRequest) -> ExecutionSteerReceiptDTO:
@@ -232,6 +247,12 @@ class SessionMessageOrchestrator:
         self, session_id: str, thread_id: str, execution_id: str, operation_id: str, submission_hash: str,
         input_message: MessageCreateRequest | PreparedInternalMessage, *, source_execution_id: str | None = None,
     ) -> ExecutionSteerReceiptDTO:
+        async def read_receipt() -> ExecutionSteerReceipt | None:
+            return await run_sync_shielded(
+                self._message_service.execution_steer, session_id, thread_id, execution_id,
+                operation_id, submission_hash=submission_hash,
+            )
+
         async def submit() -> ExecutionSteerReceipt:
             self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
             user_input = isinstance(input_message, MessageCreateRequest)
@@ -239,10 +260,7 @@ class SessionMessageOrchestrator:
                 self._attachment_holder.lock_for(session_id, exclusive=False) if user_input else nullcontext(),
                 self._job_service.thread_input_admission(session_id, thread_id),
             ):
-                original = await run_sync_shielded(
-                    self._message_service.execution_steer, session_id, thread_id, execution_id,
-                    operation_id, submission_hash=submission_hash,
-                )
+                original = await read_receipt()
                 if original is not None:
                     return original
                 message = (await self._message_service.create(session_id, input_message, thread_id=thread_id)
@@ -255,10 +273,7 @@ class SessionMessageOrchestrator:
 
                     async def notify_committed() -> None:
                         # 接收提交后 pin 结算失败或调用方取消，也必须唤醒原执行。
-                        committed = receipt or await run_sync_shielded(
-                            self._message_service.execution_steer, session_id, thread_id, execution_id,
-                            operation_id, submission_hash=submission_hash,
-                        )
+                        committed = receipt or await read_receipt()
                         if committed is not None:
                             target_scope = scope or self._execution_scope_registry.execution_scope(
                                 session_id, thread_id, execution_id,
@@ -268,16 +283,24 @@ class SessionMessageOrchestrator:
                             self._job_service.notify_execution_input_changed(session_id)
 
                     try:
-                        receipt = await run_sync_shielded(
-                            self._message_service.accept_execution_steer, session_id, thread_id, message,
-                            execution_id=execution_id, operation_id=operation_id,
-                            submission_hash=submission_hash, source_execution_id=source_execution_id,
-                        )
+                        async with self._session_service.session_write_admission(session_id, thread_id=thread_id):
+                            receipt = await run_sync_shielded(
+                                self._message_service.accept_execution_steer, session_id, thread_id, message,
+                                execution_id=execution_id, operation_id=operation_id,
+                                submission_hash=submission_hash, source_execution_id=source_execution_id,
+                            )
                         return receipt
                     finally:
                         await run_cleanup_shielded(notify_committed)
 
-        receipt = await self._job_service.run_session_preparation(session_id, submit)
+        try:
+            receipt = await self._job_service.run_session_preparation(session_id, submit)
+        except SessionArchiveConflictError:
+            async with self._session_service.session_read_admission(session_id):
+                await self._session_service.resolve_thread(session_id, thread_id)
+                receipt = await read_receipt()
+            if receipt is None:
+                raise
         return ExecutionSteerReceiptDTO.model_validate(receipt)
 
     async def execution_steer(self, session_id: str, thread_id: str, execution_id: str,
@@ -323,6 +346,7 @@ class SessionMessageOrchestrator:
         submission_hash: str | None = None,
         background: bool = False,
         automation_source_id: str | None = None,
+        prepare_context: Callable[[], Awaitable[None]] | None = None,
     ) -> MessageRunAccepted:
         """调度一条已生成稳定 message_id 的用户消息。"""
         import logging
@@ -356,19 +380,22 @@ class SessionMessageOrchestrator:
                 job_message_metadata["internal"] = True
             if execution_binding is None:
                 execution_binding = self._job_service.reserve_user_execution_identity()
-            record = await run_sync_shielded(
-                self._message_service.accept_user_message,
-                message,
-                execution_identity=execution_binding,
-                queue_input=ExecutionQueueInput(
-                    execution_binding=execution_binding, message_id=message.message_id,
-                    agent_id=effective_agent_id, model_plan_id=selection.model_plan_id,
-                    queue_dispatch_policy=queue_dispatch_policy, gateway_id=get_current_gateway_id(),
-                    request_id=get_current_request_id(), created_at=message.created_at.isoformat(),
-                    submission_hash=submission_hash, background=background,
-                ),
-                automation_source_id=automation_source_id,
-            )
+            async with self._session_service.session_write_admission(session_id, thread_id=thread_id):
+                if prepare_context is not None:
+                    await prepare_context()
+                record = await run_sync_shielded(
+                    self._message_service.accept_user_message,
+                    message,
+                    execution_identity=execution_binding,
+                    queue_input=ExecutionQueueInput(
+                        execution_binding=execution_binding, message_id=message.message_id,
+                        agent_id=effective_agent_id, model_plan_id=selection.model_plan_id,
+                        queue_dispatch_policy=queue_dispatch_policy, gateway_id=get_current_gateway_id(),
+                        request_id=get_current_request_id(), created_at=message.created_at.isoformat(),
+                        submission_hash=submission_hash, background=background,
+                    ),
+                    automation_source_id=automation_source_id,
+                )
             if submission_hash is not None and record.input.message_id != message.message_id:
                 return await self._accepted_submission(record)
             dispatch = await self._job_service.start_job(

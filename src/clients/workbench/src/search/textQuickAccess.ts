@@ -15,14 +15,12 @@ import { IWorkspaceContextService } from '../../upstream/src/vs/platform/workspa
 import { MAX_FILES_SHOWN, TextSearchQuickAccess } from '../../upstream/src/vs/workbench/contrib/search/browser/quickTextSearch/textSearchQuickAccess.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { TextSearchCompleteMessageType, type ISearchComplete } from '../../upstream/src/vs/workbench/services/search/common/search.js';
-import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { errorDiagnostic, errorMessage, errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
 import { WorkspaceSearchBranchError, workspaceSearchBranchErrors } from './fileProvider.js';
 import { SearchWorkspaceContext } from './scope.js';
-import { captureSearchOwner, loadSearchScope, type SearchInvocationOptions } from './target.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { bindSearchInvocation, captureSearchOwner, loadSearchRoots, type SearchInvocationOptions } from './target.js';
 
 function searchFailure(error: unknown): IPickerQuickAccessItem[] {
   const branches = workspaceSearchBranchErrors(error);
@@ -144,7 +142,7 @@ export class WorkspaceTextQuickAccess extends Disposable implements IQuickAccess
     return this.configuration.getValue<boolean>('search.quickAccess.preserveInput') ? DefaultQuickAccessFilterValue.LAST : undefined;
   }
 
-  provide(picker: Parameters<TextSearchQuickAccess['provide']>[0], token: CancellationToken, options?: SearchInvocationOptions) {
+  provide(picker: Parameters<TextSearchQuickAccess['provide']>[0], token: CancellationToken, options: SearchInvocationOptions = {}) {
     const operation = new DisposableStore();
     this.current.value = operation;
     const cancellation = new CancellationTokenSource(token), controller = new AbortController();
@@ -157,11 +155,7 @@ export class WorkspaceTextQuickAccess extends Disposable implements IQuickAccess
       picker.items = [{ label: t('quickAccess.identityChangedReopen'), excludeFromResultCount: true }];
       picker.busy = false;
     };
-    operation.add(toDisposable(onGatewayTokenInvalidated(0, invalidate)));
-    const gatewayId = workspaceContext.getSnapshot().gatewayId;
-    operation.add(toDisposable(workspaceContext.subscribe(() => {
-      if (gatewayId && workspaceContext.getSnapshot().gatewayId !== gatewayId) invalidate();
-    })));
+    bindSearchInvocation(options, operation, invalidate);
     picker.busy = true;
     const fail = (error: unknown) => {
       if (cancellation.token.isCancellationRequested) return;
@@ -176,8 +170,12 @@ export class WorkspaceTextQuickAccess extends Disposable implements IQuickAccess
       owners = options?.searchOwners ?? [options?.searchOwner ?? captureSearchOwner(this.editors)];
     }
     catch (error) { fail(error); return operation; }
-    void loadSearchScope(owners, controller.signal).then(scope => {
+    void loadSearchRoots(owners, controller.signal).then(roots => {
       if (cancellation.token.isCancellationRequested) return;
+      const scope = { version: 1 as const, workspaces: roots.map(root => {
+        if (root.status === 'rejected') throw root.reason;
+        return root.value;
+      }) };
       const context = operation.add(new SearchWorkspaceContext(scope));
       const child = context.ownChild(this.instantiation.createChild(new ServiceCollection([IWorkspaceContextService, context])));
       const provider = operation.add(child.createInstance(ScopedTextSearch));

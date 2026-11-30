@@ -20,7 +20,7 @@ from app.services.mapping.session_catalog_search import (
     iter_catalog_matches,
 )
 
-CATALOG_PROJECTION_REVISION = "session-model-plan"
+CATALOG_PROJECTION_REVISION = "session-archive"
 _SEARCH_TOP_K_MIN_NODE_COUNT = 2_000
 _SEARCH_TOP_K_MIN_SCAN_RATIO = 16
 

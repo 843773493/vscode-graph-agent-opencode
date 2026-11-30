@@ -75,7 +75,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     install_user_configuration(config_root=home / "config", profile="default", project_root=Path.cwd())
     user_source = home / "config/workspace.jsonc"
     user_source.write_text(json.dumps({
-        "config_version": 5, "extends": "builtin:workspace",
+        "config_version": 6, "extends": "builtin:workspace",
         "settings": {"workspace": {"llm": {"providers": providers}}},
         "profiles": {"catalog-base": {"extends": "context:workspace", "settings": {"model_options": options}}},
     }, ensure_ascii=False) + "\n", encoding="utf-8")

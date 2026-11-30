@@ -68,6 +68,7 @@ class SessionCatalogNode:
     context_source_session_id: str | None
     generation_origin_json: str | None
     updated_at: str | None
+    archived_at: str | None = None
 
 
 def fork_source_capture_relative_locator(snapshot_id: str) -> str:

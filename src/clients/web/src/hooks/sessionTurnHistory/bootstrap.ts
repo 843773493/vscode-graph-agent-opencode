@@ -3,7 +3,7 @@ import { isTransientNetworkError } from "../../api/http";
 import { getSessionTurnBootstrap } from "../../api/session/sessionTurnHistory";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
-import { replaceSessionMetadata } from "../../state/session/sessions";
+import { mergeThreadSelection, replaceSessionMetadata } from "../../state/session/sessions";
 import {
   syncActiveJobConversation,
   writePendingSnapshot,
@@ -198,9 +198,8 @@ export function useTurnBootstrap({
           const sessionState = replaceSessionMetadata(previous, bootstrap.session, workspaceId);
           let next = cloneMaps(sessionState);
           const selection = bootstrap.thread_selection;
-          if (selection?.session_id === sessionId && selection.thread_id === bootstrap.thread_id
-            && (next.threadSelection?.thread_id !== selection.thread_id || next.threadSelection.revision < selection.revision)) {
-            next.threadSelection = selection;
+          if (selection?.session_id === sessionId && selection.thread_id === bootstrap.thread_id) {
+            next.threadSelection = mergeThreadSelection(next.threadSelection, selection);
           }
           const timeline = timelineForScope(next.turnTimelinesBySession, sessionCacheKey);
           next.turnTimelinesBySession = writeTurnTimelineCache(

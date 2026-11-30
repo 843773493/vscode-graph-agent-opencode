@@ -81,11 +81,11 @@ async def _settle_observation(compactor, owner):
     async with asyncio.timeout(10):
         while True:
             scope = compactor._preparation_scopes[owner]
-            if scope.observation_task is None or scope.observation_dirty and scope.observation_task.done():
+            if scope.stable.task is None or scope.stable.dirty and scope.stable.task.done():
                 await asyncio.sleep(0)
                 continue
-            await scope.observation_task
-            if not scope.observation_dirty:
+            await scope.stable.task
+            if not scope.stable.dirty:
                 return
 
 
@@ -113,7 +113,7 @@ async def test_real_stable_reply_sink_starts_one_candidate_without_next_request(
     assert controller.transport.hit_counts == {0: 1}
     assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?", (frozen.candidate_id,)).fetchone() == (None,)
     assert connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (admission.execution_id,)).fetchone() == before
-    assert compactor._preparation_scopes[owner].observation_budget.estimate.known_tokens > estimate_wire_input(baseline["snapshot"].request_hash_preimage).known_tokens
+    assert compactor._preparation_scopes[owner].stable.budget.estimate.known_tokens > estimate_wire_input(baseline["snapshot"].request_hash_preimage).known_tokens
     await scope.close()
     compactor.observe_committed(owner)
     assert owner not in compactor._preparation_scopes
@@ -187,14 +187,14 @@ async def test_source_acceptance_reassesses_original_compiler_without_seal_or_co
 
     monkeypatch.setattr(controller.transport, "handle_async_request", capture_request)
     projections = []
-    original_reassess = compactor._preparation_scopes[owner].observation_reassess
+    original_reassess = compactor._preparation_scopes[owner].stable.reassess
 
     def capture_readonly(items):
         observed = original_reassess(items)
         projections.append(observed[0].wire_request)
         return observed
 
-    compactor._preparation_scopes[owner].observation_reassess = capture_readonly
+    compactor._preparation_scopes[owner].stable.reassess = capture_readonly
     original_execution = baseline["snapshot"].execution_id
     before = connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (original_execution,)).fetchone()
     manager.observe(source_id, "来源稳定更新后的完整规则。\n" * 2500)
@@ -207,26 +207,32 @@ async def test_source_acceptance_reassesses_original_compiler_without_seal_or_co
     handles = registry.list_handles(owner.session_id)
     assert len(handles) == 1
     async with asyncio.timeout(30):
-        await compactor.wait(handles[0])
+        frozen, _result = await compactor.wait(handles[0])
     assert controller.transport.hit_counts == {0: 1}
     assert "来源稳定更新后的完整规则。" in json.dumps(requests, ensure_ascii=False)
     # 来源回到已提交基准后必须整体重评，不能继续单向累加旧来源预算。
-    large = compactor._preparation_scopes[owner].observation_budget.estimate.known_tokens
+    large = compactor._preparation_scopes[owner].stable.budget.estimate.known_tokens
     manager.observe(source_id, "基础规则第一版", revision="instructions:1")
     await asyncio.sleep(0)
     await _settle_observation(compactor, owner)
-    assert compactor._preparation_scopes[owner].observation_budget.estimate.known_tokens < large
+    assert compactor._preparation_scopes[owner].stable.budget.estimate.known_tokens < large
     manager.observe(source_id, "来源稳定更新后的完整规则。\n" * 2500)
     await _settle_observation(compactor, owner)
+    # 本断言只比较同一冻结 compiler 的只读重评与真实 seal。自动采用另由
+    # preparation/Web07 验证；此处排除 ready 摘要替换请求语义的干扰。
+    enabled[0] = False
     actual_request = incoming("actual-after-source-observation")
     actual_request.model.profile = {**actual_request.model.profile, "max_input_tokens": 100000}
     with execution.graph_request_scope():
         actual = await execution._aprepare(actual_request)
     assert actual["snapshot"].request_hash_preimage == projections[-1]
+    assert connection.execute(
+        "SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
+        (frozen.candidate_id,),
+    ).fetchone() == (None,)
     before_disabled = connection.execute("SELECT candidate_id, task_id FROM context_compaction_candidates ORDER BY candidate_id").fetchall()
-    enabled[0] = False
     manager.observe(source_id, "自动压缩关闭后的新来源。" * 2500)
     await asyncio.sleep(0)
-    await _settle_observation(compactor, owner)
+    assert compactor._preparation_scopes[owner].stable.task is None
     assert connection.execute("SELECT candidate_id, task_id FROM context_compaction_candidates ORDER BY candidate_id").fetchall() == before_disabled
     assert controller.transport.hit_counts == {0: 1}

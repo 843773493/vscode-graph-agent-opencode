@@ -143,11 +143,15 @@ async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
         dump = _catalog_dump(store.database_path)
         for private in (_PRIVATE, _WINDOWS, str(container.workspace_root), str(store.database_path)):
             assert private not in detail and private not in dump
-        diagnostics = [record for record in caplog.records if record.name.endswith("session_navigation.executor") and record.exc_info]
-        assert any(record.exc_info[1] is failure for record in diagnostics)
-        assert str(failure) in caplog.text and _PRIVATE in caplog.text
+        diagnostics = [
+            record.getMessage() for record in caplog.records
+            if record.name.endswith("session_navigation.executor") and operation_id in record.getMessage()
+        ]
+        assert len(diagnostics) == 1
+        assert str(failure) in diagnostics[0] and _PRIVATE in diagnostics[0]
+        assert "in fail_drain" in diagnostics[0]
         if failure.__cause__ is not None:
-            assert str(failure.__cause__) in caplog.text
+            assert str(failure.__cause__) in diagnostics[0]
 
         events = await client.get("/api/v1/session-catalog/navigation-events")
         assert events.status_code == 200, events.text
@@ -317,7 +321,7 @@ async def test_preparation_and_subtree_delete_share_deadline_without_blocking_er
             })
             assert accepted.status_code == 202, accepted.text
             async with asyncio.timeout(5):
-                while sid not in jobs._closed_sessions:
+                while (sid, None) not in jobs._closed_scopes:
                     await asyncio.sleep(0)
             assert (await _receipt(client, operation_id)).state == "running"
             assert resolver.catalog_store.get_node(sid).state == "active"
@@ -343,11 +347,11 @@ async def test_preparation_and_subtree_delete_share_deadline_without_blocking_er
             assert failed.error_code == ("delete_wait_timeout" if stage == "preparation" else "delete_settlement_repair_required")
             assert sid in str(failed.error_detail) and str(source) not in str(failed.error_detail)
             assert failed.settlement == (None if stage == "preparation" else "repair_required")
-            assert sid not in jobs._closed_sessions
+            assert (sid, None) not in jobs._closed_scopes
             assert source.is_dir() and _catalog_dump(source / "session-control.sqlite") == original_control
             assert not (resolver._delete_service._deleting_dir(operation_id) / sid).exists()
             if stage == "preparation":
-                assert not preparation.done() and jobs._session_preparations[sid] == 1
+                assert not preparation.done() and jobs._preparations[(sid, None)] == 1
                 assert resolver.catalog_store.get_node(sid).state == "active"
                 with pytest.raises(KeyError):
                     resolver.catalog_store.get_subtree_delete_record(operation_id)

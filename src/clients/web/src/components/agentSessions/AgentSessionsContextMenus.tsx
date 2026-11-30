@@ -19,10 +19,8 @@ export interface SessionContextMenu {
 export interface WorkspaceContextMenu {
   workspaceId: string;
   name: string;
-  parentWorkspaceId: string | null;
   removable: boolean;
-  managed: boolean;
-  systemDefault: boolean;
+  canManageBackend: boolean;
   status: "ready" | "offline";
   x: number;
   y: number;
@@ -31,6 +29,8 @@ export interface WorkspaceContextMenu {
 interface AgentSessionsContextMenusProps {
   sessionMenu: SessionContextMenu | null;
   workspaceMenu: WorkspaceContextMenu | null;
+  onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
+  onOpenArchivedSessions?: (workspaceId: string) => void;
   onCloseSessionMenu: () => void;
   onCloseWorkspaceMenu: () => void;
   onRenameSession: (sessionId: string, title: string, workspaceId: string) => void;
@@ -60,9 +60,7 @@ interface AgentSessionsContextMenusProps {
   onOpenWorkspaceDetails: (workspaceId: string) => Promise<void>;
   onCopyWorkspaceInformation: (workspaceId: string) => Promise<void>;
   onRemoveWorkspace: (workspaceId: string, name: string) => void;
-  onStartWorkspace: (workspaceId: string) => Promise<void>;
-  onStopWorkspace: (workspaceId: string) => Promise<void>;
-  startingWorkspaceIds: ReadonlySet<string>;
+  onManageBackend: (workspaceId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
 }
@@ -71,6 +69,7 @@ export default function AgentSessionsContextMenus({
   sessionMenu,
   workspaceMenu,
   onCloseSessionMenu,
+  onArchiveSession, onOpenArchivedSessions,
   onCloseWorkspaceMenu,
   onRenameSession,
   onDeleteSession,
@@ -85,9 +84,7 @@ export default function AgentSessionsContextMenus({
   onOpenWorkspaceDetails,
   onCopyWorkspaceInformation,
   onRemoveWorkspace,
-  onStartWorkspace,
-  onStopWorkspace,
-  startingWorkspaceIds,
+  onManageBackend,
   onStatusChange,
   onError,
 }: AgentSessionsContextMenusProps) {
@@ -185,31 +182,6 @@ export default function AgentSessionsContextMenus({
       });
   };
 
-  const handleStopWorkspace = () => {
-    if (!workspaceMenu) {
-      return;
-    }
-    const target = workspaceMenu;
-    onCloseWorkspaceMenu();
-    void onStopWorkspace(target.workspaceId).catch((error: unknown) => {
-      if (isErrorReported(error)) return;
-      onError(
-        t('navigation.workspace.stopFailed', target.workspaceId, errorMessage(error)),
-      );
-    });
-  };
-
-  const canStartWorkspace = Boolean(
-    workspaceMenu?.managed
-    && !workspaceMenu.systemDefault
-    && workspaceMenu.status === "offline",
-  );
-  const canStopWorkspace = Boolean(
-    workspaceMenu?.managed
-    && !workspaceMenu.systemDefault
-    && workspaceMenu.status === "ready",
-  );
-
   return (
     <>
       {sessionMenu ? (
@@ -303,6 +275,14 @@ export default function AgentSessionsContextMenus({
                 <span className="agent-sessions-menu-item-label">{t('navigation.sessions.unbindParent')}</span>
             </button>
           ) : null}
+          {onArchiveSession ? <button type="button" role="menuitem" onClick={() => {
+            const { workspaceId, sessionId } = sessionMenu;
+            onCloseSessionMenu();
+            void onArchiveSession(workspaceId, sessionId).catch(cause => {
+              if (!isErrorReported(cause)) onError(errorMessage(cause));
+            });
+          }}><span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('thread.archive.archiveSession')}</span></button> : null}
           <button
             type="button"
             role="menuitem"
@@ -342,37 +322,27 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-info agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('gateway.workspaceDetails.title')}</span>
           </button>
-          {canStartWorkspace ? (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={startingWorkspaceIds.has(workspaceMenu.workspaceId)}
-              onClick={() => {
-                const target = workspaceMenu;
-                onCloseWorkspaceMenu();
-                void onStartWorkspace(target.workspaceId).catch((error: unknown) => {
-                  if (isErrorReported(error)) return;
-                  onError(
-                    t('navigation.workspace.startFailed', target.workspaceId, errorMessage(error)),
-                  );
-                });
-              }}
-            >
-              <span className={`codicon ${startingWorkspaceIds.has(workspaceMenu.workspaceId) ? "codicon-loading codicon-modifier-spin" : "codicon-play"} agent-sessions-menu-item-icon`} aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">
-                {startingWorkspaceIds.has(workspaceMenu.workspaceId)
-                  ? t('navigation.workspace.startingShort')
-                  : t('navigation.workspace.start')}
-              </span>
+          {onOpenArchivedSessions ? <button type="button" role="menuitem"
+            onClick={() => { onCloseWorkspaceMenu(); onOpenArchivedSessions(workspaceMenu.workspaceId); }}>
+            <span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('thread.archive.sessions')}</span>
+          </button> : null}
+          {workspaceMenu.canManageBackend ? (
+            <button type="button" role="menuitem" onClick={() => {
+              const { workspaceId } = workspaceMenu;
+              onCloseWorkspaceMenu();
+              void onManageBackend(workspaceId).catch((error: unknown) => {
+                if (!isErrorReported(error)) onError(t('navigation.workspace.manageBackendFailed', workspaceId, errorMessage(error)));
+              });
+            }}>
+              <span className="codicon codicon-pulse agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.manageBackend')}</span>
             </button>
           ) : null}
           <button
             type="button"
             role="menuitem"
-            disabled={
-              workspaceMenu.status === "offline"
-              || startingWorkspaceIds.has(workspaceMenu.workspaceId)
-            }
+            disabled={workspaceMenu.status === "offline"}
             onClick={() => {
               const target = workspaceMenu;
               onCloseWorkspaceMenu();
@@ -423,22 +393,11 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-info agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyWorkspace')}</span>
           </button>
-          {canStopWorkspace ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="danger agent-sessions-menu-item-separated"
-              onClick={handleStopWorkspace}
-            >
-              <span className="codicon codicon-debug-stop agent-sessions-menu-item-icon" aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.stop')}</span>
-            </button>
-          ) : null}
           {workspaceMenu.removable ? (
             <button
               type="button"
               role="menuitem"
-              className={`danger${canStopWorkspace ? "" : " agent-sessions-menu-item-separated"}`}
+              className="danger agent-sessions-menu-item-separated"
               onClick={() => {
                 const target = workspaceMenu;
                 onCloseWorkspaceMenu();

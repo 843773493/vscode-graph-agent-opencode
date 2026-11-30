@@ -1,6 +1,6 @@
 {
   "$schema": "./workspace_schema.jsonc",
-  "config_version": 5,
+  "config_version": 6,
   "settings": {
     "workspace": {
       "plugins": {
@@ -120,12 +120,7 @@
         }
       },
       "context": {
-        "compaction": {
-          "prepare_fraction": 0.80,
-          "apply_fraction": 0.90,
-          "target_fraction": 0.55,
-          "apply_policy": "on_demand"
-        },
+        "compaction": {},
         "source_messages": {
           "grouping": "aggregate"
         },
@@ -548,6 +543,11 @@
         "servers": {}
       },
       "runtime": {
+        "compaction": {
+          "catalog": {
+            "trusted_sources": []
+          }
+        },
         "session_stop": {
           "interrupt": {
             "scope": "thread",

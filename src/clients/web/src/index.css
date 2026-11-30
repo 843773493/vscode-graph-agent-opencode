@@ -274,7 +274,7 @@ body > #root {
 }
 
 .session-context-fork-dialog {
-  width: min(640px, 100%);
+  width: min(540px, 100%);
   max-height: calc(100dvh - 40px);
 }
 
@@ -289,14 +289,184 @@ body > #root {
   gap: 14px;
   min-height: 0;
   overflow-y: auto;
+  padding: 2px;
 }
 
-.session-context-fork-body > p {
+.session-context-fork-body p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
-.session-context-fork-body fieldset {
+.fork-source-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
+  align-items: center;
+  gap: 10px;
   min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--bt-panel-border);
+  border-radius: var(--bt-radius-small);
+}
+
+.fork-source-summary strong,
+.fork-source-summary .fork-secondary {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fork-source-summary > .fork-secondary {
+  max-width: 12ch;
+}
+
+.fork-secondary,
+.fork-option-content > p {
+  color: var(--bt-text-muted);
+  font-size: var(--bt-font-size-small);
+}
+
+.fork-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+
+.fork-field-grid > p {
+  grid-column: 1 / -1;
+}
+
+.fork-field-grid .session-name-field {
+  min-width: 0;
+}
+
+.fork-boundary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fork-destination-path, .fork-destination-list > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fork-destination-path > span, .fork-destination-list button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.fork-destination-path > span, .fork-destination-list button > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fork-destination-list {
+  max-height: 180px;
+  overflow: auto;
+}
+
+.fork-destination-list button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.fork-destination-list button:hover {
+  background: var(--vscode-list-hoverBackground, var(--bt-hover-background));
+}
+
+.fork-footer-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.fork-footer-details button {
+  margin-inline-start: auto;
+}
+
+.fork-origin-error {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-context-fork-body select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding-inline: 9px;
+  border: 1px solid var(--vscode-dropdown-border, var(--bt-panel-border));
+  border-radius: var(--bt-radius-small);
+  background: var(--vscode-dropdown-background, var(--bt-surface-raised));
+  color: var(--vscode-dropdown-foreground, var(--bt-text-primary));
+}
+
+.session-context-fork-body :is(select, summary, input[type="checkbox"]):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--bt-accent));
+  outline-offset: -1px;
+}
+
+.fork-options > details {
+  border-top: 1px solid var(--bt-panel-border);
+}
+
+.fork-options > details:last-child {
+  border-bottom: 1px solid var(--bt-panel-border);
+}
+
+.fork-options summary {
+  padding: 8px 4px;
+  cursor: pointer;
+}
+
+.fork-options summary:hover {
+  background: var(--bt-hover-background);
+}
+
+.fork-options summary .fork-secondary {
+  float: inline-end;
+  padding-inline-start: 8px;
+}
+
+.fork-option-content {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 4px 10px 16px;
+  border: 0;
+}
+
+.fork-option-content :is(label, code) {
+  overflow-wrap: anywhere;
+}
+
+.fork-task-choice {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.fork-task-choice input[type="checkbox"] {
+  flex: none;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
 }
 
 .session-name-header,

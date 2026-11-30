@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from threading import RLock
 from typing import TYPE_CHECKING, cast
@@ -15,6 +15,7 @@ from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
+from app.core.failures import report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.turn_execution_scope import get_current_turn_execution_scope
@@ -33,6 +34,16 @@ from app.domain.itemized.compaction import (
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.compaction_policy.models import (
+    AdoptionObservation,
+    CacheUsage,
+    EndpointIdentity,
+    OutputObservation,
+    ResolvedPolicySnapshot,
+    TailTokenEvidence,
+    TimingObservation,
+)
+from app.services.infrastructure.compaction_policy.service import CompactionPolicyOwner
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -44,6 +55,7 @@ from app.services.infrastructure.rollout_context.runtime.summary_compiler import
 if TYPE_CHECKING:
     from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
     from app.domain.context_compaction import CompactionPolicy, ContextBudget
+    from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
     from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
     from app.domain.itemized.plans.contributions import ContextContribution
     from app.domain.itemized.records import CanonicalItemRecord
@@ -55,6 +67,78 @@ if TYPE_CHECKING:
 class _CompactionInFlight(Exception):
     def __init__(self, handle: BackgroundTaskHandle) -> None:
         self.handle = handle
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingAdoption:
+    candidate_id: str
+    summary_item_id: str
+    policy_snapshot: ResolvedPolicySnapshot
+    foreground_endpoint: EndpointIdentity
+    summarizer_endpoint: EndpointIdentity
+    before_usage: CacheUsage
+    excluded_item_ids: frozenset[str]
+    before_tail_evidence: tuple[tuple[str, int], ...] | None
+    summary_input_tokens: int | None
+    summary_output_tokens: int | None
+
+
+_MAX_TAIL_EVIDENCE_ITEMS = 4096
+_MAX_SUMMARY_USAGE_SETTLEMENTS = 32
+
+
+def _merge_tail_evidence(
+    current: dict[str, int] | None,
+    dispatched: dict[str, int] | None,
+) -> dict[str, int] | None:
+    """合并有据投影；未知、冲突或超出内存上限时整体保持 unknown。"""
+    if current is None or dispatched is None:
+        return None
+    merged = dict(current)
+    for projection_hash, tokens in dispatched.items():
+        previous = merged.setdefault(projection_hash, tokens)
+        if previous != tokens:
+            return None
+    return merged if len(merged) <= _MAX_TAIL_EVIDENCE_ITEMS else None
+
+
+def _repeated_tail_evidence(
+    before: tuple[tuple[str, int], ...] | None,
+    after: dict[str, int] | None,
+) -> tuple[TailTokenEvidence, ...] | None:
+    """只结算采用前后完全相同的封存投影，不把 unknown 当零。"""
+    if before is None or after is None:
+        return None
+    for projection_hash, tokens in before:
+        if projection_hash in after and after[projection_hash] != tokens:
+            return None
+    return tuple(
+        TailTokenEvidence(projection_hash=projection_hash, tokens=tokens)
+        for projection_hash, tokens in before
+        if projection_hash in after
+    )
+
+
+def _cache_usage(usage: Mapping[str, object]) -> CacheUsage:
+    """只保留 Provider 已明确上报的计数；缺项继续为 unknown。"""
+
+    def count(source: Mapping[str, object], key: str) -> int | None:
+        if key not in source:
+            return None
+        value = source[key]
+        if type(value) is not int or value < 0:
+            raise TypeError(f"模型 usage_metadata.{key} 必须是非负整数")
+        return value
+
+    details = usage.get("input_token_details")
+    if details is not None and not isinstance(details, Mapping):
+        raise TypeError("模型 usage_metadata.input_token_details 必须是对象")
+    input_details = {} if details is None else details
+    return CacheUsage(
+        input_tokens=count(usage, "input_tokens"),
+        cache_read_input_tokens=count(input_details, "cache_read"),
+        cache_creation_input_tokens=count(input_details, "cache_creation"),
+    )
 
 
 def compaction_deadline(deadline: datetime | None) -> datetime:
@@ -72,39 +156,129 @@ def compaction_deadline(deadline: datetime | None) -> datetime:
 
 
 @dataclass(slots=True)
+class _StableObservationState:
+    """同一 Thread 代际的稳定提交合并评估。"""
+
+    lifetime_scope: LifetimeScope | None = None
+    event_loop: asyncio.AbstractEventLoop | None = None
+    task: asyncio.Future[object] | None = None
+    dirty: bool = False
+    budget: ContextBudget | None = None
+    observed_sequence: int = 0
+    agent_id: str | None = None
+    model_plan: Mapping[str, object] | None = None
+    wire_profile: ChatWireProfile | ResponsesWireProfile | None = None
+    items: tuple[CanonicalItemRecord, ...] = ()
+    reassess: Callable[[Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None
+    source_dirty: bool = False
+    sources: tuple[ContextContribution, ...] = ()
+    tool_set: ToolSetSnapshot | None = None
+
+
+@dataclass(slots=True)
+class _SummaryTaskState:
+    """已受理摘要任务冻结的身份，不随下一次请求准备改变。"""
+
+    task_id: str | None = None
+    policy_snapshot: ResolvedPolicySnapshot | None = None
+    foreground_endpoint: EndpointIdentity | None = None
+    summarizer_endpoint: EndpointIdentity | None = None
+    actual_summarizer_endpoint: EndpointIdentity | None = None
+    automatic: bool = True
+    excluded_item_ids: frozenset[str] | None = None
+
+
+@dataclass(slots=True)
+class _LearningCycleState:
+    """当前摘要任务的有限数值证据；不拥有任务执行或候选发布。"""
+
+    endpoint_unattributed: bool = False
+    preparation_started_at: float | None = None
+    generation_started_at: float | None = None
+    generation_input_tokens: int | None = None
+    generation_dispatches: int = 0
+    generation_active_seconds: float = 0
+    foreground_started_at: float | None = None
+    foreground_dispatch_endpoint: EndpointIdentity | None = None
+    foreground_dispatch_request_hash: str | None = None
+    foreground_dispatch_adoption_proven: bool = False
+    foreground_dispatch_input_fraction: float | None = None
+    foreground_dispatch_repeated_tail: tuple[TailTokenEvidence, ...] | None = None
+    last_foreground_usage: CacheUsage | None = None
+    pending_adoption: _PendingAdoption | None = None
+    adoption_candidate_id: str | None = None
+    tail_evidence_started: bool = False
+    tail_evidence: dict[str, int] | None = None
+    summary_usage_settlements: set[str] = field(default_factory=set)
+    summary_usage_observed: bool = False
+    summary_input_tokens: int | None = 0
+    summary_output_tokens: int | None = 0
+    blocked_at: float | None = None
+    blocked_input_tokens: int | None = None
+
+
+@dataclass(slots=True)
 class _PreparationScope:
-    """仅当前 Thread 代际的学习反馈；候选和任务仍从原 owner 查询。"""
+    """组合同一 Thread 代际的三个独立运行职责。"""
 
     generation: str
     policy: CompactionPolicy
-    prepare_fraction: float
-    background_task_id: str | None = None
-    model_waiting: bool = False
-    last_feedback_task_id: str | None = None
-    lifetime_scope: LifetimeScope | None = None
-    event_loop: asyncio.AbstractEventLoop | None = None
-    observation_task: asyncio.Future[object] | None = None
-    observation_dirty: bool = False
-    observation_budget: ContextBudget | None = None
-    observed_sequence: int = 0
-    observation_agent_id: str | None = None
-    observation_model_plan: Mapping[str, object] | None = None
-    observation_wire_profile: ChatWireProfile | ResponsesWireProfile | None = None
-    observation_items: tuple[CanonicalItemRecord, ...] = ()
-    observation_reassess: Callable[[Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None
-    observation_source_dirty: bool = False
-    observation_sources: tuple[ContextContribution, ...] = ()
-    observation_tool_set: ToolSetSnapshot | None = None
+    stable: _StableObservationState = field(default_factory=_StableObservationState)
+    task: _SummaryTaskState = field(default_factory=_SummaryTaskState)
+    learning: _LearningCycleState = field(default_factory=_LearningCycleState)
+    # 下列三个字段只表示下一次准备得到的策略；真实 task 在 note_background 时另行冻结。
+    policy_snapshot: ResolvedPolicySnapshot | None = None
+    foreground_endpoint: EndpointIdentity | None = None
+    summarizer_endpoint: EndpointIdentity | None = None
 
 
 class AgentSummarizationCompactor:
     """HTTP、模型工具和实际模型准备共用的压缩运行端口。"""
 
     def __init__(self, *, config_service: ConfigService, saver: RolloutCheckpointSaver,
-                 registry: BackgroundTaskRegistryProtocol, sessions: SessionService) -> None:
+                 registry: BackgroundTaskRegistryProtocol, sessions: SessionService,
+                 policy_owner: CompactionPolicyOwner | None = None) -> None:
         self._config, self._saver, self._registry, self._sessions = config_service, saver, registry, sessions
         self._preparation_scopes: dict[MutationIntentOwner, _PreparationScope] = {}
         self._scope_lock = RLock()
+        self.policy_owner = policy_owner
+        from app.runtime.compaction_observation import CompactionObservationWriter
+
+        self._observation_writer = None if policy_owner is None else CompactionObservationWriter(policy_owner)
+
+    async def close(self) -> None:
+        if self._observation_writer is not None:
+            await self._observation_writer.close()
+
+    async def prune_policy(self) -> None:
+        if self.policy_owner is not None:
+            await run_sync_shielded(self.policy_owner.prune)
+
+    def record_observation(self, observation: TimingObservation | OutputObservation | AdoptionObservation) -> None:
+        try:
+            if self._observation_writer is not None and self.policy()[1]:
+                self._observation_writer.submit(observation)
+        except Exception as error:  # noqa: BLE001 — 观测故障不得改写已完成的模型或采用结果。
+            report_failure(error, detail="压缩观测提交失败，保留上一有效策略")
+
+    def resolve_policy(self, model: object, model_plan: Mapping[str, object] | None) -> tuple[
+        CompactionPolicy, bool, ResolvedPolicySnapshot | None, EndpointIdentity | None, EndpointIdentity | None,
+    ]:
+        """只消费已解析模型与内存策略，不构造 SDK 或读取策略数据库。"""
+        from app.runtime.provider_model import compaction_endpoint
+
+        policy, enabled = self.policy()
+        endpoint = getattr(model, "compaction_endpoint", None)
+        if self.policy_owner is None or endpoint is None or model_plan is None:
+            return policy, enabled, None, None, None
+        foreground = EndpointIdentity.model_validate(endpoint)
+        summarizer = compaction_endpoint(model_plan["models"][0], invocation_purpose="compaction")
+        if summarizer is None:
+            return policy, enabled, None, foreground, None
+        explicit = self._config.get_compaction_apply_override()
+        resolved = self.policy_owner.resolve(foreground=foreground, summarizer=summarizer,
+            explicit_apply=explicit, output_hard_limit_tokens=None)
+        return resolved.policy, enabled, resolved, foreground, summarizer
 
     def policy(self) -> tuple[CompactionPolicy, bool]:
         """下一次准备读取当前配置；策略和自动开关来自同一次快照。"""
@@ -112,34 +286,94 @@ class AgentSummarizationCompactor:
         with self._config.use_snapshot(snapshot):
             return self._config.get_compaction_policy(), self._config.is_automatic_compaction_enabled()
 
-    def effective_policy(self, owner: MutationIntentOwner, generation: str, policy: CompactionPolicy) -> CompactionPolicy:
-        """普通执行保留学习值；模型、容量或策略改变才开启新准备代际。"""
+    def effective_policy(self, owner: MutationIntentOwner, generation: str, policy: CompactionPolicy, *,
+                         snapshot: ResolvedPolicySnapshot | None = None,
+                         foreground: EndpointIdentity | None = None, summarizer: EndpointIdentity | None = None) -> CompactionPolicy:
+        """登记下一次准备的策略；已受理 task 使用自身另行冻结的快照。"""
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
-            if scope is None or scope.generation != generation:
-                previous = scope
-                scope = _PreparationScope(generation, policy, policy.prepare_fraction,
-                    lifetime_scope=None if previous is None else previous.lifetime_scope,
-                    event_loop=None if previous is None else previous.event_loop)
+            if scope is None:
+                scope = _PreparationScope(generation, policy)
                 self._preparation_scopes[owner] = scope
-            return policy.model_copy(update={"prepare_fraction": scope.prepare_fraction})
+            elif scope.generation != generation:
+                # 请求代际变化只替换下一次准备输入；已受理后台 task 的身份、
+                # 起点和阻断区间继续归原 task，不被新 seal 覆盖。
+                scope.generation, scope.policy = generation, policy
+                scope.stable = _StableObservationState(
+                    lifetime_scope=scope.stable.lifetime_scope,
+                    event_loop=scope.stable.event_loop,
+                )
+            if snapshot is not None:
+                scope.policy_snapshot, scope.foreground_endpoint, scope.summarizer_endpoint = snapshot, foreground, summarizer
+            return policy
+
+    def _resolve_output_policies(
+        self,
+        owner: MutationIntentOwner,
+        model_plan: Mapping[str, object],
+    ) -> dict[str, ResolvedPolicySnapshot]:
+        """仅从冻结模型计划解析新 task 的端点与显式输出硬上限。"""
+        if self.policy_owner is None:
+            return {}
+        with self._scope_lock:
+            scope = self._preparation_scopes.get(owner)
+            foreground = None if scope is None else scope.foreground_endpoint
+
+        from app.runtime.provider_model import (
+            compaction_endpoint,
+            provider_model_capacity,
+        )
+
+        models = model_plan.get("models")
+        if not isinstance(models, Sequence) or isinstance(models, (str, bytes)):
+            raise TypeError("压缩模型计划 models 必须是数组")
+        explicit_apply = self._config.get_compaction_apply_override()
+        resolved: dict[str, ResolvedPolicySnapshot] = {}
+        for model_config in models:
+            if not isinstance(model_config, Mapping):
+                raise TypeError("压缩模型计划候选必须是对象")
+            endpoint = compaction_endpoint(
+                model_config,
+                invocation_purpose="compaction",
+            )
+            if endpoint is None:
+                continue
+            hard_limit = provider_model_capacity(
+                dict(model_config),
+            ).output_reservation_tokens
+            snapshot = self.policy_owner.resolve(
+                # 输出分组只依赖摘要端点和 stage。手动／冷入口没有真实前台
+                # 身份时仅借摘要身份完成输出快照，时机观测仍因缺真实身份跳过。
+                foreground=endpoint if foreground is None else foreground,
+                summarizer=endpoint,
+                explicit_apply=explicit_apply,
+                output_hard_limit_tokens=hard_limit,
+            )
+            resolved[endpoint.stable_key] = snapshot
+        return resolved
 
     def bind_observation(self, owner: MutationIntentOwner, lifetime_scope: LifetimeScope) -> None:
         """只绑定真实 Thread 代的 scope；稳定提交不创建另一套常驻任务。"""
         policy, _enabled = self.policy()
+        if self._observation_writer is not None:
+            self._observation_writer.bind()
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
             if scope is None:
-                scope = _PreparationScope("", policy, policy.prepare_fraction)
+                scope = _PreparationScope("", policy)
                 self._preparation_scopes[owner] = scope
-            scope.lifetime_scope, scope.event_loop = lifetime_scope, asyncio.get_running_loop()
-            scope.observation_budget = None
+            scope.stable.lifetime_scope = lifetime_scope
+            scope.stable.event_loop = asyncio.get_running_loop()
+            scope.stable.budget = None
         lifetime_scope.register(lambda: self._release_observation(owner, lifetime_scope), label="compaction-observation")
 
     def _release_observation(self, owner: MutationIntentOwner, lifetime_scope: LifetimeScope) -> None:
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
-            if scope is not None and scope.lifetime_scope is lifetime_scope:
+            if (
+                scope is not None
+                and scope.stable.lifetime_scope is lifetime_scope
+            ):
                 self._preparation_scopes.pop(owner)
 
     def seed_observation(
@@ -153,42 +387,51 @@ class AgentSummarizationCompactor:
             scope = self._preparation_scopes.get(owner)
             if scope is None or scope.generation != generation:
                 return
-            scope.observation_budget, scope.observed_sequence = budget, item_sequence
-            scope.observation_agent_id, scope.observation_model_plan = agent_id, model_plan
-            scope.observation_wire_profile = wire_profile
-            scope.observation_items, scope.observation_source_dirty = (), False
-            scope.observation_reassess = reassess_sources
-            scope.observation_sources, scope.observation_tool_set = (), None
+            stable = scope.stable
+            stable.budget, stable.observed_sequence = budget, item_sequence
+            stable.agent_id, stable.model_plan = agent_id, model_plan
+            stable.wire_profile = wire_profile
+            stable.items, stable.source_dirty = (), False
+            stable.reassess = reassess_sources
+            stable.sources, stable.tool_set = (), None
 
     def invalidate_observation(self, owner: MutationIntentOwner) -> None:
         """来源提交只合并标记；沿原冻结 compiler 重评完整 wire，避免新旧正文累加。"""
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
             if scope is not None:
-                scope.observation_source_dirty = True
+                scope.stable.source_dirty = True
         self.observe_committed(owner)
 
     def observe_committed(self, owner: MutationIntentOwner) -> None:
         """worker 提交通知只置一个 dirty 标记，序号和正文沿原 owner 增量读取。"""
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
-            if (scope is None or scope.observation_budget is None or scope.event_loop is None
-                    or scope.lifetime_scope is None or scope.lifetime_scope.state != "open"
-                    or scope.observation_dirty):
+            stable = None if scope is None else scope.stable
+            if (stable is None or stable.budget is None or stable.event_loop is None
+                    or stable.lifetime_scope is None or stable.lifetime_scope.state != "open"
+                    or stable.dirty):
                 return
-            scope.observation_dirty = True
-            scope.event_loop.call_soon_threadsafe(self._start_observation, owner, scope)
+            stable.dirty = True
+            stable.event_loop.call_soon_threadsafe(self._start_observation, owner, scope)
 
     def _start_observation(self, owner: MutationIntentOwner, scope: _PreparationScope) -> None:
         with self._scope_lock:
-            if (self._preparation_scopes.get(owner) is not scope or scope.lifetime_scope is None
-                    or scope.lifetime_scope.state != "open"):
+            stable = scope.stable
+            if (self._preparation_scopes.get(owner) is not scope or stable.lifetime_scope is None
+                    or stable.lifetime_scope.state != "open"):
                 return
-            if scope.observation_task is None or scope.observation_task.done():
-                scope.observation_task = scope.lifetime_scope.start_task(
-                    lambda: self._observe_stable_items(owner, scope), label="compaction-stable-items")
+            if stable.task is None or stable.task.done():
+                generation = scope.generation
+                stable.task = stable.lifetime_scope.start_task(
+                    lambda: self._observe_stable_items(owner, scope, generation), label="compaction-stable-items")
 
-    async def _observe_stable_items(self, owner: MutationIntentOwner, scope: _PreparationScope) -> None:
+    async def _observe_stable_items(
+        self,
+        owner: MutationIntentOwner,
+        scope: _PreparationScope,
+        generation: str,
+    ) -> None:
         from langchain_core.messages import message_to_dict
 
         from app.agents.providers.request_budget import estimate_wire_input
@@ -206,18 +449,24 @@ class AgentSummarizationCompactor:
 
         while True:
             with self._scope_lock:
-                if self._preparation_scopes.get(owner) is not scope or not scope.observation_dirty:
+                stable = scope.stable
+                if (
+                    self._preparation_scopes.get(owner) is not scope
+                    or scope.generation != generation
+                    or not stable.dirty
+                ):
                     return
-                scope.observation_dirty = False
-                budget, sequence, profile = scope.observation_budget, scope.observed_sequence, scope.observation_wire_profile
-                source_dirty, reassess = scope.observation_source_dirty, scope.observation_reassess
-                scope.observation_source_dirty = False
-                retained_items = scope.observation_items
-                initial_sources, initial_tool_set = scope.observation_sources, scope.observation_tool_set
+                stable.dirty = False
+                budget, sequence, profile = stable.budget, stable.observed_sequence, stable.wire_profile
+                source_dirty, reassess = stable.source_dirty, stable.reassess
+                stable.source_dirty = False
+                retained_items = stable.items
+                initial_sources, initial_tool_set = stable.sources, stable.tool_set
             if budget is None or profile is None:
                 return
-            policy, enabled = self.policy()
-            if not enabled or policy != scope.policy:
+            _configured, enabled = self.policy()
+            policy = scope.policy
+            if not enabled:
                 return
             items = []
             last_sequence = sequence
@@ -253,24 +502,38 @@ class AgentSummarizationCompactor:
                     request, initial_sources, initial_tool_set = await run_sync_shielded(reassess, all_items)
                     updated = request.budget(budget.capacity)
                 with self._scope_lock:
-                    if self._preparation_scopes.get(owner) is not scope or scope.lifetime_scope.state != "open":
+                    if (
+                        self._preparation_scopes.get(owner) is not scope
+                        or scope.generation != generation
+                        or stable.lifetime_scope.state != "open"
+                    ):
                         return
-                    if scope.observation_budget is not budget or scope.observed_sequence != sequence:
+                    if stable.budget is not budget or stable.observed_sequence != sequence:
                         continue
-                    scope.observation_budget, scope.observed_sequence = updated, last_sequence
-                    scope.observation_items = all_items
-                    scope.observation_sources, scope.observation_tool_set = initial_sources, initial_tool_set
+                    stable.budget, stable.observed_sequence = updated, last_sequence
+                    stable.items = all_items
+                    stable.sources, stable.tool_set = initial_sources, initial_tool_set
                 budget = updated
-            policy, enabled = self.policy()
-            if not enabled or policy != scope.policy:
+            _configured, enabled = self.policy()
+            if not enabled:
                 return
-            policy = self.effective_policy(owner, scope.generation, policy)
+            with self._scope_lock:
+                if (
+                    self._preparation_scopes.get(owner) is not scope
+                    or scope.generation != generation
+                ):
+                    return
+                policy = scope.policy
             if budget.decision(policy, auto_summarize=True) not in {"prepare", "compact"}:
                 continue
             with self._scope_lock:
-                if self._preparation_scopes.get(owner) is not scope or scope.observation_budget is not budget:
+                if (
+                    self._preparation_scopes.get(owner) is not scope
+                    or scope.generation != generation
+                    or scope.stable.budget is not budget
+                ):
                     return
-                agent_id, recipe = scope.observation_agent_id, scope.observation_model_plan
+                agent_id, recipe = scope.stable.agent_id, scope.stable.model_plan
             if agent_id is None or recipe is None:
                 raise RuntimeError("稳定上下文观察缺少实际请求冻结的 Agent／模型引用")
             handle = await self.request(owner, agent_id=agent_id, model_plan=recipe,
@@ -280,37 +543,435 @@ class AgentSummarizationCompactor:
             if handle is not None:
                 self.note_background(owner, handle.task_id)
 
-    def note_background(self, owner: MutationIntentOwner, task_id: str) -> None:
+    def note_background(
+        self,
+        owner: MutationIntentOwner,
+        task_id: str,
+        *,
+        output_policies: Mapping[str, ResolvedPolicySnapshot] | None = None,
+        automatic: bool = True,
+        frozen: FrozenCompactionRange | None = None,
+    ) -> None:
+        """新 task 冻结本轮身份；复用同 task 不接受后续准备覆盖。"""
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
-            if scope is not None and scope.background_task_id != task_id:
-                scope.background_task_id = task_id
-                scope.model_waiting = False
+            task = None if scope is None else scope.task
+            learning = None if scope is None else scope.learning
+            if (
+                scope is not None
+                and task is not None
+                and learning is not None
+                and task.task_id == task_id
+                and frozen is not None
+                and task.excluded_item_ids is None
+                and not learning.tail_evidence_started
+            ):
+                task.excluded_item_ids = frozenset(
+                    ref.ref_id for ref in frozen.refs
+                )
+            if scope is not None and task is not None and task.task_id != task_id:
+                policies = {} if output_policies is None else dict(output_policies)
+                planned = scope.summarizer_endpoint
+                scope.task = _SummaryTaskState(
+                    task_id=task_id,
+                    policy_snapshot=(
+                        None
+                        if planned is None
+                        else policies.get(planned.stable_key)
+                    )
+                    or scope.policy_snapshot,
+                    foreground_endpoint=scope.foreground_endpoint,
+                    summarizer_endpoint=planned,
+                    automatic=automatic,
+                    excluded_item_ids=(
+                        None
+                        if frozen is None
+                        else frozenset(ref.ref_id for ref in frozen.refs)
+                    ),
+                )
+                scope.learning = _LearningCycleState(
+                    preparation_started_at=time.monotonic(),
+                )
 
-    def observe_provider_wait(self, handle: BackgroundTaskHandle, waiting: bool) -> None:
-        """只接实际模型 await 的始末，不把任务排队或本地准备算作生成等待。"""
+    def observe_summary_dispatch(
+        self,
+        handle: BackgroundTaskHandle,
+        endpoint: EndpointIdentity,
+    ) -> None:
+        """实际 fallback 身份混用时只保留诊断，不让时机样本跨端点学习。"""
         owner = MutationIntentOwner(handle.session_id, handle.thread_id)
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
-            if scope is not None and scope.background_task_id == handle.task_id:
-                scope.model_waiting = waiting
-
-    def waiting_background(self, owner: MutationIntentOwner) -> str | None:
-        with self._scope_lock:
-            scope = self._preparation_scopes.get(owner)
-            return scope.background_task_id if scope is not None and scope.model_waiting else None
-
-    def record_generation_wait(self, owner: MutationIntentOwner, generation: str, task_id: str) -> None:
-        """完整适用结果最终能发送后，每个原后台 task 最多降低一次准备比例。"""
-        with self._scope_lock:
-            scope = self._preparation_scopes.get(owner)
-            if (scope is None or scope.generation != generation or scope.background_task_id != task_id
-                    or scope.last_feedback_task_id == task_id):
+            if scope is None or scope.task.task_id != handle.task_id:
                 return
-            proposed = min(scope.policy.prepare_fraction, max(0.60, round(scope.prepare_fraction - 0.05, 10)))
-            if scope.policy.target_fraction < proposed < scope.prepare_fraction:
-                scope.prepare_fraction = proposed
-                scope.last_feedback_task_id = task_id
+            task = scope.task
+            learning = scope.learning
+            expected = task.summarizer_endpoint
+            if expected is None or expected.stable_key != endpoint.stable_key:
+                learning.endpoint_unattributed = True
+            actual = task.actual_summarizer_endpoint
+            if actual is None:
+                task.actual_summarizer_endpoint = endpoint
+            elif actual.stable_key != endpoint.stable_key:
+                learning.endpoint_unattributed = True
+            if learning.generation_started_at is None:
+                now = time.monotonic()
+                learning.generation_started_at = now
+                learning.generation_input_tokens = (
+                    None if scope.stable.budget is None
+                    else scope.stable.budget.estimate.input_tokens
+                )
+                if learning.foreground_dispatch_endpoint is not None:
+                    learning.foreground_started_at = now
+                    learning.generation_dispatches += 1
+            if not learning.tail_evidence_started:
+                learning.tail_evidence_started = True
+                learning.tail_evidence = (
+                    {} if task.excluded_item_ids is not None else None
+                )
+            active_foreground = learning.foreground_dispatch_endpoint
+            if (
+                active_foreground is not None
+                and (
+                    task.foreground_endpoint is None
+                    or active_foreground.stable_key
+                    != task.foreground_endpoint.stable_key
+                )
+            ):
+                learning.endpoint_unattributed = True
+
+    def observe_summary_output(
+        self,
+        handle: BackgroundTaskHandle,
+        observation: OutputObservation,
+    ) -> None:
+        """输出学习不携 task 身份；采用诊断只在匹配 scope 内聚合实报 usage。"""
+        self.record_observation(observation)
+        owner = MutationIntentOwner(handle.session_id, handle.thread_id)
+        with self._scope_lock:
+            scope = self._preparation_scopes.get(owner)
+            if scope is None or scope.task.task_id != handle.task_id:
+                return
+            learning = scope.learning
+            if observation.settlement_id in learning.summary_usage_settlements:
+                return
+            if len(learning.summary_usage_settlements) >= _MAX_SUMMARY_USAGE_SETTLEMENTS:
+                raise RuntimeError(
+                    "compaction-summary-usage-capacity: 单任务摘要调用超过 32 次"
+                )
+            learning.summary_usage_settlements.add(observation.settlement_id)
+            learning.summary_usage_observed = True
+            learning.summary_input_tokens = (
+                None
+                if learning.summary_input_tokens is None
+                or observation.input_tokens is None
+                else learning.summary_input_tokens + observation.input_tokens
+            )
+            learning.summary_output_tokens = (
+                None
+                if learning.summary_output_tokens is None
+                or observation.total_output_tokens is None
+                else learning.summary_output_tokens + observation.total_output_tokens
+            )
+
+    def observe_foreground(
+        self,
+        owner: MutationIntentOwner,
+        active: bool,
+        *,
+        endpoint: EndpointIdentity | None = None,
+        snapshot: ContextAssemblySnapshot | None = None,
+        usage: Mapping[str, object] | None = None,
+    ) -> None:
+        """累计真实模型派发，并在采用后的首个成功响应结算有据指标。"""
+        now = time.monotonic()
+        adoption = None
+        try:
+            evidence_scope = None
+            evidence_task_id = None
+            evidence_requested = False
+            dispatched_tail_evidence = None
+            if active and endpoint is not None and snapshot is not None:
+                with self._scope_lock:
+                    evidence_scope = self._preparation_scopes.get(owner)
+                    if evidence_scope is not None:
+                        evidence_learning = evidence_scope.learning
+                        pending = evidence_learning.pending_adoption
+                        adoption_proven = pending is not None and any(
+                            ref.ref_type == "canonical_item"
+                            and ref.ref_id == pending.summary_item_id
+                            for ref in snapshot.refs
+                        )
+                        evidence_requested = (
+                            pending is None
+                            and evidence_learning.tail_evidence_started
+                            and evidence_learning.tail_evidence is not None
+                        ) or (
+                            adoption_proven
+                            and pending is not None
+                            and pending.before_tail_evidence is not None
+                        )
+                        evidence_task_id = evidence_scope.task.task_id
+                        excluded_item_ids = (
+                            pending.excluded_item_ids
+                            if pending is not None
+                            else evidence_scope.task.excluded_item_ids
+                        )
+                if evidence_requested and excluded_item_ids is not None:
+                    from app.agents.providers.request_budget import (
+                        sealed_canonical_token_evidence,
+                    )
+
+                    dispatched_tail_evidence = sealed_canonical_token_evidence(
+                        snapshot,
+                        excluded_item_ids=excluded_item_ids,
+                    )
+            with self._scope_lock:
+                scope = self._preparation_scopes.get(owner)
+                if scope is None:
+                    return
+                learning = scope.learning
+                if active:
+                    if endpoint is None or snapshot is None:
+                        return
+                    learning.foreground_dispatch_endpoint = endpoint
+                    learning.foreground_dispatch_request_hash = snapshot.request_hash
+                    learning.foreground_dispatch_adoption_proven = (
+                        learning.pending_adoption is not None
+                        and any(
+                            ref.ref_type == "canonical_item"
+                            and ref.ref_id == learning.pending_adoption.summary_item_id
+                            for ref in snapshot.refs
+                        )
+                    )
+                    learning.foreground_dispatch_repeated_tail = None
+                    learning.foreground_dispatch_input_fraction = (
+                        None if scope.stable.budget is None
+                        else scope.stable.budget.input_fraction
+                    )
+                    if learning.generation_started_at is not None:
+                        learning.generation_dispatches += 1
+                        learning.foreground_started_at = now
+                        if (
+                            scope.task.foreground_endpoint is None
+                            or scope.task.foreground_endpoint.stable_key
+                            != endpoint.stable_key
+                        ):
+                            learning.endpoint_unattributed = True
+                    evidence_current = (
+                        evidence_requested
+                        and scope is evidence_scope
+                        and scope.task.task_id == evidence_task_id
+                    )
+                    pending = learning.pending_adoption
+                    if pending is None and learning.tail_evidence_started:
+                        learning.tail_evidence = _merge_tail_evidence(
+                            learning.tail_evidence,
+                            dispatched_tail_evidence if evidence_current else None,
+                        )
+                    elif pending is not None and learning.foreground_dispatch_adoption_proven:
+                        learning.foreground_dispatch_repeated_tail = _repeated_tail_evidence(
+                            pending.before_tail_evidence,
+                            dispatched_tail_evidence if evidence_current else None,
+                        )
+                if not active:
+                    if (
+                        learning.foreground_started_at is not None
+                        and learning.generation_started_at is not None
+                    ):
+                        learning.generation_active_seconds += max(0, min(now, learning.blocked_at or now) - max(
+                            learning.foreground_started_at, learning.generation_started_at))
+                        learning.foreground_started_at = None
+                    dispatched_endpoint = learning.foreground_dispatch_endpoint
+                    request_hash = learning.foreground_dispatch_request_hash
+                    proven = learning.foreground_dispatch_adoption_proven
+                    input_fraction = learning.foreground_dispatch_input_fraction
+                    repeated_tail = learning.foreground_dispatch_repeated_tail
+                    learning.foreground_dispatch_endpoint = None
+                    learning.foreground_dispatch_request_hash = None
+                    learning.foreground_dispatch_adoption_proven = False
+                    learning.foreground_dispatch_input_fraction = None
+                    learning.foreground_dispatch_repeated_tail = None
+                    if usage is not None and dispatched_endpoint is not None:
+                        current_usage = _cache_usage(usage)
+                        pending = learning.pending_adoption
+                        if (
+                            pending is not None
+                            and proven
+                            and pending.foreground_endpoint.stable_key
+                            == dispatched_endpoint.stable_key
+                        ):
+                            adoption = AdoptionObservation(
+                                settlement_id=sha256_jcs({
+                                    "kind": "compaction-adoption:v1",
+                                    "candidate_id": pending.candidate_id,
+                                    "request_hash": request_hash,
+                                }),
+                                policy_snapshot_id=pending.policy_snapshot.snapshot_id,
+                                foreground_endpoint=pending.foreground_endpoint,
+                                summarizer_endpoint=pending.summarizer_endpoint,
+                                repeated_tail=repeated_tail,
+                                before_usage=pending.before_usage,
+                                after_usage=current_usage,
+                                summary_input_tokens=pending.summary_input_tokens,
+                                summary_output_tokens=pending.summary_output_tokens,
+                                applied_input_fraction=input_fraction,
+                            )
+                            learning.pending_adoption = None
+                        learning.last_foreground_usage = current_usage
+        except Exception as error:  # noqa: BLE001 — 观测解析错误不得改变模型调用结果。
+            report_failure(error, detail="压缩前台观测解析失败，本次指标保持 unknown")
+            return
+        if adoption is not None:
+            self.record_observation(adoption)
+
+    def note_adoption(
+        self,
+        owner: MutationIntentOwner,
+        candidate: FrozenCompactionRange,
+    ) -> None:
+        """只登记真实采用；首个包含摘要且成功的前台派发负责最终结算。"""
+        with self._scope_lock:
+            scope = self._preparation_scopes.get(owner)
+            if (
+                scope is None
+                or scope.task.task_id != candidate.task_id
+                or (candidate.session_id, candidate.thread_id)
+                != (owner.session_id, owner.thread_id)
+            ):
+                return
+            task = scope.task
+            learning = scope.learning
+            snapshot = task.policy_snapshot
+            foreground = task.foreground_endpoint
+            summarizer = task.actual_summarizer_endpoint
+            if snapshot is None or foreground is None or summarizer is None:
+                return
+            if (
+                learning.endpoint_unattributed
+                or task.summarizer_endpoint is None
+                or task.summarizer_endpoint.stable_key != summarizer.stable_key
+            ):
+                return
+            if learning.adoption_candidate_id is not None:
+                return
+            excluded_item_ids = frozenset(ref.ref_id for ref in candidate.refs)
+            before_tail_evidence = (
+                tuple(sorted(learning.tail_evidence.items()))
+                if task.excluded_item_ids == excluded_item_ids
+                and learning.tail_evidence is not None
+                else None
+            )
+            learning.tail_evidence_started = False
+            learning.tail_evidence = None
+            learning.foreground_dispatch_repeated_tail = None
+            learning.adoption_candidate_id = candidate.candidate_id
+            learning.pending_adoption = _PendingAdoption(
+                candidate_id=candidate.candidate_id,
+                summary_item_id=f"item-summary-{candidate.candidate_id}",
+                policy_snapshot=snapshot,
+                foreground_endpoint=foreground,
+                summarizer_endpoint=summarizer,
+                before_usage=learning.last_foreground_usage or CacheUsage(),
+                excluded_item_ids=excluded_item_ids,
+                before_tail_evidence=before_tail_evidence,
+                summary_input_tokens=(
+                    learning.summary_input_tokens
+                    if learning.summary_usage_observed
+                    else None
+                ),
+                summary_output_tokens=(
+                    learning.summary_output_tokens
+                    if learning.summary_usage_observed
+                    else None
+                ),
+            )
+
+    def mark_blocking(self, owner: MutationIntentOwner) -> None:
+        with self._scope_lock:
+            scope = self._preparation_scopes.get(owner)
+            if scope is not None and scope.learning.blocked_at is None:
+                scope.learning.blocked_at = time.monotonic()
+                scope.learning.blocked_input_tokens = (
+                    None
+                    if scope.stable.budget is None
+                    else scope.stable.budget.estimate.input_tokens
+                )
+
+    def settle_generation(self, handle: BackgroundTaskHandle) -> None:
+        """ready 发布后读取同一周期数值；没有足够资格只记录排除原因。"""
+        from app.services.orchestration.background_work.compaction import (
+            CompactionTaskHandler,
+        )
+
+        now = time.monotonic()
+        owner = MutationIntentOwner(handle.session_id, handle.thread_id)
+        with self._scope_lock:
+            scope = self._preparation_scopes.get(owner)
+            if (scope is None or scope.task.task_id != handle.task_id or scope.task.policy_snapshot is None
+                    or scope.learning.generation_started_at is None or scope.stable.budget is None):
+                return
+        try:
+            namespace = CompactionTaskHandler.descriptor_input(handle.descriptor)[1]
+            applicability = self._saver._storage.compactions.applicability(
+                handle.session_id,
+                handle.thread_id,
+                handle.task_id,
+                checkpoint_ns=namespace,
+            )
+        except Exception as error:  # noqa: BLE001 — 可观测性故障不能把已发布 ready 改成任务失败。
+            report_failure(error, detail="压缩时机适用性核验失败，本周期不学习")
+            return
+        with self._scope_lock:
+            if (
+                self._preparation_scopes.get(owner) is not scope
+                or scope.task.task_id != handle.task_id
+                or scope.task.policy_snapshot is None
+                or scope.learning.generation_started_at is None
+                or scope.stable.budget is None
+            ):
+                return
+            task = scope.task
+            learning = scope.learning
+            end = learning.blocked_at or now
+            duration = max(0, end - learning.generation_started_at)
+            active = learning.generation_active_seconds
+            if learning.foreground_started_at is not None:
+                active += max(0, end - max(learning.foreground_started_at, learning.generation_started_at))
+            budget = scope.stable.budget
+            end_tokens = learning.blocked_input_tokens if learning.blocked_at is not None else budget.estimate.input_tokens
+            growth = (None if end_tokens is None or learning.generation_input_tokens is None
+                      else max(0, end_tokens - learning.generation_input_tokens))
+            exclusion = (
+                "endpoint_unattributed"
+                if learning.endpoint_unattributed
+                else "range_invalid"
+                if applicability is not None
+                else "unknown_capacity"
+                if growth is None
+                else None
+            )
+            basis = task.policy_snapshot
+            preparation_started = learning.preparation_started_at
+            observation = TimingObservation(
+                settlement_id=sha256_jcs({"kind": "compaction-timing:v1", "task_id": handle.task_id}),
+                basis=basis.timing, automatic_background=task.automatic,
+                complete_applicable_result=applicability is None,
+                foreground_dispatches=learning.generation_dispatches, growth_tokens=growth or 0,
+                effective_budget_tokens=budget.capacity.input_budget_tokens,
+                idle_fraction=max(0.0, min(1.0, 1 - active / duration)) if duration else 1.0,
+                blocked=learning.blocked_at is not None,
+                preparation_duration_ms=0 if preparation_started is None else int(
+                    max(0, learning.generation_started_at - preparation_started) * 1000
+                ),
+                generation_duration_ms=int(duration * 1000),
+                foreground_blocked_ms=0 if learning.blocked_at is None else int((now - learning.blocked_at) * 1000),
+                exclusion_reason=exclusion,
+            )
+            learning.generation_started_at = None
+            learning.preparation_started_at = None
+            learning.blocked_at, learning.blocked_input_tokens = None, None
+        self.record_observation(observation)
 
     async def release_thread(self, session_id: str, thread_id: str, _generation: int) -> None:
         with self._scope_lock:
@@ -318,21 +979,24 @@ class AgentSummarizationCompactor:
 
     def status(self, owner: MutationIntentOwner) -> dict[str, object]:
         """查询不恢复任务、不读结果正文，也不把展示状态写成另一份业务事实。"""
-        policy, enabled = self.policy()
+        configured_policy, enabled = self.policy()
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
-            active = scope if enabled and scope is not None and scope.policy == policy else None
-            effective = policy.prepare_fraction if active is None else active.prepare_fraction
-            feedback = None if active is None else active.last_feedback_task_id
+            policy = configured_policy if scope is None else scope.policy
+            frozen_task_policy = (
+                None if scope is None or scope.task.policy_snapshot is None
+                else scope.task.policy_snapshot.model_dump(mode="json")
+            )
         candidate = self._saver._storage.compactions.current_status(owner.session_id, owner.thread_id)
         if candidate is not None:
             handle = self._registry.get_handle(owner.session_id, candidate["task_id"])
             if handle is not None:
                 candidate = {**candidate, "task_status": handle.status, "task_note": handle.metadata.get("status_note")}
         return {"session_id": owner.session_id, "thread_id": owner.thread_id, "automatic": enabled,
-                "policy": policy.model_dump(mode="json"), "effective_prepare_fraction": effective,
-                "preparation_reason": None if feedback is None else "background-model-wait",
-                "feedback_task_id": feedback, "candidate": candidate}
+                "policy": policy.model_dump(mode="json"),
+                "effective_prepare_fraction": policy.prepare_fraction,
+                "configured_policy": configured_policy.model_dump(mode="json"),
+                "frozen_task_policy": frozen_task_policy, "candidate": candidate}
 
     def source_item_ids(self, owner: MutationIntentOwner, *, checkpoint_ns: str = "") -> tuple[str, ...]:
         """只冻结最新用户输入之前的闭合历史；工具配对仍由共同边界 owner 验证。"""
@@ -464,9 +1128,24 @@ class AgentSummarizationCompactor:
                         target_constraint_hash=target_hash,
                         initial_sources=initial_sources,
                     )
+                    output_policies = self._resolve_output_policies(owner, model_plan)
+                    frozen_target_constraint = {
+                        **target_constraint,
+                        "output_policies": {
+                            key: snapshot.model_dump(mode="json")
+                            for key, snapshot in output_policies.items()
+                        },
+                    }
                     ref = await run_sync_shielded(candidates.save_task_input, FrozenCompactionTaskInput(
-                        frozen, model_plan, absolute, target_constraint,
+                        frozen, model_plan, absolute, frozen_target_constraint,
                         initial_sources=initial_sources, initial_tool_set=initial_tool_set))
+                    self.note_background(
+                        owner,
+                        task_id,
+                        output_policies=output_policies,
+                        automatic=not manual,
+                        frozen=frozen,
+                    )
                 yield BackgroundTaskDescriptor(kind=CompactionTaskHandler.kind, version=CompactionTaskHandler.version,
                     payload={"input_ref": cast(JsonValue, ref.to_dict()), "checkpoint_ns": checkpoint_ns, "deadline": absolute.isoformat()})
             except BaseException:

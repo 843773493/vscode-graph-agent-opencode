@@ -25,6 +25,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
+from configs import WORKSPACE_CONFIG_VERSION
 
 
 @pytest.fixture
@@ -39,12 +40,11 @@ async def factory_config(
 ) -> AsyncIterator[ConfigService]:
     source = factory_workspace / ".boxteam" / "workspace.jsonc"
     source.write_text(json.dumps({
-        "config_version": 5,
+        "config_version": WORKSPACE_CONFIG_VERSION,
         "extends": "builtin:workspace",
         "settings": {"workspace": {
             "context": {"compaction": {
-                "prepare_fraction": 0.6, "apply_fraction": 0.8,
-                "target_fraction": 0.4, "apply_policy": "next_request",
+                "apply_fraction": 0.8,
             }},
             "ui": {"auto_summarize": getattr(request, "param", False)},
         }},

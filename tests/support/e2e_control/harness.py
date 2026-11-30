@@ -341,7 +341,7 @@ class E2ETestControlHarness:
                     response_id=cast(str, response["response_id"]), model=model,
                     deltas=cast(list[dict[str, object]], response["deltas"]),
                     finish_reason=cast(str, response["finish_reason"]),
-                    usage=cast(dict[str, int] | None, response.get("usage")),
+                    usage=cast(dict[str, object] | None, response.get("usage")),
                 ),
             ).raw["interactions"][0] for response in cast(list[dict[str, object]], request["responses"])]
             return self.plan_model_calls(cast(str, request["session_id"]), cast(str, request["thread_id"]), interactions)

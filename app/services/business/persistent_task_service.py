@@ -148,18 +148,76 @@ class PersistentTaskService:
     async def create(self, request: PersistentTaskCreateRequest) -> PersistentTaskDTO:
         self.runtime.assert_healthy()
         request = request.model_copy(update={"configuration": await self._validate_target(request.configuration)})
-        task = self._store.create(request, self.runtime.clock(),
-                                  source_cursor=await self.runtime.execution_source_cursor(request.configuration))
+        cursor = await self.runtime.execution_source_cursor(request.configuration)
+        async with self._sessions.automation_admission(
+            self.runtime.configuration_threads(request.configuration, include_sources=False),
+        ):
+            task = self._store.create(request, self.runtime.clock(), source_cursor=cursor)
         self.runtime.reconcile_execution_source(task.task_id)
         self.runtime.notify(task.task_id)
         return self.get(task.task_id)
+
+    def fork_definitions(self, task_ids: list[str], source_uri: str) -> dict[str, object]:
+        source, session_id, thread_id = parse_session_thread_uri(source_uri, local_gateway_id=get_current_gateway_id())
+        definitions = {}
+        for task_id in task_ids:
+            task = self._store.get(task_id)
+            configuration = task.configuration
+            if task.application_type != "automation" or configuration is None or task.lifecycle in {"complete", "terminated"}:
+                raise ValueError(f"持续任务不可复制: {task_id}")
+            action = configuration.action
+            if isinstance(action, SessionGenerationActionDTO):
+                target = action.generation.session_strategy.target
+                matches = target is not None and (target.workspace_id, target.session_id, target.thread_id) == (
+                    source.scope_id, session_id, thread_id,
+                )
+            else:
+                matches = parse_session_thread_uri(action.target_uri, local_gateway_id=get_current_gateway_id()) == (
+                    source, session_id, thread_id,
+                )
+            if not matches:
+                raise ValueError(f"持续任务不属于来源 Thread: {task_id}")
+            definitions[task_id] = configuration.model_dump(mode="json")
+        return definitions
+
+    def fork_copy_pending(self, key: str, task_id: str) -> bool:
+        return not self._store.has_creation_key(f"fork:{key}:{task_id}")
+
+    async def copy_fork_definition(
+        self, key: str, task_id: str, definition: object, *, source_uri: str, target_uri: str,
+    ) -> None:
+        if not self.fork_copy_pending(key, task_id):
+            return
+        configuration = PersistentTaskConfigurationDTO.model_validate(definition)
+        action, trigger = configuration.action, configuration.trigger
+        gateway_id = get_current_gateway_id()
+        if isinstance(action, SessionGenerationActionDTO):
+            resource, session_id, thread_id = parse_session_thread_uri(target_uri, local_gateway_id=gateway_id)
+            strategy = action.generation.session_strategy.model_copy(update={
+                "target": TaskThreadTargetDTO(workspace_id=resource.scope_id, session_id=session_id, thread_id=thread_id),
+            })
+            action = action.model_copy(update={"generation": action.generation.model_copy(update={"session_strategy": strategy})})
+        else:
+            action = action.model_copy(update={"target_uri": target_uri})
+        if trigger.source_uri is not None and (
+            parse_session_thread_uri(trigger.source_uri, local_gateway_id=gateway_id)
+            == parse_session_thread_uri(source_uri, local_gateway_id=gateway_id)
+        ):
+            trigger = trigger.model_copy(update={"source_uri": target_uri})
+        await self.create(PersistentTaskCreateRequest(
+            idempotency_key=f"fork:{key}:{task_id}", enabled=False,
+            configuration=configuration.model_copy(update={"action": action, "trigger": trigger}),
+        ))
 
     async def update(self, task_id: str, request: PersistentTaskUpdateRequest) -> PersistentTaskDTO:
         self.runtime.assert_healthy()
         configuration = await self._validate_target(request.configuration)
         async with self.runtime.locks.lock_for(task_id):
-            self._store.update(task_id, expected_revision=request.expected_revision, configuration=configuration,
-                               now=self.runtime.clock(), source_cursor=await self.runtime.execution_source_cursor(configuration))
+            cursor = await self.runtime.execution_source_cursor(configuration)
+            targets = self.runtime.configuration_threads(configuration, include_sources=False)
+            async with self._sessions.automation_admission(targets):
+                self._store.update(task_id, expected_revision=request.expected_revision, configuration=configuration,
+                                   now=self.runtime.clock(), source_cursor=cursor)
             self.runtime.reconcile_execution_source(task_id)
             self.runtime.notify(task_id)
             return self.get(task_id)
@@ -170,8 +228,10 @@ class PersistentTaskService:
         async with self.runtime.locks.lock_for(task_id):
             configuration = self._store.get_automation(task_id).configuration
             cursor = await self.runtime.execution_source_cursor(configuration) if lifecycle == "active" else None
-            self._store.control(task_id, expected_revision=request.expected_revision, lifecycle=lifecycle,
-                                now=self.runtime.clock(), source_cursor=cursor)
+            targets = self.runtime.configuration_threads(configuration, include_sources=False) if lifecycle == "active" else set()
+            async with self._sessions.automation_admission(targets):
+                self._store.control(task_id, expected_revision=request.expected_revision, lifecycle=lifecycle,
+                                    now=self.runtime.clock(), source_cursor=cursor)
             self.runtime.reconcile_execution_source(task_id)
             self.runtime.notify(task_id)
             return self.get(task_id)
@@ -179,7 +239,11 @@ class PersistentTaskService:
     async def check(self, task_id: str, request: PersistentTaskCheckRequest | PersistentTaskNotificationRequest) -> PersistentTaskRunDTO:
         self.runtime.assert_healthy()
         async with self.runtime.locks.lock_for(task_id):
-            run = self._store.trigger(task_id, request, self.runtime.clock(), request_id=get_current_request_id())
+            configuration = self._store.get_automation(task_id).configuration
+            async with self._sessions.automation_admission(
+                self.runtime.configuration_threads(configuration, include_sources=False),
+            ):
+                run = self._store.trigger(task_id, request, self.runtime.clock(), request_id=get_current_request_id())
             self.runtime.notify(task_id, run.run_id)
             return run
 

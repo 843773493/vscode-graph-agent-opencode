@@ -41,7 +41,7 @@ let workspaceRootUsesContextMenu = false;
 let workspaceFolderRecursiveDelete = false;
 let warmDialogBackground = "";
 let workspaceMenuCreatedSessionFolder = false;
-let sessionMainActionOpenedCatalogSession = false;
+let viewActionOpenedCatalogSession = false;
 let folderMainActionToggledExpansion = false;
 
 async function localToken() {
@@ -370,27 +370,21 @@ try {
   await page.getByRole("menuitem", { name: "新建会话文件夹", exact: true }).waitFor({ state: "visible" });
   await page.keyboard.press("Escape");
 
-  const parentMainAction = parentRow.locator("button.session-resource-main-action");
-  const childMainAction = childRow.locator("button.session-resource-main-action");
-  assert.equal(await parentMainAction.count(), 1);
-  assert.equal(await parentMainAction.isVisible(), true);
-  assert.equal(await parentMainAction.isEnabled(), true);
-  assert.equal(await parentMainAction.getAttribute("data-session-id"), fixture.parentSessionId);
-  assert.equal(await childMainAction.count(), 1);
-  assert.equal(await childMainAction.isVisible(), true);
-  assert.equal(await childMainAction.isEnabled(), true);
-  assert.equal(await childMainAction.getAttribute("data-session-id"), fixture.childSessionId);
-  await parentMainAction.click();
+  const parentViewAction = parentRow.locator(`button[data-session-id="${fixture.parentSessionId}"]`);
+  const childViewAction = childRow.locator(`button[data-session-id="${fixture.childSessionId}"]`);
+  await parentRow.hover();
+  await expect(parentViewAction).toHaveCSS("opacity", "1");
+  await parentViewAction.click();
   await page.locator(
     `[data-testid$="-${fixture.parentSessionId}"][aria-current="true"]`,
   ).waitFor({ state: "visible", timeout: 10_000 });
   assert.equal(await childRow.getAttribute("aria-current"), null);
-  await childMainAction.click();
+  await childViewAction.click();
   await page.locator(
     `[data-testid$="-${fixture.childSessionId}"][aria-current="true"]`,
   ).waitFor({ state: "visible", timeout: 10_000 });
   assert.equal(await parentRow.getAttribute("aria-current"), null);
-  sessionMainActionOpenedCatalogSession = true;
+  viewActionOpenedCatalogSession = true;
 
   const folderMainAction = folderRow.locator("button.session-resource-main-action");
   const folderTreeItem = folderRow.locator("xpath=..");
@@ -452,7 +446,7 @@ try {
   await childRow.dragTo(folderRow);
   const moveResponse = await moveResponsePromise;
   await requireCatalogCommit(moveResponse, moveIntent);
-  await parentRow.locator(".session-resource-expand-toggle").waitFor({ state: "detached" });
+  await expect(parentRow.locator(".session-resource-expand-toggle")).toBeEnabled();
   phantomSessionEmptyStatePresent = await parentRow
     .locator("xpath=..")
     .getByText("空文件夹", { exact: true })
@@ -478,7 +472,7 @@ try {
   await requireCatalogCommit(moveFolderToRoot, moveFolderToRootIntent);
 
   await parentRow.waitFor({ state: "visible", timeout: 15_000 });
-  await parentRow.click();
+  await parentViewAction.click();
   await page.locator(`[data-testid$="-${fixture.parentSessionId}"][aria-current="true"]`).waitFor({ state: "visible" });
   await parentRow.click({ button: "right" });
   const pointResponsePromise = page.waitForResponse(
@@ -630,7 +624,7 @@ try {
     pageErrors,
     deletedEditorsClosed: true,
     bloodlineTextPresent,
-    sessionMainActionOpenedCatalogSession,
+    viewActionOpenedCatalogSession,
     folderMainActionToggledExpansion,
     forkThreadId,
     forkThreadUri,

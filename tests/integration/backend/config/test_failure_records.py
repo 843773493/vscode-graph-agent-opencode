@@ -55,7 +55,7 @@ async def config_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     install_user_configuration(config_root=tmp_path, profile="default", workspace_root=workspace)
     monkeypatch.setenv("TEST_CONFIG_KEY", "test-key")
     payload: dict[str, object] = {
-        "config_version": 5, "extends": "builtin:workspace",
+        "config_version": 6, "extends": "builtin:workspace",
         "settings": {"workspace": {
             "llm": {"model_plans": {"default": {"fallbacks": []}}, "providers": {"primary": {"config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}}}}},
@@ -102,7 +102,7 @@ async def source_edit_case(config_case: ConfigCase) -> AsyncIterator[tuple[Confi
     case = config_case
     source = case.workspace / ".boxteam/workspace.jsonc"
     source.write_text("// 原来源注释\n" + json.dumps({
-        "config_version": 5, "extends": "user:workspace_local",
+        "config_version": 6, "extends": "user:workspace_local",
         "settings": {"workspace": {
             "ui": {"auto_summarize": True, "ignored_paths": ["source-only"]},
             "mcp": {"servers": {"private": {"enabled": False, "transport": "streamable_http",

@@ -501,7 +501,9 @@ export async function planChatCalls(sessionId, threadId, responses, model = 'big
     ],
     finish_reason: calls.length ? "tool_calls" : "stop",
     ...(usage ? { usage: { prompt_tokens: usage.input, completion_tokens: usage.output,
-      total_tokens: usage.input + usage.output } } : {}),
+      total_tokens: usage.input + usage.output,
+      ...(usage.inputDetails ? { prompt_tokens_details: usage.inputDetails } : {}),
+    } } : {}),
   }));
   return testControl({ action: "plan_chat", session_id: sessionId, thread_id: threadId, model, url, responses: planned });
 }

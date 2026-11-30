@@ -73,6 +73,38 @@ def test_workspace_document_and_flat_payload_require_their_explicit_validation_p
         validate_config_document_payload(payload, schema=workspace_schema)
 
 
+@pytest.mark.parametrize(
+    ("sources", "message"),
+    [
+        (
+            [{"source_id": "insecure", "url": "http://catalog.example.test/catalog.json"}],
+            "绝对 HTTPS URL",
+        ),
+        (
+            [
+                {"source_id": " duplicate ", "url": "https://one.example.test/catalog.json"},
+                {"source_id": "duplicate", "url": "https://two.example.test/catalog.json"},
+            ],
+            "source_id 必须唯一",
+        ),
+    ],
+)
+def test_workspace_payload_validation_rejects_untrusted_compaction_catalog_sources(
+    workspace_schema: dict[str, object],
+    sources: list[dict[str, object]],
+    message: str,
+) -> None:
+    document = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    payload = {
+        **document["settings"]["workspace"],
+        "network": document["settings"]["network"],
+        "config_version": WORKSPACE_CONFIG_VERSION,
+    }
+    payload["runtime"]["compaction"]["catalog"]["trusted_sources"] = sources
+    with pytest.raises(ValueError, match=message):
+        validate_config_payload(payload, schema=workspace_schema)
+
+
 def test_connection_options_allow_metadata_to_be_filled_before_final_validation(workspace_schema: dict[str, object]) -> None:
     options = {"endpoint": "https://example.test/v1", "api_key": "", "custom_llm_provider": "openai",
                "api_mode": {"protocol": "chat_completions"}}

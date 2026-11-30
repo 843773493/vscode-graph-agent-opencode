@@ -65,6 +65,7 @@ class TeamCoordinationProtocol(Protocol):
 
     async def list_summaries(
         self, *, requester_session_id: str, requester_thread_id: str, include_details: bool = True,
+        visible_threads: frozenset[str] | None = None,
     ) -> list[TeamBoardSummaryDTO]: ...
 
     async def control_task(

@@ -132,6 +132,8 @@ class WorkspaceResourceOwner:
         self,
         session_id: str,
         thread_id: str | None,
+        *,
+        releasing: bool = False,
     ) -> AsyncIterator[ThreadRef]:
         """短锁核定来源，长操作只持原OS holder，删除沿同一holder等待。"""
         # TODO(5.4)：worker 结算不能抢占原生 I/O；不合作取消及整个operation/shutdown期限仍须核实。
@@ -141,19 +143,15 @@ class WorkspaceResourceOwner:
                 async with budget:
                     # 锁序与删除一致：先holder，后Session；禁止网络等待长期持Session独占锁。
                     await lifetime.enter_async_context(self.deletion_holder.lock_for(session_id, exclusive=False))
-                    async with self._sessions.session_write_admission(session_id, new_operation=True):
+                    ref = ThreadRef(session_id, thread_id or await run_sync_shielded(self._threads.main_thread_id, session_id))
+                    async with self._sessions.session_write_admission(
+                        session_id, new_operation=True, thread_id=None if releasing else ref.thread_id,
+                    ):
                         session = await self._sessions.get(session_id)
                         if session.workspace_id != self.workspace_id:
                             raise ValueError("外部资源 来源 Session 不属于当前工作区")
 
-                        def resolve() -> ThreadRef:
-                            ref = ThreadRef(
-                                session_id, thread_id or self._threads.main_thread_id(session_id)
-                            )
-                            self._threads.resolve_thread_node(ref.session_id, ref.thread_id)
-                            return ref
-
-                        ref = await run_sync_shielded(resolve)
+                        await run_sync_shielded(self._threads.resolve_thread_node, ref.session_id, ref.thread_id)
             except TimeoutError as error:
                 if not budget.expired():
                     raise
@@ -302,15 +300,14 @@ class WorkspaceResourceOwner:
         # TODO(5.4)：同步写盘与不合作取消不能由异步预算抢占，外部终态仍须原owner核实。
         deadline = timeout(30)
         try:
-            async with deadline:
-                await self.recover(() if action in {"stop", "delete"} else (resource_id,))
+            async with deadline, AsyncExitStack() as access:
                 if action in {"attach", "detach"}:
                     if thread is None:
                         raise ValueError(f"外部资源 {action} 缺少精确 Thread")
-                    async with self.admit_thread(thread.session_id, thread.thread_id):
-                        return await self._command(
-                            resource_id, action, expected_revision, thread, holder_id, operation_id,
-                        )
+                    await access.enter_async_context(self.admit_thread(
+                        thread.session_id, thread.thread_id, releasing=action == "detach",
+                    ))
+                await self.recover(() if action in {"stop", "delete"} else (resource_id,))
                 return await self._command(
                     resource_id, action, expected_revision, thread, holder_id, operation_id,
                 )

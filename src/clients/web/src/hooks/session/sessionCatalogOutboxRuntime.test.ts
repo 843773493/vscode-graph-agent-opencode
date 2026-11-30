@@ -203,8 +203,11 @@ function repairDeleteFixture(refreshFails: boolean) {
     }
     return undefined;
   }));
+  const notifications = navigationNotifications(() => ({
+    workspace_id: WORKSPACE_ID, catalog_revision: catalogRevision, event_seq_watermark: 0, generation: 1,
+  }));
   const runtimeOptions: Parameters<typeof createSessionCatalogOutboxRuntime>[0] = {
-    apiPort: API_PORT, observeChanges: async () => {},
+    apiPort: API_PORT, observeChanges: notifications.observeChanges,
     openPersistence: async () => persistence,
     onError: (message) => errors.push(message),
     adapter: {
@@ -249,7 +252,7 @@ function repairDeleteFixture(refreshFails: boolean) {
     }
   });
   return { runtime, records, deleted, enqueued, errors, phases, folder, detail,
-    queried, releaseRepair, refreshFailure, runtimeOptions, accepted: accepted.promise };
+    queried, releaseRepair, refreshFailure, runtimeOptions, accepted: accepted.promise, notify: notifications.send };
 }
 
 describe("真实 runtime 的删除修复提示", () => {
@@ -294,6 +297,8 @@ describe("真实 runtime 的删除修复提示", () => {
         await act(async () => {
           result = await mounted!.explorer().deleteSessionFolder(GATEWAY_WORKSPACE_ID, fixture.folder.node_id);
         });
+        await fixture.accepted;
+        void fixture.notify();
         await fixture.queried;
         await act(async () => {
           fixture.releaseRepair();
@@ -336,6 +341,8 @@ describe("真实 runtime 的删除修复提示", () => {
         kind: "delete_folder", targetNodeId: fixture.folder.node_id, recursive: true,
       }, { baseCatalogRevision: 3, expectedRevision: 2 });
       const terminal = fixture.runtime.waitForTerminal(submitted.handle, submitted.operationId);
+      await fixture.accepted;
+      void fixture.notify();
       await fixture.queried;
       fixture.releaseRepair();
       await expect(terminal).rejects.toThrow(fixture.detail);
@@ -824,7 +831,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
     });
     try {
 
-      const { handle } = await runtime.submit(WORKSPACE_TARGET,
+      const { handle, operationId } = await runtime.submit(WORKSPACE_TARGET,
         { kind: "rename_node", targetNodeId: "cnode_1", name: "重试" },
         { baseCatalogRevision: 7, expectedRevision: 3 });
       for (let attempt = 0; attempt < 200 && enqueueCount < 2; attempt += 1) {
@@ -833,10 +840,13 @@ describe("navigation 事件的真实 runtime 消费", () => {
       expect(enqueueCount).toBe(2);
       expect(queryCount).toBe(1);
       expect(handle.driver.current().operations[0].state).toBe("accepted");
+      const completion = runtime.waitForTerminal(handle, operationId).catch(error => error);
       await new Promise(resolve => setTimeout(resolve, 1_100));
       expect(queryCount).toBe(1);
       expect(enqueueCount).toBe(2);
       expect(errors).toEqual([]);
+      runtime.dispose();
+      expect(await completion).toBeInstanceOf(Error);
     } finally { runtime.dispose(); }
   });
 
@@ -922,8 +932,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
       expect(refreshed).toEqual([7, 8, 9]);
       expect(requestedAfter).toEqual([0, 1]);
       expect(snapshotRequests).toBe(0);
-      expect(errors).toHaveLength(1);
-      expect(errors[0]).toContain("推送连接已关闭");
+      expect(errors).toEqual([]);
     } finally {
       runtime.dispose();
       await waitUntil(() => connections[connections.length - 1]?.cancelled === true);
@@ -1239,14 +1248,37 @@ describe("navigation 对账中的已打开会话 owner", () => {
   }
 });
 
-test("共享连接重试耗尽后，会话目录不再叠加业务重连", async () => {
+test("共享连接重试耗尽后，会话目录只报告一次且不叠加业务重连", async () => {
   const failure = new RealtimeConnectionExhaustedError("共享连接重试耗尽");
   const stream = spyOn(catalogStreams, "streamSessionCatalogSnapshots").mockRejectedValue(failure);
   const errors: unknown[] = [];
   try {
     await expect(observeSessionCatalogChanges(0, { gateway_id: "gateway-one", workspace_id: "workspace-one" }, {
       signal: new AbortController().signal, onSnapshot: async () => {}, onError: error => { errors.push(error); },
-    })).rejects.toBe(failure);
+    })).resolves.toBeUndefined();
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([failure]);
+  } finally { stream.mockRestore(); }
+});
+
+test("会话目录消费失败保留原错误且不作为断线重试", async () => {
+  const failure = new Error("目录快照消费失败");
+  const stream = spyOn(catalogStreams, "streamSessionCatalogSnapshots")
+    .mockImplementation(async (_port, _target, options) => {
+      options.onSnapshot({
+        workspace_id: "workspace-one",
+        catalog_revision: 1,
+        event_seq_watermark: 1,
+        generation: 1,
+      });
+    });
+  const errors: unknown[] = [];
+  try {
+    await expect(observeSessionCatalogChanges(0, { gateway_id: "gateway-one", workspace_id: "workspace-one" }, {
+      signal: new AbortController().signal,
+      onSnapshot: async () => { throw failure; },
+      onError: error => { errors.push(error); },
+    })).resolves.toBeUndefined();
     expect(stream).toHaveBeenCalledTimes(1);
     expect(errors).toEqual([failure]);
   } finally { stream.mockRestore(); }

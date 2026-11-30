@@ -317,6 +317,12 @@ test('正文类别集合取消恢复原查询、类别、范围和发起组', as
   expect(result.errors).toEqual([]);
 });
 
+test('正文类别选择被独立输入接管后，迟到确认零查询且不恢复旧列表', async () => {
+  const result = await exercise('contentSelectionContract', { mode: 'takeover' });
+  expect(result.cancelled).toBe(true); expect(result.requests).toEqual([]);
+  expect(result.shows).toEqual([]); expect(result.errors).toEqual([]);
+});
+
 test('正文类别集合同时选择两类日志只发一个 wire query，来源和工作区筛选独立且只重试失败来源', async () => {
   const result = await exercise('contentSelectionContract', { mode: 'logs' });
   const gateway_id = federatedOwners[0].gateway_id, other = '019a0000-0000-7000-8000-000000000002';
@@ -433,7 +439,7 @@ for (const rejection of [
   expect(result.failureDetail).not.toContain('request_id:');
   expect(result.diagnosticText).toContain('[执行](command:workbench.action.closeWindow) <b>诊断</b>');
   expect(result.diagnosticLinks).toBe(0); expect(result.diagnosticMarkup).toBe(0);
-  expect(result.retryTooltip).toBe('重新查询此类别');
+  expect(result.retryTooltip).toBe('从首屏重新查询此类别');
   expect(result.pending).toEqual([false, false]); expect(result.busy).toBe(false);
   expect(result.diagnostics[1]).toContain('request_id: request-2');
 });
@@ -494,6 +500,44 @@ test('正文流断开保留已完成 A，B 明确失败并显示原 request_id',
   expect(result.picks).toEqual([[`${ownerAKey}/2`], []]);
 });
 
+for (const mode of ['continuation-disconnect', 'all-terminals-disconnect', 'cursor-change']) test(`续页恢复 ${mode} 保留已确认事实、原输入续点和其它分支`, async () => {
+  const result = await exercise('pagingRecoveryContract', mode);
+  expect(result.preservedOther).toBe(true);
+  expect(result.diagnostic).toContain('request_id: request-1');
+  expect(result.requests.map(request => request.id)).toEqual(['request-0', 'request-1', 'request-2']);
+  expect(result.requests[2].scope).toEqual(result.requests[1].scope);
+  expect(result.requests[2].queries).toEqual(result.requests[1].queries);
+  expect(result.requests[2].continuations[0].branch).toEqual(result.requests[1].continuations[0].branch);
+  expect(result.requests[2].continuations[0].cursor).toBe(mode === 'cursor-change' ? undefined : 'A-original-cursor');
+  expect(result.retained).toEqual([mode === 'cursor-change' ? [] : [`${ownerAKey}/2`, `${ownerAKey}/4`], [`${ownerBKey}/2`]]);
+  if (mode === 'all-terminals-disconnect') {
+    expect(result.status.label).toContain('本次查询覆盖受限');
+    expect(result.status.incomplete).toContain('未收到完整终态');
+    expect(result.status.buttons[0]).toBe('继续查询此类别');
+  } else expect(result.status.buttons[0]).toBe(mode === 'cursor-change' ? '从首屏重新查询此类别' : '重新查询此类别');
+  expect(result.picks[0]).toEqual(mode === 'cursor-change' ? [`${ownerAKey}/4`] : mode === 'all-terminals-disconnect'
+    ? [`${ownerAKey}/2`, `${ownerAKey}/4`, `${ownerAKey}/6`] : [`${ownerAKey}/2`, `${ownerAKey}/4`]);
+  expect(result.busy).toBe(false);
+});
+
+test('客户端总期限撤销续页仍保留原游标、候选、计数和请求诊断', async () => {
+  const result = await exercise('pagingRecoveryContract', 'client-deadline');
+  expect(result.status.label).toContain('查询失败：查询超时：搜索总期限已到');
+  expect(result.status.detail).toBe('本次读取 1 项，不代表全局快照');
+  expect(result.diagnostic).toContain('code: deadline');
+  expect(result.diagnostic).toContain('request_id: request-1');
+  expect(result.diagnostic).not.toContain('http_status:');
+  expect(result.cancelled).toBe(true);
+  expect(result.preservedOther).toBe(true);
+  expect(result.retained).toEqual([[`${ownerAKey}/2`], [`${ownerBKey}/2`]]);
+  expect(result.requests[2].scope).toEqual(result.requests[1].scope);
+  expect(result.requests[2].queries).toEqual(result.requests[1].queries);
+  expect(result.requests[2].continuations).toEqual(result.requests[1].continuations);
+  expect(result.requests[2].continuations[0].cursor).toBe('A-original-cursor');
+  expect(result.picks).toEqual([[`${ownerAKey}/2`, `${ownerAKey}/4`], [`${ownerBKey}/2`]]);
+  expect(result.busy).toBe(false);
+});
+
 for (const diagnostic of [
   { state: 'cancelled', code: 'cancelled', message: '原领域读取已停止', reason: 'original_cancel_reason', retryable: true },
   { state: 'cancelled', code: 'cancelled', message: '原领域读取已停止', reason: 'original_cancel_reason', retryable: false },
@@ -520,8 +564,8 @@ for (const diagnostic of [
     expect(result.statuses[0].label).not.toContain('查询已取消：');
     if (diagnostic.code === 'deadline') expect(result.statuses[0].label).toContain('查询失败：查询超时：');
   }
-  expect(result.retainedPicks).toEqual([cancelled ? [`${ownerAKey}/2`] : [], [`${ownerBKey}/2`]]);
-  expect(result.originalRetained).toEqual([cancelled, true]);
+  expect(result.retainedPicks).toEqual([[`${ownerAKey}/2`], [`${ownerBKey}/2`]]);
+  expect(result.originalRetained).toEqual([true, true]);
   expect(result.statuses[0].buttons).toEqual(diagnostic.retryable ? ['重新查询此类别', '复制安全诊断'] : ['复制安全诊断']);
   expect(result.statuses[0].hasTrigger).toBe(true);
   expect(result.callsBeforeRetry).toBe(2);
@@ -534,8 +578,8 @@ for (const diagnostic of [
     const retry = result.requests[2];
     expect(retry.scope).toEqual(continuation.scope);
     expect(retry.queries).toEqual(continuation.queries);
-    expect(retry.continuations).toEqual([{ branch: continuation.continuations[0].branch }]);
-    expect(result.picks).toEqual([[`${ownerAKey}/4`], [`${ownerBKey}/2`]]);
+    expect(retry.continuations).toEqual(continuation.continuations);
+    expect(result.picks).toEqual([[`${ownerAKey}/2`, `${ownerAKey}/4`], [`${ownerBKey}/2`]]);
   }
   expect(result.otherRetainedAfterRetry).toBe(true);
   expect(result.pending).toEqual([false, false]); expect(result.busy).toBe(false);
@@ -622,12 +666,17 @@ for (const kind of ['credential', 'gateway']) test(`最近历史范围选择 ${k
   expect(result.errors).toHaveLength(1); expect(result.errors[0]).toContain('Gateway 或访问凭据已改变');
 });
 
-test('quickNavigate 只按所选 owner 的历史顺序导航，不混入补充项或帮助且不发查询', async () => {
+test('独立 Quick Input 接管后关闭也不会让迟到的旧范围选择重开列表', async () => {
+  const result = await exercise('historyScopeIdentityContract', 'takeover');
+  expect(result.reopened).toEqual([]); expect(result.cancelled).toBe(true); expect(result.errors).toEqual([]);
+});
+
+test('quickNavigate 沿所选 owner 历史顺序和Thread权威可见性，不混补充项或发搜索', async () => {
   const result = await exercise('quickNavigateContract');
   expect(result.empty.map(item => item.id)).toEqual(result.resources);
   expect(result.filtered.map(item => item.id).sort()).toEqual([...result.resources].sort());
   expect(result.empty.map(item => item.label)).toEqual(['needle recent', 'needle Thread']);
-  expect(result.calls).toEqual([]);
+  expect(result.calls).toEqual(['/api/v1/sessions/session-a/thread-directory']);
   expect(result.buttons).toBe(0);
   expect(result.opened).toHaveLength(1);
   expect(result.opened[0]).toMatchObject({ resource: result.resources[0], group: -1,
@@ -780,6 +829,14 @@ for (const [mode, target] of [['open', 9], ['side', 10], ['background-side', 8],
   expect(result).toEqual([{ target, sourceGroup: 7 }]);
 });
 
+for (const mode of ['identity-after-hide', 'gateway-after-hide', 'group-closed-after-hide']) test(`符号确认后 ${mode} 拒绝迟到打开且不改投活动组`, async () => {
+  const result = await exercise('symbolGroupContract', mode);
+  expect(result.opened).toEqual([]); expect(result.sequence).toEqual(['hide']);
+  if (mode === 'group-closed-after-hide') expect(result.errors).toEqual(['Error: 发起快速访问的编辑器组已关闭']);
+  else expect(result.errors).toEqual([]);
+  expect(result.actionTokenCancelled).toBe(true);
+});
+
 test('文件符号侧开等待原预览恢复，再沿原生侧开意图进入目标', async () => {
   const result = await exercise('fileSymbolContract', 'side');
   expect(result.opened).toHaveLength(1);
@@ -796,6 +853,15 @@ test('符号行内侧开等异步解析完成才关闭 Picker，Esc 仍取消迟
   const cancelled = await exercise('symbolGroupContract', 'button-cancel');
   expect(cancelled.opened).toEqual([]);
   expect(cancelled.sequence).toEqual(['hide']);
+});
+
+test('原符号Alt的attach fallback持有隐藏后异步打开，Shift仍只附加原上下文', async () => {
+  const alternate = await exercise('symbolGroupContract', 'attach-alt-hide');
+  expect(alternate.opened).toEqual([{ target: 8, sourceGroup: 7 }]);
+  expect(alternate.sequence).toEqual(['hide', 'open']);
+  const attached = await exercise('symbolGroupContract', 'attach-shift');
+  expect(attached.opened).toEqual([]); expect(attached.sequence).toEqual([]);
+  expect(attached.attached).toEqual([{ kind: 'symbol', name: 'group-symbol' }]);
 });
 
 

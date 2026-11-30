@@ -169,8 +169,6 @@ async def test_runtime_registers_one_real_summary_task_without_holding_session_g
 ):
     saver, session, thread, connection, _model, controller, _activation, _freeze = generation_case
     runtime, registry, handler, recipe, preparations = compaction_runtime_case
-    waiting = []
-    handler._provider_wait = lambda handle, active: waiting.append((handle.task_id, active))
     owner = MutationIntentOwner(session, thread)
     deadline = datetime.now(UTC) + timedelta(seconds=60)
     async with asyncio.timeout(20):
@@ -182,7 +180,6 @@ async def test_runtime_registers_one_real_summary_task_without_holding_session_g
             await asyncio.sleep(0.01)
     assert controller.transport.hit_counts == {0: 1}
     assert preparations == [recipe]
-    assert waiting == [(handle.task_id, True), (handle.task_id, False)]
     assert "COMPACTION_TEST_KEY" not in str(handle.descriptor.payload)
     assert "最新输入保留在外" not in str(saver.read_context_for_dispatch(
         result.dispatch_ref,
@@ -276,7 +273,8 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
             wire_profile=responses_wire_profile(_model) if result.dispatch_ref.target_format == "responses" else chat_wire_profile(_model),
             wire_params=responses_wire_params(_model, kwargs={}) if result.dispatch_ref.target_format == "responses" else chat_wire_params(_model, stop=None, kwargs={}, stream=True),
         )["snapshot"].request_hash_preimage
-    assert persisted.target_constraint == target
+    frozen_target = {**target, "output_policies": {}}
+    assert persisted.target_constraint == frozen_target
     assert frozen.target_constraint_hash == sha256_jcs({key: target[key] for key in ("capacity", "policy")})
     assert len(requests) == 1 and normalize_wire_request(requests[0]) == wire
     instruction = str(wire["messages"][-1]["content"])
@@ -295,7 +293,12 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
     assert len(registry.list_summaries(session, include_history=True)) == 1 and controller.transport.hit_counts == {0: 1}
     assert connection.execute("SELECT COUNT(*) FROM context_compaction_candidates WHERE discarded_reason IS NULL").fetchone() == (1,)
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
-        assert cold._storage.compactions.read_task_input(session, thread, ref, checkpoint_ns=namespace).target_constraint == target
+        assert cold._storage.compactions.read_task_input(
+            session,
+            thread,
+            ref,
+            checkpoint_ns=namespace,
+        ).target_constraint == frozen_target
 
 
 @pytest.mark.asyncio
@@ -491,7 +494,7 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
         for name, value in read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")["settings"]["workspace"]["runtime"]["session_stop"].items()
     }
 
-    async def run_control(_session_id, operation, *, deadline):
+    async def run_control(_session_id, operation, *, thread_id, deadline):
         return await operation()
 
     provider = BackgroundTaskResourceProvider(task_registry=cold)

@@ -117,10 +117,16 @@ class CollaborationFanoutMixin:
             raise RuntimeError("collaboration member 与冻结 Session owner 不一致")
         if any(thread == "None" for thread in recipients):
             raise RuntimeError("published collaboration member 缺少精确 child thread")
+        active_recipients = []
         for thread in recipients:
             validate_thread_id(thread)
-            if connection.execute("SELECT 1 FROM thread_catalog WHERE thread_id=?", (thread,)).fetchone() is None:
-                raise RuntimeError(f"collaboration recipient 不在权威 thread catalog: {thread}")
+            try:
+                state = self.thread_archive_state(thread)
+            except KeyError as error:
+                raise RuntimeError(f"collaboration recipient 不在权威 thread catalog: {thread}") from error
+            if state["archived_at"] is None and not state["pending"]:
+                active_recipients.append(thread)
+        recipients = tuple(active_recipients)
         if wakeup is not None:
             CollaborationFanoutMixin._validate_wakeup(wakeup, recipients)
         event_hash = hashlib.sha256(_json(event).encode()).hexdigest()
@@ -355,6 +361,14 @@ class CollaborationFanoutMixin:
             "SELECT DISTINCT max_revision FROM (SELECT MAX(ledger_revision) AS max_revision "
             "FROM collaboration_deliveries GROUP BY recipient_thread_id) ORDER BY max_revision",
         ))
+
+    def last_delivered_collaboration_fanout(self, thread_id: str, before_revision: int) -> CollaborationFanoutRecord | None:
+        row = self._connection.execute(
+            "SELECT ledger_revision FROM collaboration_deliveries WHERE recipient_thread_id=? "
+            "AND ledger_revision<? AND state='delivered' ORDER BY ledger_revision DESC LIMIT 1",
+            (thread_id, before_revision),
+        ).fetchone()
+        return self.get_collaboration_fanout(int(row[0])) if row is not None else None
 
     def _require_collaboration_token(self, connection: sqlite3.Connection, revision: int, token: int):
         record = self.get_collaboration_fanout(revision)

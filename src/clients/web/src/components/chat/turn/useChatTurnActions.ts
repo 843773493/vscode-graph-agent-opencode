@@ -21,6 +21,7 @@ function internalMessageLabel(
 }
 
 export interface ChatTurnActions {
+  canReplay: boolean;
   editing: boolean;
   editContent: string;
   editAttachments: AttachmentRef[];
@@ -63,7 +64,8 @@ export function useChatTurnActions({
 
   const startEditing = React.useCallback(() => {
     if (
-      !userMessage
+      !onReplayTurn
+      || !userMessage
       || summaryOnly
       || isInternalDisplayMessage
       || sessionBusy
@@ -77,6 +79,7 @@ export function useChatTurnActions({
   }, [
     conversation.pending,
     isInternalDisplayMessage,
+    onReplayTurn,
     sessionBusy,
     summaryOnly,
     userAttachments,
@@ -88,7 +91,8 @@ export function useChatTurnActions({
     content?: string,
   ) => {
     if (
-      !userMessage
+      !onReplayTurn
+      || !userMessage
       || summaryOnly
       || actionRunning
       || (sessionBusy && action !== "retry_failed")
@@ -113,10 +117,11 @@ export function useChatTurnActions({
   }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, userAttachments, userMessage]);
 
   return {
-    editing,
+    canReplay: Boolean(onReplayTurn),
+    editing: Boolean(onReplayTurn) && editing,
     editContent,
     editAttachments,
-    confirmAction,
+    confirmAction: onReplayTurn ? confirmAction : null,
     actionRunning,
     actionError,
     internalLabel,

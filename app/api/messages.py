@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_read import SessionThreadReaderProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.api.deps import (
     get_attachment_blob_store,
     get_job_service,
@@ -92,7 +93,7 @@ async def reorder_pending_requests(
                                               expected_thread_revision=payload.expected_thread_revision)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    except (QueueOrderConflictError, SessionDeletionPendingError) as error:
+    except (QueueOrderConflictError, SessionDeletionPendingError, SessionArchiveConflictError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=snapshot, request_id=request_id)
 
@@ -111,12 +112,10 @@ async def list_pending_requests(
     thread_id: CanonicalThreadId | None = None,
 ):
     try:
-        if thread_id is None:
-            result = await job_service.list_pending(session_id)
-        else:
-            async with session_service.session_read_admission(session_id):
+        async with session_service.session_read_admission(session_id):
+            if thread_id is not None:
                 thread_id = await session_service.resolve_thread(session_id, thread_id)
-                result = await job_service.list_pending(session_id, thread_id=thread_id)
+            result = await job_service.list_pending(session_id, thread_id=thread_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -187,7 +186,7 @@ async def clear_pending_requests(
         async with session_service.session_read_admission(session_id):
             if thread_id is not None:
                 thread_id = await session_service.resolve_thread(session_id, thread_id)
-            result = await job_service.clear_pending(session_id, thread_id=thread_id)
+        result = await job_service.clear_pending(session_id, thread_id=thread_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -241,7 +240,7 @@ async def create_message_and_run(
 ):
     try:
         result = await session_orchestrator.submit_user_message(session_id, payload)
-    except ThreadSelectionChangedError as error:
+    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
         raise state_conflict_error(error) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
@@ -266,7 +265,7 @@ async def create_thread_message_and_run(
 ):
     try:
         result = await session_orchestrator.submit_user_message(session_id, payload, thread_id=thread_id)
-    except ThreadSelectionChangedError as error:
+    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
         raise state_conflict_error(error) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
@@ -315,6 +314,8 @@ async def steer_execution(
         result = await orchestrator.submit_execution_steer(session_id, thread_id, execution_id, payload)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
+    except SessionArchiveConflictError as error:
+        raise state_conflict_error(error) from error
     except (SteerConflictError, SessionDeletionPendingError) as error:
         raise state_conflict_http_error(error) from error
     except ValueError as error:
@@ -357,6 +358,8 @@ async def dispatch_inter_agent_message(
         raise HTTPException(status_code=400, detail="通信 path/source 与认证 origin 不一致")
     try:
         result = await service.accept(payload)
+    except SessionArchiveConflictError as error:
+        raise state_conflict_error(error) from error
     except (ValueError, RuntimeError, KeyError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
@@ -624,7 +627,7 @@ async def replay_message_turn(
 ):
     try:
         result = await replay_service.replay_message(session_id, message_id, payload)
-    except ThreadSelectionChangedError as error:
+    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
         raise state_conflict_error(error) from error
     except (KeyError, NotFoundError) as exc:
         # 回退入口先解析权威 main thread，缺失时由 owner 查询抛出明确错误。
@@ -655,7 +658,7 @@ async def replay_turn(
 ):
     try:
         result = await replay_service.replay_turn(session_id, turn_id, payload)
-    except ThreadSelectionChangedError as error:
+    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
         raise state_conflict_error(error) from error
     except (KeyError, NotFoundError) as exc:
         # 会话缺失时由 message/job 链路的 catalog 解析抛 KeyError。

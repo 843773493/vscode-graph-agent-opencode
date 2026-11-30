@@ -404,13 +404,15 @@ async def _proxy_workspace_request(
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}
         else None
     )
-    # 认证主体与导航幂等 scope 分离；只有已解析的两条 operation 路由消费 actor。
+    # 只为需要按主体对账的归档和目录操作注入本跳已认证的身份。
     navigation_actor = (
         _navigation_actor(auth)
         if (request.method, path) in {
             ("POST", "session-catalog/operations:enqueue"),
             ("GET", "session-catalog/operations"),
         }
+        or (request.method == "PUT" and len(segments) == 5 and segments[0] == "sessions"
+            and segments[2] == "threads" and segments[4] == "archival")
         else None
     )
     retry_availability = _is_retryable_message_stream_availability(

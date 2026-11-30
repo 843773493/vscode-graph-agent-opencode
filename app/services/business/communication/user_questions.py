@@ -58,7 +58,7 @@ class UserQuestionService:
                 channel.publish(True)
             return result
 
-    async def delete(self, session_id: str, thread_id: str, question_id: str) -> UserQuestionSummaryDTO:
+    async def delete(self, session_id: str, thread_id: str, question_id: str | None = None) -> UserQuestionSummaryDTO:
         async with self.sessions.session_write_admission(session_id):
             await self.sessions.resolve_thread(session_id, thread_id)
             summary = await run_sync_shielded(self.store.delete, session_id, thread_id, question_id)

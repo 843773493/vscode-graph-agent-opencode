@@ -28,7 +28,10 @@ from app.abstractions.session_context import (
     ForkTargetAgentUnavailableError,
     SessionContextRevisionChangedError,
 )
-from app.abstractions.state_conflict import ClientStateConflictError
+from app.abstractions.state_conflict import (
+    ClientStateConflictError,
+    SessionArchiveConflictError,
+)
 from app.core.exceptions import BaseAPIException, NotFoundError
 from app.core.failures import public_failure_message
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
@@ -101,6 +104,11 @@ def _state_conflict_http_exception(error: Exception) -> HTTPException:
     message = client_error_message(error)
     if isinstance(error, SessionDeletionPendingError):
         return HTTPException(status_code=409, detail={"code": "session_deletion_pending", "message": message})
+    if isinstance(error, SessionArchiveConflictError):
+        return HTTPException(status_code=409, detail={
+            "code": error.code, "session_id": error.session_id, "thread_id": error.thread_id,
+            "reason": error.reason, "message": message,
+        })
     if isinstance(error, ThreadSelectionChangedError):
         return HTTPException(status_code=409, detail={"code": "thread_selection_changed", "message": message})
     if isinstance(error, SteerTargetExpiredError):

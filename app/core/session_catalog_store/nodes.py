@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 
 from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.session_catalog_store._schema import (
@@ -90,6 +90,7 @@ class CatalogNodesMixin:
             context_source_session_id=row["context_source_session_id"],
             generation_origin_json=row["generation_origin_json"],
             updated_at=row["updated_at"],
+            archived_at=row["archived_at"],
         )
 
     @staticmethod
@@ -187,6 +188,85 @@ class CatalogNodesMixin:
         ).fetchall()
         return {str(row[0]) for row in rows}
 
+    @staticmethod
+    def _require_unarchived_ancestors(
+        connection: sqlite3.Connection, parent_node_id: str | None,
+    ) -> None:
+        archived = connection.execute(
+            """
+            WITH RECURSIVE ancestors(node_id, parent_node_id, archived_at) AS (
+                SELECT node_id, parent_node_id, archived_at FROM nodes WHERE node_id = ?
+                UNION
+                SELECT parent.node_id, parent.parent_node_id, parent.archived_at
+                FROM nodes AS parent JOIN ancestors AS child ON parent.node_id = child.parent_node_id
+            )
+            SELECT node_id FROM ancestors
+            WHERE archived_at IS NOT NULL OR EXISTS (
+                SELECT 1 FROM navigation_mutation_records AS operation
+                WHERE operation.target_node_id = ancestors.node_id
+                  AND operation.kind = 'archive_session' AND operation.state = 'running'
+            ) LIMIT 1
+            """,
+            (parent_node_id,),
+        ).fetchone()
+        if archived is not None:
+            raise RuntimeError(f"须先恢复归档的祖先会话: session_id={archived['node_id']}")
+
+    @staticmethod
+    def _unarchived_session_in_subtree(
+        connection: sqlite3.Connection, node_id: str, *, include_root: bool,
+    ) -> str | None:
+        row = connection.execute(
+            """
+            WITH RECURSIVE subtree(node_id) AS (
+                SELECT node_id FROM nodes WHERE node_id = ?
+                UNION
+                SELECT child.node_id FROM nodes AS child
+                JOIN subtree AS parent ON child.parent_node_id = parent.node_id
+            )
+            SELECT nodes.node_id FROM nodes JOIN subtree USING (node_id)
+            WHERE kind = 'session' AND archived_at IS NULL AND (? OR nodes.node_id != ?)
+            LIMIT 1
+            """,
+            (node_id, include_root, node_id),
+        ).fetchone()
+        return str(row["node_id"]) if row is not None else None
+
+    def check_session_archival(
+        self, connection: sqlite3.Connection, node_id: str, *,
+        expected_revision: int, archived: bool,
+    ) -> SessionCatalogNode:
+        row = self._require_node(connection, node_id)
+        if row["kind"] != "session" or row["state"] != "active":
+            raise ValueError(f"只能归档或恢复已发布的会话: session_id={node_id}")
+        if row["revision"] != expected_revision:
+            raise RuntimeError(
+                f"会话目录版本已更新: session_id={node_id}, "
+                f"expected_revision={expected_revision}, actual_revision={row['revision']}"
+            )
+        if archived == (row["archived_at"] is not None):
+            return self._node_from_row(row)
+        if archived:
+            child = self._unarchived_session_in_subtree(connection, node_id, include_root=False)
+            if child is not None:
+                raise RuntimeError(f"须先归档后代会话: session_id={node_id}, descendant_session_id={child}")
+        else:
+            self._require_unarchived_ancestors(connection, row["parent_node_id"])
+        return self._node_from_row(row)
+
+    def set_session_archived(
+        self, connection: sqlite3.Connection, node_id: str, *,
+        expected_revision: int, archived: bool,
+    ) -> SessionCatalogNode:
+        node = self.check_session_archival(connection, node_id, expected_revision=expected_revision, archived=archived)
+        if archived == (node.archived_at is not None):
+            return node
+        connection.execute(
+            "UPDATE nodes SET archived_at = ?, revision = revision + 1 WHERE node_id = ?",
+            (datetime.now(UTC).isoformat() if archived else None, node_id),
+        )
+        return self._node_from_row(self._require_node(connection, node_id))
+
     # ------------------------------------------------------------------
     # 写操作（每个一事务，事务内先验证后写入）
     # ------------------------------------------------------------------
@@ -265,6 +345,7 @@ class CatalogNodesMixin:
                 main_thread_id,
             )
             self._require_mutable_parent(active, parent_node_id, workspace_id)
+            self._require_unarchived_ancestors(active, parent_node_id)
             active.execute(
                 "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, "
                 "title_source, state, revision, workspace_id, created_at, "
@@ -430,6 +511,8 @@ class CatalogNodesMixin:
                     "移动会形成循环: "
                     f"node={node_id}, new_parent={new_parent_node_id}"
                 )
+            if self._unarchived_session_in_subtree(connection, node_id, include_root=True) is not None:
+                self._require_unarchived_ancestors(connection, new_parent_node_id)
         return node
 
     def apply_navigation_mutation(

@@ -16,6 +16,7 @@ export function contentBranchContract(mode) { return federatedBranchContract(mod
 export function nameBranchContract({ mode, category }) { return federatedBranchContract(mode, category); }
 export function cursorRejectionContract(rejection) { return federatedBranchContract('cursor-rejection', rejection.category, rejection); }
 export function branchStateContract(diagnostic) { return federatedBranchContract('terminal-state', '会话消息', diagnostic); }
+export function pagingRecoveryContract(mode) { return federatedBranchContract(mode, '会话消息'); }
 export function sessionPickerContract(mode) { return federatedBranchContract(mode, '会话'); }
 export function threadPickerContract(mode) { return federatedBranchContract(mode, 'Thread'); }
 
@@ -77,7 +78,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
     state: status, retryable: status === 'failed', allocated_results: 50, returned_results: status === 'failed' ? 0 : 1,
     ...(status === 'limited' ? { code: 'result_limit', cursor: 'A-original-cursor' } : {}),
     ...(status === 'failed' ? { code: 'upstream_error', message: 'B 原始读取失败' } : {}) });
-  const page = (connection, index, start, status = 'complete') => {
+  const page = (connection, index, start, status = 'complete', terminal = true) => {
     const cursor = status === 'limited' ? 'A-original-cursor' : null;
     send(connection, 'page', { branch: state(index, status), page: { provider_id: 'canonical-history', workspace_id: owners[index].workspaceId,
       category: names[category], operation, contract_version: 1, state: status,
@@ -105,7 +106,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
             session_id: 'same-session', thread_id: `same-child-${start}`, thread_uri: `boxteam://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/same-session/threads/same-child-${start}`,
             kind: 'child', title: `needle Child ${start}`, session_title: 'needle Session', created_at: '2026-11-03T00:00:00Z' }] } }),
     } });
-    send(connection, 'branch', { branch: state(index, status) });
+    if (terminal) send(connection, 'branch', { branch: state(index, status) });
   };
   const end = (connection, branches) => {
     send(connection, 'end', { summary: { state: branches.every(branch => branch.state === 'complete') ? 'complete' : 'incomplete',
@@ -121,7 +122,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
   };
   const copyDiagnostics = async branches => {
     const result = [];
-    for (const branch of branches) result.push(await copyDiagnostic(branch.status));
+    for (const branch of branches) result.push(await copyDiagnostic(branch.requestFailure ?? branch.status));
     return result;
   };
   try {
@@ -233,6 +234,42 @@ async function federatedBranchContract(mode, category, diagnostic) {
         pending: branches.map(branch => branch.pending), busy, picks: branches.map(branch => branch.picks.map(pick => pick.id)) };
     }
     scope(first);
+    if (['continuation-disconnect', 'all-terminals-disconnect', 'cursor-change', 'client-deadline'].includes(mode)) {
+      page(first, 0, 2, 'limited'); page(first, 1, 2); end(first, [state(0, 'limited'), state(1)]);
+      await until(() => !busy);
+      const original = branches.map(branch => branch.picks[0]);
+      // 仅时钟边界提前触发原十五秒定时器，仍经过真实取消、共享 SSE 与 Provider catch。
+      const schedule = globalThis.setTimeout, deadlines = [];
+      if (mode === 'client-deadline') globalThis.setTimeout = (callback, delay, ...args) => {
+        if (delay > 14_000 && delay <= 15_000) deadlines.push(() => callback(...args));
+        return schedule(callback, delay, ...args);
+      };
+      let continuing, next;
+      try {
+        continuing = branches[0].status.trigger();
+        await until(() => connections.length === 2); next = connections[1]; scope(next);
+        if (mode === 'client-deadline') {
+          await until(() => deadlines.length === 2);
+          await new Promise(resolve => schedule(resolve, 0));
+          deadlines.at(-1)();
+        }
+      } finally { globalThis.setTimeout = schedule; }
+      if (mode === 'cursor-change') {
+        const failure = { ...state(0, 'failed'), code: 'stale_message_search_cursor', error_owner: 'workspace_message_search', reason: 'catalog_revision', retryable: false };
+        send(next, 'branch', { branch: failure }); end(next, [failure]);
+      } else if (mode !== 'client-deadline') { page(next, 0, 4, 'limited', mode === 'all-terminals-disconnect'); next.controller.close(); }
+      await continuing;
+      const retained = branches.map(branch => branch.picks.map(pick => pick.id));
+      const preservedOther = original[1] === branches[1].picks[0];
+      const diagnostic = await copyDiagnostic(branches[0].requestFailure ?? branches[0].status);
+      const status = { label: branches[0].status.label, detail: branches[0].status.detail, buttons: branches[0].status.buttons.map(button => button.tooltip),
+        incomplete: branches[0].requestFailure?.label };
+      const retry = branches[0].status.trigger();
+      await until(() => connections.length === 3); const last = connections[2]; scope(last);
+      page(last, 0, mode === 'all-terminals-disconnect' ? 6 : 4); end(last, [state(0)]); await retry;
+      return { retained, preservedOther, diagnostic, status, requests: connections.map(connection => ({ id: connection.id, ...connection.request })),
+        picks: branches.map(branch => branch.picks.map(pick => pick.id)), cancelled: next.cancelled, busy };
+    }
     if (mode === 'terminal-state') {
       page(first, 0, 2, 'limited'); page(first, 1, 2); end(first, [state(0, 'limited'), state(1)]);
       await until(() => !busy);

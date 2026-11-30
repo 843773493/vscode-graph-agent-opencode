@@ -560,6 +560,19 @@ class CheckpointForkSource:
             raise ValueError("source-mismatch: 点击 item 不属于冻结 source view 的有效上下文或来源 namespace")
         return candidates[0][0]
 
+    def describe_anchor(self, owner: MutationIntentOwner, item_id: str) -> tuple[str, str]:
+        with self._storage.storage.read_connection(owner.session_id, owner.thread_id, "") as connection:
+            row = connection.execute(
+                "SELECT item.semantic_kind, CASE WHEN item.semantic_kind IN ('user_input', 'assistant_output') "
+                "THEN COALESCE(trim(substr(projection.content, 1, 180)), '') ELSE '' END "
+                "FROM item_catalog item LEFT JOIN item_projections projection ON projection.item_id=item.item_id "
+                "WHERE item.item_id=?",
+                (item_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("fork 截止 Item 缺少历史投影")
+        return row[0], " ".join(row[1].split())
+
     @staticmethod
     def _completed_fork_anchor(connection: sqlite3.Connection, view_id: str) -> tuple[str, str, str] | None:
         completed = connection.execute(

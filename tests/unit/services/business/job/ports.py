@@ -71,7 +71,7 @@ def job_service_factory():
                         and existing.cursor.admission.thread_id == job.thread_id
                         and states[existing.cursor.admission.job_id].status.value not in
                         {"completed", "succeeded", "failed", "cancelled", "timed_out"}
-                        for existing in records.values()))
+                        for existing in records.values()), reorderable=user)
             states[job.job_id] = job
             records[job.job_id] = record
             revision += 1
@@ -136,13 +136,15 @@ def job_service_factory():
         async def snapshot(session_id, thread_id, *, selected=None):
             loaded = await load(session_id)
             records_to_project = [record for record in (loaded.records if selected is None else selected.records)
-                                  if record.cursor.admission.thread_id == thread_id and record.phase == "queued"]
+                                  if (thread_id is None or record.cursor.admission.thread_id == thread_id) and record.phase == "queued"]
             return PendingRequestListDTO(session_id=session_id, thread_id=thread_id,
                 requests=[await project(record, position=position, snapshot_version=loaded.snapshot_version)
                           for position, record in enumerate(records_to_project)],
                 active_job_id=next((identity for identity, record in records.items()
-                    if record.phase in {"claimed", "started"} and record.cursor.admission.thread_id == thread_id), None),
-                snapshot_version=revision, thread_revision=revision)
+                    if record.phase in {"claimed", "started"}
+                    and record.cursor.admission.session_id == session_id
+                    and (thread_id is None or record.cursor.admission.thread_id == thread_id)), None),
+                snapshot_version=revision, thread_revision=revision if thread_id is not None else None)
 
         async def update(session_id, thread_id, job_id, policy, *, expected_thread_revision):
             nonlocal revision

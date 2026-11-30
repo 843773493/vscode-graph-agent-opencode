@@ -125,13 +125,13 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         if (snapshot.steer_revision === undefined || snapshot.steer_revision < snapshotRevision) return;
         if (controller.signal.aborted || ownerRef.current !== owner) return;
         const nextTurnId = snapshot.turn_id, nextExecutionId = snapshot.execution_id;
+        // 执行控制可能先于消息流尾帧更新，保留订阅身份让消息流独立结清。
         setLiveTurn(previous => nextTurnId && nextExecutionId
           ? previous?.owner === owner && previous.turnId === nextTurnId && previous.executionId === nextExecutionId
             ? previous : { owner, turnId: nextTurnId, executionId: nextExecutionId }
           : previous?.owner === owner ? previous : null);
         const changed = snapshot.steer_revision > snapshotRevision;
         snapshotRevision = snapshot.steer_revision;
-        const turnId = snapshot.turn_id ?? activeTurnId;
         activeTurnId = snapshot.turn_id;
         if (snapshot.job_id && nextTurnId && nextExecutionId && activeExecutionId !== nextExecutionId) {
           activeExecutionId = nextExecutionId;
@@ -151,8 +151,10 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
             return next;
           });
           void refreshInputs(nextTurnId);
-        } else if (changed && turnId) {
-          void refreshInputs(turnId);
+        } else if (changed && nextTurnId) {
+          // 队列版本也会在普通执行结束时推进。终态历史已沿原 Turn 结算，
+          // 这里仅补读活动 Turn 内可能错过的补充输入。
+          void refreshInputs(nextTurnId);
         }
         const previous = pendingSteers;
         pendingSteers = new Map(snapshot.pending_steers.map(item => [item.operation_id, item]));

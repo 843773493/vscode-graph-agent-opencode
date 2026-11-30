@@ -14,6 +14,10 @@ TeamTaskPhase = Literal["development", "review", "test", "fix", "other"]
 TeamTaskControlAction = Literal["pause", "resume", "interrupt", "cancel"]
 
 
+class TeamCreateRequest(BaseModel):
+    name: str = Field(description="团队名称，例如：认证模块交付团队")
+
+
 class TeamTaskControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

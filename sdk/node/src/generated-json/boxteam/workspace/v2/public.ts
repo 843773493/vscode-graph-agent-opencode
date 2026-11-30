@@ -84,6 +84,75 @@ export interface ConfigDTO {
   metadata?: { [key: string]: any } | undefined;
 }
 
+export interface CompactionCatalogStateDTO {
+  generation: number;
+  source: string;
+  source_id: string;
+  revision: string;
+  content_hash: string;
+  match_hash?: string | undefined;
+  adopted_at?: string | undefined;
+}
+
+export interface CompactionCatalogStatusDTO {
+  state: CompactionCatalogStateDTO | undefined;
+  trusted_source_ids: string[];
+  remote_available: boolean;
+  explicit_apply_fraction?: number | undefined;
+  verifiable_endpoint_count: number;
+}
+
+export interface CompactionCatalogFetchRequest {
+  source_id: string;
+}
+
+export interface CompactionCatalogFetchDTO {
+  preview_id: string;
+  source_id: string;
+  revision: string;
+  content_hash: string;
+  fetched_at: string | undefined;
+}
+
+export interface CompactionCatalogPreviewRequest {
+  preview_id: string;
+}
+
+export interface CompactionCatalogMatchDTO {
+  provider_id: string;
+  model_id: string;
+  protocol: string;
+  deployment_id?: string | undefined;
+  entry_id: string;
+  prepare_fraction: number;
+  catalog_apply_fraction: number;
+  effective_apply_fraction: number;
+  output_reservation_tokens: number;
+}
+
+export interface CompactionCatalogPreviewDTO {
+  preview_id: string;
+  source_id: string;
+  revision: string;
+  content_hash: string;
+  match_hash: string;
+  explicit_apply_fraction?: number | undefined;
+  matches: CompactionCatalogMatchDTO[];
+  fetched_at: string | undefined;
+}
+
+export interface CompactionCatalogAdoptRequest {
+  preview_id: string;
+  expected_revision: string;
+  expected_content_hash: string;
+  expected_match_hash: string;
+}
+
+export interface CompactionCatalogMutationDTO {
+  status: CompactionCatalogStatusDTO | undefined;
+  changed: boolean;
+}
+
 export interface ConfigReloadStatusDTO {
   healthy: boolean;
   revision: string;
@@ -562,6 +631,8 @@ export interface SessionCatalogNodeDTO {
   created_at: string | undefined;
   updated_at: string | undefined;
   session: SessionDTO | undefined;
+  archived_at: string | undefined;
+  archive_parent_path?: string | undefined;
 }
 
 export interface SessionCatalogPageDTO {
@@ -711,6 +782,16 @@ export interface SessionThreadSearchResultDTO {
   title: string;
   session_title: string;
   created_at: string | undefined;
+  archived_at: string | undefined;
+}
+
+export interface SessionThreadDirectoryDTO {
+  session_node_revision: number;
+  thread_catalog_revision: number;
+  session_archived_at: string | undefined;
+  items: SessionThreadSearchResultDTO[];
+  recent: SessionThreadSearchResultDTO[];
+  cursor?: string | undefined;
 }
 
 export interface SessionThreadSearchResultsDTO {
@@ -740,6 +821,7 @@ export interface ChildThreadSummaryDTO {
   report_execution_id?: string | undefined;
   report_status?: string | undefined;
   report_turn_id?: string | undefined;
+  archive_operation: ArchiveOperationDTO | undefined;
 }
 
 export interface ChildThreadBlockerDTO {
@@ -1913,6 +1995,8 @@ export interface SessionDTO {
   uri: string;
   scope: string;
   thread_id?: string | undefined;
+  node_revision?: number | undefined;
+  archived_at: string | undefined;
 }
 
 export interface SessionCreatedDTO {
@@ -1941,6 +2025,8 @@ export interface SessionCreatedDTO {
   scope: string;
   thread_id?: string | undefined;
   initial_thread_selection: ThreadSelectionDTO | undefined;
+  node_revision?: number | undefined;
+  archived_at: string | undefined;
 }
 
 export interface SessionExecutionSnapshotDTO {
@@ -2020,6 +2106,7 @@ export interface SessionForkRequest {
   resources: SessionForkResourceChoice[];
   goal?: SessionForkGoalSelection | undefined;
   target_agent_id?: string | undefined;
+  persistent_task_ids: string[];
 }
 
 export interface SessionForkGoalSelection {
@@ -2082,6 +2169,12 @@ export interface SessionForkResultDTO {
     | undefined;
   /** 由实际发布 owner 冻结的 Gateway 身份，客户端不拆解 URI 推导路由。 */
   target_gateway_id: string;
+  pending_persistent_tasks: { [key: string]: string };
+}
+
+export interface SessionForkResultDTO_PendingPersistentTasksEntry {
+  key: string;
+  value: string;
 }
 
 export interface SessionForkResourceSourceDTO {
@@ -2113,6 +2206,17 @@ export interface SessionForkSourcePointDTO {
   /** 当前工作区领域 owner 的实时投影，不属于冻结历史快照。 */
   live_resources: WorkspaceResourceDTO[];
   source_agent_id: string;
+  anchor_kind?: string | undefined;
+  anchor_preview?: string | undefined;
+}
+
+export interface SessionForkOriginDTO {
+  source_uri: string;
+  source_title?: string | undefined;
+  anchor_preview?: string | undefined;
+  mode: string;
+  anchor_mode: string;
+  pending_persistent_tasks: string[];
 }
 
 export interface SessionGenerationOriginDTO {
@@ -2768,12 +2872,38 @@ export interface SessionTurnBootstrapDTO {
   thread_selection: ThreadSelectionDTO | undefined;
 }
 
+export interface ArchiveOperationDTO {
+  operation_id: string;
+  sequence: number;
+  state: string;
+  receipt_revision: number;
+  error_detail?: string | undefined;
+}
+
 export interface ThreadSelectionDTO {
   session_id: string;
   thread_id: string;
   agent_id: string;
   model_plan_id: string;
   revision: number;
+  session_node_revision?: number | undefined;
+  thread_catalog_revision?: number | undefined;
+  session_archived_at: string | undefined;
+  archived_at: string | undefined;
+  session_archive_operation: ArchiveOperationDTO | undefined;
+  thread_archive_operation: ArchiveOperationDTO | undefined;
+}
+
+export interface ThreadArchiveRequest {
+  archived: boolean;
+  expected_session_node_revision: number;
+  expected_thread_catalog_revision: number;
+  operation_id: string;
+}
+
+export interface ThreadArchiveResultDTO {
+  selection: ThreadSelectionDTO | undefined;
+  operation: ArchiveOperationDTO | undefined;
 }
 
 export interface ThreadSelectionUpdateRequest {
@@ -4278,6 +4408,10 @@ export interface WorkspaceResourceChangesDTO {
   resource_ids: Array<any> | undefined;
 }
 
+export interface TeamCreateRequest {
+  name: string;
+}
+
 function createBaseAPIResponse(): APIResponse {
   return { code: undefined, message: undefined, data: undefined, request_id: "" };
 }
@@ -4746,6 +4880,487 @@ export const ConfigDTO: MessageFns<ConfigDTO> = {
     message.ignored_paths = object.ignored_paths?.map((e) => e) || [];
     message.auto_summarize = object.auto_summarize ?? undefined;
     message.metadata = object.metadata ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogStateDTO(): CompactionCatalogStateDTO {
+  return {
+    generation: 0,
+    source: "",
+    source_id: "",
+    revision: "",
+    content_hash: "",
+    match_hash: undefined,
+    adopted_at: undefined,
+  };
+}
+
+export const CompactionCatalogStateDTO: MessageFns<CompactionCatalogStateDTO> = {
+  fromJSON(object: any): CompactionCatalogStateDTO {
+    return {
+      generation: isSet(object.generation) ? globalThis.Number(object.generation) : 0,
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      match_hash: isSet(object.match_hash) ? globalThis.String(object.match_hash) : undefined,
+      adopted_at: isSet(object.adopted_at) ? globalThis.String(object.adopted_at) : undefined,
+    };
+  },
+
+  toJSON(message: CompactionCatalogStateDTO): unknown {
+    const obj: any = {};
+    if (message.generation !== 0) {
+      obj.generation = Math.round(message.generation);
+    }
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.content_hash !== "") {
+      obj.content_hash = message.content_hash;
+    }
+    if (message.match_hash !== undefined) {
+      obj.match_hash = message.match_hash;
+    }
+    if (message.adopted_at !== undefined) {
+      obj.adopted_at = message.adopted_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogStateDTO>, I>>(base?: I): CompactionCatalogStateDTO {
+    return CompactionCatalogStateDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogStateDTO>, I>>(object: I): CompactionCatalogStateDTO {
+    const message = createBaseCompactionCatalogStateDTO();
+    message.generation = object.generation ?? 0;
+    message.source = object.source ?? "";
+    message.source_id = object.source_id ?? "";
+    message.revision = object.revision ?? "";
+    message.content_hash = object.content_hash ?? "";
+    message.match_hash = object.match_hash ?? undefined;
+    message.adopted_at = object.adopted_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogStatusDTO(): CompactionCatalogStatusDTO {
+  return {
+    state: undefined,
+    trusted_source_ids: [],
+    remote_available: false,
+    explicit_apply_fraction: undefined,
+    verifiable_endpoint_count: 0,
+  };
+}
+
+export const CompactionCatalogStatusDTO: MessageFns<CompactionCatalogStatusDTO> = {
+  fromJSON(object: any): CompactionCatalogStatusDTO {
+    return {
+      state: isSet(object.state) ? CompactionCatalogStateDTO.fromJSON(object.state) : undefined,
+      trusted_source_ids: globalThis.Array.isArray(object?.trusted_source_ids)
+        ? object.trusted_source_ids.map((e: any) => globalThis.String(e))
+        : [],
+      remote_available: isSet(object.remote_available) ? globalThis.Boolean(object.remote_available) : false,
+      explicit_apply_fraction: isSet(object.explicit_apply_fraction)
+        ? globalThis.Number(object.explicit_apply_fraction)
+        : undefined,
+      verifiable_endpoint_count: isSet(object.verifiable_endpoint_count)
+        ? globalThis.Number(object.verifiable_endpoint_count)
+        : 0,
+    };
+  },
+
+  toJSON(message: CompactionCatalogStatusDTO): unknown {
+    const obj: any = {};
+    if (message.state !== undefined) {
+      obj.state = CompactionCatalogStateDTO.toJSON(message.state);
+    }
+    if (message.trusted_source_ids?.length) {
+      obj.trusted_source_ids = message.trusted_source_ids;
+    }
+    if (message.remote_available !== false) {
+      obj.remote_available = message.remote_available;
+    }
+    if (message.explicit_apply_fraction !== undefined) {
+      obj.explicit_apply_fraction = message.explicit_apply_fraction;
+    }
+    if (message.verifiable_endpoint_count !== 0) {
+      obj.verifiable_endpoint_count = Math.round(message.verifiable_endpoint_count);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogStatusDTO>, I>>(base?: I): CompactionCatalogStatusDTO {
+    return CompactionCatalogStatusDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogStatusDTO>, I>>(object: I): CompactionCatalogStatusDTO {
+    const message = createBaseCompactionCatalogStatusDTO();
+    message.state = (object.state !== undefined && object.state !== null)
+      ? CompactionCatalogStateDTO.fromPartial(object.state)
+      : undefined;
+    message.trusted_source_ids = object.trusted_source_ids?.map((e) => e) || [];
+    message.remote_available = object.remote_available ?? false;
+    message.explicit_apply_fraction = object.explicit_apply_fraction ?? undefined;
+    message.verifiable_endpoint_count = object.verifiable_endpoint_count ?? 0;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogFetchRequest(): CompactionCatalogFetchRequest {
+  return { source_id: "" };
+}
+
+export const CompactionCatalogFetchRequest: MessageFns<CompactionCatalogFetchRequest> = {
+  fromJSON(object: any): CompactionCatalogFetchRequest {
+    return { source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "" };
+  },
+
+  toJSON(message: CompactionCatalogFetchRequest): unknown {
+    const obj: any = {};
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogFetchRequest>, I>>(base?: I): CompactionCatalogFetchRequest {
+    return CompactionCatalogFetchRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogFetchRequest>, I>>(
+    object: I,
+  ): CompactionCatalogFetchRequest {
+    const message = createBaseCompactionCatalogFetchRequest();
+    message.source_id = object.source_id ?? "";
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogFetchDTO(): CompactionCatalogFetchDTO {
+  return { preview_id: "", source_id: "", revision: "", content_hash: "", fetched_at: undefined };
+}
+
+export const CompactionCatalogFetchDTO: MessageFns<CompactionCatalogFetchDTO> = {
+  fromJSON(object: any): CompactionCatalogFetchDTO {
+    return {
+      preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "",
+      source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      fetched_at: isSet(object.fetched_at) ? globalThis.String(object.fetched_at) : undefined,
+    };
+  },
+
+  toJSON(message: CompactionCatalogFetchDTO): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.content_hash !== "") {
+      obj.content_hash = message.content_hash;
+    }
+    if (message.fetched_at !== undefined) {
+      obj.fetched_at = message.fetched_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogFetchDTO>, I>>(base?: I): CompactionCatalogFetchDTO {
+    return CompactionCatalogFetchDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogFetchDTO>, I>>(object: I): CompactionCatalogFetchDTO {
+    const message = createBaseCompactionCatalogFetchDTO();
+    message.preview_id = object.preview_id ?? "";
+    message.source_id = object.source_id ?? "";
+    message.revision = object.revision ?? "";
+    message.content_hash = object.content_hash ?? "";
+    message.fetched_at = object.fetched_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogPreviewRequest(): CompactionCatalogPreviewRequest {
+  return { preview_id: "" };
+}
+
+export const CompactionCatalogPreviewRequest: MessageFns<CompactionCatalogPreviewRequest> = {
+  fromJSON(object: any): CompactionCatalogPreviewRequest {
+    return { preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "" };
+  },
+
+  toJSON(message: CompactionCatalogPreviewRequest): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogPreviewRequest>, I>>(base?: I): CompactionCatalogPreviewRequest {
+    return CompactionCatalogPreviewRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogPreviewRequest>, I>>(
+    object: I,
+  ): CompactionCatalogPreviewRequest {
+    const message = createBaseCompactionCatalogPreviewRequest();
+    message.preview_id = object.preview_id ?? "";
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogMatchDTO(): CompactionCatalogMatchDTO {
+  return {
+    provider_id: "",
+    model_id: "",
+    protocol: "",
+    deployment_id: undefined,
+    entry_id: "",
+    prepare_fraction: 0,
+    catalog_apply_fraction: 0,
+    effective_apply_fraction: 0,
+    output_reservation_tokens: 0,
+  };
+}
+
+export const CompactionCatalogMatchDTO: MessageFns<CompactionCatalogMatchDTO> = {
+  fromJSON(object: any): CompactionCatalogMatchDTO {
+    return {
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      model_id: isSet(object.model_id) ? globalThis.String(object.model_id) : "",
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      deployment_id: isSet(object.deployment_id) ? globalThis.String(object.deployment_id) : undefined,
+      entry_id: isSet(object.entry_id) ? globalThis.String(object.entry_id) : "",
+      prepare_fraction: isSet(object.prepare_fraction) ? globalThis.Number(object.prepare_fraction) : 0,
+      catalog_apply_fraction: isSet(object.catalog_apply_fraction)
+        ? globalThis.Number(object.catalog_apply_fraction)
+        : 0,
+      effective_apply_fraction: isSet(object.effective_apply_fraction)
+        ? globalThis.Number(object.effective_apply_fraction)
+        : 0,
+      output_reservation_tokens: isSet(object.output_reservation_tokens)
+        ? globalThis.Number(object.output_reservation_tokens)
+        : 0,
+    };
+  },
+
+  toJSON(message: CompactionCatalogMatchDTO): unknown {
+    const obj: any = {};
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.model_id !== "") {
+      obj.model_id = message.model_id;
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    if (message.deployment_id !== undefined) {
+      obj.deployment_id = message.deployment_id;
+    }
+    if (message.entry_id !== "") {
+      obj.entry_id = message.entry_id;
+    }
+    if (message.prepare_fraction !== 0) {
+      obj.prepare_fraction = message.prepare_fraction;
+    }
+    if (message.catalog_apply_fraction !== 0) {
+      obj.catalog_apply_fraction = message.catalog_apply_fraction;
+    }
+    if (message.effective_apply_fraction !== 0) {
+      obj.effective_apply_fraction = message.effective_apply_fraction;
+    }
+    if (message.output_reservation_tokens !== 0) {
+      obj.output_reservation_tokens = Math.round(message.output_reservation_tokens);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogMatchDTO>, I>>(base?: I): CompactionCatalogMatchDTO {
+    return CompactionCatalogMatchDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogMatchDTO>, I>>(object: I): CompactionCatalogMatchDTO {
+    const message = createBaseCompactionCatalogMatchDTO();
+    message.provider_id = object.provider_id ?? "";
+    message.model_id = object.model_id ?? "";
+    message.protocol = object.protocol ?? "";
+    message.deployment_id = object.deployment_id ?? undefined;
+    message.entry_id = object.entry_id ?? "";
+    message.prepare_fraction = object.prepare_fraction ?? 0;
+    message.catalog_apply_fraction = object.catalog_apply_fraction ?? 0;
+    message.effective_apply_fraction = object.effective_apply_fraction ?? 0;
+    message.output_reservation_tokens = object.output_reservation_tokens ?? 0;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogPreviewDTO(): CompactionCatalogPreviewDTO {
+  return {
+    preview_id: "",
+    source_id: "",
+    revision: "",
+    content_hash: "",
+    match_hash: "",
+    explicit_apply_fraction: undefined,
+    matches: [],
+    fetched_at: undefined,
+  };
+}
+
+export const CompactionCatalogPreviewDTO: MessageFns<CompactionCatalogPreviewDTO> = {
+  fromJSON(object: any): CompactionCatalogPreviewDTO {
+    return {
+      preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "",
+      source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      match_hash: isSet(object.match_hash) ? globalThis.String(object.match_hash) : "",
+      explicit_apply_fraction: isSet(object.explicit_apply_fraction)
+        ? globalThis.Number(object.explicit_apply_fraction)
+        : undefined,
+      matches: globalThis.Array.isArray(object?.matches)
+        ? object.matches.map((e: any) => CompactionCatalogMatchDTO.fromJSON(e))
+        : [],
+      fetched_at: isSet(object.fetched_at) ? globalThis.String(object.fetched_at) : undefined,
+    };
+  },
+
+  toJSON(message: CompactionCatalogPreviewDTO): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.content_hash !== "") {
+      obj.content_hash = message.content_hash;
+    }
+    if (message.match_hash !== "") {
+      obj.match_hash = message.match_hash;
+    }
+    if (message.explicit_apply_fraction !== undefined) {
+      obj.explicit_apply_fraction = message.explicit_apply_fraction;
+    }
+    if (message.matches?.length) {
+      obj.matches = message.matches.map((e) => CompactionCatalogMatchDTO.toJSON(e));
+    }
+    if (message.fetched_at !== undefined) {
+      obj.fetched_at = message.fetched_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogPreviewDTO>, I>>(base?: I): CompactionCatalogPreviewDTO {
+    return CompactionCatalogPreviewDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogPreviewDTO>, I>>(object: I): CompactionCatalogPreviewDTO {
+    const message = createBaseCompactionCatalogPreviewDTO();
+    message.preview_id = object.preview_id ?? "";
+    message.source_id = object.source_id ?? "";
+    message.revision = object.revision ?? "";
+    message.content_hash = object.content_hash ?? "";
+    message.match_hash = object.match_hash ?? "";
+    message.explicit_apply_fraction = object.explicit_apply_fraction ?? undefined;
+    message.matches = object.matches?.map((e) => CompactionCatalogMatchDTO.fromPartial(e)) || [];
+    message.fetched_at = object.fetched_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogAdoptRequest(): CompactionCatalogAdoptRequest {
+  return { preview_id: "", expected_revision: "", expected_content_hash: "", expected_match_hash: "" };
+}
+
+export const CompactionCatalogAdoptRequest: MessageFns<CompactionCatalogAdoptRequest> = {
+  fromJSON(object: any): CompactionCatalogAdoptRequest {
+    return {
+      preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "",
+      expected_revision: isSet(object.expected_revision) ? globalThis.String(object.expected_revision) : "",
+      expected_content_hash: isSet(object.expected_content_hash) ? globalThis.String(object.expected_content_hash) : "",
+      expected_match_hash: isSet(object.expected_match_hash) ? globalThis.String(object.expected_match_hash) : "",
+    };
+  },
+
+  toJSON(message: CompactionCatalogAdoptRequest): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    if (message.expected_revision !== "") {
+      obj.expected_revision = message.expected_revision;
+    }
+    if (message.expected_content_hash !== "") {
+      obj.expected_content_hash = message.expected_content_hash;
+    }
+    if (message.expected_match_hash !== "") {
+      obj.expected_match_hash = message.expected_match_hash;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogAdoptRequest>, I>>(base?: I): CompactionCatalogAdoptRequest {
+    return CompactionCatalogAdoptRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogAdoptRequest>, I>>(
+    object: I,
+  ): CompactionCatalogAdoptRequest {
+    const message = createBaseCompactionCatalogAdoptRequest();
+    message.preview_id = object.preview_id ?? "";
+    message.expected_revision = object.expected_revision ?? "";
+    message.expected_content_hash = object.expected_content_hash ?? "";
+    message.expected_match_hash = object.expected_match_hash ?? "";
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogMutationDTO(): CompactionCatalogMutationDTO {
+  return { status: undefined, changed: false };
+}
+
+export const CompactionCatalogMutationDTO: MessageFns<CompactionCatalogMutationDTO> = {
+  fromJSON(object: any): CompactionCatalogMutationDTO {
+    return {
+      status: isSet(object.status) ? CompactionCatalogStatusDTO.fromJSON(object.status) : undefined,
+      changed: isSet(object.changed) ? globalThis.Boolean(object.changed) : false,
+    };
+  },
+
+  toJSON(message: CompactionCatalogMutationDTO): unknown {
+    const obj: any = {};
+    if (message.status !== undefined) {
+      obj.status = CompactionCatalogStatusDTO.toJSON(message.status);
+    }
+    if (message.changed !== false) {
+      obj.changed = message.changed;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogMutationDTO>, I>>(base?: I): CompactionCatalogMutationDTO {
+    return CompactionCatalogMutationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogMutationDTO>, I>>(object: I): CompactionCatalogMutationDTO {
+    const message = createBaseCompactionCatalogMutationDTO();
+    message.status = (object.status !== undefined && object.status !== null)
+      ? CompactionCatalogStatusDTO.fromPartial(object.status)
+      : undefined;
+    message.changed = object.changed ?? false;
     return message;
   },
 };
@@ -8030,6 +8645,8 @@ function createBaseSessionCatalogNodeDTO(): SessionCatalogNodeDTO {
     created_at: undefined,
     updated_at: undefined,
     session: undefined,
+    archived_at: undefined,
+    archive_parent_path: undefined,
   };
 }
 
@@ -8048,6 +8665,10 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       session: isSet(object.session) ? SessionDTO.fromJSON(object.session) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
+      archive_parent_path: isSet(object.archive_parent_path)
+        ? globalThis.String(object.archive_parent_path)
+        : undefined,
     };
   },
 
@@ -8089,6 +8710,12 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
     if (message.session !== undefined) {
       obj.session = SessionDTO.toJSON(message.session);
     }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
+    if (message.archive_parent_path !== undefined) {
+      obj.archive_parent_path = message.archive_parent_path;
+    }
     return obj;
   },
 
@@ -8111,6 +8738,8 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
     message.session = (object.session !== undefined && object.session !== null)
       ? SessionDTO.fromPartial(object.session)
       : undefined;
+    message.archived_at = object.archived_at ?? undefined;
+    message.archive_parent_path = object.archive_parent_path ?? undefined;
     return message;
   },
 };
@@ -9062,6 +9691,7 @@ function createBaseSessionThreadSearchResultDTO(): SessionThreadSearchResultDTO 
     title: "",
     session_title: "",
     created_at: undefined,
+    archived_at: undefined,
   };
 }
 
@@ -9076,6 +9706,7 @@ export const SessionThreadSearchResultDTO: MessageFns<SessionThreadSearchResultD
       title: isSet(object.title) ? globalThis.String(object.title) : "",
       session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : "",
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
     };
   },
 
@@ -9105,6 +9736,9 @@ export const SessionThreadSearchResultDTO: MessageFns<SessionThreadSearchResultD
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
     return obj;
   },
 
@@ -9121,6 +9755,76 @@ export const SessionThreadSearchResultDTO: MessageFns<SessionThreadSearchResultD
     message.title = object.title ?? "";
     message.session_title = object.session_title ?? "";
     message.created_at = object.created_at ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseSessionThreadDirectoryDTO(): SessionThreadDirectoryDTO {
+  return {
+    session_node_revision: 0,
+    thread_catalog_revision: 0,
+    session_archived_at: undefined,
+    items: [],
+    recent: [],
+    cursor: undefined,
+  };
+}
+
+export const SessionThreadDirectoryDTO: MessageFns<SessionThreadDirectoryDTO> = {
+  fromJSON(object: any): SessionThreadDirectoryDTO {
+    return {
+      session_node_revision: isSet(object.session_node_revision) ? globalThis.Number(object.session_node_revision) : 0,
+      thread_catalog_revision: isSet(object.thread_catalog_revision)
+        ? globalThis.Number(object.thread_catalog_revision)
+        : 0,
+      session_archived_at: isSet(object.session_archived_at)
+        ? globalThis.String(object.session_archived_at)
+        : undefined,
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => SessionThreadSearchResultDTO.fromJSON(e))
+        : [],
+      recent: globalThis.Array.isArray(object?.recent)
+        ? object.recent.map((e: any) => SessionThreadSearchResultDTO.fromJSON(e))
+        : [],
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
+    };
+  },
+
+  toJSON(message: SessionThreadDirectoryDTO): unknown {
+    const obj: any = {};
+    if (message.session_node_revision !== 0) {
+      obj.session_node_revision = Math.round(message.session_node_revision);
+    }
+    if (message.thread_catalog_revision !== 0) {
+      obj.thread_catalog_revision = Math.round(message.thread_catalog_revision);
+    }
+    if (message.session_archived_at !== undefined) {
+      obj.session_archived_at = message.session_archived_at;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => SessionThreadSearchResultDTO.toJSON(e));
+    }
+    if (message.recent?.length) {
+      obj.recent = message.recent.map((e) => SessionThreadSearchResultDTO.toJSON(e));
+    }
+    if (message.cursor !== undefined) {
+      obj.cursor = message.cursor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionThreadDirectoryDTO>, I>>(base?: I): SessionThreadDirectoryDTO {
+    return SessionThreadDirectoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionThreadDirectoryDTO>, I>>(object: I): SessionThreadDirectoryDTO {
+    const message = createBaseSessionThreadDirectoryDTO();
+    message.session_node_revision = object.session_node_revision ?? 0;
+    message.thread_catalog_revision = object.thread_catalog_revision ?? 0;
+    message.session_archived_at = object.session_archived_at ?? undefined;
+    message.items = object.items?.map((e) => SessionThreadSearchResultDTO.fromPartial(e)) || [];
+    message.recent = object.recent?.map((e) => SessionThreadSearchResultDTO.fromPartial(e)) || [];
+    message.cursor = object.cursor ?? undefined;
     return message;
   },
 };
@@ -9211,6 +9915,7 @@ function createBaseChildThreadSummaryDTO(): ChildThreadSummaryDTO {
     report_execution_id: undefined,
     report_status: undefined,
     report_turn_id: undefined,
+    archive_operation: undefined,
   };
 }
 
@@ -9234,6 +9939,9 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
         : undefined,
       report_status: isSet(object.report_status) ? globalThis.String(object.report_status) : undefined,
       report_turn_id: isSet(object.report_turn_id) ? globalThis.String(object.report_turn_id) : undefined,
+      archive_operation: isSet(object.archive_operation)
+        ? ArchiveOperationDTO.fromJSON(object.archive_operation)
+        : undefined,
     };
   },
 
@@ -9278,6 +9986,9 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     if (message.report_turn_id !== undefined) {
       obj.report_turn_id = message.report_turn_id;
     }
+    if (message.archive_operation !== undefined) {
+      obj.archive_operation = ArchiveOperationDTO.toJSON(message.archive_operation);
+    }
     return obj;
   },
 
@@ -9301,6 +10012,9 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     message.report_execution_id = object.report_execution_id ?? undefined;
     message.report_status = object.report_status ?? undefined;
     message.report_turn_id = object.report_turn_id ?? undefined;
+    message.archive_operation = (object.archive_operation !== undefined && object.archive_operation !== null)
+      ? ArchiveOperationDTO.fromPartial(object.archive_operation)
+      : undefined;
     return message;
   },
 };
@@ -16895,6 +17609,8 @@ function createBaseSessionDTO(): SessionDTO {
     uri: "",
     scope: "",
     thread_id: undefined,
+    node_revision: undefined,
+    archived_at: undefined,
   };
 }
 
@@ -16919,6 +17635,8 @@ export const SessionDTO: MessageFns<SessionDTO> = {
       uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
       scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      node_revision: isSet(object.node_revision) ? globalThis.Number(object.node_revision) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
     };
   },
 
@@ -16966,6 +17684,12 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     if (message.thread_id !== undefined) {
       obj.thread_id = message.thread_id;
     }
+    if (message.node_revision !== undefined) {
+      obj.node_revision = Math.round(message.node_revision);
+    }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
     return obj;
   },
 
@@ -16990,6 +17714,8 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     message.uri = object.uri ?? "";
     message.scope = object.scope ?? "";
     message.thread_id = object.thread_id ?? undefined;
+    message.node_revision = object.node_revision ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
     return message;
   },
 };
@@ -17011,6 +17737,8 @@ function createBaseSessionCreatedDTO(): SessionCreatedDTO {
     scope: "",
     thread_id: undefined,
     initial_thread_selection: undefined,
+    node_revision: undefined,
+    archived_at: undefined,
   };
 }
 
@@ -17038,6 +17766,8 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
       initial_thread_selection: isSet(object.initial_thread_selection)
         ? ThreadSelectionDTO.fromJSON(object.initial_thread_selection)
         : undefined,
+      node_revision: isSet(object.node_revision) ? globalThis.Number(object.node_revision) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
     };
   },
 
@@ -17088,6 +17818,12 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
     if (message.initial_thread_selection !== undefined) {
       obj.initial_thread_selection = ThreadSelectionDTO.toJSON(message.initial_thread_selection);
     }
+    if (message.node_revision !== undefined) {
+      obj.node_revision = Math.round(message.node_revision);
+    }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
     return obj;
   },
 
@@ -17116,6 +17852,8 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
       (object.initial_thread_selection !== undefined && object.initial_thread_selection !== null)
         ? ThreadSelectionDTO.fromPartial(object.initial_thread_selection)
         : undefined;
+    message.node_revision = object.node_revision ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
     return message;
   },
 };
@@ -17458,6 +18196,7 @@ function createBaseSessionForkRequest(): SessionForkRequest {
     resources: [],
     goal: undefined,
     target_agent_id: undefined,
+    persistent_task_ids: [],
   };
 }
 
@@ -17482,6 +18221,9 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
         : [],
       goal: isSet(object.goal) ? SessionForkGoalSelection.fromJSON(object.goal) : undefined,
       target_agent_id: isSet(object.target_agent_id) ? globalThis.String(object.target_agent_id) : undefined,
+      persistent_task_ids: globalThis.Array.isArray(object?.persistent_task_ids)
+        ? object.persistent_task_ids.map((e: any) => globalThis.String(e))
+        : [],
     };
   },
 
@@ -17529,6 +18271,9 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     if (message.target_agent_id !== undefined) {
       obj.target_agent_id = message.target_agent_id;
     }
+    if (message.persistent_task_ids?.length) {
+      obj.persistent_task_ids = message.persistent_task_ids;
+    }
     return obj;
   },
 
@@ -17553,6 +18298,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
       ? SessionForkGoalSelection.fromPartial(object.goal)
       : undefined;
     message.target_agent_id = object.target_agent_id ?? undefined;
+    message.persistent_task_ids = object.persistent_task_ids?.map((e) => e) || [];
     return message;
   },
 };
@@ -17805,6 +18551,7 @@ function createBaseSessionForkResultDTO(): SessionForkResultDTO {
     goal_id: undefined,
     export_release: undefined,
     target_gateway_id: "",
+    pending_persistent_tasks: {},
   };
 }
 
@@ -17828,6 +18575,20 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
         ? SessionForkExportReleaseDTO.fromJSON(object.export_release)
         : undefined,
       target_gateway_id: isSet(object.target_gateway_id) ? globalThis.String(object.target_gateway_id) : "",
+      pending_persistent_tasks: isObject(object.pending_persistent_tasks)
+        ? (globalThis.Object.entries(object.pending_persistent_tasks) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
     };
   },
 
@@ -17872,6 +18633,15 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
     if (message.target_gateway_id !== "") {
       obj.target_gateway_id = message.target_gateway_id;
     }
+    if (message.pending_persistent_tasks) {
+      const entries = globalThis.Object.entries(message.pending_persistent_tasks) as [string, string][];
+      if (entries.length > 0) {
+        obj.pending_persistent_tasks = {};
+        entries.forEach(([k, v]) => {
+          obj.pending_persistent_tasks[k] = v;
+        });
+      }
+    }
     return obj;
   },
 
@@ -17897,6 +18667,56 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
       ? SessionForkExportReleaseDTO.fromPartial(object.export_release)
       : undefined;
     message.target_gateway_id = object.target_gateway_id ?? "";
+    message.pending_persistent_tasks =
+      (globalThis.Object.entries(object.pending_persistent_tasks ?? {}) as [string, string][]).reduce(
+        (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+          if (value !== undefined) {
+            acc[key] = globalThis.String(value);
+          }
+          return acc;
+        },
+        {},
+      );
+    return message;
+  },
+};
+
+function createBaseSessionForkResultDTO_PendingPersistentTasksEntry(): SessionForkResultDTO_PendingPersistentTasksEntry {
+  return { key: "", value: "" };
+}
+
+export const SessionForkResultDTO_PendingPersistentTasksEntry: MessageFns<
+  SessionForkResultDTO_PendingPersistentTasksEntry
+> = {
+  fromJSON(object: any): SessionForkResultDTO_PendingPersistentTasksEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: SessionForkResultDTO_PendingPersistentTasksEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionForkResultDTO_PendingPersistentTasksEntry>, I>>(
+    base?: I,
+  ): SessionForkResultDTO_PendingPersistentTasksEntry {
+    return SessionForkResultDTO_PendingPersistentTasksEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionForkResultDTO_PendingPersistentTasksEntry>, I>>(
+    object: I,
+  ): SessionForkResultDTO_PendingPersistentTasksEntry {
+    const message = createBaseSessionForkResultDTO_PendingPersistentTasksEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };
@@ -17967,6 +18787,8 @@ function createBaseSessionForkSourcePointDTO(): SessionForkSourcePointDTO {
     resource_anchor_mode: "",
     live_resources: [],
     source_agent_id: "",
+    anchor_kind: undefined,
+    anchor_preview: undefined,
   };
 }
 
@@ -17990,6 +18812,8 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
         ? object.live_resources.map((e: any) => WorkspaceResourceDTO.fromJSON(e))
         : [],
       source_agent_id: isSet(object.source_agent_id) ? globalThis.String(object.source_agent_id) : "",
+      anchor_kind: isSet(object.anchor_kind) ? globalThis.String(object.anchor_kind) : undefined,
+      anchor_preview: isSet(object.anchor_preview) ? globalThis.String(object.anchor_preview) : undefined,
     };
   },
 
@@ -18034,6 +18858,12 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     if (message.source_agent_id !== "") {
       obj.source_agent_id = message.source_agent_id;
     }
+    if (message.anchor_kind !== undefined) {
+      obj.anchor_kind = message.anchor_kind;
+    }
+    if (message.anchor_preview !== undefined) {
+      obj.anchor_preview = message.anchor_preview;
+    }
     return obj;
   },
 
@@ -18055,6 +18885,71 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     message.resource_anchor_mode = object.resource_anchor_mode ?? "";
     message.live_resources = object.live_resources?.map((e) => WorkspaceResourceDTO.fromPartial(e)) || [];
     message.source_agent_id = object.source_agent_id ?? "";
+    message.anchor_kind = object.anchor_kind ?? undefined;
+    message.anchor_preview = object.anchor_preview ?? undefined;
+    return message;
+  },
+};
+
+function createBaseSessionForkOriginDTO(): SessionForkOriginDTO {
+  return {
+    source_uri: "",
+    source_title: undefined,
+    anchor_preview: undefined,
+    mode: "",
+    anchor_mode: "",
+    pending_persistent_tasks: [],
+  };
+}
+
+export const SessionForkOriginDTO: MessageFns<SessionForkOriginDTO> = {
+  fromJSON(object: any): SessionForkOriginDTO {
+    return {
+      source_uri: isSet(object.source_uri) ? globalThis.String(object.source_uri) : "",
+      source_title: isSet(object.source_title) ? globalThis.String(object.source_title) : undefined,
+      anchor_preview: isSet(object.anchor_preview) ? globalThis.String(object.anchor_preview) : undefined,
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      anchor_mode: isSet(object.anchor_mode) ? globalThis.String(object.anchor_mode) : "",
+      pending_persistent_tasks: globalThis.Array.isArray(object?.pending_persistent_tasks)
+        ? object.pending_persistent_tasks.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: SessionForkOriginDTO): unknown {
+    const obj: any = {};
+    if (message.source_uri !== "") {
+      obj.source_uri = message.source_uri;
+    }
+    if (message.source_title !== undefined) {
+      obj.source_title = message.source_title;
+    }
+    if (message.anchor_preview !== undefined) {
+      obj.anchor_preview = message.anchor_preview;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.anchor_mode !== "") {
+      obj.anchor_mode = message.anchor_mode;
+    }
+    if (message.pending_persistent_tasks?.length) {
+      obj.pending_persistent_tasks = message.pending_persistent_tasks;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionForkOriginDTO>, I>>(base?: I): SessionForkOriginDTO {
+    return SessionForkOriginDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionForkOriginDTO>, I>>(object: I): SessionForkOriginDTO {
+    const message = createBaseSessionForkOriginDTO();
+    message.source_uri = object.source_uri ?? "";
+    message.source_title = object.source_title ?? undefined;
+    message.anchor_preview = object.anchor_preview ?? undefined;
+    message.mode = object.mode ?? "";
+    message.anchor_mode = object.anchor_mode ?? "";
+    message.pending_persistent_tasks = object.pending_persistent_tasks?.map((e) => e) || [];
     return message;
   },
 };
@@ -22070,8 +22965,69 @@ export const SessionTurnBootstrapDTO: MessageFns<SessionTurnBootstrapDTO> = {
   },
 };
 
+function createBaseArchiveOperationDTO(): ArchiveOperationDTO {
+  return { operation_id: "", sequence: 0, state: "", receipt_revision: 0, error_detail: undefined };
+}
+
+export const ArchiveOperationDTO: MessageFns<ArchiveOperationDTO> = {
+  fromJSON(object: any): ArchiveOperationDTO {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      sequence: isSet(object.sequence) ? globalThis.Number(object.sequence) : 0,
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      receipt_revision: isSet(object.receipt_revision) ? globalThis.Number(object.receipt_revision) : 0,
+      error_detail: isSet(object.error_detail) ? globalThis.String(object.error_detail) : undefined,
+    };
+  },
+
+  toJSON(message: ArchiveOperationDTO): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.sequence !== 0) {
+      obj.sequence = Math.round(message.sequence);
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.receipt_revision !== 0) {
+      obj.receipt_revision = Math.round(message.receipt_revision);
+    }
+    if (message.error_detail !== undefined) {
+      obj.error_detail = message.error_detail;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ArchiveOperationDTO>, I>>(base?: I): ArchiveOperationDTO {
+    return ArchiveOperationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ArchiveOperationDTO>, I>>(object: I): ArchiveOperationDTO {
+    const message = createBaseArchiveOperationDTO();
+    message.operation_id = object.operation_id ?? "";
+    message.sequence = object.sequence ?? 0;
+    message.state = object.state ?? "";
+    message.receipt_revision = object.receipt_revision ?? 0;
+    message.error_detail = object.error_detail ?? undefined;
+    return message;
+  },
+};
+
 function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
-  return { session_id: "", thread_id: "", agent_id: "", model_plan_id: "", revision: 0 };
+  return {
+    session_id: "",
+    thread_id: "",
+    agent_id: "",
+    model_plan_id: "",
+    revision: 0,
+    session_node_revision: undefined,
+    thread_catalog_revision: undefined,
+    session_archived_at: undefined,
+    archived_at: undefined,
+    session_archive_operation: undefined,
+    thread_archive_operation: undefined,
+  };
 }
 
 export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
@@ -22082,6 +23038,22 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : "",
       model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : "",
       revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      session_node_revision: isSet(object.session_node_revision)
+        ? globalThis.Number(object.session_node_revision)
+        : undefined,
+      thread_catalog_revision: isSet(object.thread_catalog_revision)
+        ? globalThis.Number(object.thread_catalog_revision)
+        : undefined,
+      session_archived_at: isSet(object.session_archived_at)
+        ? globalThis.String(object.session_archived_at)
+        : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
+      session_archive_operation: isSet(object.session_archive_operation)
+        ? ArchiveOperationDTO.fromJSON(object.session_archive_operation)
+        : undefined,
+      thread_archive_operation: isSet(object.thread_archive_operation)
+        ? ArchiveOperationDTO.fromJSON(object.thread_archive_operation)
+        : undefined,
     };
   },
 
@@ -22102,6 +23074,24 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
     if (message.revision !== 0) {
       obj.revision = Math.round(message.revision);
     }
+    if (message.session_node_revision !== undefined) {
+      obj.session_node_revision = Math.round(message.session_node_revision);
+    }
+    if (message.thread_catalog_revision !== undefined) {
+      obj.thread_catalog_revision = Math.round(message.thread_catalog_revision);
+    }
+    if (message.session_archived_at !== undefined) {
+      obj.session_archived_at = message.session_archived_at;
+    }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
+    if (message.session_archive_operation !== undefined) {
+      obj.session_archive_operation = ArchiveOperationDTO.toJSON(message.session_archive_operation);
+    }
+    if (message.thread_archive_operation !== undefined) {
+      obj.thread_archive_operation = ArchiveOperationDTO.toJSON(message.thread_archive_operation);
+    }
     return obj;
   },
 
@@ -22115,6 +23105,104 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
     message.agent_id = object.agent_id ?? "";
     message.model_plan_id = object.model_plan_id ?? "";
     message.revision = object.revision ?? 0;
+    message.session_node_revision = object.session_node_revision ?? undefined;
+    message.thread_catalog_revision = object.thread_catalog_revision ?? undefined;
+    message.session_archived_at = object.session_archived_at ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
+    message.session_archive_operation =
+      (object.session_archive_operation !== undefined && object.session_archive_operation !== null)
+        ? ArchiveOperationDTO.fromPartial(object.session_archive_operation)
+        : undefined;
+    message.thread_archive_operation =
+      (object.thread_archive_operation !== undefined && object.thread_archive_operation !== null)
+        ? ArchiveOperationDTO.fromPartial(object.thread_archive_operation)
+        : undefined;
+    return message;
+  },
+};
+
+function createBaseThreadArchiveRequest(): ThreadArchiveRequest {
+  return { archived: false, expected_session_node_revision: 0, expected_thread_catalog_revision: 0, operation_id: "" };
+}
+
+export const ThreadArchiveRequest: MessageFns<ThreadArchiveRequest> = {
+  fromJSON(object: any): ThreadArchiveRequest {
+    return {
+      archived: isSet(object.archived) ? globalThis.Boolean(object.archived) : false,
+      expected_session_node_revision: isSet(object.expected_session_node_revision)
+        ? globalThis.Number(object.expected_session_node_revision)
+        : 0,
+      expected_thread_catalog_revision: isSet(object.expected_thread_catalog_revision)
+        ? globalThis.Number(object.expected_thread_catalog_revision)
+        : 0,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+    };
+  },
+
+  toJSON(message: ThreadArchiveRequest): unknown {
+    const obj: any = {};
+    if (message.archived !== false) {
+      obj.archived = message.archived;
+    }
+    if (message.expected_session_node_revision !== 0) {
+      obj.expected_session_node_revision = Math.round(message.expected_session_node_revision);
+    }
+    if (message.expected_thread_catalog_revision !== 0) {
+      obj.expected_thread_catalog_revision = Math.round(message.expected_thread_catalog_revision);
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadArchiveRequest>, I>>(base?: I): ThreadArchiveRequest {
+    return ThreadArchiveRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadArchiveRequest>, I>>(object: I): ThreadArchiveRequest {
+    const message = createBaseThreadArchiveRequest();
+    message.archived = object.archived ?? false;
+    message.expected_session_node_revision = object.expected_session_node_revision ?? 0;
+    message.expected_thread_catalog_revision = object.expected_thread_catalog_revision ?? 0;
+    message.operation_id = object.operation_id ?? "";
+    return message;
+  },
+};
+
+function createBaseThreadArchiveResultDTO(): ThreadArchiveResultDTO {
+  return { selection: undefined, operation: undefined };
+}
+
+export const ThreadArchiveResultDTO: MessageFns<ThreadArchiveResultDTO> = {
+  fromJSON(object: any): ThreadArchiveResultDTO {
+    return {
+      selection: isSet(object.selection) ? ThreadSelectionDTO.fromJSON(object.selection) : undefined,
+      operation: isSet(object.operation) ? ArchiveOperationDTO.fromJSON(object.operation) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadArchiveResultDTO): unknown {
+    const obj: any = {};
+    if (message.selection !== undefined) {
+      obj.selection = ThreadSelectionDTO.toJSON(message.selection);
+    }
+    if (message.operation !== undefined) {
+      obj.operation = ArchiveOperationDTO.toJSON(message.operation);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadArchiveResultDTO>, I>>(base?: I): ThreadArchiveResultDTO {
+    return ThreadArchiveResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadArchiveResultDTO>, I>>(object: I): ThreadArchiveResultDTO {
+    const message = createBaseThreadArchiveResultDTO();
+    message.selection = (object.selection !== undefined && object.selection !== null)
+      ? ThreadSelectionDTO.fromPartial(object.selection)
+      : undefined;
+    message.operation = (object.operation !== undefined && object.operation !== null)
+      ? ArchiveOperationDTO.fromPartial(object.operation)
+      : undefined;
     return message;
   },
 };
@@ -31437,6 +32525,33 @@ export const WorkspaceResourceChangesDTO: MessageFns<WorkspaceResourceChangesDTO
   fromPartial<I extends Exact<DeepPartial<WorkspaceResourceChangesDTO>, I>>(object: I): WorkspaceResourceChangesDTO {
     const message = createBaseWorkspaceResourceChangesDTO();
     message.resource_ids = object.resource_ids ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTeamCreateRequest(): TeamCreateRequest {
+  return { name: "" };
+}
+
+export const TeamCreateRequest: MessageFns<TeamCreateRequest> = {
+  fromJSON(object: any): TeamCreateRequest {
+    return { name: isSet(object.name) ? globalThis.String(object.name) : "" };
+  },
+
+  toJSON(message: TeamCreateRequest): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TeamCreateRequest>, I>>(base?: I): TeamCreateRequest {
+    return TeamCreateRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TeamCreateRequest>, I>>(object: I): TeamCreateRequest {
+    const message = createBaseTeamCreateRequest();
+    message.name = object.name ?? "";
     return message;
   },
 };

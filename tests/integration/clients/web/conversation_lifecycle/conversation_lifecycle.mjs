@@ -4215,7 +4215,8 @@ async function openCatalogWorkspace(owner) {
         && new URL(entry.url()).pathname === `/api/gateway/workspaces/${owner.workspaceId}/activate`
         && entry.request().headers()["x-boxteam-target-gateway-id"] === owner.gatewayId
         && entry.request().headers()["x-boxteam-workspace-id"] === owner.workspaceId),
-      row.locator(".workspace-label").click(),
+      owner.page.evaluate(target => globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", target),
+        { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }),
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.deepEqual((await response.json()).data.active_workspace, expected);
@@ -6518,18 +6519,18 @@ async function runDefaultChildForkUi(surface) {
     [[attachment.file_id, attachment.name, "text/plain", "available", true]], "附件候选必须从真实页面GET取得真实ingress附件");
   const dialog = source.page.getByRole("dialog", { name: "创建上下文分支", exact: true });
   await dialog.waitFor({ state: "visible" });
-  assert.ok((await dialog.innerText()).includes(`${source.title} · ${source.sessionId}`));
-  assert.equal(await dialog.getByLabel("复制范围", { exact: true }).inputValue(), "view_prefix_fork");
-  assert.equal(await dialog.getByLabel("截止位置", { exact: true }).inputValue(), "inclusive");
+  assert.equal(await dialog.locator(".fork-source-summary strong").textContent(), source.title);
+  const copyRange = dialog.getByLabel("复制范围", { exact: true });
+  assert.equal(await copyRange.inputValue(), "view_prefix_fork");
   assert.equal(await dialog.getByLabel("创建位置", { exact: true }).inputValue(), "new_child_thread");
   assert.equal(await dialog.getByLabel("目标容器", { exact: true }).inputValue(), point.child_container_uri);
   const name = "用户编辑的默认分支名称";
   await dialog.getByLabel("目标名称", { exact: true }).fill(name);
-  assert.deepEqual(await dialog.getByLabel("复制范围", { exact: true }).locator("option").evaluateAll(
+  assert.deepEqual(await copyRange.locator("option").evaluateAll(
     (options) => options.map((option) => option.value)),
-  ["view_prefix_fork", "last_completed_turn_fork", "full_rollout_copy"]);
+  ["view_prefix_fork", "before_selected_message", "last_completed_turn_fork", "full_rollout_copy"]);
   for (const mode of ["last_completed_turn_fork", "view_prefix_fork"]) {
-    const [response] = await Promise.all([waitPoint(), dialog.getByLabel("复制范围", { exact: true }).selectOption(mode)]);
+    const [response] = await Promise.all([waitPoint(), copyRange.selectOption(mode)]);
     assert.equal(response.status(), 200, await response.text());
     const query = new URL(response.url()).searchParams;
     assert.deepEqual([query.get("mode"), query.get("item_id")],
@@ -6541,8 +6542,8 @@ async function runDefaultChildForkUi(surface) {
     await waitUntil(async () => await dialog.getByRole("button", { name: "创建分支", exact: true }).isEnabled(), "范围切换读取原来源候选");
     assert.equal(await dialog.getByLabel("目标名称", { exact: true }).inputValue(), name);
   }
-  for (const anchorMode of ["before", "inclusive"]) {
-    const [response] = await Promise.all([waitPoint(), dialog.getByLabel("截止位置", { exact: true }).selectOption(anchorMode)]);
+  for (const [range, anchorMode] of [["before_selected_message", "before"], ["view_prefix_fork", "inclusive"]]) {
+    const [response] = await Promise.all([waitPoint(), copyRange.selectOption(range)]);
     assert.equal(response.status(), 200, await response.text());
     const refreshed = (await response.json()).data;
     assert.deepEqual([refreshed.source_view_id, refreshed.source_view_revision, refreshed.anchor_item_id],
@@ -6552,6 +6553,7 @@ async function runDefaultChildForkUi(surface) {
     await waitUntil(async () => await dialog.getByRole("button", { name: "创建分支", exact: true }).isEnabled(), "真实候选回执收敛后允许创建");
     assert.equal(await dialog.getByLabel("目标名称", { exact: true }).inputValue(), name, "范围补读不能覆盖用户名称");
   }
+  await dialog.locator("summary").filter({ hasText: "附件继承" }).click();
   const resource = dialog.locator("fieldset label").filter({ hasText: attachment.name });
   assert.equal(await resource.count(), 1);
   assert.equal(await resource.getByRole("combobox").inputValue(), "default");
@@ -6697,9 +6699,9 @@ async function runDefaultChildForkUi(surface) {
     "view_prefix_fork", "inclusive"], "右侧线程按钮必须读取精确 child owner 的真实候选");
   const childDialog = child.page.getByRole("dialog", { name: "创建上下文分支", exact: true });
   await childDialog.waitFor({ state: "visible" });
-  assert.deepEqual(await Promise.all(["复制范围", "截止位置", "创建位置", "目标容器"].map((label) =>
+  assert.deepEqual(await Promise.all(["复制范围", "创建位置", "目标容器"].map((label) =>
     childDialog.getByLabel(label, { exact: true }).inputValue())),
-  ["view_prefix_fork", "inclusive", "new_child_thread", childPoint.child_container_uri]);
+  ["view_prefix_fork", "new_child_thread", childPoint.child_container_uri]);
   await waitUntil(async () => await childDialog.getByRole("button", { name: "创建分支", exact: true }).isEnabled(), "右侧 child 的真实候选允许默认创建");
   const childSubmission = await beginForkUiSubmission(child.page, child, child, source.sessionId,
     (options) => childDialog.getByRole("button", { name: "创建分支", exact: true }).click(options));
@@ -6783,9 +6785,9 @@ async function runDefaultChildForkUi(surface) {
     [before.view.view_id, before.view.history_view_revision, before.completedAnchorItemId]);
   const sidebarDialog = source.page.getByRole("dialog", { name: "创建上下文分支", exact: true });
   await sidebarDialog.waitFor({ state: "visible" });
-  assert.deepEqual(await Promise.all(["复制范围", "截止位置", "创建位置", "目标容器"].map((label) =>
+  assert.deepEqual(await Promise.all(["复制范围", "创建位置", "目标容器"].map((label) =>
     sidebarDialog.getByLabel(label, { exact: true }).inputValue())),
-    ["view_prefix_fork", "inclusive", "new_child_thread", sidebarPoint.child_container_uri]);
+    ["view_prefix_fork", "new_child_thread", sidebarPoint.child_container_uri]);
   await waitUntil(async () => await sidebarDialog.getByRole("button", { name: "创建分支", exact: true }).isEnabled(), "侧边菜单取得真实候选后允许默认创建");
   const sidebarSubmission = await beginForkUiSubmission(source.page, source, source, source.sessionId,
     (options) => sidebarDialog.getByRole("button", { name: "创建分支", exact: true }).click(options));

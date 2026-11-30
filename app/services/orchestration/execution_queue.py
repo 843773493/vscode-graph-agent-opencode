@@ -259,20 +259,26 @@ class ExecutionQueueService:
                                 session_id, thread_id, job_id=job_id,
                                 policy=policy, expected_revision=expected_thread_revision)
 
-    async def snapshot(self, session_id: str, thread_id: str, *,
+    async def snapshot(self, session_id: str, thread_id: str | None, *,
                        selected: ExecutionQueueSnapshot | None = None) -> PendingRequestListDTO:
-        def read() -> tuple[ExecutionQueueSnapshot, int]:
+        def read() -> tuple[tuple[ExecutionQueueRecord, ...], int | None, int]:
+            if thread_id is None:
+                snapshots = self._snapshots(session_id)
+                return (
+                    tuple(record for _owner, snapshot in snapshots for record in snapshot.records),
+                    None, sum(snapshot.revision for _owner, snapshot in snapshots),
+                )
             target = selected
             if target is None:
                 with self._access(session_id, thread_id, "read_control"):
                     target = self._owner.execution_queue_snapshot(session_id, thread_id, validate_inputs=True)
-            return target, target.revision + self._revision_sum(session_id, exclude_thread=thread_id)
+            return target.records, target.revision, target.revision + self._revision_sum(session_id, exclude_thread=thread_id)
 
-        selected, version = await run_sync_shielded(read)
-        queued = [record for record in selected.records if record.phase == "queued"]
+        records, revision, version = await run_sync_shielded(read)
+        queued = [record for record in records if record.phase == "queued"]
         return PendingRequestListDTO(
-            session_id=session_id, thread_id=thread_id, thread_revision=selected.revision, snapshot_version=version,
-            active_job_id=next((record.cursor.admission.job_id for record in selected.records if record.phase in {"claimed", "started"}), None),
+            session_id=session_id, thread_id=thread_id, thread_revision=revision, snapshot_version=version,
+            active_job_id=next((record.cursor.admission.job_id for record in records if record.phase in {"claimed", "started"}), None),
             requests=[await self.project(record, position=position, snapshot_version=version) for position, record in enumerate(queued)],
         )
 

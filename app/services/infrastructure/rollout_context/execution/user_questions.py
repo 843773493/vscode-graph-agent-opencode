@@ -72,14 +72,17 @@ class UserQuestionStore:
         except RolloutNotMaterializedError:
             return UserQuestionPageDTO(session_id=session_id, thread_id=thread_id, count=0, revision=0, items=[], next_before=None)
 
-    def delete(self, session_id: str, thread_id: str, question_id: str) -> UserQuestionSummaryDTO:
+    def delete(self, session_id: str, thread_id: str, question_id: str | None = None) -> UserQuestionSummaryDTO:
         with self._storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute("SELECT deleted_at FROM user_questions WHERE question_id=?", (question_id,)).fetchone()
-            if row is None:
+            update = "UPDATE user_questions SET deleted_at=? WHERE deleted_at IS NULL"
+            if question_id is None:
+                connection.execute(update, (utc_now_text(),))
+            elif (
+                not connection.execute(f"{update} AND question_id=?", (utc_now_text(), question_id)).rowcount
+                and connection.execute("SELECT 1 FROM user_questions WHERE question_id=?", (question_id,)).fetchone() is None
+            ):
                 raise KeyError(question_id)
-            if row[0] is None:
-                connection.execute("UPDATE user_questions SET deleted_at=? WHERE question_id=?", (utc_now_text(), question_id))
             summary = self._summary(connection, session_id, thread_id)
             self._storage._commit_connection(connection)
             return summary

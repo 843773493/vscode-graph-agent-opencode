@@ -27,9 +27,10 @@ import logging
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store.validators import (
     uuid7_embedded_utc_date,
@@ -38,6 +39,9 @@ from app.core.session_control_store.contracts import (
     ThreadGraphBindingRecord,
     ThreadSelection,
     ThreadSelectionChangedError,
+)
+from app.core.session_control_thread_catalog.search import (
+    ThreadCatalogRevisionChangedError,
 )
 from app.core.sqlite_state import load_sql
 
@@ -83,9 +87,13 @@ def read_fence_row(
 
 # 当前 thread_catalog：main/child 共用唯一 catalog，旧生成数据不在此升级。
 THREAD_CATALOG_TABLE_DDL = load_sql(__package__, "migrations/thread_catalog.sql")
-
-
-
+THREAD_ARCHIVE_DDLS = tuple(
+    load_sql(__package__, f"migrations/{name}.sql")
+    for name in ("thread_archive_column", "thread_catalog_archived_index", "thread_catalog_metadata", "thread_catalog_revision_seed",
+                 "thread_catalog_revision_insert", "thread_catalog_revision_archive",
+                 "thread_archive_operations", "thread_archive_operation_target_index",
+                 "thread_archive_operation_running_index")
+)
 
 LIFECYCLE_FENCE_TABLE_DDL = load_sql(__package__, "migrations/lifecycle_fence.sql")
 
@@ -169,6 +177,7 @@ class ThreadCatalogMixin:
             "agent_id",
             "model_plan_id",
             "selection_revision",
+            "archived_at",
         }
         present = columns & expected
         if present != expected:
@@ -540,25 +549,118 @@ class ThreadCatalogMixin:
             )
 
     def get_thread_catalog_revision(self) -> int:
-        """返回 catalog precondition revision 的本轮度量：thread_catalog 行数。
-
-        本轮 thread_catalog 只有插入型变更（行数单调不减），行数等价于
-        单调 revision；8.5 引入删除/移动时应在同库补建真正的 revision
-        计数（TODO(8.5)）。
-        """
+        """读取与目录写入一起提交的单调版本。"""
         self._ensure_open()
-        return int(
-            self._connection.execute("SELECT COUNT(*) FROM thread_catalog").fetchone()[
-                0
-            ]
-        )
+        return int(self._connection.execute(
+            "SELECT revision FROM thread_catalog_metadata WHERE id = 1"
+        ).fetchone()[0])
 
-    def list_child_thread_rows(self) -> tuple[ChildThreadRow, ...]:
-        """只读返回 thread_catalog 全部 child row（API 投影用）。"""
+    def thread_archive_state(self, thread_id: str) -> sqlite3.Row:
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT kind, archived_at, EXISTS ("
+            "SELECT 1 FROM thread_archive_operations AS operation "
+            "WHERE operation.thread_id = target.thread_id AND operation.state = 'running'"
+            ") AS pending FROM thread_catalog AS target WHERE target.thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Thread 不存在: {thread_id}")
+        return row
+
+    def require_thread_archive_open(
+        self, session_id: str, thread_id: str, *, allow_archived: bool = False,
+    ) -> sqlite3.Row:
+        state = self.thread_archive_state(thread_id)
+        if not allow_archived and state["archived_at"] is not None:
+            raise SessionArchiveConflictError("thread_archived", session_id, thread_id, "Thread 已归档，请先恢复 Thread")
+        if state["pending"]:
+            raise SessionArchiveConflictError("archive_in_progress", session_id, thread_id, "Thread 正在归档，请等待停止收尾")
+        return state
+
+    def protected_child_thread(self) -> tuple[str, bool] | None:
+        row = self._connection.execute(
+            "SELECT thread_id, 1 FROM thread_catalog WHERE kind = 'child' AND archived_at IS NOT NULL "
+            "UNION ALL SELECT thread_id, 0 FROM thread_archive_operations WHERE state = 'running' LIMIT 1"
+        ).fetchone()
+        return (row[0], bool(row[1])) if row is not None else None
+
+    def thread_archive_operation(
+        self, thread_id: str, *, identity: tuple[str, str, str] | None = None,
+    ) -> sqlite3.Row | None:
+        if identity is None:
+            return self._connection.execute(
+                "SELECT * FROM thread_archive_operations WHERE thread_id = ? ORDER BY sequence DESC LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        return self._connection.execute(
+            "SELECT * FROM thread_archive_operations "
+            "WHERE thread_id = ? AND gateway_id = ? AND actor = ? AND operation_id = ?",
+            (thread_id, *identity),
+        ).fetchone()
+
+    def running_thread_archives(self) -> list[sqlite3.Row]:
+        return self._connection.execute(
+            "SELECT * FROM thread_archive_operations WHERE state = 'running'",
+        ).fetchall()
+
+    def active_thread_archive_operations(self) -> list[sqlite3.Row]:
+        return self._connection.execute(
+            "SELECT operation.* FROM thread_catalog AS target "
+            "JOIN thread_archive_operations AS operation ON operation.sequence = ("
+            "SELECT sequence FROM thread_archive_operations WHERE thread_id = target.thread_id "
+            "ORDER BY sequence DESC LIMIT 1) WHERE target.kind = 'child' AND target.archived_at IS NULL",
+        ).fetchall()
+
+    def begin_thread_archive(
+        self, session_id: str, thread_id: str, *, identity: tuple[str, str, str],
+        session_revision: int, thread_revision: int, archived: bool,
+    ) -> sqlite3.Row:
+        with self._write_transaction(notify=False):
+            row = self.require_thread_archive_open(session_id, thread_id, allow_archived=True)
+            revision = self.get_thread_catalog_revision()
+            if thread_revision != revision:
+                raise ThreadCatalogRevisionChangedError(session_id, thread_revision, revision)
+            if row["kind"] != "child":
+                raise ValueError(f"主 Thread 随会话归档与恢复: thread_id={thread_id}")
+            state = "running" if archived and row["archived_at"] is None else "committed"
+            if not archived and row["archived_at"] is not None:
+                self._connection.execute("UPDATE thread_catalog SET archived_at = NULL WHERE thread_id = ?", (thread_id,))
+            return self._connection.execute(
+                "INSERT INTO thread_archive_operations "
+                "(thread_id, gateway_id, actor, operation_id, archived, session_node_revision, thread_catalog_revision, state) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (thread_id, *identity, archived, session_revision, thread_revision, state),
+            ).fetchone()
+
+    def update_thread_archive(self, sequence: int, *, state: str, error_detail: str | None = None) -> None:
+        with self._write_transaction(notify=False):
+            row = self._connection.execute(
+                "UPDATE thread_archive_operations SET state = ?, error_detail = ?, receipt_revision = receipt_revision + 1 "
+                "WHERE sequence = ? AND state = 'running' RETURNING thread_id",
+                (state, error_detail, sequence),
+            ).fetchone()
+            if row is None:
+                recorded = self._connection.execute(
+                    "SELECT 1 FROM thread_archive_operations WHERE sequence = ?", (sequence,),
+                ).fetchone()
+                if recorded is None:
+                    raise KeyError(f"Thread 归档操作不存在: sequence={sequence}")
+                # 提交结果未知时按原序号核对，已提交终态不接受改写。
+                return
+            if state == "committed":
+                self._connection.execute(
+                    "UPDATE thread_catalog SET archived_at = ? WHERE thread_id = ?",
+                    (datetime.now(UTC).isoformat(), row["thread_id"]),
+                )
+
+    def list_child_thread_rows(self, *, include_archived: bool = True) -> tuple[ChildThreadRow, ...]:
+        """精确内部枚举默认包含归档，普通发现显式收窄。"""
         self._ensure_open()
         rows = self._connection.execute(
             "SELECT thread_id, created_at FROM thread_catalog "
-            "WHERE kind = 'child' ORDER BY created_at, thread_id"
+            "WHERE kind = 'child' AND (? OR archived_at IS NULL) ORDER BY created_at, thread_id",
+            (include_archived,),
         ).fetchall()
         return tuple(
             ChildThreadRow(

@@ -8,8 +8,8 @@ from app.core.session_catalog_store._schema import (
     _IDX_NODES_SESSION_LIST_DDL,
     _IDX_NODES_WORKSPACE_DDL,
     _NAVIGATION_REVISION_TRIGGER_DDLS,
-    _NODE_COLUMNS,
     _NODES_TABLE_DDL,
+    _V14_NODE_COLUMNS,
 )
 from app.core.session_catalog_store.queries import _register_session_list_functions
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
@@ -29,7 +29,7 @@ def upgrade_catalog_v13(connection: sqlite3.Connection, *, path: Path) -> None:
         for event in ("insert", "update", "delete"):
             connection.execute(f"DROP TRIGGER nodes_navigation_revision_{event}")
         connection.execute(_NODES_TABLE_DDL.replace("nodes (", "nodes_v14 (", 1))
-        connection.execute(f"INSERT INTO nodes_v14 ({_NODE_COLUMNS}) SELECT {_NODE_COLUMNS} FROM nodes")
+        connection.execute(f"INSERT INTO nodes_v14 ({_V14_NODE_COLUMNS}) SELECT {_V14_NODE_COLUMNS} FROM nodes")
         connection.execute("DROP TABLE nodes")
         connection.execute("ALTER TABLE nodes_v14 RENAME TO nodes")
         for ddl in (_IDX_NODES_PARENT_DDL, _IDX_NODES_WORKSPACE_DDL, _IDX_NODES_SESSION_LIST_DDL,

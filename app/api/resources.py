@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.abstractions.browser_resources import BrowserRequestError
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.api.deps import (
     get_browser_resource_owner,
     get_configured_skill_sources,
@@ -26,6 +27,7 @@ from app.api.deps import (
     get_workspace_service,
     verify_local_token,
 )
+from app.api.errors import state_conflict_error
 from app.api.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
@@ -256,6 +258,8 @@ async def mutate_text(
 def _owner_errors() -> Iterator[None]:
     try:
         yield
+    except SessionArchiveConflictError as error:
+        raise state_conflict_error(error) from error
     except ResourceConflict as error:
         raise HTTPException(409, detail=str(error)) from error
     except KeyError as error:

@@ -25,6 +25,7 @@ export function useSessionLifecycleActions(context: SessionLifecycleContext) {
     deleteSession: catalogActions.deleteSession,
     forkSessionContext: creationActions.forkSessionContext,
     renameSession: catalogActions.renameSession,
+    setSessionArchived: catalogActions.setSessionArchived,
     setSessionParent: catalogActions.setSessionParent,
     selectSession: selectionActions.selectSession,
     selectWorkspaceSession: selectionActions.selectWorkspaceSession,

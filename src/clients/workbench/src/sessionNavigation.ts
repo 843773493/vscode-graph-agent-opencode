@@ -15,7 +15,7 @@ import { IStorageService } from '../upstream/src/vs/platform/storage/common/stor
 import { ICommandService } from '../upstream/src/vs/platform/commands/common/commands.js';
 import { NavigationSurface } from './react/navigationView.js';
 import type { GatewayWorkspaceRequestTarget } from '../../web/src/api/workspaceIdentity.js';
-import type { WorkspaceAction } from './search/workspaceActions.js';
+import type { WorkspaceActionHandlers } from './search/workspaceActions.js';
 import type { SessionAction } from './search/sessionActions.js';
 import type { SessionForkSourceSelection } from '../../web/src/hooks/shell/useSessionForkDialog.js';
 import { t } from '../../shared/core/i18n/index.js';
@@ -61,7 +61,7 @@ export class SessionNavigation extends ViewPane {
     if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
     return this.surface.runNavigationAction(action);
   }
-  runWorkspaceAction(action: WorkspaceAction, workspaceKey: string, assertAccess: () => void, request?: GatewayRuntimeGroupRequest): Promise<void> {
+  runWorkspaceAction(action: keyof WorkspaceActionHandlers, workspaceKey: string, assertAccess: () => void, request?: GatewayRuntimeGroupRequest): Promise<void> {
     if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
     return this.surface.runWorkspaceAction(action, workspaceKey, assertAccess, request);
   }

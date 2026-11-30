@@ -21,6 +21,7 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
   const wireOwners = owners.map(item => ({ gateway_id: item.gatewayId, workspace_id: item.workspaceId }));
   const query = 'content 原始😀查询', categories = logMode ? ['运行日志', 'Gateway 日志'] : ['会话消息', '工具结果'];
   const hosts = [], choices = [], requests = [], shows = [], errors = [], commands = [];
+  const shown = new Emitter();
   let current, closing = false;
   const until = async predicate => {
     for (let count = 0; count < 200; count++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
@@ -57,6 +58,7 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
       { headers: { 'Content-Type': 'text/event-stream', 'X-Request-ID': id } });
   };
   const quickInput = {
+    onShow: shown.event,
     currentQuickInput: undefined,
     quickAccess: { show(value, options) {
       shows.push({ value, preserveValue: options.preserveValue, ...options.providerOptions });
@@ -65,6 +67,7 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
     pick(items, options, token) {
       current.picker.hide();
       const marker = {}; quickInput.currentQuickInput = marker;
+      shown.fire();
       return new Promise(resolve => {
         const choice = { items, options, token, resolve(result) {
           if (quickInput.currentQuickInput === marker) quickInput.currentQuickInput = undefined;
@@ -109,6 +112,13 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
     } else accept(logMode ? 'content-category-runtime-logs' : 'content-category-message');
     await until(() => choices.length === 1);
     const choice = choices[0], beforeConfirm = requests.length, preset = choice.items.filter(item => item.picked).map(item => item.label);
+    if (mode === 'takeover') {
+      quickInput.currentQuickInput = {}; shown.fire();
+      quickInput.currentQuickInput = undefined;
+      choice.resolve(choice.items.filter(item => categories.includes(item.category)));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return { requests, shows, errors, cancelled: choice.token.isCancellationRequested };
+    }
     if (mode === 'user' || mode === 'gateway') {
       if (mode === 'user') invalidateGatewayToken(0);
       else workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: 'gateway_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
@@ -147,5 +157,6 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
       for (const event of [host.changes, host.accepts, host.buttons]) event.dispose();
     }
     workspaceContext.publish(before); globalThis.fetch = originalFetch; setLocaleResources('zh-cn', chinese);
+    shown.dispose();
   }
 }

@@ -152,6 +152,8 @@ async def test_real_proxy_selects_observation_pool(registry: GatewayWorkspaceReg
     [
         ("POST", "session-catalog/operations:enqueue", "local"),
         ("GET", "session-catalog/operations", "local"),
+        ("PUT", "sessions/ses_example/threads/thr_example/archival", "local"),
+        ("PUT", "sessions/ses_example/threads/thr_example/selection", None),
         ("GET", "session-catalog/snapshot", None),
         ("POST", "context/read", None),
         ("POST", "context/search", None),

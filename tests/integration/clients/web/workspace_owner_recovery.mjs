@@ -33,7 +33,7 @@ const editor = () => page.locator('.editor-instance .monaco-editor').filter({ vi
 
 async function switchTo(owner) {
   const row = page.getByTestId(`workspace-node-${key(owner)}`);
-  await row.locator('button.workspace-label').click();
+  await command('boxteam.workspace.activate', owner);
   await expect(row).toHaveAttribute('aria-current', 'location');
   expect((await api('/api/gateway/workspaces')).data.active_workspace).toEqual({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId });
   result.switches.push(owner.gatewayId);

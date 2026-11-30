@@ -10,6 +10,7 @@ from app.agents.tool_invocation_context import ToolInvocationContext
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.job_context import get_current_job_id
 from app.schemas.internal_v2.team import (
+    TeamCreateRequest,
     TeamTaskControlAction,
     TeamTaskPhase,
     TeamTaskStatus,
@@ -28,10 +29,6 @@ def _operation_payload(result: BaseModel) -> dict[str, object]:
     payload = result.model_dump(mode="json")
     payload["coordination_notice"] = TEAM_COORDINATION_NOTICE
     return payload
-
-
-class CreateTeamInput(BaseModel):
-    name: str = Field(description="团队名称，例如：认证模块交付团队")
 
 
 class TeamIdInput(BaseModel):
@@ -99,7 +96,7 @@ def create_team_tools(
             raise RuntimeError("团队工具缺少精确 source thread binding")
         return binding.session_id
 
-    @tool("create_team", args_schema=CreateTeamInput)
+    @tool("create_team", args_schema=TeamCreateRequest)
     async def create_team(name: str) -> dict[str, object]:
         """以当前 Session 为协调者创建持久化团队任务面板。"""
         board = await team_service.create_team(

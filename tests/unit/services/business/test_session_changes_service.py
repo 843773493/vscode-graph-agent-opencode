@@ -53,7 +53,7 @@ def session_changes_workspace(
     local_config_path.write_text(
         json.dumps(
             {
-                "config_version": 5,
+                "config_version": 6,
                 "extends": "builtin:workspace",
                 "settings": {"workspace": {
                     "llm": {"providers": {"test-local": {

@@ -30,6 +30,7 @@ from langchain_core.runnables import Runnable, RunnableBinding
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLogRequest
 from app.agents.model_capability_routing import (
     MODEL_FAILED_CUSTOM_EVENT,
+    ProviderCapabilityError,
     current_selected_provider,
     require_provider_capabilities,
 )
@@ -38,6 +39,7 @@ from app.agents.model_retry_policy import (
     prepare_model_attempt_retry,
 )
 from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
+from app.agents.providers.request_budget import request_capacity
 from app.agents.providers.wire_finalize import (
     ChatWireProfile,
     ResponsesWireProfile,
@@ -280,7 +282,9 @@ class DerivedModelRequest:
     activation_snapshot: ResourceActivationSnapshotRef
     model_call_id: str
     model_call_attempt: int = 1
-    provider_wait: Callable[[bool], None] | None = None
+    output_reservation: Callable[[BaseChatModel], int | None] | None = None
+    observe_output: Callable[[BaseChatModel, AIMessage, str, bool], None] | None = None
+    observe_dispatch: Callable[[BaseChatModel], None] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.reference, DerivedExecutionReference) or not isinstance(self.admission, ExecutionAdmission):
@@ -354,8 +358,6 @@ class _CompactionPreparation:
     budget: ContextBudget
     candidate: FrozenCompactionRange | None
     policy: CompactionPolicy
-    generation: str
-    reached_apply: bool
     sufficient: bool = True
     manual_requested: bool = False
     retained_budget: ContextBudget | None = None
@@ -512,10 +514,8 @@ class ModelCallExecution:
             include_structured_output=include_structured_output,
             bound_model=bound_model, response_format=response_format,
             allow_provider_reprojection=allow_provider_reprojection,
-            capacity=ModelCapacity(
-                max_input_tokens=(request.model.profile or {}).get("max_input_tokens"),
-                context_window=(request.model.profile or {}).get("context_window"),
-            ),
+            capacity=request_capacity(request.model.profile or {}, wire_params, protocol=wire_profile.model_source.protocol
+                if wire_profile.model_source is not None else "responses" if target_format == "responses" else "chat_completions"),
         )
 
     def _derived_source_inputs(
@@ -807,13 +807,19 @@ class ModelCallExecution:
             "execution_id": admission.execution_id, "checkpoint_ns": request.checkpoint_ns, "plan_id": request.plan.plan_id,
             "provider_profile": profile.identity(),
         })
+        capacity = request_capacity(request.model.profile or {}, params, protocol=profile.model_source.protocol
+            if profile.model_source is not None else "responses" if target_format == "responses" else "chat_completions",
+            summary=request.model.invocation_purpose == "compaction")
+        if request.output_reservation is not None:
+            reservation = request.output_reservation(request.model)
+            if reservation is not None:
+                capacity = capacity.model_copy(update={"output_reservation_tokens": reservation})
         return _ProviderPreparation(
             admission=admission, checkpoint_ns=request.checkpoint_ns,
             creation_key=f"provider-create:{identity}", seal_key=f"provider-seal:{identity}",
             provider_version=profile.identity(), target_format=target_format, wire_profile=profile, wire_params=params,
             include_structured_output=False, bound_model=bound_model, response_format=None, allow_provider_reprojection=False,
-            capacity=ModelCapacity(max_input_tokens=(request.model.profile or {}).get("max_input_tokens"),
-                                   context_window=(request.model.profile or {}).get("context_window")),
+            capacity=capacity,
         )
 
     async def _aprepare_derived(self, request: DerivedModelRequest) -> _PreparedModelCall:
@@ -986,6 +992,9 @@ class ModelCallExecution:
                     cancelled = asyncio.CancelledError()
                 if cancelled is None:
                     result = prepare_worker.result()
+                    if isinstance(result, _CompactionPreparation) and result.candidate is not None and result.sufficient:
+                        # 预算与来源刚在同一控制准入内冻结；直接采用，不释放后重复准备。
+                        result = await self._adopt_compaction(request, context, frozen, callback_id, result)
         if cancelled is not None:
             raise cancelled
         if conflict is not None:
@@ -1038,38 +1047,28 @@ class ModelCallExecution:
         self, request: ModelRequest[Any], context: _ProviderPreparation,
         activation: ResourceActivationSnapshotRef, callback_id: str, work: _CompactionPreparation,
     ) -> _PreparedModelCall:
+        # TODO: 大历史热采用仍有 checkpoint 长尾；保持原 500ms p95／1500ms
+        # 预算，继续按阶段证据优化，不能删掉等待后的重评、采用 CAS 或最终 seal。
         from app.runtime.context_compaction import compaction_deadline
 
         runtime = self._compaction_runtime
         if runtime is None:
             raise RuntimeError("compaction-runtime-unavailable: 压缩裁决缺少原执行端口")
-        owner = MutationIntentOwner(self._session_id, self._thread_id)
-        generation = work.generation
-        feedback_task = None
         deadline = compaction_deadline(None)
         # 最多先结清旧 S1，再生成一次 S2；在途旧任务不能令缩窗行为与 ready 起步不同。
         for preparation_attempt in range(2):
-            if work.candidate is None or not work.sufficient:
-                waiting_task = runtime.waiting_background(owner) if work.reached_apply and work.policy.apply_policy == "on_demand" else None
-                # 模型和队列等待不持 Session gate 或 SQLite 写锁。
-                handle = await self._request_compaction(
-                    request, context, foreground=True, predecessor=work.candidate,
-                    target_constraint=self._compaction_target(work.budget, work.policy, work.retained_budget),
-                    deadline=deadline,
-                )
-                if handle is None:
-                    raise ContextCapacityError(work.budget, apply_fraction=work.policy.apply_fraction)
-                completed, _summary = await runtime.wait(handle, deadline=deadline)
-                if work.manual_requested:
-                    await runtime.request_application(handle)
-                if waiting_task == handle.task_id:
-                    feedback_task = waiting_task
-            else:
-                completed = work.candidate
-            state = self._graph_request.get()
-            if state is None:
-                raise RuntimeError("compaction-graph-scope-required: 采用必须属于当前图节点")
-            checkpoint_id = request.runtime.execution_info.checkpoint_id
+            runtime.mark_blocking(MutationIntentOwner(self._session_id, self._thread_id))
+            # 模型和队列等待不持 Session gate 或 SQLite 写锁。
+            handle = await self._request_compaction(
+                request, context, foreground=True, predecessor=work.candidate,
+                target_constraint=self._compaction_target(work.budget, work.policy, work.retained_budget),
+                deadline=deadline,
+            )
+            if handle is None:
+                raise ContextCapacityError(work.budget, apply_fraction=work.policy.apply_fraction)
+            completed, _summary = await runtime.wait(handle, deadline=deadline)
+            if work.manual_requested:
+                await runtime.request_application(handle)
             async with self._context_control_admission(
                 context.creation_key, {"kind": "tool_set", "execution_id": context.admission.execution_id,
                 "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key}, context.seal_key,
@@ -1087,27 +1086,41 @@ class ModelCallExecution:
                     if preparation_attempt == 0 and completed.predecessor is None:
                         continue
                     raise ContextCapacityError(work.budget, apply_fraction=work.policy.apply_fraction)
-                if work.budget.input_fraction is not None and work.budget.input_fraction > work.policy.target_fraction:
-                    logger.info("压缩候选未达到软目标，完整请求仍满足应用阈值: input_fraction=%s target_fraction=%s candidate=%s",
-                                work.budget.input_fraction, work.policy.target_fraction, work.candidate.candidate_id)
-                adopted = await self._checkpointer.aadopt_candidate(
-                    build_checkpoint_config(self._thread_id, checkpoint_ns=context.checkpoint_ns, checkpoint_id=checkpoint_id),
-                    ApplyCompactionCandidateIntent(work.candidate, work.prepared.plan.active_view_id),
-                )
-                messages = adopted.checkpoint["channel_values"]["messages"]
-                state.messages = tuple(messages)
-                state.compaction_applied = True
-                request, _ = await self._adopt_execution_steers(request.override(messages=messages))
-                messages = request.messages
-                result = await run_sync_shielded(
-                    self._complete_preparation, request.override(messages=messages), context, None, activation, callback_id,
-                    allow_compaction=False,
-                )
-            break
+                return await self._adopt_compaction(request, context, activation, callback_id, work)
+        raise RuntimeError("compaction-result-unavailable: 期限内未取得适用候选")
+
+    async def _adopt_compaction(
+        self, request: ModelRequest[Any], context: _ProviderPreparation,
+        activation: ResourceActivationSnapshotRef, callback_id: str, work: _CompactionPreparation,
+    ) -> _PreparedModelCall:
+        """持原控制准入采用已核实候选；等待路径与就绪路径共用唯一提交链。"""
+        state = self._graph_request.get()
+        if state is None:
+            raise RuntimeError("compaction-graph-scope-required: 采用必须属于当前图节点")
+        if work.candidate is None or not work.sufficient:
+            raise RuntimeError("compaction-result-unavailable: 采用前缺少适用候选")
+        if work.budget.input_fraction is not None and work.budget.input_fraction > work.policy.target_fraction:
+            logger.info("压缩候选未达到软目标，完整请求仍满足应用阈值: input_fraction=%s target_fraction=%s candidate=%s",
+                        work.budget.input_fraction, work.policy.target_fraction, work.candidate.candidate_id)
+        adopted = await self._checkpointer.aadopt_candidate(
+            build_checkpoint_config(self._thread_id, checkpoint_ns=context.checkpoint_ns,
+                                    checkpoint_id=request.runtime.execution_info.checkpoint_id),
+            ApplyCompactionCandidateIntent(work.candidate, work.prepared.plan.active_view_id),
+        )
+        try:
+            self._compaction_runtime.note_adoption(MutationIntentOwner(self._session_id, self._thread_id), work.candidate)
+        except Exception as error:  # noqa: BLE001 — 观测故障不能否定原 owner 已提交的采用。
+            report_failure(error, detail="压缩采用观测失败", diagnostic_logger=logger)
+        messages = adopted.checkpoint["channel_values"]["messages"]
+        state.messages = tuple(messages)
+        state.compaction_applied = True
+        request, _ = await self._adopt_execution_steers(request.override(messages=messages))
+        result = await run_sync_shielded(
+            self._complete_preparation, request, context, None, activation, callback_id,
+            allow_compaction=False,
+        )
         if isinstance(result, _CompactionPreparation):
             raise TypeError("compaction-repeat-forbidden: 一次请求只能采用一次完整候选")
-        if feedback_task is not None:
-            runtime.record_generation_wait(owner, generation, feedback_task)
         return result
 
     def _complete_preparation(
@@ -1154,10 +1167,15 @@ class ModelCallExecution:
                 raise RuntimeError("provider-preparation-missing: 主模型缺少完整预算投影")
             budget = frozen.request.budget(context.capacity)
             if self._compaction_runtime is not None:
-                base_policy, enabled = self._compaction_runtime.policy()
+                base_policy, enabled, resolved_policy, foreground, summarizer = self._compaction_runtime.resolve_policy(
+                    request.model, get_current_model_plan(),
+                )
                 generation = sha256_jcs({"provider": context.provider_version,
                     "capacity": budget.capacity.model_dump(mode="json"), "policy": base_policy.model_dump(mode="json")})
-                policy = self._compaction_runtime.effective_policy(MutationIntentOwner(session_id, thread_id), generation, base_policy)
+                policy = self._compaction_runtime.effective_policy(
+                    MutationIntentOwner(session_id, thread_id), generation, base_policy,
+                    snapshot=resolved_policy, foreground=foreground, summarizer=summarizer,
+                )
                 if not allow_compaction and enabled and budget.input_fraction is not None and budget.input_fraction >= policy.apply_fraction:
                     raise ContextCapacityError(budget, apply_fraction=policy.apply_fraction)
             if allow_compaction and self._compaction_runtime is not None:
@@ -1167,7 +1185,7 @@ class ModelCallExecution:
                     decision = "compact"
                 ready = self._compaction_runtime.ready(
                     MutationIntentOwner(session_id, thread_id), checkpoint_ns=checkpoint_ns,
-                    include_automatic=enabled and (decision in {"prepare", "compact"} or policy.apply_policy == "next_request"),
+                    include_automatic=enabled,
                 )
                 replacement = None
                 simulated = None
@@ -1176,7 +1194,18 @@ class ModelCallExecution:
                     replacement = frozen.simulate_candidate(candidate, summary)
                     simulated = replacement.budget(context.capacity)
                 manual_requested = ready is not None and ready.apply_on_next_request
-                if decision == "compact" or ready is not None and (manual_requested or enabled and policy.apply_policy == "next_request"):
+                sufficient = simulated is not None and not simulated.exceeds_capacity and (
+                    simulated.input_fraction is None or simulated.input_fraction < policy.apply_fraction
+                )
+                if ready is not None and sufficient:
+                    try:
+                        require_provider_capabilities(request.model, replacement.semantic_messages)
+                    except ProviderCapabilityError:
+                        if decision == "compact" or manual_requested:
+                            raise
+                        # 可选自动采用不应阻塞仍可发送的原请求；不改变完整候选事实。
+                        sufficient = False
+                if decision == "compact" or manual_requested or ready is not None and sufficient and enabled:
                     if frozen.project_retained_input is None:
                         raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
                     retained = frozen.project_retained_input().budget(context.capacity)
@@ -1184,16 +1213,14 @@ class ModelCallExecution:
                         # 连历史全部省去都不能适配时，生成摘要也无助于本次请求。
                         raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction, retained_only=True)
                     if ready is not None:
-                        require_provider_capabilities(request.model, replacement.semantic_messages)
-                        sufficient = not simulated.exceeds_capacity and (
-                            simulated.input_fraction is None or simulated.input_fraction < policy.apply_fraction
-                        )
+                        if not sufficient:
+                            require_provider_capabilities(request.model, replacement.semantic_messages)
                         return _CompactionPreparation(
-                            frozen, simulated, candidate, policy, generation, decision == "compact",
+                            frozen, simulated, candidate, policy,
                             sufficient=sufficient, manual_requested=manual_requested, retained_budget=retained,
                         )
                     require_provider_capabilities(request.model, frozen.request.semantic_messages)
-                    return _CompactionPreparation(frozen, budget, None, policy, generation, True, retained_budget=retained)
+                    return _CompactionPreparation(frozen, budget, None, policy, retained_budget=retained)
                 if decision == "prepare" and (simulated is None or simulated.decision(policy, auto_summarize=True) in {"prepare", "compact"}):
                     # 以假设采用 S1 后的完整请求判断是否需要 S2，不能被尚未采用的大 view 反复触发。
                     if frozen.project_retained_input is None:
@@ -1232,12 +1259,15 @@ class ModelCallExecution:
         if (enabled and generation is not None and isinstance(frozen, PreparedProviderContext)
                 and self._agent_id is not None and model_plan is not None):
             # 预算、策略和水位均来自同次冻结，不能混入 seal 期间的新配置或跳过稳定内容。
-            self._compaction_runtime.seed_observation(
-                MutationIntentOwner(session_id, thread_id), budget, frozen.item_sequence, generation,
-                agent_id=self._agent_id, model_plan=model_plan,
-                wire_profile=context.wire_profile,
-                reassess_sources=partial(frozen.reassess_sources, snapshot) if frozen.reassess_sources is not None else None,
-            )
+            try:
+                self._compaction_runtime.seed_observation(
+                    MutationIntentOwner(session_id, thread_id), budget, frozen.item_sequence, generation,
+                    agent_id=self._agent_id, model_plan=model_plan,
+                    wire_profile=context.wire_profile,
+                    reassess_sources=partial(frozen.reassess_sources, snapshot) if frozen.reassess_sources is not None else None,
+                )
+            except Exception as error:  # noqa: BLE001 — 附加观察失败不撤销已封存的原请求。
+                report_failure(error, detail="压缩稳定内容观察初始化失败", diagnostic_logger=logger)
         if self._extension_call_scope is not None:
             # 冻结正文的读取仍在原 Session gate 内；短期连接占用在真实发送前进入。
             prepared["extension_call_scope"] = self._extension_call_scope(activation, callback_id, checkpoint_ns)
@@ -1288,26 +1318,48 @@ class ModelCallExecution:
         handled = decode(output, prepared["response_format"])
         return ModelResponse(result=handled["messages"], structured_response=handled.get("structured_response"))
 
+    def _observe_foreground(self, prepared: _PreparedModelCall, active: bool, output: AIMessage | None = None) -> None:
+        if self._compaction_runtime is None:
+            return
+        from app.services.infrastructure.compaction_policy.models import (
+            EndpointIdentity,
+        )
+
+        try:
+            binding = prepared["bound_model"]
+            endpoint = getattr(binding.bound, "compaction_endpoint", None)
+            self._compaction_runtime.observe_foreground(
+                MutationIntentOwner(self._session_id, self._thread_id), active,
+                endpoint=None if endpoint is None else EndpointIdentity.model_validate(endpoint),
+                snapshot=prepared["snapshot"] if active else None,
+                usage=None if output is None else output.usage_metadata or {},
+            )
+        except Exception as error:  # noqa: BLE001 — 指标故障不能改变原请求结果或覆盖原调用错误。
+            report_failure(error, detail="压缩前台观测失败", diagnostic_logger=logger)
+
     def _invoke(self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]]) -> ModelResponse[Any]:
         admit_model_attempt()
-        output = self._dispatch_model(prepared, tools).invoke(messages)
+        output = None
+        self._observe_foreground(prepared, True)
+        try:
+            output = self._dispatch_model(prepared, tools).invoke(messages)
+        finally:
+            self._observe_foreground(prepared, False, output)
         return self._response(output, prepared)
 
     async def _ainvoke(
         self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]], *,
         response_decoder: Callable[[AIMessage, _PreparedModelCall], ModelResponse[Any]] | None = None,
         config: Mapping[str, object] | None = None,
-        provider_wait: Callable[[bool], None] | None = None,
     ) -> ModelResponse[Any]:
         admit_model_attempt()
         model = self._dispatch_model(prepared, tools)
-        if provider_wait is not None:
-            provider_wait(True)
+        output = None
+        self._observe_foreground(prepared, True)
         try:
             output = await model.ainvoke(messages, config=config)
         finally:
-            if provider_wait is not None:
-                provider_wait(False)
+            self._observe_foreground(prepared, False, output)
         return (self._response if response_decoder is None else response_decoder)(output, prepared)
 
     @staticmethod
@@ -1378,21 +1430,35 @@ class ModelCallExecution:
                 request.admission, request.model, messages, purpose=request.model.invocation_purpose, derived_reference=request.reference,
             )
             logs = LLMLoggingMiddleware(sessions_dir=self._checkpointer._storage.storage.sessions_dir)
+            if request.observe_dispatch is not None:
+                try:
+                    request.observe_dispatch(request.model)
+                except Exception as error:  # noqa: BLE001 — 观测故障不阻止真实摘要派发。
+                    report_failure(error, detail="压缩派发观测失败", diagnostic_logger=logger)
             with sealed_assembly_dispatch_scope(
                 prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
                 provider_params=prepared["provider_params"],
             ):
                 response = await logs.alog_call(log_request, lambda: self._ainvoke(
                     prepared, messages, tools, response_decoder=self._derived_response,
-                    config={"callbacks": [], "tags": [], "metadata": {}}, provider_wait=request.provider_wait,
+                    config={"callbacks": [], "tags": [], "metadata": {}},
                 ))
             if not isinstance(response, ModelResponse) or len(response.result) != 1 or not isinstance(response.result[0], AIMessage):
                 raise ValueError("派生模型必须返回唯一 assistant 消息")
             output = response.result[0]
-            if output.invalid_tool_calls:
-                raise ValueError("派生模型返回非法工具参数")
-            if accept_response is not None:
-                accept_response(output)
+            accepted = False
+            try:
+                if output.invalid_tool_calls:
+                    raise ValueError("派生模型返回非法工具参数")
+                if accept_response is not None:
+                    accept_response(output)
+                accepted = True
+            finally:
+                if request.observe_output is not None:
+                    try:
+                        request.observe_output(request.model, output, call_id, accepted)
+                    except Exception as error:  # noqa: BLE001 — 指标故障不改变摘要业务接纳结果。
+                        report_failure(error, detail="压缩输出观测失败", diagnostic_logger=logger)
             response = _bind_response_model_call(response, model_call_id=call_id)
             output = response.result[0]
             items = LangChainMessageCodec().items_for_message(

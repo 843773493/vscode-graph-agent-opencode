@@ -30,6 +30,21 @@ from app.core.model_delta_context import (
 DIRECT_PROXY_ROUTES = ProxyRoutes(())
 
 
+@pytest.mark.parametrize("status", ["completed", "incomplete"])
+def test_responses_terminal_preserves_summary_completion_state(status):
+    model = BoxteamOpenAIResponsesModel(
+        model="gpt-test", api_key="test-key", custom_llm_provider="openai", proxy_routes=DIRECT_PROXY_ROUTES,
+    )
+    details = {"reason": "max_output_tokens"} if status == "incomplete" else None
+    _, _, _, chunk = model._convert_response_event(
+        SimpleNamespace(type=f"response.{status}", response=SimpleNamespace(usage=None, incomplete_details=details)),
+        current_index=-1, current_output_index=-1, current_sub_index=-1,
+        part_state=_StreamPartState(), original_schema=None,
+    )
+    assert chunk.message.response_metadata["status"] == status
+    assert chunk.message.response_metadata["incomplete_details"] == (details or {})
+
+
 @pytest.fixture
 def responses_function_events():
     def build(mode: str):

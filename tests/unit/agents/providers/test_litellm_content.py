@@ -391,7 +391,7 @@ def test_stream_thinking_block_stays_a_direct_litellm_block():
 
 
 @pytest.mark.parametrize("block_type", ["thinking", "redacted_thinking"])
-def test_stream_finalization_preserves_native_thinking_identity(block_type: str) -> None:
+def test_stream_finalization_preserves_native_thinking_identity(block_type: str, direct_proxy_routes) -> None:
     from langchain_core.messages import message_chunk_to_message
 
     from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
@@ -402,7 +402,7 @@ def test_stream_finalization_preserves_native_thinking_identity(block_type: str)
         "provider_extension": {"trace_group": "native-source"},
         **({"thinking": "原始推理", "signature": "original-signature"} if block_type == "thinking" else {"data": "sealed-native-data"}),
     }
-    model = BoxteamLiteLLMChatModel(model="openai/test-model", api_key="test-key")
+    model = BoxteamLiteLLMChatModel(model="openai/test-model", api_key="test-key", proxy_routes=direct_proxy_routes)
     chunk, = model._delta_to_message_chunks({"thinking_blocks": [original]}, part_state=_StreamPartState())
     message = message_chunk_to_message(chunk)
     assert isinstance(message, AIMessage)
@@ -616,7 +616,7 @@ def test_tool_projection_keeps_non_mapping_entries():
     assert projected["content"][1]["type"] == "text"
 
 
-def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch):
+def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch, direct_proxy_routes):
     from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 
     model = BoxteamLiteLLMChatModel(
@@ -626,6 +626,7 @@ def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch):
         provider_id="backup_1",
         streaming=True,
         invocation_purpose="tool_test",
+        proxy_routes=direct_proxy_routes,
     )
 
     def fake_stream(self, messages, stop=None, run_manager=None, **kwargs):

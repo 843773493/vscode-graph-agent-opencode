@@ -72,6 +72,7 @@ export type {
   SessionCompactResult,
   SessionForkRequest,
   SessionForkResult,
+  SessionForkOrigin,
   SessionForkSourcePoint,
   SessionForkMode,
   SessionForkCreationKind,

@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -64,14 +65,25 @@ def compaction_config(integration_workspace_config_path):
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+@pytest.fixture(scope="module")
+def compaction_plugin_package(prepared_developer_tools_package, chat_backend_boxteam_home):
+    return copy_prepared_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+
+
+@pytest.mark.parametrize("cache_reporting", [True, False], ids=["cache-known", "cache-unknown"])
 async def test_compaction_and_derived_scope_through_real_workbench(
     request, chat_backend, chat_backend_boxteam_home, chat_loop_web_assets,
-    integration_workspace_config_path, prepared_developer_tools_package,
+    integration_workspace_config_path, compaction_plugin_package,
+    cache_reporting,
 ):
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    policy_database = workspace / ".boxteam/state/compaction-policy.sqlite"
+    previous_observations = set()
+    if policy_database.exists():
+        with closing(sqlite3.connect(sqlite_file_uri(policy_database) + "?mode=ro", uri=True)) as policy:
+            previous_observations = {row[0] for row in policy.execute("SELECT observation_hash FROM adoption_observations")}
     ports = integration_ports_for_file(Path(request.node.path))
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=backend_url, port=ports.port(20),
         boxteam_home=chat_backend_boxteam_home, artifacts_dir=context.artifacts_dir / "gateway",
@@ -105,6 +117,7 @@ async def test_compaction_and_derived_scope_through_real_workbench(
                     "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir),
                     "BOXTEAM_BROWSER_MODEL_ARTIFACTS": str(replay.artifacts),
                     "BOXTEAM_BROWSER_CONFIG_PATH": integration_workspace_config_path,
+                    "BOXTEAM_BROWSER_CACHE_REPORTING": "known" if cache_reporting else "unknown",
                 })
     finally:
         await asyncio.to_thread(close_gateway_process, gateway)
@@ -211,3 +224,30 @@ async def test_compaction_and_derived_scope_through_real_workbench(
     assert facts["compaction"]["summaryCalls"] == 1
     assert facts["derived"]["cancelled"]["status"] == "cancelled"
     assert facts["compaction"]["capacityFailure"]["status"] == "failed"
+    # 观测由真实派发／采用入口写入；测试只读，不替产品登记结算。
+    deadline = time.monotonic() + 10
+    while True:
+        with closing(sqlite3.connect(sqlite_file_uri(policy_database) + "?mode=ro", uri=True)) as policy:
+            observations = [row[1:] for row in policy.execute(
+                "SELECT observation_hash,repeated_tail_tokens,before_cache_read_tokens,before_cache_creation_tokens,"
+                "after_cache_read_tokens,after_cache_creation_tokens,summary_input_tokens,summary_output_tokens FROM adoption_observations",
+            ) if row[0] not in previous_observations]
+        known = [row for row in observations if row[1:5] == (24000, 1000, 600, 2000)]
+        unknown = [row for row in observations if row[1:5] == (None, None, None, None)]
+        if (known if cache_reporting else unknown) or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.05)
+    matched = known if cache_reporting else unknown
+    assert any(row[0] is not None and row[0] > 0 for row in matched), observations
+    if cache_reporting:
+        assert len(known) == 1, observations
+        assert known[0][5:] == (6000, 100), observations
+    else:
+        assert not known, observations
+    (context.artifacts_dir / "compaction-adoption-observations.json").write_text(json.dumps({
+        "columns": ["repeated_tail_tokens", "before_cache_read_tokens", "before_cache_creation_tokens",
+                    "after_cache_read_tokens", "after_cache_creation_tokens", "summary_input_tokens", "summary_output_tokens"],
+        "rows": observations,
+        "token_source": "langchain-approximate-final-wire:v1",
+        "boundary": "真实Gateway/Workbench生成历史与派发，SQLite只读核对；缓存数值为明确声明的model_stream上游响应。",
+    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

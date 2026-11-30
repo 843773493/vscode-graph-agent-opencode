@@ -1,6 +1,7 @@
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
@@ -16,16 +17,19 @@ import messages from '../../../shared/core/i18n/messages/en.json';
 
 export const workspaceActionCommands = {
   activate: 'boxteam.workspace.activate', reconnect: 'boxteam.workspace.reconnect', start: 'boxteam.workspace.start',
-  details: 'boxteam.workspace.details',
+  details: 'boxteam.workspace.details', manageBackend: 'boxteam.workspace.manageBackend',
   stop: 'boxteam.workspace.stop', safeRestart: 'boxteam.workspace.safeRestart', forceRestart: 'boxteam.workspace.forceRestart',
 } as const;
 export type WorkspaceAction = keyof typeof workspaceActionCommands;
-export type WorkspaceActionHandlers = Record<WorkspaceAction, (workspaceKey: string, request?: GatewayRuntimeGroupRequest) => Promise<void>>;
+export type WorkspaceActionHandlers = Record<Exclude<WorkspaceAction, 'manageBackend'>, (workspaceKey: string, request?: GatewayRuntimeGroupRequest) => Promise<void>>;
 
 /** 命令只把冻结目标交给原导航 owner；确认、队列与权威回读仍由原 hooks 负责。 */
 async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceAction, explicit?: WorkspaceOwner, request?: GatewayRuntimeGroupRequest): Promise<void> {
   // ServiceAccessor 只在同步命令入口有效，异步阶段仅使用已取得的服务句柄。
   const editors = accessor.get(IEditorService), quickInput = accessor.get(IQuickInputService), views = accessor.get(IViewsService);
+  const commands = accessor.get(ICommandService);
+  const lifecycleAction = action === 'start' || action === 'stop' || action === 'safeRestart' || action === 'forceRestart';
+  if (!explicit && (lifecycleAction || action === 'manageBackend')) throw new Error(t('workbench.workspaceAction.backendTargetRequired'));
   const initial = workspaceContext.getSnapshot();
   if (!initial.gatewayId) throw new Error(t('workbench.workspaceAction.gatewayPending'));
   let invalidated = false;
@@ -58,8 +62,12 @@ async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceA
     const latest = await listGatewayWorkspaces(0, { checkHealth: false });
     assertAccess();
     const target = requireGatewayWorkspaceRequestTarget(latest.items, targetOwner);
-    if (['start', 'stop', 'safeRestart', 'forceRestart'].includes(action) && !target.managed) throw new Error(t('workbench.workspaceAction.notManaged'));
+    if ((lifecycleAction || action === 'manageBackend') && !target.managed) throw new Error(t('workbench.workspaceAction.notManaged'));
     if (action === 'reconnect' && target.connection_kind !== 'remote_gateway') throw new Error(t('workbench.workspaceAction.notRemote'));
+    if (action === 'manageBackend') {
+      await commands.executeCommand('boxteam.gateway.runtime', target.gateway_id, target.workspace_id);
+      return;
+    }
     const view = await views.openView<SessionNavigation>('boxteam.sessions', false);
     assertAccess();
     if (!view) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
@@ -67,15 +75,16 @@ async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceA
   } finally { release(); releaseContext(); }
 }
 
-for (const [action, titleKey] of [
-  ['activate', 'workbench.workspaceAction.activate'],
-  ['reconnect', 'workbench.workspaceAction.reconnect'],
-  ['start', 'workbench.workspaceAction.start'],
-  ['details', 'workbench.workspaceAction.details'],
-  ['stop', 'gateway.workspace.stopAction'],
-  ['safeRestart', 'gateway.workspace.safeRestartAction'],
-  ['forceRestart', 'gateway.workspace.forceRestartAction'],
+for (const [action, titleKey, f1] of [
+  ['activate', 'workbench.workspaceAction.activate', true],
+  ['reconnect', 'workbench.workspaceAction.reconnect', true],
+  ['details', 'workbench.workspaceAction.details', true],
+  ['manageBackend', 'navigation.workspace.manageBackend', false],
+  ['start', 'gateway.workspace.startAction', false],
+  ['stop', 'gateway.workspace.stopAction', false],
+  ['safeRestart', 'gateway.workspace.safeRestartAction', false],
+  ['forceRestart', 'gateway.workspace.forceRestartAction', false],
 ] as const) registerAction2(class extends Action2 {
-  constructor() { super({ id: workspaceActionCommands[action], title: { value: t(titleKey), original: messages[titleKey] }, f1: true }); }
+  constructor() { super({ id: workspaceActionCommands[action], title: { value: t(titleKey), original: messages[titleKey] }, f1 }); }
   run(accessor: ServicesAccessor, owner?: WorkspaceOwner, request?: GatewayRuntimeGroupRequest): Promise<void> { return runWorkspaceAction(accessor, action, owner, request); }
 });

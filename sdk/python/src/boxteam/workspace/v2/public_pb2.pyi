@@ -139,6 +139,126 @@ class ConfigDTO(_message.Message):
     metadata: _struct_pb2.Struct
     def __init__(self, default_model: _Optional[str] = ..., default_orchestration: _Optional[str] = ..., max_concurrent_agents: _Optional[int] = ..., allow_shell_tools: _Optional[bool] = ..., ignored_paths: _Optional[_Iterable[str]] = ..., auto_summarize: _Optional[bool] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
 
+class CompactionCatalogStateDTO(_message.Message):
+    __slots__ = ("generation", "source", "source_id", "revision", "content_hash", "match_hash", "adopted_at")
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    CONTENT_HASH_FIELD_NUMBER: _ClassVar[int]
+    MATCH_HASH_FIELD_NUMBER: _ClassVar[int]
+    ADOPTED_AT_FIELD_NUMBER: _ClassVar[int]
+    generation: int
+    source: str
+    source_id: str
+    revision: str
+    content_hash: str
+    match_hash: str
+    adopted_at: _timestamp_pb2.Timestamp
+    def __init__(self, generation: _Optional[int] = ..., source: _Optional[str] = ..., source_id: _Optional[str] = ..., revision: _Optional[str] = ..., content_hash: _Optional[str] = ..., match_hash: _Optional[str] = ..., adopted_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class CompactionCatalogStatusDTO(_message.Message):
+    __slots__ = ("state", "trusted_source_ids", "remote_available", "explicit_apply_fraction", "verifiable_endpoint_count")
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    TRUSTED_SOURCE_IDS_FIELD_NUMBER: _ClassVar[int]
+    REMOTE_AVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    EXPLICIT_APPLY_FRACTION_FIELD_NUMBER: _ClassVar[int]
+    VERIFIABLE_ENDPOINT_COUNT_FIELD_NUMBER: _ClassVar[int]
+    state: CompactionCatalogStateDTO
+    trusted_source_ids: _containers.RepeatedScalarFieldContainer[str]
+    remote_available: bool
+    explicit_apply_fraction: float
+    verifiable_endpoint_count: int
+    def __init__(self, state: _Optional[_Union[CompactionCatalogStateDTO, _Mapping]] = ..., trusted_source_ids: _Optional[_Iterable[str]] = ..., remote_available: _Optional[bool] = ..., explicit_apply_fraction: _Optional[float] = ..., verifiable_endpoint_count: _Optional[int] = ...) -> None: ...
+
+class CompactionCatalogFetchRequest(_message.Message):
+    __slots__ = ("source_id",)
+    SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
+    source_id: str
+    def __init__(self, source_id: _Optional[str] = ...) -> None: ...
+
+class CompactionCatalogFetchDTO(_message.Message):
+    __slots__ = ("preview_id", "source_id", "revision", "content_hash", "fetched_at")
+    PREVIEW_ID_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    CONTENT_HASH_FIELD_NUMBER: _ClassVar[int]
+    FETCHED_AT_FIELD_NUMBER: _ClassVar[int]
+    preview_id: str
+    source_id: str
+    revision: str
+    content_hash: str
+    fetched_at: _timestamp_pb2.Timestamp
+    def __init__(self, preview_id: _Optional[str] = ..., source_id: _Optional[str] = ..., revision: _Optional[str] = ..., content_hash: _Optional[str] = ..., fetched_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class CompactionCatalogPreviewRequest(_message.Message):
+    __slots__ = ("preview_id",)
+    PREVIEW_ID_FIELD_NUMBER: _ClassVar[int]
+    preview_id: str
+    def __init__(self, preview_id: _Optional[str] = ...) -> None: ...
+
+class CompactionCatalogMatchDTO(_message.Message):
+    __slots__ = ("provider_id", "model_id", "protocol", "deployment_id", "entry_id", "prepare_fraction", "catalog_apply_fraction", "effective_apply_fraction", "output_reservation_tokens")
+    PROVIDER_ID_FIELD_NUMBER: _ClassVar[int]
+    MODEL_ID_FIELD_NUMBER: _ClassVar[int]
+    PROTOCOL_FIELD_NUMBER: _ClassVar[int]
+    DEPLOYMENT_ID_FIELD_NUMBER: _ClassVar[int]
+    ENTRY_ID_FIELD_NUMBER: _ClassVar[int]
+    PREPARE_FRACTION_FIELD_NUMBER: _ClassVar[int]
+    CATALOG_APPLY_FRACTION_FIELD_NUMBER: _ClassVar[int]
+    EFFECTIVE_APPLY_FRACTION_FIELD_NUMBER: _ClassVar[int]
+    OUTPUT_RESERVATION_TOKENS_FIELD_NUMBER: _ClassVar[int]
+    provider_id: str
+    model_id: str
+    protocol: str
+    deployment_id: str
+    entry_id: str
+    prepare_fraction: float
+    catalog_apply_fraction: float
+    effective_apply_fraction: float
+    output_reservation_tokens: int
+    def __init__(self, provider_id: _Optional[str] = ..., model_id: _Optional[str] = ..., protocol: _Optional[str] = ..., deployment_id: _Optional[str] = ..., entry_id: _Optional[str] = ..., prepare_fraction: _Optional[float] = ..., catalog_apply_fraction: _Optional[float] = ..., effective_apply_fraction: _Optional[float] = ..., output_reservation_tokens: _Optional[int] = ...) -> None: ...
+
+class CompactionCatalogPreviewDTO(_message.Message):
+    __slots__ = ("preview_id", "source_id", "revision", "content_hash", "match_hash", "explicit_apply_fraction", "matches", "fetched_at")
+    PREVIEW_ID_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    CONTENT_HASH_FIELD_NUMBER: _ClassVar[int]
+    MATCH_HASH_FIELD_NUMBER: _ClassVar[int]
+    EXPLICIT_APPLY_FRACTION_FIELD_NUMBER: _ClassVar[int]
+    MATCHES_FIELD_NUMBER: _ClassVar[int]
+    FETCHED_AT_FIELD_NUMBER: _ClassVar[int]
+    preview_id: str
+    source_id: str
+    revision: str
+    content_hash: str
+    match_hash: str
+    explicit_apply_fraction: float
+    matches: _containers.RepeatedCompositeFieldContainer[CompactionCatalogMatchDTO]
+    fetched_at: _timestamp_pb2.Timestamp
+    def __init__(self, preview_id: _Optional[str] = ..., source_id: _Optional[str] = ..., revision: _Optional[str] = ..., content_hash: _Optional[str] = ..., match_hash: _Optional[str] = ..., explicit_apply_fraction: _Optional[float] = ..., matches: _Optional[_Iterable[_Union[CompactionCatalogMatchDTO, _Mapping]]] = ..., fetched_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class CompactionCatalogAdoptRequest(_message.Message):
+    __slots__ = ("preview_id", "expected_revision", "expected_content_hash", "expected_match_hash")
+    PREVIEW_ID_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_CONTENT_HASH_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_MATCH_HASH_FIELD_NUMBER: _ClassVar[int]
+    preview_id: str
+    expected_revision: str
+    expected_content_hash: str
+    expected_match_hash: str
+    def __init__(self, preview_id: _Optional[str] = ..., expected_revision: _Optional[str] = ..., expected_content_hash: _Optional[str] = ..., expected_match_hash: _Optional[str] = ...) -> None: ...
+
+class CompactionCatalogMutationDTO(_message.Message):
+    __slots__ = ("status", "changed")
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    CHANGED_FIELD_NUMBER: _ClassVar[int]
+    status: CompactionCatalogStatusDTO
+    changed: bool
+    def __init__(self, status: _Optional[_Union[CompactionCatalogStatusDTO, _Mapping]] = ..., changed: _Optional[bool] = ...) -> None: ...
+
 class ConfigReloadStatusDTO(_message.Message):
     __slots__ = ("healthy", "revision", "restart_required", "reason", "changed_sections", "last_success_at", "last_attempt_at", "last_error", "mcp_cleanup", "state", "active_revision", "pending_revision", "candidate_id", "candidate_ref", "attempt_id", "apply_id", "layer_digests", "applied_paths", "deferred_paths")
     class LayerDigestsEntry(_message.Message):
@@ -933,7 +1053,7 @@ class TeamBoardSummaryDTO(_message.Message):
     def __init__(self, team_id: _Optional[str] = ..., name: _Optional[str] = ..., session_id: _Optional[str] = ..., coordinator_thread_id: _Optional[str] = ..., version: _Optional[int] = ..., members: _Optional[_Iterable[_Union[TeamMemberSummaryDTO, _Mapping]]] = ..., tasks: _Optional[_Iterable[_Union[TeamTaskSummaryDTO, _Mapping]]] = ..., running_count: _Optional[int] = ..., queued_count: _Optional[int] = ..., paused_count: _Optional[int] = ...) -> None: ...
 
 class SessionCatalogNodeDTO(_message.Message):
-    __slots__ = ("node_id", "kind", "name", "parent_node_id", "session_id", "folder_id", "has_children", "node_revision", "state", "created_at", "updated_at", "session")
+    __slots__ = ("node_id", "kind", "name", "parent_node_id", "session_id", "folder_id", "has_children", "node_revision", "state", "created_at", "updated_at", "session", "archived_at", "archive_parent_path")
     NODE_ID_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
@@ -946,6 +1066,8 @@ class SessionCatalogNodeDTO(_message.Message):
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     SESSION_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVE_PARENT_PATH_FIELD_NUMBER: _ClassVar[int]
     node_id: str
     kind: str
     name: str
@@ -958,7 +1080,9 @@ class SessionCatalogNodeDTO(_message.Message):
     created_at: _timestamp_pb2.Timestamp
     updated_at: _timestamp_pb2.Timestamp
     session: SessionDTO
-    def __init__(self, node_id: _Optional[str] = ..., kind: _Optional[str] = ..., name: _Optional[str] = ..., parent_node_id: _Optional[str] = ..., session_id: _Optional[str] = ..., folder_id: _Optional[str] = ..., has_children: _Optional[bool] = ..., node_revision: _Optional[int] = ..., state: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session: _Optional[_Union[SessionDTO, _Mapping]] = ...) -> None: ...
+    archived_at: _timestamp_pb2.Timestamp
+    archive_parent_path: str
+    def __init__(self, node_id: _Optional[str] = ..., kind: _Optional[str] = ..., name: _Optional[str] = ..., parent_node_id: _Optional[str] = ..., session_id: _Optional[str] = ..., folder_id: _Optional[str] = ..., has_children: _Optional[bool] = ..., node_revision: _Optional[int] = ..., state: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session: _Optional[_Union[SessionDTO, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archive_parent_path: _Optional[str] = ...) -> None: ...
 
 class SessionCatalogPageDTO(_message.Message):
     __slots__ = ("revision", "catalog_revision", "parent_node_id", "items", "cursor", "total", "consistency_warning", "sync")
@@ -1199,7 +1323,7 @@ class WorkspaceSearchResultDTO(_message.Message):
     def __init__(self, provider_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., category: _Optional[str] = ..., operation: _Optional[str] = ..., contract_version: _Optional[int] = ..., state: _Optional[str] = ..., limited_reason: _Optional[str] = ..., catalog: _Optional[_Union[SessionCatalogSearchResultsDTO, _Mapping]] = ..., threads: _Optional[_Union[SessionThreadSearchResultsDTO, _Mapping]] = ..., messages: _Optional[_Union[WorkspaceMessageSearchResultsDTO, _Mapping]] = ..., llm_requests: _Optional[_Union[WorkspaceLLMRequestLogSearchResultsDTO, _Mapping]] = ..., files: _Optional[_Union[ResourceNavigationResultDTO, _Mapping]] = ..., context: _Optional[_Union[SessionContextSearchResultDTO, _Mapping]] = ..., traces: _Optional[_Union[WorkspaceTraceSearchResultsDTO, _Mapping]] = ..., diagnostics: _Optional[_Iterable[_Union[SearchDiagnosticDTO, _Mapping]]] = ...) -> None: ...
 
 class SessionThreadSearchResultDTO(_message.Message):
-    __slots__ = ("workspace_id", "session_id", "thread_id", "thread_uri", "kind", "title", "session_title", "created_at")
+    __slots__ = ("workspace_id", "session_id", "thread_id", "thread_uri", "kind", "title", "session_title", "created_at", "archived_at")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1208,6 +1332,7 @@ class SessionThreadSearchResultDTO(_message.Message):
     TITLE_FIELD_NUMBER: _ClassVar[int]
     SESSION_TITLE_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
     session_id: str
     thread_id: str
@@ -1216,7 +1341,24 @@ class SessionThreadSearchResultDTO(_message.Message):
     title: str
     session_title: str
     created_at: _timestamp_pb2.Timestamp
-    def __init__(self, workspace_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., thread_uri: _Optional[str] = ..., kind: _Optional[str] = ..., title: _Optional[str] = ..., session_title: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    archived_at: _timestamp_pb2.Timestamp
+    def __init__(self, workspace_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., thread_uri: _Optional[str] = ..., kind: _Optional[str] = ..., title: _Optional[str] = ..., session_title: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class SessionThreadDirectoryDTO(_message.Message):
+    __slots__ = ("session_node_revision", "thread_catalog_revision", "session_archived_at", "items", "recent", "cursor")
+    SESSION_NODE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    THREAD_CATALOG_REVISION_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    RECENT_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    session_node_revision: int
+    thread_catalog_revision: int
+    session_archived_at: _timestamp_pb2.Timestamp
+    items: _containers.RepeatedCompositeFieldContainer[SessionThreadSearchResultDTO]
+    recent: _containers.RepeatedCompositeFieldContainer[SessionThreadSearchResultDTO]
+    cursor: str
+    def __init__(self, session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., items: _Optional[_Iterable[_Union[SessionThreadSearchResultDTO, _Mapping]]] = ..., recent: _Optional[_Iterable[_Union[SessionThreadSearchResultDTO, _Mapping]]] = ..., cursor: _Optional[str] = ...) -> None: ...
 
 class SessionThreadSearchResultsDTO(_message.Message):
     __slots__ = ("catalog_revision", "items", "cursor", "complete", "limited_reason", "scanned_sessions", "scanned_threads")
@@ -1237,7 +1379,7 @@ class SessionThreadSearchResultsDTO(_message.Message):
     def __init__(self, catalog_revision: _Optional[int] = ..., items: _Optional[_Iterable[_Union[SessionThreadSearchResultDTO, _Mapping]]] = ..., cursor: _Optional[str] = ..., complete: _Optional[bool] = ..., limited_reason: _Optional[str] = ..., scanned_sessions: _Optional[int] = ..., scanned_threads: _Optional[int] = ...) -> None: ...
 
 class ChildThreadSummaryDTO(_message.Message):
-    __slots__ = ("thread_id", "created_at", "delegation_id", "role", "subagent_type", "title", "collaboration_state", "admission_state", "status", "runtime", "report_execution_id", "report_status", "report_turn_id")
+    __slots__ = ("thread_id", "created_at", "delegation_id", "role", "subagent_type", "title", "collaboration_state", "admission_state", "status", "runtime", "report_execution_id", "report_status", "report_turn_id", "archive_operation")
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     DELEGATION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1251,6 +1393,7 @@ class ChildThreadSummaryDTO(_message.Message):
     REPORT_EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     REPORT_STATUS_FIELD_NUMBER: _ClassVar[int]
     REPORT_TURN_ID_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVE_OPERATION_FIELD_NUMBER: _ClassVar[int]
     thread_id: str
     created_at: _timestamp_pb2.Timestamp
     delegation_id: str
@@ -1264,7 +1407,8 @@ class ChildThreadSummaryDTO(_message.Message):
     report_execution_id: str
     report_status: str
     report_turn_id: str
-    def __init__(self, thread_id: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., delegation_id: _Optional[str] = ..., role: _Optional[str] = ..., subagent_type: _Optional[str] = ..., title: _Optional[str] = ..., collaboration_state: _Optional[str] = ..., admission_state: _Optional[str] = ..., status: _Optional[str] = ..., runtime: _Optional[_Union[ChildThreadRuntimeDTO, _Mapping]] = ..., report_execution_id: _Optional[str] = ..., report_status: _Optional[str] = ..., report_turn_id: _Optional[str] = ...) -> None: ...
+    archive_operation: ArchiveOperationDTO
+    def __init__(self, thread_id: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., delegation_id: _Optional[str] = ..., role: _Optional[str] = ..., subagent_type: _Optional[str] = ..., title: _Optional[str] = ..., collaboration_state: _Optional[str] = ..., admission_state: _Optional[str] = ..., status: _Optional[str] = ..., runtime: _Optional[_Union[ChildThreadRuntimeDTO, _Mapping]] = ..., report_execution_id: _Optional[str] = ..., report_status: _Optional[str] = ..., report_turn_id: _Optional[str] = ..., archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ...) -> None: ...
 
 class ChildThreadBlockerDTO(_message.Message):
     __slots__ = ("kind", "reason")
@@ -3259,7 +3403,7 @@ class SessionCreateRequest(_message.Message):
     def __init__(self, title: _Optional[str] = ..., agent_id: _Optional[str] = ..., folder_id: _Optional[str] = ..., operation_id: _Optional[str] = ...) -> None: ...
 
 class SessionDTO(_message.Message):
-    __slots__ = ("created_at", "updated_at", "session_id", "workspace_id", "title", "title_source", "parent_session_id", "context_source_session_id", "kind", "generation_origin", "resource_identity", "uri", "scope", "thread_id")
+    __slots__ = ("created_at", "updated_at", "session_id", "workspace_id", "title", "title_source", "parent_session_id", "context_source_session_id", "kind", "generation_origin", "resource_identity", "uri", "scope", "thread_id", "node_revision", "archived_at")
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -3274,6 +3418,8 @@ class SessionDTO(_message.Message):
     URI_FIELD_NUMBER: _ClassVar[int]
     SCOPE_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    NODE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
     created_at: _timestamp_pb2.Timestamp
     updated_at: _timestamp_pb2.Timestamp
     session_id: str
@@ -3288,10 +3434,12 @@ class SessionDTO(_message.Message):
     uri: str
     scope: str
     thread_id: str
-    def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., title: _Optional[str] = ..., title_source: _Optional[str] = ..., parent_session_id: _Optional[str] = ..., context_source_session_id: _Optional[str] = ..., kind: _Optional[str] = ..., generation_origin: _Optional[_Union[SessionGenerationOriginDTO, _Mapping]] = ..., resource_identity: _Optional[str] = ..., uri: _Optional[str] = ..., scope: _Optional[str] = ..., thread_id: _Optional[str] = ...) -> None: ...
+    node_revision: int
+    archived_at: _timestamp_pb2.Timestamp
+    def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., title: _Optional[str] = ..., title_source: _Optional[str] = ..., parent_session_id: _Optional[str] = ..., context_source_session_id: _Optional[str] = ..., kind: _Optional[str] = ..., generation_origin: _Optional[_Union[SessionGenerationOriginDTO, _Mapping]] = ..., resource_identity: _Optional[str] = ..., uri: _Optional[str] = ..., scope: _Optional[str] = ..., thread_id: _Optional[str] = ..., node_revision: _Optional[int] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class SessionCreatedDTO(_message.Message):
-    __slots__ = ("created_at", "updated_at", "session_id", "workspace_id", "title", "title_source", "parent_session_id", "context_source_session_id", "kind", "generation_origin", "resource_identity", "uri", "scope", "thread_id", "initial_thread_selection")
+    __slots__ = ("created_at", "updated_at", "session_id", "workspace_id", "title", "title_source", "parent_session_id", "context_source_session_id", "kind", "generation_origin", "resource_identity", "uri", "scope", "thread_id", "initial_thread_selection", "node_revision", "archived_at")
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -3307,6 +3455,8 @@ class SessionCreatedDTO(_message.Message):
     SCOPE_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     INITIAL_THREAD_SELECTION_FIELD_NUMBER: _ClassVar[int]
+    NODE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
     created_at: _timestamp_pb2.Timestamp
     updated_at: _timestamp_pb2.Timestamp
     session_id: str
@@ -3322,7 +3472,9 @@ class SessionCreatedDTO(_message.Message):
     scope: str
     thread_id: str
     initial_thread_selection: ThreadSelectionDTO
-    def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., title: _Optional[str] = ..., title_source: _Optional[str] = ..., parent_session_id: _Optional[str] = ..., context_source_session_id: _Optional[str] = ..., kind: _Optional[str] = ..., generation_origin: _Optional[_Union[SessionGenerationOriginDTO, _Mapping]] = ..., resource_identity: _Optional[str] = ..., uri: _Optional[str] = ..., scope: _Optional[str] = ..., thread_id: _Optional[str] = ..., initial_thread_selection: _Optional[_Union[ThreadSelectionDTO, _Mapping]] = ...) -> None: ...
+    node_revision: int
+    archived_at: _timestamp_pb2.Timestamp
+    def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., title: _Optional[str] = ..., title_source: _Optional[str] = ..., parent_session_id: _Optional[str] = ..., context_source_session_id: _Optional[str] = ..., kind: _Optional[str] = ..., generation_origin: _Optional[_Union[SessionGenerationOriginDTO, _Mapping]] = ..., resource_identity: _Optional[str] = ..., uri: _Optional[str] = ..., scope: _Optional[str] = ..., thread_id: _Optional[str] = ..., initial_thread_selection: _Optional[_Union[ThreadSelectionDTO, _Mapping]] = ..., node_revision: _Optional[int] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class SessionExecutionSnapshotDTO(_message.Message):
     __slots__ = ("created_at", "updated_at", "session", "message", "job", "steps", "status", "active_step_status", "last_event_id")
@@ -3407,7 +3559,7 @@ class SessionFileTreeSettingsDTO(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., session_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., workspace_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., default_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., effective_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ...) -> None: ...
 
 class SessionForkRequest(_message.Message):
-    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id")
+    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id", "persistent_task_ids")
     MODE_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_MODE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_URI_FIELD_NUMBER: _ClassVar[int]
@@ -3422,6 +3574,7 @@ class SessionForkRequest(_message.Message):
     RESOURCES_FIELD_NUMBER: _ClassVar[int]
     GOAL_FIELD_NUMBER: _ClassVar[int]
     TARGET_AGENT_ID_FIELD_NUMBER: _ClassVar[int]
+    PERSISTENT_TASK_IDS_FIELD_NUMBER: _ClassVar[int]
     mode: str
     anchor_mode: str
     source_uri: str
@@ -3436,7 +3589,8 @@ class SessionForkRequest(_message.Message):
     resources: _containers.RepeatedCompositeFieldContainer[SessionForkResourceChoice]
     goal: SessionForkGoalSelection
     target_agent_id: str
-    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ...) -> None: ...
+    persistent_task_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ..., persistent_task_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class SessionForkGoalSelection(_message.Message):
     __slots__ = ("token_budget",)
@@ -3497,7 +3651,14 @@ class SessionForkExportReleaseDTO(_message.Message):
     def __init__(self, state: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
 
 class SessionForkResultDTO(_message.Message):
-    __slots__ = ("session", "thread_id", "thread_uri", "creation_kind", "source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "mode", "resources", "goal_id", "export_release", "target_gateway_id")
+    __slots__ = ("session", "thread_id", "thread_uri", "creation_kind", "source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "mode", "resources", "goal_id", "export_release", "target_gateway_id", "pending_persistent_tasks")
+    class PendingPersistentTasksEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     SESSION_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_URI_FIELD_NUMBER: _ClassVar[int]
@@ -3511,6 +3672,7 @@ class SessionForkResultDTO(_message.Message):
     GOAL_ID_FIELD_NUMBER: _ClassVar[int]
     EXPORT_RELEASE_FIELD_NUMBER: _ClassVar[int]
     TARGET_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    PENDING_PERSISTENT_TASKS_FIELD_NUMBER: _ClassVar[int]
     session: SessionDTO
     thread_id: str
     thread_uri: str
@@ -3524,7 +3686,8 @@ class SessionForkResultDTO(_message.Message):
     goal_id: str
     export_release: SessionForkExportReleaseDTO
     target_gateway_id: str
-    def __init__(self, session: _Optional[_Union[SessionDTO, _Mapping]] = ..., thread_id: _Optional[str] = ..., thread_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., mode: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceResult, _Mapping]]] = ..., goal_id: _Optional[str] = ..., export_release: _Optional[_Union[SessionForkExportReleaseDTO, _Mapping]] = ..., target_gateway_id: _Optional[str] = ...) -> None: ...
+    pending_persistent_tasks: _containers.ScalarMap[str, str]
+    def __init__(self, session: _Optional[_Union[SessionDTO, _Mapping]] = ..., thread_id: _Optional[str] = ..., thread_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., mode: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceResult, _Mapping]]] = ..., goal_id: _Optional[str] = ..., export_release: _Optional[_Union[SessionForkExportReleaseDTO, _Mapping]] = ..., target_gateway_id: _Optional[str] = ..., pending_persistent_tasks: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class SessionForkResourceSourceDTO(_message.Message):
     __slots__ = ("resource_uri", "name", "content_type", "availability", "required_for_context")
@@ -3541,7 +3704,7 @@ class SessionForkResourceSourceDTO(_message.Message):
     def __init__(self, resource_uri: _Optional[str] = ..., name: _Optional[str] = ..., content_type: _Optional[str] = ..., availability: _Optional[str] = ..., required_for_context: _Optional[bool] = ...) -> None: ...
 
 class SessionForkSourcePointDTO(_message.Message):
-    __slots__ = ("source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "child_container_uri", "main_container_uri", "title", "goal_available", "resources", "resource_mode", "resource_anchor_mode", "live_resources", "source_agent_id")
+    __slots__ = ("source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "child_container_uri", "main_container_uri", "title", "goal_available", "resources", "resource_mode", "resource_anchor_mode", "live_resources", "source_agent_id", "anchor_kind", "anchor_preview")
     SOURCE_URI_FIELD_NUMBER: _ClassVar[int]
     SOURCE_VIEW_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -3555,6 +3718,8 @@ class SessionForkSourcePointDTO(_message.Message):
     RESOURCE_ANCHOR_MODE_FIELD_NUMBER: _ClassVar[int]
     LIVE_RESOURCES_FIELD_NUMBER: _ClassVar[int]
     SOURCE_AGENT_ID_FIELD_NUMBER: _ClassVar[int]
+    ANCHOR_KIND_FIELD_NUMBER: _ClassVar[int]
+    ANCHOR_PREVIEW_FIELD_NUMBER: _ClassVar[int]
     source_uri: str
     source_view_id: str
     source_view_revision: int
@@ -3568,7 +3733,25 @@ class SessionForkSourcePointDTO(_message.Message):
     resource_anchor_mode: str
     live_resources: _containers.RepeatedCompositeFieldContainer[WorkspaceResourceDTO]
     source_agent_id: str
-    def __init__(self, source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., child_container_uri: _Optional[str] = ..., main_container_uri: _Optional[str] = ..., title: _Optional[str] = ..., goal_available: _Optional[bool] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceSourceDTO, _Mapping]]] = ..., resource_mode: _Optional[str] = ..., resource_anchor_mode: _Optional[str] = ..., live_resources: _Optional[_Iterable[_Union[WorkspaceResourceDTO, _Mapping]]] = ..., source_agent_id: _Optional[str] = ...) -> None: ...
+    anchor_kind: str
+    anchor_preview: str
+    def __init__(self, source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., child_container_uri: _Optional[str] = ..., main_container_uri: _Optional[str] = ..., title: _Optional[str] = ..., goal_available: _Optional[bool] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceSourceDTO, _Mapping]]] = ..., resource_mode: _Optional[str] = ..., resource_anchor_mode: _Optional[str] = ..., live_resources: _Optional[_Iterable[_Union[WorkspaceResourceDTO, _Mapping]]] = ..., source_agent_id: _Optional[str] = ..., anchor_kind: _Optional[str] = ..., anchor_preview: _Optional[str] = ...) -> None: ...
+
+class SessionForkOriginDTO(_message.Message):
+    __slots__ = ("source_uri", "source_title", "anchor_preview", "mode", "anchor_mode", "pending_persistent_tasks")
+    SOURCE_URI_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_TITLE_FIELD_NUMBER: _ClassVar[int]
+    ANCHOR_PREVIEW_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    ANCHOR_MODE_FIELD_NUMBER: _ClassVar[int]
+    PENDING_PERSISTENT_TASKS_FIELD_NUMBER: _ClassVar[int]
+    source_uri: str
+    source_title: str
+    anchor_preview: str
+    mode: str
+    anchor_mode: str
+    pending_persistent_tasks: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, source_uri: _Optional[str] = ..., source_title: _Optional[str] = ..., anchor_preview: _Optional[str] = ..., mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., pending_persistent_tasks: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class SessionGenerationOriginDTO(_message.Message):
     __slots__ = ("generator_id", "run_id", "idempotency_key", "generator_type_id", "generator_type_version")
@@ -4593,19 +4776,65 @@ class SessionTurnBootstrapDTO(_message.Message):
     thread_selection: ThreadSelectionDTO
     def __init__(self, session: _Optional[_Union[SessionDTO, _Mapping]] = ..., latest_turn: _Optional[_Union[TurnSummaryDTO, _Mapping]] = ..., active_job_id: _Optional[str] = ..., active_jobs: _Optional[_Iterable[_Union[TurnJobSummaryDTO, _Mapping]]] = ..., active_job_count: _Optional[int] = ..., active_jobs_truncated: _Optional[bool] = ..., projection_state: _Optional[str] = ..., older_cursor: _Optional[str] = ..., event_cursor: _Optional[str] = ..., projection_epoch: _Optional[int] = ..., thread_id: _Optional[str] = ..., thread_selection: _Optional[_Union[ThreadSelectionDTO, _Mapping]] = ...) -> None: ...
 
+class ArchiveOperationDTO(_message.Message):
+    __slots__ = ("operation_id", "sequence", "state", "receipt_revision", "error_detail")
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    RECEIPT_REVISION_FIELD_NUMBER: _ClassVar[int]
+    ERROR_DETAIL_FIELD_NUMBER: _ClassVar[int]
+    operation_id: str
+    sequence: int
+    state: str
+    receipt_revision: int
+    error_detail: str
+    def __init__(self, operation_id: _Optional[str] = ..., sequence: _Optional[int] = ..., state: _Optional[str] = ..., receipt_revision: _Optional[int] = ..., error_detail: _Optional[str] = ...) -> None: ...
+
 class ThreadSelectionDTO(_message.Message):
-    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision")
+    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision", "session_node_revision", "thread_catalog_revision", "session_archived_at", "archived_at", "session_archive_operation", "thread_archive_operation")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     MODEL_PLAN_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
+    SESSION_NODE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    THREAD_CATALOG_REVISION_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ARCHIVE_OPERATION_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ARCHIVE_OPERATION_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     agent_id: str
     model_plan_id: str
     revision: int
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ...) -> None: ...
+    session_node_revision: int
+    thread_catalog_revision: int
+    session_archived_at: _timestamp_pb2.Timestamp
+    archived_at: _timestamp_pb2.Timestamp
+    session_archive_operation: ArchiveOperationDTO
+    thread_archive_operation: ArchiveOperationDTO
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ..., session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., thread_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ...) -> None: ...
+
+class ThreadArchiveRequest(_message.Message):
+    __slots__ = ("archived", "expected_session_node_revision", "expected_thread_catalog_revision", "operation_id")
+    ARCHIVED_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_SESSION_NODE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_THREAD_CATALOG_REVISION_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    archived: bool
+    expected_session_node_revision: int
+    expected_thread_catalog_revision: int
+    operation_id: str
+    def __init__(self, archived: _Optional[bool] = ..., expected_session_node_revision: _Optional[int] = ..., expected_thread_catalog_revision: _Optional[int] = ..., operation_id: _Optional[str] = ...) -> None: ...
+
+class ThreadArchiveResultDTO(_message.Message):
+    __slots__ = ("selection", "operation")
+    SELECTION_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_FIELD_NUMBER: _ClassVar[int]
+    selection: ThreadSelectionDTO
+    operation: ArchiveOperationDTO
+    def __init__(self, selection: _Optional[_Union[ThreadSelectionDTO, _Mapping]] = ..., operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ...) -> None: ...
 
 class ThreadSelectionUpdateRequest(_message.Message):
     __slots__ = ("expected_revision", "agent_id", "model_plan_id", "use_agent_default")
@@ -7027,3 +7256,9 @@ class WorkspaceResourceChangesDTO(_message.Message):
     RESOURCE_IDS_FIELD_NUMBER: _ClassVar[int]
     resource_ids: _struct_pb2.ListValue
     def __init__(self, resource_ids: _Optional[_Union[_struct_pb2.ListValue, _Mapping]] = ...) -> None: ...
+
+class TeamCreateRequest(_message.Message):
+    __slots__ = ("name",)
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    def __init__(self, name: _Optional[str] = ...) -> None: ...

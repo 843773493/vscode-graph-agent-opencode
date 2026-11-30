@@ -40,6 +40,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/browser/layout.ts',
   'src/vs/workbench/browser/quickaccess.ts',
   'src/vs/platform/quickinput/browser/quickAccess.ts',
+  'src/vs/platform/quickinput/browser/pickerQuickAccess.ts',
   'src/vs/platform/quickinput/common/quickAccess.ts',
   'src/vs/platform/quickinput/common/quickInput.ts',
   'src/vs/platform/quickinput/browser/quickInputList.ts',
@@ -1006,10 +1007,10 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
       // 只选择需要自己的完成回执；同前缀的展示浮层不能替它接受结果。
       contents = replaceOnce(contents, 'if (visibleQuickAccess && descriptor && visibleDescriptor === descriptor) {',
         'if (!pick && visibleQuickAccess && descriptor && visibleDescriptor === descriptor) {');
-      const entry = 'private doShowOrPick(value: string, pick: boolean, options?: IQuickAccessOptions): Promise<IQuickPickItem[] | undefined> | void {';
-      contents = replaceOnce(contents, entry, `${entry}\noptions = prepareSearchInvocation(options, this.editors, this.editors.activeEditorPane?.scopedContextKeyService || this.contextKeyService, this.groups.activeGroup.id);`);
+      contents = replaceOnce(contents, '\t\t// Rewrite the filter value based on certain rules unless disabled', 'options = prepareSearchInvocation(options, this.editors, this.editors.activeEditorPane?.scopedContextKeyService || this.contextKeyService, this.groups.activeGroup.id);\n\t\t// Rewrite the filter value based on certain rules unless disabled');
       const picker = 'const picker = disposables.add(this.quickInputService.createQuickPick({ useSeparators: true }));';
       contents = replaceOnce(contents, picker, `${picker}\nconst canPickMany = pick && options?.canPickMany === true;\npicker.canSelectMany = canPickMany;`);
+      contents = replaceOnce(contents, 'const disposables = new DisposableStore();\n\t\tconst picker', 'const disposables = new DisposableStore();\nconst invocation = (options?.providerOptions as SearchInvocationOptions).searchInvocation!;\ndisposables.add(invocation.retain());\n\t\tconst picker');
       contents = replaceOnce(contents, 'let pickPromise: DeferredPromise<IQuickPickItem[]> | undefined = undefined;',
         'let pickPromise: DeferredPromise<IQuickPickItem[]> | undefined = undefined;\nlet didAccept = false;');
       contents = replaceOnce(contents, 'e.veto();\n\t\t\t\tpicker.hide();', 'e.veto();\n\t\t\t\tdidAccept = true;\n\t\t\t\tpicker.hide();');
@@ -1017,7 +1018,16 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
       contents = replaceOnce(contents, 'if (picker.selectedItems.length === 0) {',
         'const selectedItems = canPickMany && !didAccept ? [] : picker.selectedItems.slice(0);\nif (selectedItems.length === 0) {');
       contents = replaceOnce(contents, 'pickPromise?.complete(picker.selectedItems.slice(0));', 'pickPromise?.complete(selectedItems);');
-      contents = `import { prepareSearchInvocation } from ${JSON.stringify(join(root, 'src/search/target.js'))};\nimport { IEditorService } from ${JSON.stringify(join(root, 'upstream/src/vs/workbench/services/editor/common/editorService.js'))};\nimport { IEditorGroupsService } from ${JSON.stringify(join(root, 'upstream/src/vs/workbench/services/editor/common/editorGroupsService.js'))};\n` + contents;
+      contents = `import { prepareSearchInvocation, type SearchInvocationOptions } from ${JSON.stringify(join(root, 'src/search/target.js'))};\nimport { IEditorService } from ${JSON.stringify(join(root, 'upstream/src/vs/workbench/services/editor/common/editorService.js'))};\nimport { IEditorGroupsService } from ${JSON.stringify(join(root, 'upstream/src/vs/workbench/services/editor/common/editorGroupsService.js'))};\n` + contents;
+    }
+    if (path === join(upstream, 'src/vs/platform/quickinput/browser/pickerQuickAccess.ts')) {
+      contents = replaceOnce(contents, 'runOptions.handleAccept?.(picker.activeItems[0], event.inBackground);',
+        'runSearchAction(runOptions, () => runOptions.handleAccept?.(picker.activeItems[0], event.inBackground));');
+      contents = replaceOnce(contents, 'item.accept(picker.keyMods, event);', 'runSearchAction(runOptions, () => item.accept!({ ...picker.keyMods }, { ...event }));');
+      contents = replaceOnce(contents, 'item.attach!(picker.keyMods, event);', 'runSearchAction(runOptions, () => item.attach!({ ...picker.keyMods }, { ...event }));');
+      contents = replaceOnce(contents, 'const result = item.trigger(buttonIndex, picker.keyMods);',
+        'const result = runSearchAction(runOptions, () => item.trigger!(buttonIndex, { ...picker.keyMods }));');
+      contents = `import { runSearchAction } from ${JSON.stringify(join(root, 'src/search/quickAccessInvocation.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/platform/quickinput/browser/helpQuickAccess.ts')) {
       contents = replaceOnce(contents, 'provide(picker: IQuickPick<IHelpQuickAccessPickItem, { useSeparators: true }>): IDisposable {',
@@ -1086,6 +1096,11 @@ let before = lcut(fullBefore, 26, '…');
 if (before.length > 26) before = '…' + Array.from(before).slice(-26).join('');`);
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/quickTextSearch/textSearchQuickAccess.ts')) {
+      contents = replaceOnce(contents, 'private editorSequencer: Sequencer;', 'private editorSequencer: Sequencer;\nprivate searchInvocationOptions?: SearchInvocationOptions;');
+      contents = replaceOnce(contents, '\t\tconst disposables = new DisposableStore();', '\t\tthis.searchInvocationOptions = runOptions as SearchInvocationOptions;\n\t\tconst disposables = new DisposableStore();');
+      contents = replaceOnce(contents, 'options: { preserveFocus: true, revealIfOpened: true, ignoreError: true, selection: itemMatch.range() }', 'options: { sourceGroup: this.searchInvocationOptions?.searchGroup, preserveFocus: true, revealIfOpened: true, ignoreError: true, selection: itemMatch.range() }');
+      contents = replaceOnce(contents, '\t\tconst editorOptions = {', '\t\tthis.searchInvocationOptions?.searchInvocation?.assert();\n\t\tconst editorOptions = {\nsourceGroup: this.searchInvocationOptions?.searchGroup,');
+      contents = replaceOnce(contents, '\t\t// this function takes this._searchModel', '\t\tthis.searchInvocationOptions?.searchInvocation?.assert();\n\t\t// this function takes this._searchModel');
       // 子类消费同一次原搜索的消息，不额外发起查询或维护另一份完成状态。
       contents = replaceOnce(contents, 'private currentAsyncSearch: Promise<ISearchComplete>', 'protected currentAsyncSearch: Promise<ISearchComplete>');
       contents = replaceOnce(contents, 'private searchModel: SearchModelImpl;', 'protected searchModel: SearchModelImpl;');
@@ -1121,7 +1136,7 @@ try {
   transferredModel.dispose();
   throw error;
 }`);
-      contents = `import { transferSearchContext } from ${JSON.stringify(join(root, 'src/search/scope.js'))};\n` + contents;
+      contents = `import type { SearchInvocationOptions } from ${JSON.stringify(join(root, 'src/search/target.js'))};\nimport { transferSearchContext } from ${JSON.stringify(join(root, 'src/search/scope.js'))};\n` + contents;
     }
     contents = transformOutline(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/workbench/contrib/themes/browser/themes.contribution.ts')) {

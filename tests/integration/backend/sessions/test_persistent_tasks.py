@@ -671,3 +671,178 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     # 显式验证 worker 排空，而不是把测试函数结束误记为生命周期完成。
     await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
     assert case.container.persistent_task_runtime._worker is None
+
+
+@pytest.mark.asyncio
+async def test_session_archival_serializes_with_messages_and_automation(restart_source_case: RestartRuntimeSourceCase) -> None:
+    from uuid import uuid4
+
+    from httpx import Request
+
+    from app.gateway.credentials import load_or_create_gateway_id
+    from tests.support.api_helpers import with_message_run_operation_id
+    from tests.support.session_navigation.http_operations import (
+        enqueue_navigation_operation,
+        wait_for_navigation_operation,
+    )
+
+    case = restart_source_case
+    gateway_id = load_or_create_gateway_id(case.artifacts_dir / "archive-gateway-id.json")
+    session_id, thread_id, target = await _target(case)
+    root = f"/api/v1/sessions/{session_id}"
+    selection_path = f"{root}/threads/{thread_id}/selection"
+
+    async def session_revision() -> int:
+        response = await case.client.get(selection_path)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]["session_node_revision"]
+
+    async def enqueue_archival(kind: str, revision: int | None = None, *, operation: str | None = None) -> str:
+        snapshot = await case.client.get("/api/v1/session-catalog/snapshot")
+        assert snapshot.status_code == 200, snapshot.text
+        operation = operation or f"op_{uuid4().hex}"
+        response = await case.client.post("/api/v1/session-catalog/operations:enqueue", json={"intents": [{
+            "client_operation_id": operation, "client_sequence": 1, "kind": kind,
+            "base_catalog_revision": snapshot.json()["data"]["catalog_revision"],
+            "target_node_id": session_id, "expected_revision": await session_revision() if revision is None else revision,
+        }]})
+        assert response.status_code == 202, response.text
+        return operation
+
+    async def bind_navigation_actor(request: Request) -> None:
+        # 仅导航模拟代理身份。模型回放继续使用装具的独立后端来源。
+        if request.url.path.startswith("/api/v1/session-catalog/operations"):
+            request.headers.update({"X-BoxTeam-Gateway-Id": gateway_id, "X-BoxTeam-Navigation-Actor": "user:archive-test"})
+
+    case.client.event_hooks["request"].append(bind_navigation_actor)
+
+    async def assert_resource_admission(code: str) -> None:
+        for path, data in (
+            ("/resources/terminals", {}),
+            ("/resources/browsers", {"thread_id": thread_id}),
+            ("/debug/node/configurations", {"thread_id": thread_id, "name": "归档调试准入"}),
+        ):
+            response = await case.client.post(f"/api/v1{path}", json={"session_id": session_id, **data})
+            assert response.status_code == 409 and response.json()["detail"]["code"] == code, response.text
+
+    folder = await submit_navigation_operation(
+        case.client, "create_folder", name="归档会话的子目录", parent_node_id=session_id,
+    )
+    assert folder["state"] == "committed"
+    configuration = _configuration(target)
+    configuration["trigger"].update(type_id="builtin.interval", interval_seconds=3600)
+    task = await _create(case, configuration)
+    call, = await case.plan(session_id, [{"content": "archive-before"}])
+    workspace_id = (await case.client.get("/api/v1/workspace")).json()["data"]["workspace_id"]
+    case.control.arm(call, "model.response_ready")
+    message = with_message_run_operation_id({"message": {"content": "archive-message"}, "run": {"mode": "single_agent", "agent_id": "default"}})
+    active_revision = await session_revision()
+    operation = f"op_{uuid4().hex}"
+    admitted_phase = "archive.stop.admitted"
+    stopped_phase = "navigation.archive.stopped"
+    case.control.arm(session_id, admitted_phase)
+    case.control.arm(operation, stopped_phase)
+    try:
+        accepted = await _post(case, f"{root}/messages", message)
+        await asyncio.to_thread(case.control.acknowledged, call, "model.response_ready")
+        queued = await _send(case, session_id, "archive-queued")
+        assert queued["status"] == "queued"
+        execution = (await case.client.get(f"/api/v1/jobs/control?session_id={session_id}&thread_id={thread_id}")).json()["data"]
+        assert execution["execution_id"]
+        await enqueue_archival("archive_session", active_revision, operation=operation)
+        await asyncio.to_thread(case.control.acknowledged, session_id, admitted_phase)
+        await assert_resource_admission("archive_in_progress")
+        for params in ({}, {"thread_id": thread_id}):
+            snapshot = await case.client.get(f"{root}/pending-requests", params=params)
+            assert snapshot.status_code == 200, snapshot.text
+            assert [item["job_id"] for item in snapshot.json()["data"]["requests"]] == [queued["job_id"]]
+        repeated = await _post(case, f"{root}/messages", message)
+        assert repeated["job_id"] == accepted["job_id"]
+        competing = with_message_run_operation_id({"message": {"content": "archiving-race"}, "run": {"mode": "single_agent", "agent_id": "default"}})
+        rejected = await case.client.post(f"{root}/messages", json=competing)
+        assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "archive_in_progress", rejected.text
+        steer = await case.client.post(f"{root}/threads/{thread_id}/executions/{execution['execution_id']}/steer", json={
+            "operation_id": f"op_{uuid4().hex}", "message": {"content": "归档期间的补充"},
+        })
+        assert steer.status_code == 409 and steer.json()["detail"]["code"] == "archive_in_progress", steer.text
+        address = {"gateway_id": gateway_id, "workspace_id": workspace_id, "session_id": session_id, "thread_id": thread_id}
+        remote = await case.client.post(f"{root}/inter-agent-messages", headers={
+            "X-BoxTeam-Gateway-Id": gateway_id, "X-BoxTeam-Communication-Origin": gateway_id,
+        }, json={"communication_id": f"comm_{uuid4().hex}", "source": address, "target": address,
+                 "payload": {"content": "延迟到达的通信"}, "request_id": "req_archive_communication"})
+        assert remote.status_code == 409 and remote.json()["detail"]["code"] == "archive_in_progress", remote.text
+        case.control.release(session_id, admitted_phase)
+        await asyncio.to_thread(case.control.acknowledged, operation, stopped_phase)
+        dependent = await enqueue_navigation_operation(
+            case.client, "create_folder", name="等待原归档的目录", parent_node_id=folder["created_node_id"],
+        )
+        independent = await submit_navigation_operation(case.client, "create_folder", name="独立的导航操作")
+        assert independent["state"] == "committed"
+        waiting = await case.client.get("/api/v1/session-catalog/operations", params={"operation_id": dependent})
+        assert waiting.json()["data"]["items"][0]["state"] == "queued", waiting.text
+        pending = (await case.client.get(selection_path)).json()["data"]
+        assert pending["session_archive_operation"]["operation_id"] == operation
+        assert pending["session_archive_operation"]["state"] == "running"
+        assert pending["session_archived_at"] is None
+        rejected = await case.client.post(f"{root}/messages", json=competing)
+        assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "archive_in_progress", rejected.text
+    finally:
+        case.control.release(session_id, admitted_phase)
+        case.control.release(call, "model.response_ready")
+    await _job(case, accepted["job_id"], "cancelled")
+    await case.restart(hard=True, while_stopped=lambda: case.control.release(operation, stopped_phase))
+    archived = await wait_for_navigation_operation(case.client, operation)
+    assert archived["state"] == "committed", archived
+    await assert_resource_admission("session_archived")
+    assert (await wait_for_navigation_operation(case.client, dependent))["state"] == "committed"
+    control_path = f"/api/v1/jobs/control?session_id={session_id}&thread_id={thread_id}"
+    control = (await case.client.get(control_path)).json()["data"]
+    assert control["state"] == "paused", control
+    paused = (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]
+    assert paused["lifecycle"] == "paused"
+    assert (await case.client.get(root)).json()["data"]["archived_at"]
+    active_list = (await case.client.get("/api/v1/sessions")).json()["data"]["items"]
+    assert session_id not in {item["session_id"] for item in active_list}
+    archived_list = (await case.client.get("/api/v1/session-catalog/archived")).json()["data"]["items"]
+    assert session_id in {item["node_id"] for item in archived_list}
+    repeated = await _post(case, f"{root}/messages", message)
+    assert repeated["job_id"] == accepted["job_id"]
+    next_message = with_message_run_operation_id({"message": {"content": "archive-after"}, "run": {"mode": "single_agent", "agent_id": "default"}})
+    rejected = await case.client.post(f"{root}/messages", json=next_message)
+    assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "session_archived", rejected.text
+    blocked_resume = await case.client.post(control_path, json={
+        "action": "resume", "expected_execution_id": control["execution_id"],
+    })
+    assert blocked_resume.status_code == 409
+    queue_path = f"{root}/pending-requests"
+    pending = (await case.client.get(queue_path, params={"thread_id": thread_id})).json()["data"]
+    waiting, = pending["requests"]
+    assert waiting["job_id"] == queued["job_id"]
+    for response in (
+        await case.client.delete(queue_path),
+        await case.client.delete(f"{queue_path}/{waiting['message_id']}"),
+        await case.client.post(f"/api/v1/jobs/{queued['job_id']}/control", json={"action": "cancel"}),
+        await case.client.post(f"{root}/stop"),
+    ):
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "session_archived", response.text
+    assert (await case.client.get(queue_path, params={"thread_id": thread_id})).json()["data"]["requests"] == [waiting]
+    resume = await case.client.post(f"{ROOT}/{paused['task_id']}/control", json={"expected_revision": paused["revision"], "action": "resume"})
+    assert resume.status_code == 409 and resume.json()["detail"]["code"] == "session_archived", resume.text
+    stale = await wait_for_navigation_operation(case.client, await enqueue_archival("restore_session", active_revision))
+    assert stale["state"] == "rejected", stale
+    await case.restart(hard=False)
+    rejected = await case.client.post(f"{root}/messages", json=next_message)
+    assert rejected.status_code == 409 and case.call_count(session_id, thread_id) == 1, rejected.text
+    restarted_control = (await case.client.get(control_path)).json()["data"]
+    assert restarted_control["state"] == "paused", restarted_control
+    restored = await wait_for_navigation_operation(case.client, await enqueue_archival("restore_session"))
+    assert restored["state"] == "committed", restored
+    await case.plan(session_id, [{"content": "archive-queued-preserved"}, {"content": "archive-restored"}])
+    sent = await _post(case, f"{root}/messages", next_message)
+    assert sent["status"] == "queued"
+    assert (await case.client.get(control_path)).json()["data"]["state"] == "paused"
+    assert case.call_count(session_id, thread_id) == 1
+    await _post(case, control_path, {"action": "resume", "expected_execution_id": restarted_control["execution_id"]})
+    await _job(case, queued["job_id"])
+    await _job(case, sent["job_id"])
+    assert case.call_count(session_id, thread_id) == 3

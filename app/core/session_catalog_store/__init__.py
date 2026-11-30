@@ -41,12 +41,15 @@ from app.core.session_catalog_store._schema import (
     _FORK_SOURCE_CAPTURES_TABLE_DDL,
     _IDX_CREATION_RECORDS_STATE_DDL,
     _IDX_FORK_RETENTION_SOURCE_DDL,
+    _IDX_NAVIGATION_ARCHIVE_TARGET_DDL,
+    _IDX_NODES_ARCHIVED_DDL,
     _IDX_NODES_PARENT_DDL,
     _IDX_NODES_SESSION_LIST_DDL,
     _IDX_NODES_WORKSPACE_DDL,
     _IDX_SUBTREE_DELETE_STATE_DDL,
     _NAVIGATION_QUEUE_DDLS,
     _NAVIGATION_REVISION_TRIGGER_DDLS,
+    _NODES_ARCHIVE_COLUMN_DDL,
     _NODES_TABLE_DDL,
     _SUBTREE_DELETE_RECORDS_TABLE_DDL,
 )
@@ -133,7 +136,7 @@ class SessionCatalogStore(
         "boxteam.version:session.catalog.sqlite",
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
-    ] = 14
+    ] = 15
 
     def __init__(self, database_path: Path, sessions_root: Path, *, read_only: bool = False) -> None:
         self.database_path = database_path.expanduser().resolve()
@@ -294,6 +297,9 @@ class SessionCatalogStore(
         self._connection.execute("BEGIN IMMEDIATE")
         try:
             self._connection.execute(_NODES_TABLE_DDL)
+            if current == 0:
+                self._connection.execute(_NODES_ARCHIVE_COLUMN_DDL)
+            self._connection.execute(_IDX_NODES_ARCHIVED_DDL)
             self._connection.execute(_IDX_NODES_PARENT_DDL)
             self._connection.execute(_IDX_NODES_WORKSPACE_DDL)
             self._connection.execute(_IDX_NODES_SESSION_LIST_DDL)
@@ -311,6 +317,7 @@ class SessionCatalogStore(
                 self._connection.execute(trigger_ddl)
             for queue_ddl in _NAVIGATION_QUEUE_DDLS:
                 self._connection.execute(queue_ddl)
+            self._connection.execute(_IDX_NAVIGATION_ARCHIVE_TARGET_DDL)
             if current != self.SCHEMA_VERSION:
                 self._connection.execute(
                     f"PRAGMA user_version = {self.SCHEMA_VERSION}"

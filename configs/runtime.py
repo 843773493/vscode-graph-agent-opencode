@@ -10,6 +10,9 @@ from referencing.exceptions import Unresolvable
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.config_sources import parse_stable_config_file, read_stable_config_file
 from app.domain.context_compaction import CompactionPolicy
+from app.services.infrastructure.compaction_policy.models import (
+    parse_trusted_catalog_sources,
+)
 from app.services.infrastructure.config.policy import (
     gateway_config_policy,
     validate_policy_manifest,
@@ -90,7 +93,14 @@ def validate_config_payload(
     definition = f"{domain}Payload" if domain in {"gateway", "workspace"} else None
     _validate_config_schema(config, schema=schema, definition=definition)
     if domain == "workspace":
-        CompactionPolicy.model_validate(config.get("context", {}).get("compaction", {}))
+        CompactionPolicy.from_override(config.get("context", {}).get("compaction", {}).get("apply_fraction"))
+        sources = (
+            config.get("runtime", {})
+            .get("compaction", {})
+            .get("catalog", {})
+            .get("trusted_sources", [])
+        )
+        parse_trusted_catalog_sources(sources)
     return config
 
 

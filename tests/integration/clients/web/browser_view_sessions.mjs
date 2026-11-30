@@ -295,8 +295,10 @@ try {
     return ["completed", "succeeded"].includes(job.status);
   }, "后台任务完成", 60_000);
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(pageA.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible({ timeout: 30_000 });
   await pageB.bringToFront();
   let releaseRead;
@@ -385,8 +387,10 @@ try {
   await pageB.getByRole("button", { name: "搜索会话", exact: true }).click();
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)).toBeVisible();
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toHaveCount(0);
   await expect(pageA.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible();
   const activity = await api(pageB, "/api/v1/session-catalog/events?after=0&limit=100");
   const event = activity.items.find(item => item.session_id === unopenedSessionId);

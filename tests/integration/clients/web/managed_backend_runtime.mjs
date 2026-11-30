@@ -277,7 +277,7 @@ try {
   const row = page.getByTestId(`workspace-node-${gatewayWorkspaceKey({ gatewayId: fixture.gatewayId, workspaceId: fixture.secondaryId })}`);
   await row.waitFor({ state: "visible", timeout: 30_000 });
   await row.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "删除工作区", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移除工作区登记", exact: true }).click();
   await dialog.waitFor({ state: "visible" });
   const deleteText = await dialog.innerText();
   check(deleteText.includes(fixture.secondaryId) && deleteText.includes("最后成员退出"), "删除确认未展示最后成员完整影响");

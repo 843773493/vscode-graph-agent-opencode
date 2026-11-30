@@ -11,9 +11,16 @@ import httpx
 from boxteam_plugin_sdk.request_context import require_current_request_id
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.abstractions.state_conflict import (
+    ARCHIVE_ADMISSION_CODES,
+    SessionArchiveConflictError,
+)
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.auth import get_gateway_local_token
-from app.gateway.federation.errors import FEDERATION_ERROR_CODES
+from app.gateway.federation.errors import (
+    FEDERATION_ERROR_CODES,
+    FEDERATION_TARGET_OWNER_REJECTED,
+)
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
     ResolvedMainTargetBinding,
@@ -128,6 +135,14 @@ class GatewayCommunicationClient:
                     code = detail.get("code") if isinstance(detail, dict) else None
                     if isinstance(code, str) and code in FEDERATION_ERROR_CODES:
                         message += f", code={code}"
+                    if (response.status_code == 409 and code == FEDERATION_TARGET_OWNER_REJECTED
+                            and body.get("operation") in ("send", "reply")):
+                        refusal = detail.get("detail")
+                        target = body["target"]
+                        if isinstance(refusal, dict) and isinstance(target, dict):
+                            business_code, reason = refusal.get("code"), refusal.get("reason")
+                            if isinstance(business_code, str) and business_code in ARCHIVE_ADMISSION_CODES and isinstance(reason, str):
+                                raise SessionArchiveConflictError(business_code, target["session_id"], target["thread_id"], reason)
             logger.error("%s；原始响应=%s", message, response.text[:2000])
             if observation_code is not None:
                 raise RemoteObservationError(observation_code)

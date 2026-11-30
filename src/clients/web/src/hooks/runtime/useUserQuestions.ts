@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { deleteUserQuestion, listUserQuestions, watchUserQuestions,
+import { deleteUserQuestions, listUserQuestions, watchUserQuestions,
   type UserQuestionOwner, type UserQuestionPageDTO, type UserQuestionSummaryDTO } from "../../api/userQuestions";
 import { errorMessage } from "../../utils/errorMessage";
 
@@ -9,7 +9,7 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
   const [page, setPage] = useState<UserQuestionPageDTO>();
   const [loading, setLoading] = useState(false);
   const [reload, setReload] = useState(0);
-  const [removing, setRemoving] = useState<string>();
+  const [removing, setRemoving] = useState(false);
   const lifetime = useRef<AbortController>();
   const pageRequest = useRef<AbortController>();
   const currentPage = useRef(page);
@@ -19,7 +19,7 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
     setSummary(previous => !previous || value.revision >= previous.revision ? value : previous);
   }, []);
   useEffect(() => {
-    setSummary(undefined); setPage(undefined); setRemoving(undefined);
+    setSummary(undefined); setPage(undefined); setRemoving(false);
     if (port === undefined || !workspaceKey || !sessionId || !threadId) return;
     const target = { port, workspaceKey, sessionId, threadId };
     const controller = new AbortController(); lifetime.current = controller;
@@ -54,16 +54,16 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
     } catch (error) { if (!signal.aborted) report(errorMessage(error)); }
     finally { if (!signal.aborted) setLoading(false); }
   };
-  const remove = async (questionId: string) => {
+  const remove = async (questionId?: string) => {
     const signal = lifetime.current?.signal;
     if (!owner || !signal || signal.aborted || removing) return;
-    setRemoving(questionId);
+    setRemoving(true);
     try {
-      const result = await deleteUserQuestion(owner, questionId, signal);
+      const result = await deleteUserQuestions(owner, signal, questionId);
       if (!signal.aborted) acceptSummary(result);
     } catch (error) {
       if (!signal.aborted) { report(errorMessage(error)); setReload(value => value + 1); }
-    } finally { if (!signal.aborted) setRemoving(undefined); }
+    } finally { if (!signal.aborted) setRemoving(false); }
   };
   return { count: summary?.session_id === sessionId && summary?.thread_id === threadId ? summary?.count ?? 0 : 0, items: page?.items ?? [], hasMore: Boolean(page?.next_before),
     loading, removing, loadMore, remove, retry: () => setReload(value => value + 1) };

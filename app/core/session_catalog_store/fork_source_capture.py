@@ -171,6 +171,14 @@ class ForkSourceCaptureMixin:
             row = connection.execute(f"SELECT * FROM fork_source_captures WHERE {field} = ?", (value,)).fetchone()
         return None if row is None else self._fork_capture_from_row(row)
 
+    def get_published_fork_target_capture(self, session_id: str, thread_id: str) -> ForkSourceCaptureRecord | None:
+        with self.read_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM fork_source_captures WHERE target_session_id=? AND target_thread_id=? "
+                "AND state='materialized' AND creation_key IS NOT NULL", (session_id, thread_id),
+            ).fetchone()
+        return None if row is None else self._fork_capture_from_row(row)
+
     def get_fork_export_release(self, copy_operation_id: str) -> tuple[str | None, str | None]:
         """读取目标清理 owner 的本地 delivery 事实，不读取来源。"""
         with self.read_transaction() as connection:

@@ -14,6 +14,9 @@ from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.communication.user_questions import UserQuestionService
+from app.services.business.compaction_policy_catalog_service import (
+    CompactionPolicyCatalogService,
+)
 from app.services.business.context_compaction_service import ContextCompactionService
 from app.services.business.derived_execution_service import DerivedExecutionService
 from app.services.business.message_service import MessageService
@@ -112,6 +115,7 @@ class _AppContainerProtocol(Protocol):
     session_turn_replay_service: SessionTurnReplayService
     session_turn_history_service: SessionTurnHistoryService
     context_compaction_service: ContextCompactionService
+    compaction_policy_catalog_service: CompactionPolicyCatalogService
     derived_execution_service: DerivedExecutionService
     session_changes_service: SessionChangesService
     session_information_service: SessionInformationService
@@ -332,6 +336,17 @@ def get_session_context_query_service(request: Request) -> SessionContextQuerySe
 
 def get_context_compaction_service(request: Request) -> ContextCompactionService:
     return _require_service(request, "context_compaction_service", ContextCompactionService, "ContextCompactionService 尚未在应用启动阶段初始化")
+
+
+def get_compaction_policy_catalog_service(
+    request: Request,
+) -> CompactionPolicyCatalogService:
+    return _require_service(
+        request,
+        "compaction_policy_catalog_service",
+        CompactionPolicyCatalogService,
+        "CompactionPolicyCatalogService 尚未在应用启动阶段初始化",
+    )
 
 
 def get_derived_execution_service(request: Request) -> DerivedExecutionService:

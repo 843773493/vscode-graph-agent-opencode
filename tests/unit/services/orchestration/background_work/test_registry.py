@@ -166,7 +166,7 @@ def session_stop_factory(background_case):
         path_resolver=resolver, creation_service=get_session_creation_service(store.sessions_dir))
     defaults = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")["settings"]["workspace"]["runtime"]["session_stop"]
 
-    async def run_control(_session_id, operation, *, deadline):
+    async def run_control(_session_id, operation, *, thread_id, deadline):
         return await operation()
 
     def build(registry, *, interrupt_action=None, stop_action=None):

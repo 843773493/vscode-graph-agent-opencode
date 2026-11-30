@@ -9,10 +9,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.session_read import SessionThreadReaderProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.api.deps import (
     get_artifact_service,
     get_job_service,
     get_session_orchestrator,
+    get_session_service,
     get_session_stop_service,
     get_tool_approval_service,
     verify_local_token,
@@ -24,6 +27,7 @@ from app.api.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.artifact import ArtifactDTO
 from app.schemas.internal_v2.common import APIResponse, ControlAction
@@ -62,7 +66,11 @@ async def execution_events(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[JobServiceProtocol, Depends(get_job_service)],
     orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
+    sessions: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
 ):
+    async with sessions.session_read_admission(session_id):
+        await sessions.resolve_thread(session_id, thread_id)
+
     async def events():
         previous_control = previous_pending = None
         async with aclosing(stream_events_with_heartbeat(
@@ -73,7 +81,8 @@ async def execution_events(
                 if isinstance(control, str):
                     yield control
                     continue
-                pending = await service.list_pending(session_id, thread_id=thread_id)
+                async with sessions.session_read_admission(session_id):
+                    pending = await service.list_pending(session_id, thread_id=thread_id)
                 if previous_control is not None:
                     pending_operations = {item.operation_id for item in control.pending_steers}
                     for item in previous_control.pending_steers:
@@ -163,7 +172,7 @@ async def control_execution(
         result = await controls.control_execution(session_id, thread_id, payload)
     except ValidationError:
         raise
-    except ValueError as error:
+    except (ValueError, SessionArchiveConflictError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
@@ -265,6 +274,8 @@ async def control_job(
         result = await job_service.control(job_id, payload)
     except ValidationError:
         raise
+    except (SessionArchiveConflictError, SessionDeletionPendingError) as error:
+        raise state_conflict_http_error(error) from error
     except (ValueError, JobControlRuntimeError) as error:
         raise _job_control_http_error(job_id, payload, error) from error
     return APIResponse(data=result, request_id=request_id)

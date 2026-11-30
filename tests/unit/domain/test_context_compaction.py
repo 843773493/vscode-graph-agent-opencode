@@ -46,6 +46,19 @@ def test_capacity_is_frozen():
         capacity.context_window = 200000
 
 
+@pytest.mark.parametrize("apply,prepare", [(None, 0.8), (0.6, 0.58), (0.8, 0.78), (0.99, 0.8)])
+def test_optional_apply_override_preserves_internal_threshold_order(apply, prepare):
+    policy = CompactionPolicy.from_override(apply)
+    assert policy.prepare_fraction == prepare
+    assert policy.target_fraction < policy.prepare_fraction < policy.apply_fraction
+
+
+@pytest.mark.parametrize("apply", [0.59, 1, True])
+def test_apply_override_rejects_out_of_contract_values(apply):
+    with pytest.raises(ValueError):
+        CompactionPolicy.from_override(apply)
+
+
 @pytest.mark.parametrize("tokens,automatic,expected", [
     (79, True, "continue"), (80, True, "prepare"), (89, True, "prepare"), (90, True, "compact"),
     (90, False, "continue"), (101, False, "cannot_fit"), (101, True, "compact"),

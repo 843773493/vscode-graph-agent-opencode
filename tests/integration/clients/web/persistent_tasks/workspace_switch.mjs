@@ -44,7 +44,8 @@ try {
       const response = page.waitForResponse((entry) => entry.request().method() === "POST"
         && new URL(entry.url()).pathname === `/api/gateway/workspaces/${owner.workspaceId}/activate`
         && entry.request().headers()["x-boxteam-target-gateway-id"] === owner.gatewayId);
-      await row.locator(".workspace-label").click();
+      await page.evaluate(target => globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", target),
+        { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId });
       assert.equal((await response).status(), 200);
     }
     await expect(row).toHaveAttribute("aria-current", "location");

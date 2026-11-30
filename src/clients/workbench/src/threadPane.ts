@@ -2,8 +2,12 @@ import { AbstractEditorWithViewState } from '../upstream/src/vs/workbench/browse
 import { ITextResourceConfigurationService } from '../upstream/src/vs/editor/common/services/textResourceConfiguration.js';
 import { URI } from '../upstream/src/vs/base/common/uri.js';
 import { t } from '../../shared/core/i18n/index.js';
-import { getSession, listChildThreads } from '../../web/src/api.js';
+import { listThreadDirectory } from '../../web/src/api/session/sessions.js';
+import { IActionWidgetService } from '../upstream/src/vs/platform/actionWidget/browser/actionWidget.js';
+import { ActionListItemKind, type IActionListItem } from '../upstream/src/vs/platform/actionWidget/browser/actionList.js';
+import { DisposableStore } from '../upstream/src/vs/base/common/lifecycle.js';
 import { IQuickInputService, type IQuickPickItem } from '../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { Codicon } from '../upstream/src/vs/base/common/codicons.js';
 import { CancellationTokenSource } from '../upstream/src/vs/base/common/cancellation.js';
 import { onGatewayTokenInvalidated } from '../../web/src/api/http.js';
 import { IEditorGroup, IEditorGroupsService } from '../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
@@ -20,7 +24,7 @@ import { toAction } from '../upstream/src/vs/base/common/actions.js';
 import { CancellationToken } from '../upstream/src/vs/base/common/cancellation.js';
 import { EditorInput } from '../upstream/src/vs/workbench/common/editor/editorInput.js';
 import { IEditorOptions } from '../upstream/src/vs/platform/editor/common/editor.js';
-import { createEditorOpenError, IEditorOpenContext, IEditorPaneSelection, IEditorPaneSelectionChangeEvent, IEditorPaneWithSelection, EditorPaneSelectionChangeReason, EditorPaneSelectionCompareResult } from '../upstream/src/vs/workbench/common/editor.js';
+import { createEditorOpenError, IEditorOpenContext, IEditorPaneSelection, IEditorPaneSelectionChangeEvent, IEditorPaneWithSelection, EditorPaneSelectionChangeReason, EditorPaneSelectionCompareResult, EditorsOrder } from '../upstream/src/vs/workbench/common/editor.js';
 import { Emitter } from '../upstream/src/vs/base/common/event.js';
 import { equals } from '../upstream/src/vs/base/common/objects.js';
 import { ThreadInput, UnavailableThreadInput } from './threadInput.js';
@@ -111,6 +115,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     @INotificationService private readonly notifications: INotificationService,
     @ICommandService private readonly commands: ICommandService,
     @IQuickInputService private readonly quickInput: IQuickInputService,
+    @IActionWidgetService private readonly actionWidget: IActionWidgetService,
   ) { super(ThreadPane.ID, group, 'threadViewState', telemetry, instantiation, storage, configuration, themes, editors, groups); }
 
   protected override createEditor(parent: HTMLElement): void {
@@ -137,33 +142,125 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     this.root.dataset.workspaceId = input.owner.workspaceId;
     this.conversation = new ChatSurface(this.root, input, this.editorService, this.isVisible(), (path, anchor) => showFileOpenMenu(path, anchor, input.owner,
       this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
-      () => this.chooseThread(input), this.onSelectionChange, options?.boxteamSession);
+      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession);
     this.applyLocation({ ...options, viewState });
   }
-  private async chooseThread(input: ThreadInput): Promise<void> {
-    const owner = { ...input.owner };
-    type ThreadPick = IQuickPickItem & { threadId: string; title: string };
-    const items = Promise.all([getSession(0, owner.sessionId, owner.workspaceKey), listChildThreads(0, owner.sessionId, owner.workspaceKey)])
-      .then(([session, children]): ThreadPick[] => {
-        if (!session.thread_id || session.session_id !== owner.sessionId || session.workspace_id !== owner.workspaceId) {
-          throw new Error(t('workbench.session.mainThreadOwnerMismatch'));
+  openThreadQuickPick(): void {
+    if (this.current) this.chooseThread(this.current);
+  }
+
+  private chooseThread(input: ThreadInput, anchor?: HTMLElement, browse?: () => void): void {
+    const { owner } = input;
+    const recent = [...new Set(this.group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE)
+      .filter((editor): editor is ThreadInput => editor instanceof ThreadInput
+        && editor.owner.gatewayId === owner.gatewayId && editor.owner.workspaceId === owner.workspaceId
+        && editor.owner.sessionId === owner.sessionId)
+      .map(editor => editor.owner.threadId))].slice(0, 6);
+    type Choice = { id: string; action: 'open' | 'browse' | 'more' | 'retry'; title?: string };
+    type Row = IActionListItem<Choice>;
+    const lifetime = new CancellationTokenSource();
+    let query = '';
+    let cursor: string | undefined;
+    let items: Row[] = [];
+    let read: AbortController | undefined;
+    const action = (kind: Choice['action'], label: string, description?: string): Row => ({
+      kind: ActionListItemKind.Action, label, description, filterText: query, item: { id: ':' + kind, action: kind },
+    });
+    const status = (label: string): Row => ({ kind: ActionListItemKind.Action, label, disabled: true, hideIcon: true, filterText: query });
+    const load = async (value: string, token: CancellationToken, next?: string): Promise<Row[]> => {
+      read?.abort();
+      const request = new AbortController();
+      read = request;
+      query = value;
+      if (!next) { items = []; cursor = undefined; }
+      const release = token.onCancellationRequested(() => request.abort());
+      try {
+        const page = await listThreadDirectory(0, owner.workspaceKey, owner.sessionId, {
+          query: value, cursor: next, recent: value || next ? [] : recent, signal: request.signal,
+        });
+        if (request.signal.aborted) return [];
+        const picked = new Set(items.map(item => item.item?.id));
+        for (const thread of [...page.recent, ...page.items]) {
+          if (picked.has(thread.thread_id)) continue;
+          picked.add(thread.thread_id);
+          items.push({ kind: ActionListItemKind.Action, label: thread.kind === 'main' ? t('child.main') : thread.title,
+            description: thread.kind === 'main' ? thread.title : thread.thread_id, filterText: value,
+            tooltip: thread.thread_id, item: { id: thread.thread_id, action: 'open', title: thread.title },
+            group: { title: '', icon: thread.thread_id === owner.threadId ? Codicon.check : Codicon.blank } });
         }
-        return [
-        { label: t('child.main'), description: session.title, detail: session.thread_id ?? undefined,
-          threadId: session.thread_id, title: session.title, picked: owner.threadId === session.thread_id },
-        ...children.items.map(thread => ({ label: thread.title ?? thread.thread_id, description: thread.subagent_type ?? thread.role ?? '',
-          detail: thread.thread_id, threadId: thread.thread_id, title: thread.title ?? thread.thread_id, picked: owner.threadId === thread.thread_id })),
-      ]; });
-    // setInput 的令牌在加载结束后就被上游取消；选择器必须拥有自己的生命周期。
-    const cancellation = new CancellationTokenSource();
-    const editorListener = this.editorService.onDidActiveEditorChange(() => cancellation.cancel());
-    const releaseCredential = onGatewayTokenInvalidated(0, () => cancellation.cancel());
-    try {
-      const selected = await this.quickInput.pick(items, { title: t('thread.host.selectThread'), matchOnDescription: true,
-        matchOnDetail: true, placeHolder: t('thread.host.selectThreadHint') }, cancellation.token);
-      if (!selected || cancellation.token.isCancellationRequested || this.current !== input) return;
-      await this.editorService.openEditor(new ThreadInput({ ...owner, threadId: selected.threadId, title: selected.title }), { pinned: true }, this.group);
-    } finally { editorListener.dispose(); releaseCredential(); cancellation.dispose(); }
+        cursor = page.cursor;
+        return [...(items.length ? items : [status(t('thread.archive.noMatches'))]),
+          ...(cursor ? [action('more', t('thread.archive.more'))] : []),
+          ...(browse ? [action('browse', t('thread.archive.browseThreads'))] : [])];
+      } catch (error) {
+        if (request.signal.aborted) return [];
+        return [status(error instanceof Error ? error.message : String(error)),
+          action('retry', t('thread.archive.retry')), ...(browse ? [action('browse', t('thread.archive.browseThreads'))] : [])];
+      } finally { release.dispose(); }
+    };
+    const picker = anchor ? undefined : this.quickInput.createQuickPick<IQuickPickItem & { choice: Choice }>();
+    const close = () => picker ? picker.hide() : this.actionWidget.hide();
+    const bindings = new DisposableStore();
+    const releaseCredential = onGatewayTokenInvalidated(0, close);
+    bindings.add(this.editorService.onDidActiveEditorChange(close));
+    const finish = () => {
+      lifetime.dispose(true); read?.abort(); bindings.dispose(); releaseCredential();
+      picker?.dispose();
+      if (anchor?.isConnected) anchor.focus();
+    };
+    const choose = (choice: Choice) => {
+      if (choice.action === 'more' || choice.action === 'retry') {
+        refresh(query, choice.action === 'more' ? cursor : undefined);
+        return;
+      }
+      const selected = choice.action === 'open' ? items.find(row => row.item?.id === choice.id)?.item : choice;
+      if (!selected) return;
+      close();
+      if (this.current !== input) return;
+      if (selected.action === 'browse') browse?.();
+      else void this.editorService.openEditor(new ThreadInput({ ...owner, threadId: selected.id, title: selected.title! }),
+        { pinned: true }, this.group).catch(error => this.notifications.error(error));
+    };
+    const refresh = (value: string, next?: string) => {
+      const pending = load(value, lifetime.token, next);
+      if (picker) picker.busy = true;
+      const activeRead = read;
+      void pending.then(rows => {
+        if (!lifetime.token.isCancellationRequested && read === activeRead && rows.length > 0) {
+          if (picker) {
+            picker.busy = false;
+            picker.validationMessage = rows.find(row => row.disabled)?.label;
+            picker.items = rows.flatMap(row => row.item ? [{
+              choice: row.item, label: row.label ?? '', description: typeof row.description === 'string' ? row.description : undefined,
+              alwaysShow: true,
+            }] : []);
+          } else this.actionWidget.updateItems(rows, undefined, { preserveScrollPosition: Boolean(next) });
+        }
+      });
+    };
+    if (picker) {
+      picker.title = t('thread.host.selectThread');
+      picker.placeholder = t('thread.host.selectThreadHint');
+      picker.sortByLabel = false;
+      bindings.add(picker.onDidHide(finish));
+      bindings.add(picker.onDidChangeValue(value => refresh(value)));
+      bindings.add(picker.onDidAccept(() => {
+        const selected = picker.selectedItems[0];
+        if (selected) choose(selected.choice);
+      }));
+      picker.show();
+    } else if (anchor) {
+      const width = Math.min(340, anchor.ownerDocument.documentElement.clientWidth - 24);
+      this.actionWidget.show('boxteam-thread-picker', false, [status(t('thread.archive.loading'))], {
+        onFilter: (value, token) => load(value, token),
+        onSelect: choose,
+        onHide: finish,
+      }, anchor, undefined, undefined, { getWidgetAriaLabel: () => t('thread.host.selectThread') }, {
+        showFilter: true, filterAsCombobox: true, filterPlaceholder: t('thread.host.selectThreadHint'),
+        focusFilterOnOpen: true, minWidth: width, maxWidth: width, maxVisibleItems: 10, multipleSelectionSupport: false,
+      });
+    }
+    refresh('');
   }
   override setOptions(options: ThreadEditorOptions | undefined): void {
     super.setOptions(options);

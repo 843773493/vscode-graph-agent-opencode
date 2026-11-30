@@ -25,10 +25,12 @@ export function isUnsettledTeamTask(task: ChildThreadList["teams"][number]["task
 }
 
 export default function ChildThreadTeamCard({
-  team, threads, loadMembershipChanges, onTaskControl, onTaskSteer, submissionScope,
+  team, threads, availableMembers, onAddMember, loadMembershipChanges, onTaskControl, onTaskSteer, submissionScope,
 }: ChildThreadTeamActions & {
   team: ChildThreadList["teams"][number];
   threads: ChildThreadSummary[];
+  availableMembers: ChildThreadSummary[];
+  onAddMember?: (threadId: string) => Promise<void>;
 }) {
   const recoveryThreads = new Set(team.tasks.map(task => task.assignee_thread_id));
   return (
@@ -40,6 +42,7 @@ export default function ChildThreadTeamCard({
           {member.role} · {member.work_mode === "read_only" ? t("child.readOnly") : t("child.writable")} · {member.thread_id}
         </div>
       ))}
+      {onAddMember ? <TeamMemberPicker threads={availableMembers} onAdd={onAddMember} /> : null}
       {team.tasks.map((task) => (
         <div key={task.task_id} tabIndex={-1} className="child-thread-runtime" data-team-task-id={task.task_id} data-team-task-status={task.status} data-team-execution-state={task.execution_state || undefined}>
           <strong>{task.title}</strong> · {{ queued: t("child.queued"), in_progress: t("child.inProgress"), blocked: t("child.blocked"), completed: t("child.completed"), failed: t("child.failed"), cancelled: t("child.cancelled") }[task.status as "queued" | "in_progress" | "blocked" | "completed" | "failed" | "cancelled"]}
@@ -64,6 +67,48 @@ export default function ChildThreadTeamCard({
       {loadMembershipChanges ? <TeamMembershipHistory team={team} threads={threads} load={loadMembershipChanges} /> : null}
     </article>
   );
+}
+
+function TeamMemberPicker({ threads, onAdd }: {
+  threads: ChildThreadSummary[];
+  onAdd: (threadId: string) => Promise<void>;
+}) {
+  const [selection, setSelection] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (selection === null) return <button type="button" className="child-thread-report-link"
+    onClick={() => setSelection("")}>{t("child.addTeamMember")}</button>;
+  const selected = threads.find(thread => thread.thread_id === selection);
+  async function submit(threadId: string) {
+    setPending(true);
+    setFailure(null);
+    try {
+      await onAdd(threadId);
+      setSelection(null);
+    } catch (error: unknown) {
+      setFailure(t("child.addTeamMemberFailed", errorMessage(error)));
+    } finally {
+      setPending(false);
+    }
+  }
+  return <form className="child-thread-team-picker" onSubmit={event => {
+    event.preventDefault();
+    if (selected && !pending) void submit(selected.thread_id);
+  }}>
+    {threads.length ? <>
+      <select className="child-thread-team-control" autoFocus aria-label={t("child.selectTeamMember")}
+        value={selected?.thread_id ?? ""} disabled={pending} onChange={event => setSelection(event.target.value)}>
+        <option value="" disabled>{t("child.selectTeamMember")}</option>
+        {threads.map(thread => <option key={thread.thread_id} value={thread.thread_id}>{thread.title ?? thread.thread_id}</option>)}
+      </select>
+      <button type="submit" className="child-thread-report-link" disabled={pending || !selected}>{t("child.addTeamMember")}</button>
+    </> : <span>{t("child.noTeamMemberCandidates")}</span>}
+    <button type="button" className="child-thread-report-link" disabled={pending} onClick={() => {
+      setSelection(null);
+      setFailure(null);
+    }}>{t("dialogs.cancel")}</button>
+    {failure ? <div role="alert" className="failure-summary">{failure}</div> : null}
+  </form>;
 }
 
 const taskExecutionLabels: Record<string, "child.queued" | "child.status.running" | "child.teamPaused" | "child.teamExecutionFinished"> = {

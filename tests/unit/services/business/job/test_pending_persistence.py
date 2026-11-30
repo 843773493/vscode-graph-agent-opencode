@@ -24,9 +24,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.orchestration.execution_queue import ExecutionQueueService
-from tests.support.job_thread_fixture import (
-    job_fixture_thread_id,
-)
 from tests.support.message_service import build_message_service
 
 
@@ -95,7 +92,7 @@ async def _assert_delete_waits_for_preparation(service: JobService, session_id: 
     deletion = asyncio.create_task(service.run_session_control_operation(session_id, delete_storage, deadline=asyncio.get_running_loop().time() + 30))
     try:
         async def closed() -> None:
-            while session_id not in service._closed_sessions:
+            while (session_id, None) not in service._closed_scopes:
                 if deletion.done():
                     await deletion
                 await asyncio.sleep(0)
@@ -103,11 +100,11 @@ async def _assert_delete_waits_for_preparation(service: JobService, session_id: 
         await asyncio.wait_for(closed(), timeout=3)
         assert not deletion.done()
         assert not entered.is_set()
-        assert service._session_preparations[session_id] > 0
+        assert service.has_session_preparation(session_id)
     finally:
         deletion.cancel()
         await asyncio.gather(deletion, return_exceptions=True)
-    assert session_id not in service._closed_sessions
+    assert (session_id, None) not in service._closed_scopes
 
 
 def _request(
@@ -184,21 +181,25 @@ async def test_loaded_queue_reuses_input_and_still_checks_job_identity(
     monkeypatch.setattr(store, "_input_reader", read)
     try:
         await service.start_restored_executions()
-        initial = await service.list_pending(session_id)
         assert reads == [request.message_id for request in requests]
+        reads.clear()
+        initial = await service.list_pending(session_id)
+        assert reads == ["msg_2"]
         jobs = dict(service._jobs)
         queued = jobs[requests[1].job_id]
         reads.clear()
         if conflicting_identity:
             queued.message_id = "different-message"
             with pytest.raises(RuntimeError, match="identity 冲突"):
-                await service.list_pending(session_id)
+                await service._refresh_pending(session_id)
         else:
+            await service._refresh_pending(session_id)
+            assert reads == []
             refreshed = await service.list_pending(session_id)
             assert refreshed.active_job_id == initial.active_job_id == requests[0].job_id
             assert [request.message_id for request in refreshed.requests] == [requests[1].message_id]
             assert all(service._jobs[key] is job for key, job in jobs.items())
-        assert reads == []
+            assert reads == ["msg_2"]
     finally:
         for job in service._jobs.values():
             if job.queue_claim is not None:
@@ -244,7 +245,7 @@ async def test_job_service_restores_only_messages_still_in_queue(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entrypoint", ["list_pending", "start_restored_executions", "notify_execution_boundary"])
+@pytest.mark.parametrize("entrypoint", ["refresh_pending", "start_restored_executions", "notify_execution_boundary"])
 async def test_cancelled_pending_restore_settles_worker_before_session_delete(
     entrypoint: str,
     tmp_path: Path,
@@ -275,8 +276,8 @@ async def test_cancelled_pending_restore_settles_worker_before_session_delete(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(pending_input_owner, "accepted_job_message", blocked_snapshot)
-    if entrypoint == "list_pending":
-        operation = service.list_pending(session_id)
+    if entrypoint == "refresh_pending":
+        operation = service._refresh_pending(session_id)
     elif entrypoint == "start_restored_executions":
         operation = service.start_restored_executions()
     else:
@@ -341,7 +342,7 @@ async def test_cancelled_restore_finishes_queue_persistence_and_launch(
         if persist_stage == "load_projection":
             reached.set()
             await release.wait()
-        await original_load(*args, **kwargs)
+        return await original_load(*args, **kwargs)
 
     monkeypatch.setattr(service, "_dispatch_next_queued_execution", blocked_dispatch)
     monkeypatch.setattr(service, "_load_pending_records", blocked_load)
@@ -423,7 +424,7 @@ async def test_closed_admission_allows_existing_pending_restore_but_rejects_new_
     session_id = "ses_019c018e721e70b38f769ca61010e13a"
     sessions_dir = tmp_path / "sessions"
     session_bundle_factory(sessions_dir, session_id)
-    record = request_factory(session_id, job_id="job_restore", message_id="msg_restore", sequence=1)
+    request_factory(session_id, job_id="job_restore", message_id="msg_restore", sequence=1)
     service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
     thread_id = pending_input_owner._resolve_main_thread_id(session_id)
 
@@ -445,8 +446,7 @@ async def test_closed_admission_allows_existing_pending_restore_but_rejects_new_
         )
         assert [item.job_id for item in snapshot.requests] == ["job_restore"]
 
-    with pytest.raises(JobAdmissionClosedError):
-        await service.list_pending(session_id)
+    assert [item.job_id for item in (await service.list_pending(session_id)).requests] == ["job_restore"]
     with pytest.raises(JobAdmissionClosedError):
         await service.start_job(
             session_id,
@@ -707,7 +707,7 @@ async def test_restore_retries_hard_error_without_reloading_fifo(
     save_count = save_calls
     assert (await service.list_pending(session_id)).active_job_id == records[0].job_id
     assert started == [records[0].job_id]
-    assert save_calls > save_count
+    assert save_calls == save_count
     assert service._jobs[records[0].job_id].queue_record.claim_generation == 1
 
 

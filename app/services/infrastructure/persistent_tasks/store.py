@@ -156,6 +156,10 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
                 parameters + (session_id, session_id, self.workspace_id),
             )}
 
+    def has_creation_key(self, key: str) -> bool:
+        with closing(self._store.connection()) as connection:
+            return connection.execute("SELECT 1 FROM persistent_tasks WHERE creation_key=?", (key,)).fetchone() is not None
+
     def create(self, request: PersistentTaskCreateRequest, now: datetime, *, source_cursor: int | None = None) -> PersistentTaskDTO:
         payload = request.model_dump(mode="json")
         if request.configuration.token_budget is None:

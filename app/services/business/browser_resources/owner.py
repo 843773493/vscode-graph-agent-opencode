@@ -60,9 +60,9 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
         self, *, session_id: str, thread_id: str | None, holder_id: str,
         operation_id: str, created_by_turn_id: str | None = None,
     ) -> AsyncIterator[BrowserOperations]:
-        await self.recover(())
         async with AsyncExitStack() as admission:
             ref = await admission.enter_async_context(self.admit_thread(session_id, thread_id))
+            await self.recover(())
             async with BrowserOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,
             ) as operations:
@@ -79,9 +79,9 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
             budget = timeout(OPERATION_ADMISSION_WAIT_SECONDS)
             try:
                 async with budget:
-                    await self.recover((resource_id,))
                     if thread is not None:
                         await access.enter_async_context(self.admit_thread(thread.session_id, thread.thread_id))
+                    await self.recover((resource_id,))
                     await access.enter_async_context(self._resource_lock(resource_id))
                     record = self._require_owned_resource_record(resource_id)
                     self._verified(record)

@@ -1,4 +1,4 @@
-"""异步留言的有界读取、逐条删除与轻量事件失效通知。"""
+"""异步留言的有界读取、删除与轻量事件失效通知。"""
 
 from typing import Annotated
 
@@ -50,6 +50,18 @@ async def delete_question(session_id: CanonicalSessionId, thread_id: CanonicalTh
                           request_id: Annotated[str, Depends(get_request_id)], service: Annotated[UserQuestionService, Depends(get_user_question_service)]):
     try:
         summary = await service.delete(session_id, thread_id, question_id)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=summary, request_id=request_id)
+
+
+@router.delete("", response_model=APIResponse[UserQuestionSummaryDTO])
+async def clear_questions(session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+                          request_id: Annotated[str, Depends(get_request_id)], service: Annotated[UserQuestionService, Depends(get_user_question_service)]):
+    try:
+        summary = await service.delete(session_id, thread_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:

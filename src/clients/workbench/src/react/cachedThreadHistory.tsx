@@ -23,7 +23,7 @@ export function CachedThreadHistory({ owner, timeline, error, onRetry }: {
         loadingOlderMessages={false} historyLoading projectionState="ready" historyError={null}
         onLoadAroundTurn={cachedOnly} onLoadNewerMessages={cachedOnly} onLoadLatestMessages={cachedOnly} onLoadOlderMessages={cachedOnly}
         onLoadTurnDetails={cachedOnly} onLoadAgentStateMessageRawContent={unavailable}
-        onRetryHistory={onRetry} onReplayTurn={unavailable} />
+        onRetryHistory={onRetry} />
     </fieldset>
     <ThreadStatusBar conversations={conversations} timeline={timeline} activeJobId={null} active
       syncError={error} />

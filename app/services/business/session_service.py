@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import (
     AsyncExitStack,
@@ -11,9 +14,14 @@ from contextlib import (
 from datetime import datetime
 from typing import ClassVar
 
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
+
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_context import ForkTargetAgentUnavailableError
-from app.abstractions.state_conflict import ClientStateConflictError
+from app.abstractions.state_conflict import (
+    ClientStateConflictError,
+    SessionArchiveConflictError,
+)
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.core.exceptions import NotFoundError
 from app.core.failures import failure_detail
@@ -31,13 +39,18 @@ from app.core.session_catalog_store.contracts import (
     SessionKind,
 )
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore, ThreadGraphBindingRecord
+from app.core.session_control_store import (
+    SessionControlStore,
+    ThreadCreationRecord,
+    ThreadGraphBindingRecord,
+)
 from app.core.session_control_store.contracts import (
     ThreadSelection,
     ThreadSelectionChangedError,
 )
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
+    ThreadDirectoryScope,
     ThreadNameRow,
     read_thread_name_page,
 )
@@ -49,10 +62,16 @@ from app.core.session_lifecycle_gate import (
     SessionOperationLease,
 )
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.thread_creation import settle_thread_creations
+from app.core.trace_middleware import (
+    require_current_gateway_id,
+    require_current_navigation_actor,
+)
 from app.core.workspace_identity import validate_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.common import CursorPage
 from app.schemas.internal_v2.session import (
+    ArchiveOperationDTO,
     ChildThreadListDTO,
     ChildThreadSummaryDTO,
     SessionControlResultDTO,
@@ -60,11 +79,14 @@ from app.schemas.internal_v2.session import (
     SessionCreateRequest,
     SessionDTO,
     SessionListResultDTO,
+    ThreadArchiveRequest,
+    ThreadArchiveResultDTO,
     ThreadSelectionDTO,
     ThreadSelectionUpdateRequest,
     TitleSource,
 )
 from app.schemas.internal_v2.trace import TraceEventDTO
+from app.services.business.archive_stop import wait_for_archive_stop
 from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
@@ -101,6 +123,10 @@ class SessionService:
         self._session_lifecycle_gate = SessionLifecycleGate(path_resolver.sessions_root)
         self._path_resolver.initialize()
         self._job_service: JobServiceProtocol | None = None
+        self._archive_stop: Callable[[str, str | None], Awaitable[None]] | None = None
+        self._archive_fork_abort: Callable[[str, ThreadCreationRecord], Awaitable[bool]] | None = None
+        self._thread_archives = LifetimeScope(f"thread-archives:{workspace_id}")
+        self._thread_archive_tasks: set[tuple[str, int]] = set()
         self._creation_operations = KeyLockPool()
         self._change_listeners: list[Callable[[str, str], None]] = []
 
@@ -117,6 +143,28 @@ class SessionService:
 
     def bind_job_service(self, job_service: JobServiceProtocol) -> None:
         self._job_service = job_service
+
+    def bind_archive_stop(
+        self, stop: Callable[[str, str | None], Awaitable[None]],
+        fork_abort: Callable[[str, ThreadCreationRecord], Awaitable[bool]],
+    ) -> None:
+        self._archive_stop = stop
+        self._archive_fork_abort = fork_abort
+
+    async def stop_for_archive(self, session_id: str, thread_id: str | None) -> None:
+        if self._archive_stop is None:
+            raise RuntimeError("归档未绑定会话停止 owner")
+        async with self.session_write_admission(session_id):
+            session_dir = self._path_resolver.resolve_session_node(session_id)
+            with closing(SessionControlStore(session_dir / CONTROL_DATABASE_NAME)) as control:
+                control.cancel_pending_initial_executions(thread_id)
+        await self._archive_stop(session_id, thread_id)
+        with closing(SessionControlStore(session_dir / CONTROL_DATABASE_NAME)) as control:
+            await settle_thread_creations(
+                control=control, session_id=session_id, session_dir=session_dir,
+                sessions_root=self._path_resolver.sessions_root, session_gate=self._session_lifecycle_gate,
+                reason="archive_in_progress", thread_id=thread_id, fork_abort=self._archive_fork_abort,
+            )
 
     def _notify_changed(self, action: str, session_id: str) -> None:
         for listener in tuple(self._change_listeners):
@@ -141,14 +189,15 @@ class SessionService:
             )
 
     @staticmethod
-    def _assert_session_node_active(node: SessionCatalogNodeProjection) -> None:
-        if node.kind != "session":
+    def _assert_session_node_active(node: SessionCatalogNodeProjection) -> SessionCatalogSessionProjection:
+        if not isinstance(node, SessionCatalogSessionProjection):
             raise NotFoundError(f"Session {node.node_id} not found")
         if node.state != "active":
             raise SessionDeletionPendingError(
                 "session_deletion_pending: catalog owner 正在删除，"
                 f"拒绝新业务准入: session_id={node.node_id!r}, state={node.state!r}"
             )
+        return node
 
     def assert_session_active(self, session_id: str) -> None:
         """拒绝删除中的 owner 进入新业务准入，目录与清理读取仍可见。"""
@@ -157,6 +206,49 @@ class SessionService:
         except KeyError as error:
             raise NotFoundError(f"Session {session_id} not found") from error
         self._assert_session_node_active(node)
+
+    def assert_new_work(
+        self, session_id: str, thread_id: str | None = None,
+    ) -> None:
+        """持原写准入调用，避免归档在校验与持久接收之间提交。"""
+        self._assert_new_work(self._path_resolver.get_node(session_id), thread_id)
+
+    def _assert_new_work(self, node: SessionCatalogNodeProjection, thread_id: str | None) -> None:
+        node = self._assert_session_node_active(node)
+        session_id = node.node_id
+        self._path_resolver.catalog_store.require_session_archive_open(session_id, node.archived_at, thread_id)
+        if thread_id is not None:
+            path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+            with closing(SessionControlStore(path, read_only=True)) as control:
+                control.require_thread_archive_open(session_id, thread_id)
+
+    @asynccontextmanager
+    async def automation_admission(
+        self, targets: set[tuple[str, str]],
+    ) -> AsyncIterator[None]:
+        async with self._navigation_topology_gate.shared():
+            for session_id, thread_id in sorted(targets):
+                self.assert_new_work(session_id, thread_id)
+            yield
+
+    def assert_stop_scope_open(self, session_id: str, thread_id: str | None) -> None:
+        self.assert_new_work(session_id, thread_id)
+        if thread_id is None:
+            path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+            with closing(SessionControlStore(path, read_only=True)) as control:
+                protected = control.protected_child_thread()
+            if protected is not None:
+                child, archived = protected
+                if archived:
+                    raise SessionArchiveConflictError("thread_archived", session_id, child, "停止范围包含已归档的 Thread")
+                raise SessionArchiveConflictError("archive_in_progress", session_id, child, "停止范围包含正在归档的 Thread")
+
+    @asynccontextmanager
+    async def archive_admission(self, session_id: str) -> AsyncIterator[None]:
+        """归档登记及提交共用原新工作准入的跨进程边界。"""
+        async with self._navigation_topology_gate.exclusive(), self._session_lifecycle_gate.exclusive(session_id):
+            self.assert_session_active(session_id)
+            yield
 
     @asynccontextmanager
     async def session_read_admission(self, session_id: str) -> AsyncIterator[None]:
@@ -189,11 +281,14 @@ class SessionService:
 
     @asynccontextmanager
     async def session_write_admission(
-        self, session_id: str, *, new_operation: bool = False,
+        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
     ) -> AsyncIterator[None]:
-        """短写核定生命周期；新操作还须检查停止准入，原操作结算继续放行。"""
+        """短写核定生命周期；精确 Thread 新工作同时核对持久归档准入。"""
         async with self._session_write_scope(session_id) as node:
-            self._assert_session_node_active(node)
+            if thread_id is not None:
+                self._assert_new_work(node, thread_id)
+            else:
+                self._assert_session_node_active(node)
             if new_operation and self._job_service is not None:
                 self._job_service.assert_session_control_open(session_id)
             yield
@@ -232,7 +327,7 @@ class SessionService:
             try:
                 async with self._navigation_topology_gate.shared():
                     await admission.enter_async_context(self._session_lifecycle_gate.exclusive(session_id))
-                    self.assert_session_active(session_id)
+                    self.assert_new_work(session_id, thread_id)
                     try:
                         self._path_resolver.resolve_thread_node(session_id, thread_id)
                     except KeyError as error:
@@ -370,6 +465,8 @@ class SessionService:
             scope="workspace",
             title=node.name,
             title_source=node.title_source,
+            node_revision=node.node_revision,
+            archived_at=datetime.fromisoformat(node.archived_at) if node.archived_at else None,
             parent_session_id=node.parent_session_id,
             thread_id=node.main_thread_id,
             kind=node.session_kind,
@@ -401,8 +498,145 @@ class SessionService:
             raise NotFoundError(f"Session {session_id} not found") from error
 
     async def thread_selection(self, session_id: str, thread_id: str) -> ThreadSelectionDTO:
-        selection = await run_sync_shielded(self._path_resolver.thread_selection, session_id, thread_id)
-        return self._selection_dto(session_id, thread_id, selection)
+        return await run_sync_shielded(self._read_thread_selection, session_id, thread_id)
+
+    def _read_thread_selection(self, session_id: str, thread_id: str) -> ThreadSelectionDTO:
+        resolver = self._path_resolver
+        node = resolver.get_node(session_id)
+        if not isinstance(node, SessionCatalogSessionProjection):
+            raise NotFoundError(f"Session {session_id} not found")
+        path = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+        with closing(SessionControlStore(path, read_only=True)) as control, control.read_transaction():
+            return self._thread_selection_state(node, thread_id, control)
+
+    def _thread_selection_state(
+        self, node: SessionCatalogSessionProjection, thread_id: str, control: SessionControlStore,
+    ) -> ThreadSelectionDTO:
+        selected = self._selection_dto(node.node_id, thread_id, control.get_thread_selection(thread_id))
+        selected.session_node_revision = node.node_revision
+        selected.thread_catalog_revision = control.get_thread_catalog_revision()
+        selected.session_archived_at = datetime.fromisoformat(node.archived_at) if node.archived_at else None
+        archived_at = control.thread_archive_state(thread_id)["archived_at"]
+        selected.archived_at = datetime.fromisoformat(archived_at) if archived_at else None
+        session_operation = self._path_resolver.catalog_store.session_archive_operation(node.node_id)
+        if session_operation is not None:
+            selected.session_archive_operation = self._archive_receipt(session_operation)
+        thread_operation = control.thread_archive_operation(thread_id)
+        if thread_operation is not None:
+            selected.thread_archive_operation = self._archive_receipt(thread_operation)
+        return selected
+
+    @staticmethod
+    def _archive_receipt(row: sqlite3.Row) -> ArchiveOperationDTO:
+        return ArchiveOperationDTO.model_validate(dict(row))
+
+    async def set_thread_archived(
+        self, session_id: str, thread_id: str, payload: ThreadArchiveRequest,
+    ) -> ThreadArchiveResultDTO:
+        identity = (
+            require_current_gateway_id("Thread 归档"),
+            require_current_navigation_actor("Thread 归档"),
+            payload.operation_id,
+        )
+
+        def write() -> tuple[ThreadArchiveResultDTO, int | None]:
+            resolver = self._path_resolver
+            node = resolver.get_node(session_id)
+            if not isinstance(node, SessionCatalogSessionProjection):
+                raise NotFoundError(f"Session {session_id} not found")
+            path = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+            with closing(SessionControlStore(path)) as control:
+                existing = control.thread_archive_operation(thread_id, identity=identity)
+                if existing is None:
+                    if node.node_revision != payload.expected_session_node_revision:
+                        raise SessionArchiveConflictError("stale_session_catalog", session_id, thread_id, "会话目录已更新")
+                    resolver.resolve_thread_node(session_id, thread_id)
+                    resolver.catalog_store.require_session_archive_open(session_id, node.archived_at, thread_id)
+                    existing = control.begin_thread_archive(
+                        session_id, thread_id, identity=identity, archived=payload.archived,
+                        session_revision=payload.expected_session_node_revision,
+                        thread_revision=payload.expected_thread_catalog_revision,
+                    )
+                    control.notify_thread_directory_change(path)
+                elif (existing["archived"], existing["session_node_revision"], existing["thread_catalog_revision"]) != (
+                    payload.archived, payload.expected_session_node_revision, payload.expected_thread_catalog_revision,
+                ):
+                    raise SessionArchiveConflictError("operation_conflict", session_id, thread_id, "同一归档操作的输入已变化")
+                with control.read_transaction():
+                    result = ThreadArchiveResultDTO(
+                        selection=self._thread_selection_state(node, thread_id, control),
+                        operation=self._archive_receipt(existing),
+                    )
+                return result, int(existing["sequence"]) if existing["state"] == "running" else None
+
+        async def register() -> ThreadArchiveResultDTO:
+            async with self.archive_admission(session_id):
+                result, sequence = await run_sync_shielded(write)
+                if sequence is not None:
+                    self._schedule_thread_archive(session_id, thread_id, sequence)
+                return result
+
+        # 提交和启动停止归同一个任务；页面断线只取消请求的等待。
+        task = asyncio.create_task(register())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    def _schedule_thread_archive(self, session_id: str, thread_id: str, sequence: int) -> None:
+        key = (session_id, sequence)
+        if key in self._thread_archive_tasks:
+            return
+        task = self._thread_archives.start_task(
+            lambda: self._complete_thread_archive(session_id, thread_id, sequence),
+            label=f"{session_id}/{thread_id}/{sequence}",
+        )
+        self._thread_archive_tasks.add(key)
+        task.add_done_callback(lambda _: self._thread_archive_tasks.discard(key))
+
+    async def recover_thread_archives(self) -> None:
+        def pending() -> list[tuple[str, str, int]]:
+            resolver = self._path_resolver
+            _, catalog = resolver.catalog_store.read_nodes_snapshot(kind="session")
+            operations = []
+            for node in catalog:
+                if node.state != "active":
+                    continue
+                path = resolver.resolve_session_node(node.node_id) / CONTROL_DATABASE_NAME
+                with closing(SessionControlStore(path, read_only=True)) as control:
+                    operations.extend((node.node_id, row["thread_id"], row["sequence"])
+                                      for row in control.running_thread_archives())
+            return operations
+
+        for session_id, thread_id, sequence in await run_sync_shielded(pending):
+            self._schedule_thread_archive(session_id, thread_id, sequence)
+
+    async def close_thread_archives(self) -> None:
+        await self._thread_archives.close()
+
+    async def _complete_thread_archive(self, session_id: str, thread_id: str, sequence: int) -> None:
+        async def write(state: str, error_detail: str | None = None) -> None:
+            def commit() -> None:
+                path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+                with closing(SessionControlStore(path)) as control:
+                    control.update_thread_archive(sequence, state=state, error_detail=error_detail)
+                SessionControlStore.notify_thread_directory_change(path)
+
+            async with self.archive_admission(session_id):
+                await run_sync_shielded(commit)
+
+        async def note_waiting() -> None:
+            await write("running", "停止未完成，正在等待资源和执行收尾")
+
+        try:
+            await wait_for_archive_stop(self.stop_for_archive(session_id, thread_id), note_waiting)
+            await write("committed")
+        except Exception as error:
+            logging.getLogger(__name__).exception(
+                "Thread 归档未完成: session_id=%s, thread_id=%s, sequence=%s", session_id, thread_id, sequence,
+            )
+            await write("rejected", str(error))
 
     async def initial_main_thread_selection(self, session_id: str) -> ThreadSelection:
         record = await run_sync_shielded(
@@ -463,14 +697,15 @@ class SessionService:
                     model_plan_id = config.get_workspace_default_model_plan_id(agent_id)
                 elif payload.model_plan_id is not None:
                     model_plan_id = config.validate_model_plan_id(payload.model_plan_id)
-                selection = control.update_thread_selection(
+                control.update_thread_selection(
                     thread_id, payload.expected_revision, agent_id=agent_id, model_plan_id=model_plan_id,
                 )
-                return self._selection_dto(session_id, thread_id, selection)
+            return self._read_thread_selection(session_id, thread_id)
 
         if self._job_service is None:
             raise RuntimeError("SessionService 未绑定 JobService")
-        async with self._job_service.thread_input_admission(session_id, thread_id):
+        async with self._job_service.thread_input_admission(session_id, thread_id), self.session_write_admission(session_id):
+            await run_sync_shielded(self.assert_new_work, session_id, thread_id)
             return await run_sync_shielded(write)
 
     async def thread_selection_changes(
@@ -479,7 +714,9 @@ class SessionService:
         path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
         async with aclosing(SessionControlStore.changes(path, thread_id=thread_id)) as changes:
             async for _ in changes:
-                yield await self.thread_selection(session_id, thread_id)
+                async with self.session_read_admission(session_id):
+                    snapshot = await self.thread_selection(session_id, thread_id)
+                yield snapshot
 
     async def list(
         self,
@@ -540,20 +777,24 @@ class SessionService:
             # 无控制库 = 该 Session 尚无 child thread（不建库、零副作用）。
             return ChildThreadListDTO(parent_session_id=session_id, items=[], total=0)
         with closing(SessionControlStore(control_database)) as control, control.read_transaction():
-            threads = control.list_child_thread_rows()
+            threads = control.list_child_thread_rows(include_archived=False)
+            archive_operations = {
+                row["thread_id"]: self._archive_receipt(row)
+                for row in control.active_thread_archive_operations() if row["state"] in {"running", "rejected"}
+            }
             members = {
                 member["child_thread_id"]: member
                 for member in control.list_collaboration_member_summaries(
-                    coordinator_session_id=session_id
+                    coordinator_session_id=session_id, active_threads_only=True,
                 )
             }
             intents = {
                 intent.thread_id: intent
-                for intent in control.list_initial_execution_intents()
+                for intent in control.list_initial_execution_intents(active_threads_only=True)
             }
             forks = {
                 record.child_thread_id: record
-                for record in control.list_fork_thread_creations(state="published")
+                for record in control.list_fork_thread_creations(state="published", active_threads_only=True)
             }
         self._path_resolver.resolve_thread_nodes(session_id, [thread.thread_id for thread in threads])
         items: list[ChildThreadSummaryDTO] = []
@@ -584,9 +825,11 @@ class SessionService:
                         "running"
                         if intent is not None and intent.state == "bound"
                         else "failed"
-                        if member is not None and member["state"] == "cancelled"
+                        if (intent is not None and intent.state == "cancelled")
+                        or (member is not None and member["state"] == "cancelled")
                         else "idle" if fork is not None else "pending"
                     ),
+                    archive_operation=archive_operations.get(thread.thread_id),
                 )
             )
         items.sort(key=lambda item: (item.created_at, item.thread_id), reverse=True)
@@ -618,8 +861,46 @@ class SessionService:
             revision = control.get_thread_catalog_revision()
             if expected_revision is not None and expected_revision != revision:
                 raise ThreadCatalogRevisionChangedError(session_id, expected_revision, revision)
+            if node.archived_at is not None:
+                return revision, [], False
             rows, has_more = read_thread_name_page(control.connection, after_thread_id=after_thread_id, limit=limit)
         return revision, rows, has_more
+
+    async def thread_directory_page(
+        self, session_id: str, *, query: str, limit: int, scope: ThreadDirectoryScope,
+        session_revision: int | None, thread_revision: int | None,
+        after_thread_id: str | None, recent_thread_ids: tuple[str, ...],
+    ) -> tuple[SessionCatalogSessionProjection, int, list[ThreadNameRow], list[ThreadNameRow], bool]:
+        def read():
+            node = self._path_resolver.get_node(session_id)
+            if not isinstance(node, SessionCatalogSessionProjection):
+                raise NotFoundError(f"Session {session_id} not found")
+            if session_revision is not None and node.node_revision != session_revision:
+                raise SessionArchiveConflictError("stale_session_catalog", session_id, None, "会话目录已更新，请重新查询")
+            path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+            with closing(SessionControlStore(path, read_only=True)) as control, control.read_transaction():
+                revision = control.get_thread_catalog_revision()
+                if thread_revision is not None and revision != thread_revision:
+                    raise ThreadCatalogRevisionChangedError(session_id, thread_revision, revision)
+                if node.archived_at is not None and scope == "active":
+                    return node, revision, [], [], False
+                rows, has_more = read_thread_name_page(
+                    control.connection, after_thread_id=after_thread_id, limit=limit,
+                    scope=scope, query=query, main_title=node.name,
+                )
+                recent = []
+                if not query and after_thread_id is None and scope == "active":
+                    recent_ids = tuple(dict.fromkeys((node.main_thread_id, *recent_thread_ids)))
+                    selected, _ = read_thread_name_page(
+                        control.connection, after_thread_id=None, limit=len(recent_ids),
+                        only_thread_ids=recent_ids, main_title=node.name,
+                    )
+                    by_id = {row.thread_id: row for row in selected}
+                    recent = [by_id[thread_id] for thread_id in recent_ids if thread_id in by_id]
+                return node, revision, rows, recent, has_more
+
+        async with self.session_read_admission(session_id):
+            return await run_sync_shielded(read)
 
     async def create(self, session: SessionCreateRequest) -> SessionCreatedDTO:
         operation_id = session.operation_id

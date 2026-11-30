@@ -121,7 +121,7 @@ async def test_published_export_preserves_pending_cancellation_and_periodic_retr
         assert result.export_release is not None and result.export_release.state == "pending"
         assert "error=ConnectionError" in (result.export_release.error or "")
         assert "errno=13" in (result.export_release.error or "")
-        assert "private" not in result.model_dump_json()
+        assert "/private/export/snapshot.sqlite" in (result.export_release.error or "")
         source_capture = source.sessions.path_resolver.catalog_store.get_fork_source_capture(copy_operation_id=key)
         assert source_capture is not None and source_capture.state == "source_captured"
         snapshot = capture_directory(source.saver._storage.storage.sessions_dir, source_capture)
@@ -144,7 +144,8 @@ async def test_published_export_preserves_pending_cancellation_and_periodic_retr
             reset_current_request_id(caller_request)
         state, detail = catalog.get_fork_export_release(key)
         assert state == "pending" and detail is not None
-        assert f"error={type(retry_error).__name__}" in detail and "private" not in detail
+        assert f"error={type(retry_error).__name__}" in detail
+        assert "/private/export/snapshot.sqlite" in detail
         assert catalog.get_creation_record(key) == published and snapshot.is_dir()
 
         # 运行生产周期协程；首轮失败不能让 worker 退出，下一轮仍释放同一 capture。
@@ -156,7 +157,7 @@ async def test_published_export_preserves_pending_cancellation_and_periodic_retr
         with closing(SessionCatalogStore(catalog.database_path, catalog.sessions_root)) as cold:
             assert cold.get_fork_export_release(key) == catalog.get_fork_export_release(key)
             with cold.read_transaction() as connection:
-                assert "private" not in "\n".join(connection.iterdump())
+                assert "/private/export/snapshot.sqlite" in "\n".join(connection.iterdump())
         errors = [first_error, retry_error, worker_error]
         if fork_diagnostic_sink is None:
             assert all(any(record.exc_info and record.exc_info[1] is error for record in caplog.records) for error in errors)

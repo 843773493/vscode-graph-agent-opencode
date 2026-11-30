@@ -16,6 +16,7 @@ for (const [page, title] of [['connections', 'gateway.control.connections'], ['c
     menu: page === 'credentials' ? [{ id: MenuId.AccountsContext, group: '2_boxteam', order: 1 }] : undefined }); }
   async run(accessor: ServicesAccessor, explicit?: ManagementTarget | string, workspaceId?: string): Promise<void> {
     const commands = accessor.get(ICommandService);
+    const quick = accessor.get(IQuickInputService);
     await workspaceContext.ensureReady();
     const entry = workspaceContext.getSnapshot().gatewayId!;
     // 连接目录及入站设备属于入口控制面；诊断和运行服务才接受指定目标。
@@ -25,9 +26,25 @@ for (const [page, title] of [['connections', 'gateway.control.connections'], ['c
       if (explicit && target.gateway_id !== entry) throw new Error(t('workbench.workspaceAction.identityChanged'));
       target = managementGateway('settings', entry);
     }
-    await commands.executeCommand('boxteam.settings.openTarget', target, { workspace_id: workspaceId, source_scope: 'default' },
+    if (page === 'runtime' && target.gateway_id !== entry && !target.gateway_connection_id) {
+      const lifetime = createManagementTargetLifecycle(t('workbench.settings.reopenSource'), entry);
+      try {
+        const routes = (await listManagementTargets(lifetime.signal)).filter(route => route.gateway_id === target.gateway_id);
+        lifetime.check();
+        if (!routes.length) throw new Error(t('gateway.connections.ownerUnavailable'));
+        const route = routes.length === 1 ? routes[0] : (await quick.pick(routes.map(route => ({
+          label: route.name, description: route.ssh_config_host ?? route.host, detail: route.connection_error, route,
+        })), { title: t('gateway.control.runtime') }, lifetime.token))?.route;
+        lifetime.check();
+        if (!route) return;
+        target = route;
+      } finally { lifetime.dispose(); }
+    }
+    // 运行时依赖 Gateway 登记，离线 Backend 也可以管理；工作区仅用于定位所属组。
+    const scope = page === 'runtime' ? { source_scope: 'gateway' } : { workspace_id: workspaceId, source_scope: 'default' };
+    await commands.executeCommand('boxteam.settings.openTarget', target, scope,
       { settingsCategory: page === 'connections' || page === 'credentials' ? 'connections' : page === 'runtime' ? 'runtime' : 'observability',
-        managementPage: page });
+        managementPage: page, revealRuntimeWorkspace: page === 'runtime' && workspaceId ? { gatewayId: target.gateway_id, workspaceId } : undefined });
   }
 });
 

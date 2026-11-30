@@ -13,7 +13,10 @@ from app.gateway.auth import verify_gateway_token
 from app.gateway.control.generator_import import import_session_generators
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.control.resource_catalog import GatewayResourceCatalogService
-from app.gateway.control.workspace_discovery import discover_workspaces
+from app.gateway.control.workspace_discovery import (
+    WorkspaceDiscoveryCursorError,
+    discover_workspaces,
+)
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.diagnostics import collect_gateway_diagnostics
 from app.gateway.federation import request_remote_gateway_management
@@ -191,7 +194,10 @@ async def discover_gateway_workspaces(
             query=query, limit=limit, cursor=cursor, include_folders=include_folders,
         )
     except (ValueError, LookupError) as error:
-        raise HTTPException(409, detail={"owner": "workspace_discovery", "message": str(error)}) from error
+        detail: dict[str, str | bool] = {"owner": "workspace_discovery", "message": str(error)}
+        if isinstance(error, WorkspaceDiscoveryCursorError):
+            detail.update(code=error.code, reason=error.reason, retryable=False)
+        raise HTTPException(409, detail=detail) from error
     return APIResponse(data=result, request_id=request_id)
 
 

@@ -14,7 +14,7 @@ export interface ResourcePick extends IAnythingQuickPickItem { id: string; sessi
 
 /** 只反转已有内部投影，公开资源 URI 仍交目标 owner 解析。 */
 export function editorResourceOwner(resource: URI): WorkspaceOwner | undefined {
-  if (resource.scheme === 'boxteam-thread') return ThreadInput.fromResource(resource).owner;
+  if (resource.scheme === 'boxteam-thread') return ThreadInput.ownerFromResource(resource);
   if (resource.scheme === 'boxteam-file') return workspaceFileSource(resource);
   if (resource.scheme === 'boxteam-change') return changeFileSource(resource).owner;
   if (resource.scheme === 'boxteam-source') return sourceDocumentSource(resource);

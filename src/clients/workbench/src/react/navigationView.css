@@ -8,3 +8,10 @@
 .native-session-navigation .sessions-search-box { padding: 4px 8px; }
 /* 导航诊断只展示当前操作详情；配置管理由原生设置页承载。 */
 .native-navigation-dialog { position: fixed; z-index: 100; inset: 8vh 12vw; padding: 16px; overflow: auto; border: var(--bt-surface-border); border-radius: var(--bt-radius-large); background: var(--bt-panel-background); box-shadow: var(--bt-surface-shadow); }
+
+.archive-session-list > header, .archive-session-row { display: flex; align-items: center; gap: 4px; }
+.archive-session-list > header { justify-content: space-between; }
+.archive-session-row > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; }
+.archive-session-row > button:first-child > span:nth-child(2),
+.archive-session-row > button:first-child > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-session-row > button:first-child > small { color: var(--vscode-descriptionForeground); max-width: 45%; }

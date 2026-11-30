@@ -2,6 +2,9 @@
 .settings-editor .settings-tree-container { position: relative; display: flex; flex-direction: column; }
 .settings-management-view { order: -1; flex: 0 0 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--vscode-editor-background); }
 .settings-management-view.is-active { flex: 1; }
+.settings-management-view.is-inline { flex: 0 1 auto; max-height: min(52%, 520px); border-bottom: 1px solid var(--vscode-widget-border); }
+.settings-management-view.is-inline .settings-management-body { flex: 0 1 auto; height: auto; overflow: hidden; }
+.settings-management-view.is-inline .settings-management-body > .boxteam-react-surface { height: auto !important; max-height: 100%; }
 .settings-management-header { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 24px; flex: 0 0 auto; box-sizing: border-box; }
 .settings-editor > .settings-body .settings-tree-container .settings-management-header > h2 { flex: 1; height: auto; min-width: 0; padding: 0; margin: 0; line-height: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings-management-body { flex: 1; min-height: 0; }
@@ -36,6 +39,41 @@
 .gateway-settings-content .gateway-theme-assets { grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr)); }
 
 .settings-editor.boxteam-settings-management .settings-tree-container > .no-results-message { display: none; }
+
+.compaction-policy-catalog { max-height: min(50vh, 500px); overflow: auto; padding: 12px 24px 16px; color: var(--vscode-foreground); font-size: 13px; }
+.compaction-policy-catalog h3, .compaction-policy-catalog h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.compaction-policy-catalog p { margin: 5px 0 10px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.compaction-policy-catalog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.compaction-policy-catalog-heading > div:first-child { min-width: 180px; }
+.compaction-policy-catalog-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.compaction-policy-catalog button { min-height: 26px; padding: 3px 9px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 2px; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
+.compaction-policy-catalog button:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground); }
+.compaction-policy-catalog button.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+.compaction-policy-catalog button.primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+.compaction-policy-catalog-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 1px 16px; margin: 8px 0; }
+.compaction-policy-catalog-status > div { min-width: 0; padding: 5px 0; border-bottom: 1px solid var(--vscode-widget-border); }
+.compaction-policy-catalog-status dt { color: var(--vscode-descriptionForeground); }
+.compaction-policy-catalog-status dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.compaction-policy-catalog-status code { font-family: var(--monaco-monospace-font); }
+.compaction-policy-catalog .compaction-policy-catalog-priority { color: var(--vscode-foreground); }
+.compaction-policy-catalog-offline { padding: 7px 9px; border-left: 2px solid var(--vscode-notificationsWarningIcon-foreground); background: var(--vscode-textBlockQuote-background); }
+.compaction-policy-catalog-source { display: flex; align-items: center; gap: 10px; margin: 8px 0; color: var(--vscode-descriptionForeground); }
+.compaction-policy-catalog-source select { min-width: 0; max-width: 320px; min-height: 26px; padding: 3px 6px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, transparent); }
+.compaction-policy-catalog-stage { padding: 6px 0; }
+.compaction-policy-catalog-preview { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--vscode-widget-border); }
+.compaction-policy-catalog-preview-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.compaction-policy-catalog-preview-heading span { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.compaction-policy-catalog-table-wrap { overflow: auto; }
+.compaction-policy-catalog table { width: 100%; min-width: 660px; border-collapse: collapse; text-align: left; }
+.compaction-policy-catalog th, .compaction-policy-catalog td { padding: 6px 8px; border-bottom: 1px solid var(--vscode-widget-border); vertical-align: top; }
+.compaction-policy-catalog th { color: var(--vscode-descriptionForeground); font-weight: 500; }
+.compaction-policy-catalog td small { display: block; margin-top: 2px; color: var(--vscode-descriptionForeground); }
+.compaction-policy-catalog-error { color: var(--vscode-errorForeground) !important; }
+@media (max-width: 620px) {
+  .compaction-policy-catalog { padding-inline: 14px; }
+  .compaction-policy-catalog-heading { display: block; }
+  .compaction-policy-catalog-actions { justify-content: flex-start; margin-top: 8px; }
+}
 
 /* 连接列表和详情共用原 Settings Pane；按编辑器内容宽度收缩。 */
 .gateway-settings-content { container: gateway-settings / inline-size; }

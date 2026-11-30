@@ -98,6 +98,36 @@ class SessionCatalogReadService:
             )
         return await run_sync_shielded(read)
 
+    async def list_archived(
+        self, *, query: str, limit: int, cursor: str | None,
+    ) -> SessionCatalogPageDTO:
+        folded = query.strip().casefold()
+        cursor_scope = f"{self.workspace_id}:archived:{folded}"
+
+        def read() -> SessionCatalogPageDTO:
+            page = self._path_resolver.catalog_store.read_archived_sessions(
+                query=folded, limit=limit,
+                page_offset=lambda revision, total: decode_catalog_cursor(
+                    cursor, catalog_projection_revision(revision, CATALOG_PROJECTION_REVISION),
+                    revision, cursor_scope, collection_size=total,
+                ),
+            )
+            nodes = [
+                self._to_catalog_node(node, page.node_ids_with_children).model_copy(
+                    update={"archive_parent_path": " / ".join(page.parent_paths.get(node.node_id, ())) or None},
+                )
+                for node in self._path_resolver.project_catalog_range(page)
+            ]
+            revision = catalog_projection_revision(page.catalog_revision, CATALOG_PROJECTION_REVISION)
+            next_offset = page.offset + len(nodes)
+            return SessionCatalogPageDTO(
+                revision=revision, catalog_revision=page.catalog_revision, items=nodes, total=page.total,
+                cursor=encode_catalog_cursor(next_offset, revision, page.catalog_revision, cursor_scope)
+                if next_offset < page.total else None,
+            )
+
+        return await run_sync_shielded(read)
+
     async def breadcrumb(self, node_id: str, *, minimum_catalog_revision: int = 0) -> SessionCatalogBreadcrumbDTO:
         def read() -> SessionCatalogBreadcrumbDTO:
             scope = self._path_resolver.catalog_store.read_catalog_breadcrumb(
@@ -107,7 +137,7 @@ class SessionCatalogReadService:
                 revision=catalog_projection_revision(scope.catalog_revision, CATALOG_PROJECTION_REVISION),
                 catalog_revision=scope.catalog_revision, node_id=node_id,
                 items=[self._to_catalog_node(node, scope.node_ids_with_children)
-                       if node.node_id in scope.visible_node_ids else self._to_pending_catalog_node(node, scope.node_ids_with_children)
+                       if node.state == "active" else self._to_pending_catalog_node(node, scope.node_ids_with_children)
                        for node in self._path_resolver.project_catalog_range(scope)],
             )
         return await run_sync_shielded(read)
@@ -222,7 +252,7 @@ class SessionCatalogReadService:
             check()
             parent_node_id = frontier.pop()
             for node in children_by_parent.get(parent_node_id, []):
-                if node.state != "active":
+                if node.state != "active" or (isinstance(node, SessionCatalogSessionProjection) and node.archived_at is not None):
                     continue
                 visible.append(node)
                 frontier.append(node.node_id)
@@ -256,6 +286,7 @@ class SessionCatalogReadService:
                 else None
             ),
             session=session,
+            archived_at=session.archived_at if session is not None else None,
         )
 
     def _to_pending_catalog_node(

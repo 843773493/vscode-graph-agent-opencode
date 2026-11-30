@@ -16,6 +16,7 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.trace_middleware import GATEWAY_ID_HEADER
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     read_captured_snapshot,
@@ -74,6 +75,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
     child: bool, phase: str, anchor_mode: str,
 ) -> None:
     case = restart_source_case
+    case.client.headers[GATEWAY_ID_HEADER] = "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"
     session = await create_session(case.client, "公开前缀硬重启")
     await case.plan(session, [{"content": "restart-prefix-frozen-answer"}, {"content": "restart-prefix-later-answer"}])
     accepted = await _send(case, session, "restart-prefix-frozen-question")
@@ -96,6 +98,25 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         "creation_kind": "new_child_thread" if child else "new_session_main",
         "target_container_uri": point["child_container_uri"] if child else point["main_container_uri"],
     }
+    tasks_path = "/api/v1/persistent-tasks"
+    source_task = None
+    if not child:
+        created = await case.client.post(tasks_path, json={
+            "idempotency_key": key + "-source-task", "enabled": False,
+            "configuration": {
+                "name": "重启恢复分支任务",
+                "trigger": {"type_id": "builtin.execution_end", "version": "1", "timezone": "UTC",
+                            "source_uri": point["source_uri"]},
+                "condition": {"type_id": "builtin.always", "version": "1"},
+                "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "重启后恢复原任务配置"},
+                "action": {"type_id": "builtin.runtime_source", "version": "1",
+                           "delivery_mode": "context_only", "queue_dispatch_policy": "after_execution",
+                           "target_uri": point["source_uri"]},
+            },
+        })
+        assert created.status_code == 200, created.text
+        source_task = created.json()["data"]
+        request["persistent_task_ids"] = [source_task["task_id"]]
     case.control.arm(creation_key, phase)
     deadline = fork_deadlines.for_operation(target=request["target_container_uri"], operation_key=key)
     operation = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request))
@@ -142,6 +163,12 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         await deadline.wait(case.restart(hard=True, while_stopped=lambda: case.control.release(creation_key, phase)), "后端硬重启与原 owner 恢复")
         interrupted, = await asyncio.gather(operation, return_exceptions=True)
         assert isinstance(interrupted, httpx.TransportError), interrupted
+        if source_task is not None:
+            listing = await case.client.get(tasks_path, params={"session_id": target_session})
+            assert listing.status_code == 200, listing.text
+            copied, = listing.json()["data"]["items"]
+            assert copied["task_id"] != source_task["task_id"] and copied["lifecycle"] == "paused"
+            assert copied["configuration"]["action"]["target_uri"].endswith(f"/threads/{target_thread}")
         response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request), "冷重试原请求")
         assert response.status_code == 200, response.text
         deadline.complete()

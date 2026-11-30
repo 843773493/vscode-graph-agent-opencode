@@ -109,6 +109,7 @@ class SessionCatalogSessionProjection:
     session_kind: SessionKind
     context_source_session_id: str | None
     generation_origin: SessionGenerationOriginDTO | None
+    archived_at: str | None = None
     parent_session_id: str | None = None
     state: Literal["active", "deleting"] = "active"
 
@@ -278,6 +279,7 @@ class SessionCatalogPathResolver:
             session_kind=node.session_kind,
             context_source_session_id=node.context_source_session_id,
             generation_origin=generation_origin,
+            archived_at=node.archived_at,
             parent_session_id=parent_session_id,
             state=node.state,
         )
@@ -705,7 +707,7 @@ class SessionCatalogPathResolver:
             if candidate.kind != "session":
                 continue
             # deleting 是已逻辑删除的 pending 状态，不能作为「可见子会话」计数。
-            if candidate.state != "active":
+            if candidate.state != "active" or candidate.archived_at is not None:
                 continue
             if (
                 self._nearest_session_ancestor_from_map(

@@ -43,7 +43,7 @@ async function until(predicate, diagnostic = () => undefined) {
 const hit = (target, name) => ({ uri: target + '/' + name, line: 1, column: 1, end_line: 1, end_column: 7,
   utf16_column: 1, utf16_end_column: 7, snippet_start_utf16_column: 1, text: 'needle ' + name, snippet_start_column: 1, truncated: false });
 const page = (target, name) => ({ node: { uri: target, resource_shape: 'directory', operations: ['search'] },
-  entries: [], matches: [hit(target, name)], contexts: [], truncated: false, view: 'live' });
+  entries: [], matches: [hit(target, name)], contexts: [], skip_counts: {}, truncated: false, view: 'live' });
 const labels = picker => picker.items.map(item => item.label);
 const matched = picker => picker.items.filter(item => item.match).map(item => item.match.parent().resource.toString());
 const diagnosticItems = picker => picker.items.filter(item => item.buttons?.some(button => button.tooltip === '复制安全诊断'));

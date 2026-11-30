@@ -369,6 +369,8 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             usage = getattr(response, "usage", None)
             metadata = {
                 "model_provider": "litellm",
+                "status": "incomplete" if event_type == "response.incomplete" else "completed",
+                "incomplete_details": _as_dict(getattr(response, "incomplete_details", None)),
                 "custom_llm_provider": self.custom_llm_provider,
                 "provider_id": self.provider_id,
                 "model_source": self.model_source.to_dict() if self.model_source is not None else None,
@@ -539,6 +541,10 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         parsed = construct_type_unchecked(value=body, type_=Response)
         # TODO: langchain-openai 提供公共完整响应转换 API 后替换私有 helper。
         result = _construct_lc_result_from_responses_api(parsed, schema=schema, output_version="responses/v1")
+        for generation in result.generations:
+            generation.message.response_metadata.update(
+                status=body["status"], incomplete_details=body.get("incomplete_details"),
+            )
         record_upstream_response(body)
         return self._canonicalize_chat_result(result)
 

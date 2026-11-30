@@ -160,7 +160,7 @@ class SessionControlStore(
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
         "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
-    ] = 24
+    ] = 25
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):
@@ -242,6 +242,16 @@ class SessionControlStore(
         with _commit_observers_lock:
             for loop, changed in _commit_observers.get((database_path, thread_id), ()):
                 loop.call_soon_threadsafe(changed.set)
+
+    @staticmethod
+    def notify_thread_directory_change(database_path: Path) -> None:
+        """目录版本同时影响清单和每个打开的 Thread 选择快照。"""
+        path = database_path.resolve()
+        with _commit_observers_lock:
+            for (owner, _thread_id), listeners in _commit_observers.items():
+                if owner == path:
+                    for loop, changed in listeners:
+                        loop.call_soon_threadsafe(changed.set)
 
     @classmethod
     async def changes(cls, database_path: Path, *, thread_id: str | None = None) -> AsyncIterator[None]:

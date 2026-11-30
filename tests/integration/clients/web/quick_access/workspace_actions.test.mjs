@@ -24,7 +24,7 @@ beforeAll(async () => {
 afterAll(() => run.close());
 
 async function exercise(mode) {
-  const context = await browser.newContext();
+  const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   try {
     const page = await context.newPage(), errors = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -59,7 +59,7 @@ test('原查询改变取消网络，迟到控制面结果不能覆写新候选',
 test('发现失败保留原 request_id，仅显式重试原读查询', async () => {
   const result = await exercise('failure');
   expect(result.choices[0].failed.label).toContain('原控制面读取拒绝');
-  expect(result.choices[0].failed.detail).toBe('request_id: discovery-rejected');
+  expect(result.choices[0].diagnostic).toContain('request_id: discovery-rejected');
   expect(result.requests).toHaveLength(2); expect(result.requests[1]).toEqual(result.requests[0]);
   expect(result.items.map(item => item.id)).toEqual([keys[0]]); expect(result.calls).toEqual([]);
 });
@@ -80,7 +80,15 @@ for (const mode of ['scope-cancel', 'scope-confirm', 'action-cancel', 'action-se
   }
 });
 
-for (const action of ['activate', 'reconnect', 'start', 'details']) test(`明确 ${action} 经同一已注册命令和原视图 writer 边界`, async () => {
+for (const mode of ['scope-takeover', 'action-takeover', 'scope-identity', 'scope-gateway-returned']) test(`工作区 ${mode} 终止旧二级选择`, async () => {
+  const result = await exercise(mode);
+  expect(result.choiceCancelled).toBe(true); expect(result.calls).toEqual([]); expect(result.shows).toEqual([]);
+  expect(result.requests.map(item => item.path)).toEqual(['/api/gateway/search/workspaces']);
+  if (mode.endsWith('takeover')) expect(result.errors).toEqual([]);
+  else { expect(result.errors).toHaveLength(1); expect(result.errors[0]).toContain('Gateway 或访问凭据已改变'); }
+});
+
+for (const action of ['activate', 'reconnect', 'manageBackend', 'details']) test(`明确 ${action} 经同一已注册命令和原视图 writer 边界`, async () => {
   const result = await exercise(`action-${action}`);
   expect(result.calls).toEqual([{ action, workspaceKey: keys[action === 'activate' || action === 'details' ? 0 : 1] }]);
   expect(result.requests.map(item => item.path)).toEqual(['/api/gateway/search/workspaces', '/api/gateway/workspaces']);
@@ -91,7 +99,7 @@ for (const action of ['activate', 'reconnect', 'start', 'details']) test(`明确
 
 for (const mode of ['command-origin', 'command-priority', 'command-current']) test(`${mode} 沿显式参数、发起编辑器和当前工作区顺序取目标`, async () => {
   const result = await exercise(mode);
-  expect(result.calls).toEqual([{ action: mode === 'command-origin' ? 'start' : 'activate', workspaceKey: keys[mode === 'command-origin' ? 1 : 0] }]);
+  expect(result.calls).toEqual([{ action: mode === 'command-origin' ? 'details' : 'activate', workspaceKey: keys[mode === 'command-origin' ? 1 : 0] }]);
   expect(result.errors).toEqual([]);
 });
 
@@ -105,7 +113,7 @@ for (const kind of ['file', 'source', 'change']) test(`损坏的 ${kind} 发起�
 for (const mode of ['command-empty', 'command-empty-editor']) test(`${mode} 确无发起与当前 owner 时才明确选择目标`, async () => {
   const result = await exercise(mode);
   expect(result.choices).toHaveLength(1); expect(result.choices[0].options.title).toBe('选择工作区动作目标');
-  expect(result.calls).toEqual([{ action: 'start', workspaceKey: keys[1] }]);
+  expect(result.calls).toEqual([{ action: 'details', workspaceKey: keys[1] }]);
   expect(result.listUrls).toEqual(['/api/gateway/workspaces?check_health=false']);
   expect(result.errors).toEqual([]);
 });
@@ -134,7 +142,7 @@ for (const mode of ['command-loading', 'command-control-error']) test(`${mode} �
 
 test('显式命令目标优先，控制面读取期间参数对象和活动工作区变化也不改投', async () => {
   const result = await exercise('command-mutation');
-  expect(result.calls).toEqual([{ action: 'start', workspaceKey: keys[1] }]);
+  expect(result.calls).toEqual([{ action: 'details', workspaceKey: keys[1] }]);
   expect(result.errors).toEqual([]);
 });
 
@@ -147,8 +155,15 @@ test('已移除 owner 明确失败，不执行其它同名候选', async () => {
 for (const mode of ['action-identity', 'action-gateway', 'action-gateway-returned']) test(`${mode} 废弃旧目标执行权`, async () => {
   const result = await exercise(mode);
   expect(result.calls).toEqual([]); expect(result.errors).toHaveLength(1);
-  expect(result.errors[0]).toContain(mode === 'action-identity' ? '访问凭据已改变' : 'Gateway 或访问凭据不可用');
+  expect(result.errors[0]).toContain('Gateway 或访问凭据已改变');
   expect(result.requests).toHaveLength(1);
+});
+
+test('工作区writer已接受后撤权，二级交接仍沿原回执结算', async () => {
+  const result = await exercise('action-accepted');
+  expect(result.calls).toEqual([{ action: 'activate', workspaceKey: keys[0] }]);
+  expect(result.errors).toEqual([]); expect(result.shows).toEqual([]);
+  expect(result.listUrls).toEqual(['/api/gateway/workspaces?check_health=false']);
 });
 
 test('命令控制面读取期间Gateway离开再切回仍拒绝继续操作', async () => {
@@ -157,4 +172,17 @@ test('命令控制面读取期间Gateway离开再切回仍拒绝继续操作', a
   expect(result.errors[0]).toContain('Gateway 或访问凭据已改变');
   expect(result.listUrls).toEqual(['/api/gateway/workspaces?check_health=false']);
   expect(result.requests.map(item => item.path)).toEqual(['/api/gateway/search/workspaces', '/api/gateway/workspaces']);
+});
+
+for (const mode of ['page-failure', 'cursor-invalid']) test(`工作区发现 ${mode} 按原机器原因保留或撤下旧页`, async () => {
+  const result = await exercise(mode), invalid = mode === 'cursor-invalid';
+  expect(result.errors).toEqual([]); expect(result.calls).toEqual([]);
+  expect(result.recovery.retained).toBe(!invalid);
+  expect(result.recovery.active).toEqual(invalid ? [] : [keys[0]]);
+  expect(result.recovery.buttons[0]).toBe(invalid ? '从首屏重新发现工作区' : '重试原工作区发现查询');
+  expect(result.recovery.diagnostic).toContain('request_id: discovery-rejected');
+  expect(result.requests).toHaveLength(3);
+  expect(result.requests[1].params.cursor).toBe('original-control-cursor');
+  expect(result.requests[2].params.cursor).toBe(invalid ? undefined : 'original-control-cursor');
+  expect(result.items.map(item => item.id)).toEqual(invalid ? [keys[1]] : keys);
 });

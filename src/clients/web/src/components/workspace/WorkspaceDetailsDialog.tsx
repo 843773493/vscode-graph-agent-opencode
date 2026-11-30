@@ -64,7 +64,7 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
         <div><dt>{t("gateway.workspaceDetails.targetGateway")}</dt><dd><code>{owner.gatewayId}</code></dd></div>
         <div className="workspace-dialog-wide"><dt>Workspace ID</dt><dd><code>{owner.workspaceId}</code></dd></div>
         {workspace ? <>
-          <div><dt>{t("gateway.workspaceDetails.status")}</dt><dd>{workspace.status} · {workspace.runtime_action}</dd></div>
+          <div><dt>{t("gateway.workspaceDetails.status")}</dt><dd>{t(workspace.status === "ready" ? "gateway.control.available" : "gateway.runtime.offlineOrError")}</dd></div>
           <div><dt>{t("gateway.workspaceDetails.backend")}</dt><dd><code>{workspace.backend_id ?? t("gateway.workspaceDetails.unassigned")}</code></dd></div>
           <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.generation")}</dt><dd><code>{workspace.backend_generation ?? t("gateway.workspaceDetails.unassigned")}</code></dd></div>
           <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.endpoint")}</dt><dd><code>{workspace.backend_url}</code></dd></div>
@@ -99,7 +99,7 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
             <button type="button" disabled={busy || workspace.status !== "ready"} onClick={() => void run(() => onOpenSettings(workspace))}>{t("gateway.workspaceDetails.settings")}</button>
             <button type="button" disabled={busy} onClick={() => void run(() => onOpenLogs(workspace))}>{t("gateway.workspaceDetails.logs")}</button>
           </> : null}
-          {workspace.removable ? <button type="button" className="danger" disabled={busy} onClick={() => { onClose(); onRemove(target.workspaceKey, workspace.name); }}>{t("gateway.workspaceDetails.remove")}</button> : null}
+          {workspace.removable ? <button type="button" className="danger" disabled={busy} onClick={() => { onClose(); onRemove(target.workspaceKey, workspace.name); }}>{t("navigation.workspace.delete")}</button> : null}
         </> : null}
         <button type="button" onClick={onClose}>{t("gateway.workspaceDetails.close")}</button>
       </footer>

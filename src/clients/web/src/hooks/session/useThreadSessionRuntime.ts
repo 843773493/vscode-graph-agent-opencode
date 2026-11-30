@@ -1,4 +1,6 @@
-import { observeThreadSelection } from "../../api/session/sessions";
+import { observeThreadSelection, setThreadArchived } from "../../api/session/sessions";
+import { HttpRequestError } from "../../api/http";
+import type { ThreadArchiveRequest } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { useSessionViewState } from "./useSessionViewState";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { threadHistoryCache } from "../../state/threadHistoryCache";
@@ -23,7 +25,7 @@ import { createSessionCatalogOutboxRuntime } from "./sessionCatalogOutboxRuntime
 import { useComposerStateProjection } from "../composer/useComposerStateProjection";
 import { useUiSettingsController } from "../settings/useUiSettingsController";
 import type { AppState } from "../../types/frontend";
-import { replaceSessionMetadata } from "../../state/session/sessions";
+import { mergeThreadSelection, replaceSessionMetadata } from "../../state/session/sessions";
 
 export interface ThreadSessionOwner {
   gatewayId: string;
@@ -75,15 +77,55 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     currentSessionId: owner.sessionId, threadId: owner.threadId, scopeKey,
     sessionViewStates: state.sessionViewStates, expandDetails: state.expandDetails }, setState, onError });
   useEffect(() => { void views.loadSessionViewState(owner.workspaceKey, owner.sessionId); }, [views.loadSessionViewState, owner.workspaceKey, owner.sessionId]);
+  const [archiveConfirmed, setArchiveConfirmed] = useState(false);
+  const applySelection = useCallback((selection: NonNullable<AppState["threadSelection"]>) => {
+    setState(previous => {
+      const threadSelection = mergeThreadSelection(previous.threadSelection, selection);
+      return threadSelection === previous.threadSelection ? previous : { ...previous, threadSelection };
+    });
+  }, []);
   useEffect(() => {
+    setArchiveConfirmed(false);
     if (!active) return;
     const abort = new AbortController();
     void observeThreadSelection(0, owner.workspaceKey, owner.sessionId, owner.threadId, abort.signal, selection => {
-      if (!abort.signal.aborted) setState(previous => (previous.threadSelection?.revision ?? -1) >= selection.revision
-        ? previous : { ...previous, threadSelection: selection });
-    }).catch(error => { if (!abort.signal.aborted) onError(String(error)); });
-    return () => abort.abort();
-  }, [active, owner.workspaceKey, owner.sessionId, owner.threadId, onError]);
+      if (abort.signal.aborted) return;
+      applySelection(selection);
+      setArchiveConfirmed(selection.session_node_revision != null && selection.thread_catalog_revision != null);
+    }, () => setArchiveConfirmed(false)).catch(error => {
+      if (!abort.signal.aborted) {
+        setArchiveConfirmed(false);
+        onError(String(error));
+      }
+    });
+    return () => { abort.abort(); };
+  }, [active, owner.workspaceKey, owner.sessionId, owner.threadId, onError, applySelection]);
+  const archiveRequests = useRef(new Map<string, ThreadArchiveRequest>());
+  const setArchived = async (threadId: string, archived: boolean) => {
+    const selected = latestStateRef.current.threadSelection;
+    if (selected?.session_node_revision == null || selected.thread_catalog_revision == null) throw new Error("Thread 归档状态尚未确认");
+    const pending = archiveRequests.current.get(threadId);
+    const request = pending?.archived === archived ? pending : {
+      operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
+      archived, expected_session_node_revision: selected.session_node_revision,
+      expected_thread_catalog_revision: selected.thread_catalog_revision,
+    };
+    archiveRequests.current.set(threadId, request);
+    const clearRequest = () => {
+      if (archiveRequests.current.get(threadId) === request) archiveRequests.current.delete(threadId);
+    };
+    try {
+      const result = await setThreadArchived(0, owner.workspaceKey, owner.sessionId, threadId, request);
+      clearRequest();
+      if (threadId === owner.threadId) applySelection(result.selection);
+      if (result.operation.state === "rejected") throw new Error(result.operation.error_detail ?? "Thread 归档失败");
+    } catch (error) {
+      if (error instanceof HttpRequestError && error.status >= 400 && error.status < 500) {
+        clearRequest();
+      }
+      throw error;
+    }
+  };
   const selectionIntentRef = useRef(0);
   const [catalogRuntime] = useState(() => createSessionCatalogOutboxRuntime({ apiPort: 0, onError }));
   useEffect(() => {
@@ -186,6 +228,6 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     switchContentView: content.switchContentView, createSession: lifecycle.createSession, renameSession: lifecycle.renameSession, updateUiSettings,
   });
   const conversations = useMemo(() => getConversationsForSession(owner.sessionId, state, scopeKey), [owner.sessionId, state, scopeKey]);
-  return { state, acceptSession, views, setStatus, timeline, conversations, composerValue, history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
+  return { state, archiveConfirmed, setArchived, acceptSession, views, setStatus, timeline, conversations, composerValue, history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
     persistentTasks: goal.persistentTasks };
 }

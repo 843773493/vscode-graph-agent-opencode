@@ -67,7 +67,7 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "queue_configuration"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "queue_configuration", "archive"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
 ) -> None:
@@ -129,7 +129,7 @@ async def test_cross_end_state_sync_through_two_gateways(
             }
             command = [
                 sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
-                "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+                "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope == "archive" else "240", "--",
                 "bun", "tests/integration/clients/web/cross_end_state_sync.mjs",
             ]
             log = context.artifacts_dir / "browser.log"
@@ -147,7 +147,7 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
-            if scope != "goal_catalog":
+            if scope not in {"goal_catalog", "archive"}:
                 return
             measurements = {
                 endpoint: {
@@ -158,12 +158,13 @@ async def test_cross_end_state_sync_through_two_gateways(
                 for endpoint, samples in result["samples"].items()
             }
             assert all(value["warm"]["sample_count"] == 20 for value in measurements.values())
-            measurements["navigation"] = {
-                "first": result["navigation"][0],
-                "warm": distribution([sample["ms"] for sample in result["navigation"][1:]]),
-                "samples": result["navigation"],
-                "boundary": "关闭编辑器→工作区列表→当前工作区→目录页→真实点击会话→可编辑Composer；localhost SSH联邦完整耗时",
-            }
+            if scope == "goal_catalog":
+                measurements["navigation"] = {
+                    "first": result["navigation"][0],
+                    "warm": distribution([sample["ms"] for sample in result["navigation"][1:]]),
+                    "samples": result["navigation"],
+                    "boundary": "关闭编辑器→工作区列表→当前工作区→目录页→真实点击会话→可编辑Composer；localhost SSH联邦完整耗时",
+                }
             (context.artifacts_dir / "measurements.json").write_text(
                 json.dumps(measurements, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
             )
@@ -175,3 +176,27 @@ async def test_cross_end_state_sync_through_two_gateways(
                     assert measured["first"]["ms"] <= 3000, measured
                     assert measured["warm"]["p95_ms"] <= 500, measured
                     assert measured["warm"]["max_ms"] <= 1500, measured
+                    assert max(measured["bytes"]) <= 512 * 1024, measured
+            if scope == "archive":
+                assert result["threadPicker"]["firstMs"] <= 3000, result["threadPicker"]
+                assert result["threadPicker"]["filterMs"] <= 1500, result["threadPicker"]
+                assert result["threadPicker"]["ms"] <= 2000, result["threadPicker"]
+                for measured_page in result["archivePages"].values():
+                    assert measured_page["firstMs"] <= 3000, measured_page
+                    assert measured_page["nextMs"] <= 1500, measured_page
+                backend_log = context.artifacts_dir / "backend-b/c3-backend.stderr.log"
+                observations = [
+                    line for line in backend_log.read_text(encoding="utf-8").splitlines()
+                    if "logger=uvicorn.access" in line and any(
+                        endpoint in line for endpoint in ("/health", "/diagnostic", "/runtime-check")
+                    )
+                ]
+                idle_windows = [result["dualIdle"], result["idle"]]
+                for idle in idle_windows:
+                    idle["backendHealthAndDiagnosticRequests"] = [
+                        line for line in observations if idle["startedAt"] <= line[:24] <= idle["finishedAt"]
+                    ]
+                (context.artifacts_dir / "idle-observations.json").write_text(
+                    json.dumps(idle_windows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                )
+                assert all(not idle["backendHealthAndDiagnosticRequests"] for idle in idle_windows), idle_windows

@@ -1,4 +1,4 @@
-import type { Session } from "../../types/backend";
+import type { Session, ThreadSelectionDTO } from "../../types/backend";
 import type { AppState } from "../../types/frontend";
 import { sessionScopeKey } from "./sessionScope";
 
@@ -97,7 +97,10 @@ export function replaceSessionMetadata(
   const visible = (state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId) === workspaceId
     && state.currentSession?.session_id === updatedSession.session_id ? state.currentSession : undefined;
   const cached = state.sessionsByWorkspace.get(workspaceId)?.find(session => session.session_id === updatedSession.session_id);
-  if ([visible, cached].some(session => session && session.updated_at > updatedSession.updated_at)) return state;
+  if ([visible, cached].some(session => session && (
+    (session.node_revision ?? -1) > (updatedSession.node_revision ?? -1)
+    || (session.node_revision === updatedSession.node_revision && session.updated_at > updatedSession.updated_at)
+  ))) return state;
   const next: AppState = {
     ...state,
     sessionsByWorkspace: new Map(state.sessionsByWorkspace),
@@ -107,7 +110,9 @@ export function replaceSessionMetadata(
     next.sessions = state.sessions.map((session) =>
       session.session_id === updatedSession.session_id ? updatedSession : session,
     );
-    if (!next.sessions.some((session) => session.session_id === updatedSession.session_id)) {
+    if (updatedSession.archived_at) {
+      next.sessions = next.sessions.filter(session => session.session_id !== updatedSession.session_id);
+    } else if (!next.sessions.some((session) => session.session_id === updatedSession.session_id)) {
       next.sessions = [updatedSession, ...next.sessions];
     }
   }
@@ -131,6 +136,32 @@ export function replaceSessionMetadata(
   ) {
     updatedWorkspaceSessions.unshift(updatedSession);
   }
-  next.sessionsByWorkspace.set(workspaceId, updatedWorkspaceSessions);
+  next.sessionsByWorkspace.set(workspaceId, updatedSession.archived_at
+    ? updatedWorkspaceSessions.filter(session => session.session_id !== updatedSession.session_id)
+    : updatedWorkspaceSessions);
   return next;
+}
+
+
+/** 设置版本、Session 归档状态与 Thread 归档状态分别由原 owner 确认。 */
+export function mergeThreadSelection(current: ThreadSelectionDTO | null, incoming: ThreadSelectionDTO): ThreadSelectionDTO {
+  if (!current || current.thread_id !== incoming.thread_id || current.session_id !== incoming.session_id) return incoming;
+  const newerSettings = incoming.revision > current.revision;
+  const newerSession = (incoming.session_node_revision ?? -1) > (current.session_node_revision ?? -1);
+  const newerThread = (incoming.thread_catalog_revision ?? -1) > (current.thread_catalog_revision ?? -1);
+  const newerOperation = (a: ThreadSelectionDTO["thread_archive_operation"], b: ThreadSelectionDTO["thread_archive_operation"]) =>
+    a != null && (b == null || a.sequence > b.sequence
+      || (a.sequence === b.sequence && a.receipt_revision > b.receipt_revision));
+  const newerSessionOperation = newerOperation(incoming.session_archive_operation, current.session_archive_operation);
+  const newerThreadOperation = newerOperation(incoming.thread_archive_operation, current.thread_archive_operation);
+  if (!newerSettings && !newerSession && !newerThread && !newerSessionOperation && !newerThreadOperation) return current;
+  return {
+    ...(newerSettings ? incoming : current),
+    session_node_revision: newerSession ? incoming.session_node_revision : current.session_node_revision,
+    session_archived_at: newerSession ? incoming.session_archived_at : current.session_archived_at,
+    thread_catalog_revision: newerThread ? incoming.thread_catalog_revision : current.thread_catalog_revision,
+    archived_at: newerThread ? incoming.archived_at : current.archived_at,
+    session_archive_operation: newerSessionOperation ? incoming.session_archive_operation : current.session_archive_operation,
+    thread_archive_operation: newerThreadOperation ? incoming.thread_archive_operation : current.thread_archive_operation,
+  };
 }

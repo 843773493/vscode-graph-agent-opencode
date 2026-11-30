@@ -179,7 +179,7 @@ async def test_session_tree_context_menus_drive_physical_hierarchy(
         assert browser_result["pageErrors"] == []
         assert browser_result["deletedEditorsClosed"] is True
         assert browser_result["bloodlineTextPresent"] is False
-        assert browser_result["sessionMainActionOpenedCatalogSession"] is True
+        assert browser_result["viewActionOpenedCatalogSession"] is True
         assert browser_result["folderMainActionToggledExpansion"] is True
         assert browser_result["nestedWorkspaceFolders"] is True
         assert browser_result["childWorkspaceMoved"] is True

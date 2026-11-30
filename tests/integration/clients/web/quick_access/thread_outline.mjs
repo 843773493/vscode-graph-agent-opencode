@@ -195,7 +195,7 @@ try {
   expect(outlineReads()[3].body.cursor).toBeTruthy();
   result.coverageAndExplicitPage = true;
   await page.keyboard.press('ArrowDown');
-  await expect(secondPane.getByRole('status').filter({hasText:'已定位指定轮次'})).toBeVisible();
+  await expect(secondPane.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
   const preview = await position(secondPane);
   expect(preview.anchor).not.toBe(originalSecond.anchor);
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
@@ -216,7 +216,7 @@ try {
   await expect(match).toHaveCount(1);
   await page.keyboard.press('Enter');
   await expect(quick).not.toBeVisible();
-  await expect(secondPane.getByRole('status').filter({hasText:'已定位指定轮次'})).toBeVisible();
+  await expect(secondPane.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
   await expect.poll(async () => viewport(secondPane).evaluate(element => [...element.querySelectorAll('[data-turn-id]')].some(item => {
     const bounds = item.getBoundingClientRect(), view = element.getBoundingClientRect();
     return item.textContent.includes('child 大纲消息 05') && bounds.bottom > view.top && bounds.top < view.bottom;

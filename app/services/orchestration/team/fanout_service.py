@@ -7,11 +7,12 @@ import json
 import logging
 from _thread import RLock
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
 from app.abstractions.internal_message import PreparedInternalMessage
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.exceptions import NotFoundError
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase, observe_phase_sync
@@ -175,12 +176,17 @@ class TeamFanoutService:
             self._worker.result()
             raise RuntimeError("collaboration fanout worker 意外停止")
 
-    async def _deliver(self, session_id: str) -> None:
+    async def _deliver(self, session_id: str, *, closing_thread_id: str | None = None) -> None:
         with self._factory.for_owner_session(session_id) as thread_owner:
             control = thread_owner.control_store
             failures: list[Exception] = []
             records = await run_sync_shielded(control.list_collaboration_fanouts, pending_only=True)
             for record in records:
+                target = None if record.wakeup_json is None else json.loads(record.wakeup_json)["target_thread_id"]
+                if closing_thread_id is not None and target != closing_thread_id and not any(
+                    item.thread_id == closing_thread_id and item.state == "pending" for item in record.recipients
+                ):
+                    continue
                 lease = await run_sync_shielded(control.get_lease, record.lease_id)
                 # 独立 OS holder 已取得；新 token 明确废除前一轮 callback。
                 lease = await run_sync_shielded(control.takeover_lease, lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
@@ -196,7 +202,7 @@ class TeamFanoutService:
                     try:
                         async with self._sessions.session_write_admission(session_id):
                             await run_sync_shielded(self._deliver_recipient, control, record, lease, recipient.thread_id)
-                    except (SessionDeletionPendingError, NotFoundError):
+                    except (SessionDeletionPendingError, NotFoundError, SessionArchiveConflictError):
                         await run_sync_shielded(control.finish_collaboration_delivery, record.ledger_revision, recipient.thread_id,
                                                               fencing_token=lease.fencing_token, outcome="fence_closed")
                     except Exception as error:  # 记录部分失败后继续其它 recipient，最终原样聚合抛出
@@ -214,9 +220,9 @@ class TeamFanoutService:
                         failures.append(error)
                 updated = await run_sync_shielded(control.get_collaboration_fanout, record.ledger_revision)
                 if all(item.state != "pending" for item in updated.recipients):
-                    target = None if record.wakeup_json is None else json.loads(record.wakeup_json)["target_thread_id"]
-                    cancelled = any(item.state != "delivered" for item in updated.recipients
-                                    if target is None or item.thread_id == target)
+                    cancelled = (target is not None and target == closing_thread_id) or any(
+                        item.state != "delivered" for item in updated.recipients if target is None or item.thread_id == target
+                    )
                     if target is None or cancelled:
                         await run_sync_shielded(control.finish_collaboration_fanout, record.ledger_revision,
                                                 fencing_token=lease.fencing_token, cancelled=cancelled)
@@ -234,6 +240,7 @@ class TeamFanoutService:
             if row is None or cancelled is not None:
                 outcome = "recipient_deleted"
             else:
+                self._sessions.assert_new_work(record.session_id, thread_id)
                 if not control.verify_lease_token(lease_id=lease.lease_id, fencing_token=lease.fencing_token):
                     raise RuntimeError("collaboration recipient 的原 lease/token 已失效")
                 self._saver.receive_team_source_observation(
@@ -252,13 +259,13 @@ class TeamFanoutService:
             return
         ready = await run_sync_shielded(self._read_reconciled, session_id, pending)
         with self._publication_lock:
-            for pair, sources in ready:
+            for pair, sources, delivered in ready:
                 if self._accepted.get(pair) is sources:
-                    self._accepted[pair] = replace(sources, ready=True)
+                    self._accepted[pair] = _TeamAcceptedSources(session_id, delivered)
                     self._publish(pair)
 
-    def _read_reconciled(self, session_id: str, pending: list[tuple[tuple[str, str], _TeamAcceptedSources]]) -> list[tuple[tuple[str, str], _TeamAcceptedSources]]:
-        ready: list[tuple[tuple[str, str], _TeamAcceptedSources]] = []
+    def _read_reconciled(self, session_id: str, pending: list[tuple[tuple[str, str], _TeamAcceptedSources]]) -> list[tuple[tuple[str, str], _TeamAcceptedSources, CollaborationFanoutRecord | None]]:
+        ready = []
         with self._factory.for_owner_session(session_id) as thread_owner:
             control = thread_owner.control_store
             records = {}
@@ -272,10 +279,11 @@ class TeamFanoutService:
                 record = records[desired.ledger_revision]
                 delivery = next(item for item in record.recipients if item.thread_id == pair[1])
                 if delivery.state != "delivered":
-                    continue
-                self._saver.require_team_source_observation(session_id, pair[1], ledger_revision=record.ledger_revision,
-                                                           event_hash=record.event_hash, payload_json=record.payload_json)
-                ready.append((pair, sources))
+                    record = control.last_delivered_collaboration_fanout(pair[1], record.ledger_revision)
+                if record is not None:
+                    self._saver.require_team_source_observation(session_id, pair[1], ledger_revision=record.ledger_revision,
+                                                               event_hash=record.event_hash, payload_json=record.payload_json)
+                ready.append((pair, sources, record))
         return ready
 
     async def reconcile(self, session_id: str) -> None:
@@ -302,18 +310,24 @@ class TeamFanoutService:
                             lease = control.get_lease(record.lease_id)
                             control.finish_collaboration_fanout(revision, fencing_token=lease.fencing_token, cancelled=True)
                         return None
-                if record.state == "cancelled" or any(item.thread_id == wakeup["target_thread_id"] and item.state != "delivered" for item in record.recipients):
+                if record.state == "cancelled":
+                    return None
+                if any(item.thread_id == wakeup["target_thread_id"] and item.state != "delivered" for item in record.recipients):
                     raise RuntimeError("collaboration 显式 wakeup 的原 recipient/lifecycle 已终结")
                 if record.state == "completed":
                     return str(json.loads(record.wakeup_receipt_json)["job_id"])
                 lease = control.get_lease(record.lease_id)
                 fencing_token = lease.fencing_token
                 if record.wakeup_receipt_json is None:
-                    receipt = await self._dispatcher.submit(
-                        session_id, wakeup["target_thread_id"], PreparedInternalMessage(wakeup["content"], wakeup["metadata"]),
-                        source_id=wakeup["source_id"], idempotency_key=wakeup["idempotency_key"],
-                        task_trigger="delegation",
-                    )
+                    try:
+                        receipt = await self._dispatcher.submit(
+                            session_id, wakeup["target_thread_id"], PreparedInternalMessage(wakeup["content"], wakeup["metadata"]),
+                            source_id=wakeup["source_id"], idempotency_key=wakeup["idempotency_key"],
+                            task_trigger="delegation",
+                        )
+                    except SessionArchiveConflictError:
+                        control.finish_collaboration_fanout(revision, fencing_token=fencing_token, cancelled=True)
+                        return None
                     async with self._sessions.session_write_admission(session_id):
                         control.record_collaboration_wakeup_receipt(revision, fencing_token=fencing_token,
                                                                     receipt_json=receipt.model_dump_json())
@@ -393,8 +407,11 @@ class TeamFanoutService:
         """同一原 holder 交给删除 owner，在取得 Session gate 前等待并持有。"""
         return self._holder
 
-    async def drain_session(self, session_id: str) -> None:
-        """调用方已按 holder→Session gate 顺序持锁，只终结原冻结目标。"""
+    async def drain_session(self, session_id: str, *, thread_id: str | None = None, archiving: bool = False) -> None:
+        """调用方持原 holder。局部归档继续结算共享记录中的其它收件人。"""
+        if thread_id is not None:
+            await self._deliver(session_id, closing_thread_id=thread_id)
+            return
         with self._factory.for_owner_session(session_id) as thread_owner:
             control = thread_owner.control_store
             for record in control.list_collaboration_fanouts(pending_only=True):
@@ -407,9 +424,12 @@ class TeamFanoutService:
                 control.finish_collaboration_fanout(record.ledger_revision, fencing_token=lease.fencing_token, cancelled=True)
             with self._publication_lock:
                 self._dirty_sessions.discard(session_id)
-                for pair in tuple(self._accepted):
-                    if pair[0] == session_id:
-                        self._accepted.pop(pair)
+                if not archiving:
+                    for pair in tuple(self._accepted):
+                        if pair[0] == session_id:
+                            self._accepted.pop(pair)
+        if archiving:
+            await self._publish_reconciled(session_id)
 
     async def stop(self) -> None:
         worker, self._worker = self._worker, None

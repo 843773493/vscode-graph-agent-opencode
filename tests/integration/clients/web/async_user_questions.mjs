@@ -115,6 +115,12 @@ try {
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(1);
   await page.screenshot({ path: join(artifacts, 'questions-narrow.png') });
+  const cleared = page.waitForResponse(response => response.request().method() === 'DELETE'
+    && new URL(response.url()).pathname === questions);
+  await surface.locator('.composer-questions .thread-status-list-actions button').click();
+  expect((await cleared).ok()).toBe(true);
+  await expect(trigger).toHaveCount(0);
+  result.questionsAfterClear = (await api(questions, { headers })).count;
   result.phase = 'complete';
 } catch (error) {
   result.error = String(error.stack ?? error);

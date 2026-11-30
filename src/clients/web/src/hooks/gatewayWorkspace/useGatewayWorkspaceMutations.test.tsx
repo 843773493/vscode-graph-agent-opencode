@@ -673,7 +673,7 @@ describe("Gateway 工作区删除", () => {
     expect(next.gatewayError).toBe(message);
     expect(next.error).toBeNull();
     expect(next.status).toBe(message);
-    expect(next.status.startsWith("删除工作区失败")).toBe(false);
+    expect(next.status.startsWith("移除工作区失败")).toBe(false);
     expect(next.workspaceSwitching).toBe(false);
     expect(next.isBootstrapping).toBe(false);
   });
@@ -734,7 +734,7 @@ describe("Gateway 工作区删除", () => {
     const next = state();
     expect(next.gatewayError).toBe("删除被拒绝");
     expect(next.error).toBeNull();
-    expect(next.status).toBe("删除工作区失败: 删除被拒绝");
+    expect(next.status).toBe("移除工作区失败：删除被拒绝");
     expect(next.activeGatewayWorkspaceId).toBe(workspaceKey("ws-active"));
     expect(next.gatewayWorkspaces.map(gatewayWorkspaceKey)).toEqual([workspaceKey("ws-active"), workspaceKey("ws-other")]);
     expect([...next.removingGatewayWorkspaceIds]).toEqual([workspaceKey("ws-active")]);
@@ -779,7 +779,7 @@ describe("Gateway 工作区删除", () => {
     const next = state();
     expect(next.gatewayError).toBe(message);
     expect(next.error).toBeNull();
-    expect(next.status).toBe(`删除工作区失败: ${message}`);
+    expect(next.status).toBe(`移除工作区失败：${message}`);
     expect(next.gatewayWorkspacesStale).toBe(true);
     expect([...next.removingGatewayWorkspaceIds]).toEqual([workspaceKey("ws-active")]);
     expect(next.workspaceSwitching).toBe(false);
@@ -835,7 +835,7 @@ describe("Gateway 工作区删除", () => {
     expect(state().gatewayWorkspaces).toBe(previousWorkspaces);
     expect(state().gatewayWorkspaces[1]?.name).toBe("当前列表");
     expect(state().removingGatewayWorkspaceIds.has(workspaceKey("ws-other"))).toBe(true);
-    expect(state().status).toBe(`正在删除工作区；工作区 ${workspaceKey("ws-other")} 删除失败: 第一次删除被拒绝`);
+    expect(state().status).toBe(`正在移除工作区；移除工作区 ${workspaceKey("ws-other")} 失败：第一次删除被拒绝`);
     expect(remove).toHaveBeenCalledTimes(2);
 
     await act(async () => { resolveSecondRemoval(nextList); });
@@ -949,7 +949,7 @@ describe("Gateway 工作区删除", () => {
     expect(state().isBootstrapping).toBe(true);
     expect(state().gatewayWorkspacesStale).toBe(true);
     expect(state().status).toBe(
-      `正在切换到选择中的工作区；工作区 ${workspaceKey("ws-other")} 删除失败: 删除被拒绝；重新读取工作区列表也失败: 列表不可用`,
+      `正在切换到选择中的工作区；移除工作区 ${workspaceKey("ws-other")} 失败：删除被拒绝；重新读取工作区列表也失败: 列表不可用`,
     );
   });
 });

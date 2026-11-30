@@ -123,8 +123,8 @@ try {
   const forwarded = `http://127.0.0.1:${fixture.localPort}`;
   assert((await (await page.request.get(forwarded)).text()).includes(fixture.marker));
   result.openedThroughSsh = true;
-  const workspace = page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`);
-  await workspace.locator('.workspace-label').click();
+  await page.evaluate(owner => globalThis.workbench.commands.executeCommand('boxteam.workspace.activate', owner),
+    { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId });
   await expect(cell(forward.forward_id, 'label')).toContainText('Host 间 SSH 转发');
   await page.screenshot({ path: artifacts + '/ports-normal.png' });
   result.phase = 'refresh-layout';

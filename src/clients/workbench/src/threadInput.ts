@@ -65,11 +65,15 @@ export class ThreadInput extends EditorInput {
       path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
     this._register({ dispose: workspaceContext.subscribe(() => this._onDidChangeLabel.fire()) });
   }
-  static fromResource(resource: URI, title?: string, viewState?: object): ThreadInput {
+  static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title'> {
     const [workspaceId, sessionId, threadId, extra] = resource.path.slice(1).split('/');
     if (resource.scheme !== 'boxteam-thread' || !resource.authority || !workspaceId || !sessionId || !threadId
       || extra !== undefined || resource.query || resource.fragment) throw new Error(t('thread.restore.invalidResource'));
-    const input = new ThreadInput({ gatewayId: resource.authority, workspaceId, sessionId, threadId, workspaceKey: '', title: title ?? threadId });
+    return { gatewayId: resource.authority, workspaceId, sessionId, threadId };
+  }
+  static fromResource(resource: URI, title?: string, viewState?: object): ThreadInput {
+    const owner = ThreadInput.ownerFromResource(resource);
+    const input = new ThreadInput({ ...owner, workspaceKey: '', title: title ?? owner.threadId });
     input.restoreViewState(viewState);
     return input;
   }

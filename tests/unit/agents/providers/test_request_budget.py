@@ -3,11 +3,95 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
-from app.agents.providers.request_budget import estimate_wire_input
+from app.agents.providers.request_budget import (
+    estimate_wire_input,
+    request_capacity,
+    sealed_canonical_token_evidence,
+)
 from app.agents.providers.wire_finalize import finalize_chat_wire
+from tests.unit.domain.itemized.test_context_seal_binding import (
+    binding as binding,  # noqa: PLC0414
+)
+from tests.unit.domain.itemized.test_context_seal_binding import (
+    snapshot as snapshot,  # noqa: PLC0414
+)
+from tests.unit.domain.itemized.test_context_seal_binding import (
+    tool_set as tool_set,  # noqa: PLC0414
+)
+
+
+@pytest.fixture
+def canonical_snapshot(snapshot):
+    from app.domain.itemized.epoch.prefix_epoch import seal_assembly
+
+    def build(frames):
+        binding = snapshot.seal_binding
+        state = replace(binding.prefix.state, frames=tuple(frames), parent=None,
+                        provider_profile=frames[0].provider_profile)
+        return replace(snapshot, seal_binding=replace(binding, root=None, source_revisions=(),
+            prefix=seal_assembly(state, assembly_id=snapshot.assembly_id)))
+
+    return build
+
+
+@pytest.fixture
+def canonical_frame():
+    from langchain_core.messages import HumanMessage, message_to_dict
+
+    from app.domain.itemized.epoch.prefix_epoch import (
+        AppendedItemRef,
+        ProviderProfileItemFrame,
+    )
+
+    def build(item_id="tail", *, ordinal=1, content="保留尾部", profile="openai-chat:v1"):
+        return ProviderProfileItemFrame(ordinal, profile, "user", "structured_content", {
+            "item_ids": [item_id], "message": message_to_dict(HumanMessage(content=content, id=item_id)),
+        }, (AppendedItemRef("canonical_item", item_id),))
+
+    return build
+
+
+def test_sealed_tail_evidence_survives_reordering_but_not_content_or_source_changes(canonical_snapshot, canonical_frame):
+    def evidence(frame):
+        return sealed_canonical_token_evidence(canonical_snapshot([frame]), excluded_item_ids=frozenset())
+
+    original = evidence(canonical_frame())
+    assert original and all(value > 0 for value in original.values())
+    assert original == evidence(canonical_frame(ordinal=20))
+    assert original.keys().isdisjoint(evidence(canonical_frame(content="修改尾部")))
+    assert original.keys().isdisjoint(evidence(canonical_frame(item_id="other")))
+    assert original.keys().isdisjoint(evidence(canonical_frame(profile="responses:v1")))
+
+
+def test_sealed_tail_evidence_excludes_frozen_prefix_and_deduplicates(canonical_snapshot, canonical_frame):
+    snapshot = canonical_snapshot([canonical_frame("prefix"), canonical_frame(ordinal=2), canonical_frame(ordinal=3)])
+    evidence = sealed_canonical_token_evidence(snapshot, excluded_item_ids=frozenset({"prefix"}))
+    assert evidence == sealed_canonical_token_evidence(canonical_snapshot([canonical_frame()]), excluded_item_ids=frozenset())
+    assert sealed_canonical_token_evidence(snapshot, excluded_item_ids=frozenset({"prefix", "tail"})) == {}
+
+
+def test_sealed_tail_evidence_preserves_unknown_media_and_missing_binding(canonical_snapshot, canonical_frame):
+    snapshot = canonical_snapshot([canonical_frame(content=[{"type": "image_url", "image_url": {"url": "https://invalid.test/image"}}])])
+    assert sealed_canonical_token_evidence(snapshot, excluded_item_ids=frozenset()) is None
+    assert sealed_canonical_token_evidence(replace(snapshot, seal_binding=None), excluded_item_ids=frozenset()) is None
+
+
+@pytest.mark.parametrize("hard_limit,explicit,expected", [
+    (None, None, None), (8192, None, 8192), (65536, None, 16384), (65536, 4096, 4096),
+])
+def test_summary_reserves_only_verified_output_capacity_without_changing_request(hard_limit, explicit, expected):
+    profile = {"context_window": 100000, "max_output_tokens": hard_limit}
+    parameters = {} if explicit is None else {"max_output_tokens": explicit}
+    original = deepcopy(parameters)
+    summary = request_capacity(profile, parameters, protocol="responses", summary=True)
+    normal = request_capacity(profile, parameters, protocol="responses")
+    assert summary.output_reservation_tokens == expected
+    assert normal.output_reservation_tokens == explicit
+    assert parameters == original
 
 
 @pytest.mark.parametrize("field,extra", [

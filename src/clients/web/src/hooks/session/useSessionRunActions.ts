@@ -1,3 +1,4 @@
+import { mergeThreadSelection } from "../../state/session/sessions";
 import { getThreadSelection } from "../../api/session/sessions";
 import { useCallback, useEffect, useRef } from "react";
 import { MessageSubmissionUnknownError, ThreadSelectionChangedError, reconcileMessageSubmissions, sendExecutionSteer } from "../../api/session/sessionMessages";
@@ -319,8 +320,8 @@ export function useSessionRunActions({
                 throw new UnconfirmedPlanSelectionError(`${message}；选择状态未确认：${errorMessage(cause)}`, { cause });
               });
             setState(prev => isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId)
-              && prev.threadSelection?.thread_id === targetThreadId && prev.threadSelection.revision < refreshed.revision
-              ? { ...prev, threadSelection: refreshed } : prev);
+              && prev.threadSelection?.thread_id === targetThreadId
+              ? { ...prev, threadSelection: mergeThreadSelection(prev.threadSelection, refreshed) } : prev);
           });
         }
         throw error;

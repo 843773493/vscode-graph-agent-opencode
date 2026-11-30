@@ -3,6 +3,7 @@ import type { SessionTurnTimeline } from "./session/turnTimeline";
 import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
 
 export interface ThreadSystemNotice {
+  id: string;
   kind: "submission" | "execution";
   message: string;
   details?: Record<string, unknown> | null;
@@ -16,6 +17,7 @@ export function threadExecutionNotice(conversation: ConversationView): ThreadSys
   if (!failed) return null;
   const failure = historical ? conversation.turnFailure : conversation.messageStream?.failure;
   return {
+    id: conversation.turnId ?? conversation.conversationId,
     kind: "execution", message: failure?.message ?? "", details: failure?.details,
     location: conversation.turnId ? { source_ref: { kind: "turn", id: conversation.turnId }, slot: "header" } : undefined,
   };

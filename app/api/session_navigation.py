@@ -277,6 +277,22 @@ def _catalog_sync(service: SessionCatalogService) -> SessionCatalogSyncDTO:
     )
 
 
+@router.get("/session-catalog/archived", response_model=APIResponse[SessionCatalogPageDTO])
+async def list_archived_sessions(
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
+    query: Annotated[str, Query(max_length=512)] = "",
+    limit: Annotated[int, Query(ge=1, le=100)] = 40,
+    cursor: Annotated[str | None, Query(max_length=4096)] = None,
+):
+    try:
+        result = await service.list_archived(query=query, limit=limit, cursor=cursor)
+    except CatalogCursorError as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.get("/session-catalog/version", response_model=APIResponse[SessionCatalogVersionDTO])
 async def get_session_catalog_version(
     request_id: Annotated[str, Depends(get_request_id)],

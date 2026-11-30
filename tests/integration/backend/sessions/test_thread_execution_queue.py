@@ -713,7 +713,7 @@ async def test_delete_queue_write_failure_keeps_active_task_and_remaining_fifo(
             case.session_id, lambda: case.jobs.stop_session_jobs(case.session_id),
             deadline=asyncio.get_running_loop().time() + 30,
         )
-    assert case.session_id not in case.jobs._closed_sessions
+    assert (case.session_id, None) not in case.jobs._closed_scopes
     assert active.status == original_status and active.cancellation_reason is None
     assert active.task is task and task is not None and not task.done()
     assert case.jobs._thread_current_job[(case.session_id, case.thread_id)] == first[1].job_id

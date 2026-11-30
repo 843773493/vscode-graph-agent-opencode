@@ -35,6 +35,7 @@ describe("工作区故障展示", () => {
     const remote = workspace({
       connection_kind: "remote_gateway",
       status: "offline",
+      runtime_action: "reconnect_remote_gateway",
       connection_error: "LookupError: 远程 Gateway 隧道尚未连接: rgw_secret",
       remote_gateways: [{ gateway_connection_id: "rgw_secret", gateway_id: "gateway_remote", name: "GPU Gateway", host: "10.0.0.8", port: 22, username: "user", ssh_config_host: "gpu-dev", remote_gateway_port: 8014, restart_required: false }],
     });
@@ -54,8 +55,8 @@ describe("工作区故障展示", () => {
     const local = workspace({ status: "offline" });
 
     expect(workspaceStatusPresentation(local)).toEqual({
-      label: "已停止",
-      title: "工作区后端未运行，可通过右键菜单重新启动。",
+      label: "后端离线",
+      title: "后端当前离线。打开「管理后端」查看运行状态。",
     });
   });
 

@@ -75,7 +75,7 @@ try {
 
   const row = page.getByTestId(`workspace-node-${JSON.stringify([input.gatewayB, input.workspaceId])}`);
   await expect(row).toBeVisible();
-  await row.locator('button.workspace-label').click();
+  await command('boxteam.workspace.activate', { gatewayId: input.gatewayB, workspaceId: input.workspaceId });
   await expect(row).toHaveAttribute('aria-current', 'location');
   const targetHeaders = {
     'X-BoxTeam-Target-Gateway-Id': input.gatewayB,

@@ -57,7 +57,7 @@ async function source(relative, local = false) {
   return sources.get(key);
 }
 
-function evaluate(parsed, names, environment, classMembers) {
+function evaluate(parsed, names, environment, classMembers, compilerOptions = {}) {
   environment = { t, ...environment };
   const declarations = names.map(name => {
     let node = parsed.statements.find(statement => statement.name?.text === name || ts.isVariableStatement(statement)
@@ -73,7 +73,7 @@ function evaluate(parsed, names, environment, classMembers) {
     return ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, parsed).replace(/^export /gm, '');
   });
   const javascript = ts.transpile(declarations.join('\n'), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
-    useDefineForClassFields: false, experimentalDecorators: true });
+    useDefineForClassFields: false, experimentalDecorators: true, ...compilerOptions });
   return new Function(...Object.keys(environment), `${javascript}\nreturn { ${names.join(', ')} };`)(...Object.values(environment));
 }
 
@@ -535,7 +535,7 @@ function makeSource(locationValue) {
   const gateway = !locationValue.workspace_id;
   const jsonc = gateway
     ? `// 保留来源注释\n{\n  "config_version": 6,\n  "extends": "base",\n  "settings": { "gateway": {}, "network": {} },\n  "profiles": { "base": { "settings": { "network": {} } } }\n}\n`
-    : `// 保留来源注释\n{\n  "config_version": 5,\n  "extends": "user:workspace_local",\n  "settings": { "workspace": { "network": {}, "llm": { "providers": {} }, "default_agent": "default", "agents": {}, "logging": {}, "a.b": { "c": "" }, "a": { "b.c": "" } } },\n  "profiles": {}\n}\n`;
+    : `// 保留来源注释\n{\n  "config_version": 6,\n  "extends": "user:workspace_local",\n  "settings": { "workspace": { "network": {}, "llm": { "providers": {} }, "default_agent": "default", "agents": {}, "logging": {}, "a.b": { "c": "" }, "a": { "b.c": "" } } },\n  "profiles": {}\n}\n`;
   const properties = {
     logging: { type: 'object', properties: { runtime: { type: 'object', properties: { level: { type: 'string', default: 'info' } } } } },
     'a.b': { type: 'object', properties: { c: { type: 'string' } } },
@@ -1107,7 +1107,7 @@ scenario('来源 schema 只构造当前 Settings2EditorModel，JSONC 表单编�
     targetSettings.edit('a.b%2Ec', 'nested-property');
     const draft = f.model.textEditorModel.getValue(), parsed = parse(draft);
     expect(draft).toContain('// 保留来源注释');
-    expect(parsed).toMatchObject({ config_version: 5, extends: 'user:workspace_local', settings: { workspace: {
+    expect(parsed).toMatchObject({ config_version: 6, extends: 'user:workspace_local', settings: { workspace: {
       logging: { runtime: { level: 'debug' } }, 'a.b': { c: 'dot-property' }, a: { 'b.c': 'nested-property' },
       network: {}, llm: { providers: {} }, default_agent: 'default', agents: {},
     } }, profiles: {} });
@@ -1695,6 +1695,91 @@ scenario('来源层切换撤销在途 AI 搜索，并按新来源重跑当前查
   } finally { f.close(); }
 });
 
+scenario('普通设置分组沿统一 showCategory 精确过滤，并把 context 分组交给管理视图', async () => {
+  const groups = { context: { id: 'context' }, ui: { id: 'ui' } };
+  const shown = [], source = { location: { gateway_id: 'gateway-A', workspace_id: 'workspace-A' } };
+  const pane = new SettingsEditor2();
+  Object.assign(pane, {
+    targetSettingsContext: { target: source }, viewState: {}, currentSettingsModel: undefined,
+    settingsNavigation: {
+      filter: { id: 'runtime' }, selectedNode: { id: 'runtime' }, selectedGroupNode: undefined,
+      setCategory() {}, currentGroup: id => groups[id],
+    },
+    refreshTOCTree() {}, searchWidget: { getValue: () => '' },
+    managementView: { active: false, hide() {}, show: (...args) => shown.push(args) },
+    settingsTree: { scrollTop: 73, getHTMLElement: () => ({ style: {} }) }, entityContainer: { style: {} },
+  });
+  pane.showCategory('runtime', undefined, { settingsSection: 'context' });
+  expect(pane.viewState.categoryFilter).toBe(groups.context);
+  expect(pane.settingsTree.scrollTop).toBe(0);
+  expect(shown.at(-1)[2]).toEqual({ settingsSection: 'context' });
+  pane.showCategory('runtime', undefined, { settingsSection: 'ui' });
+  expect(pane.viewState.categoryFilter).toBe(groups.ui);
+  expect(shown.at(-1)[2]).toEqual({ settingsSection: 'ui' });
+});
+
+scenario('压缩策略目录只占用 context 的 Workspace 来源区域，离开后恢复原工具栏布局', async () => {
+  const parsed = await source('src/settings/management.tsx', true);
+  const { compactionCatalogTarget } = evaluate(parsed, ['compactionCatalogTarget'], { settingsSourceScope });
+  const CompactionPolicyCatalog = Symbol('CompactionPolicyCatalog');
+  const createElement = (type, props, ...children) => ({ type, props, children });
+  const { SettingsManagementView } = evaluate(parsed, ['SettingsManagementView'], {
+    Disposable, compactionCatalogTarget, settingsCategories, CompactionPolicyCatalog, createElement,
+  }, ['headerHeight', 'render'], { jsx: ts.JsxEmit.React, jsxFactory: 'createElement' });
+  const classes = new Set(), renders = [], visibility = [];
+  let toolbarItems = 0;
+  const element = {
+    style: {}, offsetHeight: 164,
+    classList: {
+      toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
+      contains: name => classes.has(name),
+    },
+  };
+  const workspaceSource = { location: { gateway_id: 'gateway-A', gateway_connection_id: 'route-A',
+    workspace_id: 'workspace-A', source_key: 'workspace' }, document: { layer: 'workspace' } };
+  const view = new SettingsManagementView();
+  Object.assign(view, {
+    lifetime: { signal: { aborted: false } }, category: 'runtime', source: workspaceSource,
+    request: { settingsSection: 'context' }, page: undefined, paneVisible: true,
+    element, header: { style: {} }, body: { style: {} }, heading: { textContent: '', title: '' },
+    toolbar: { getItemsLength: () => toolbarItems }, surface: { render: tree => renders.push(tree) },
+    visible: active => visibility.push(active),
+  });
+
+  view.render();
+  expect(renders.at(-1)).toMatchObject({ type: CompactionPolicyCatalog, props: { target: {
+    gateway_id: 'gateway-A', gateway_connection_id: 'route-A', workspace_id: 'workspace-A',
+  } } });
+  expect(element.style.display).toBe('');
+  expect(classes.has('is-inline')).toBe(true);
+  expect(view.headerHeight).toBe(164);
+
+  view.request = { settingsSection: 'ui' };
+  view.render();
+  expect(renders.at(-1)).toBeNull();
+  expect(element.style.display).toBe('none');
+  expect(classes.has('is-inline')).toBe(false);
+  expect(view.headerHeight).toBe(0);
+
+  view.request = { settingsSection: 'context' };
+  view.source = { ...workspaceSource, document: { layer: 'inline' } };
+  view.render();
+  expect(element.style.display).toBe('none');
+  view.source = { location: { gateway_id: 'gateway-A', source_key: 'gateway' }, document: { layer: 'user' } };
+  view.render();
+  expect(element.style.display).toBe('none');
+
+  toolbarItems = 1;
+  view.request = {};
+  view.render();
+  expect(element.style.display).toBe('');
+  expect(view.header.style.display).toBe('');
+  expect(view.body.style.display).toBe('none');
+  expect(classes.has('is-inline')).toBe(false);
+  expect(visibility.at(-1)).toBe(false);
+  expect(view.headerHeight).toBe(164);
+});
+
 
 afterAll(async () => {
   await writeFile(join(run.artifactsDir, 'source-fingerprints.json'), `${JSON.stringify({ pinnedUpstreamCommit, fingerprints, registered, executed, passed }, null, 2)}\n`);
@@ -1745,4 +1830,12 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   expect(view.source.location.gateway_id).toBe('remote');
   view.show('observability', bound, {}, true);
   expect(pages.at(-1)).toBeUndefined();
+
+  view.show('runtime', bound, { settingsSection: 'context' });
+  view.show('runtime', bound); // 目标目录晚到只重绘同一来源，不能卸载已选目录区域。
+  expect(view.request.settingsSection).toBe('context');
+  view.show('runtime', bound, { settingsSection: 'ui' });
+  expect(view.request.settingsSection).toBe('ui');
+  view.show('runtime', { location: { gateway_id: 'remote' } });
+  expect(view.request.settingsSection).toBeUndefined();
 });

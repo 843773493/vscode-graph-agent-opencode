@@ -14,9 +14,10 @@ export async function listUserQuestions(owner: UserQuestionOwner, signal: AbortS
   return unwrapApiData(await requestJson<APIResponse<UserQuestionPageDTO>>(owner.port,
     path(owner) + (before === undefined ? "" : `?before=${before}`), { signal, headers: workspaceHeader(owner.workspaceKey), cache: "no-store" }));
 }
-export async function deleteUserQuestion(owner: UserQuestionOwner, questionId: string, signal: AbortSignal) {
+export async function deleteUserQuestions(owner: UserQuestionOwner, signal: AbortSignal, questionId?: string) {
   return unwrapApiData(await requestJson<APIResponse<UserQuestionSummaryDTO>>(owner.port,
-    `${path(owner)}/${encodeURIComponent(questionId)}`, { method: "DELETE", signal, headers: workspaceHeader(owner.workspaceKey) }));
+    path(owner) + (questionId === undefined ? "" : `/${encodeURIComponent(questionId)}`),
+    { method: "DELETE", signal, headers: workspaceHeader(owner.workspaceKey) }));
 }
 
 /** 只订阅数量与版本；每次重连获得当前快照，不补读留言正文或工具历史。 */

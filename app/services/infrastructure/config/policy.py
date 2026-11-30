@@ -275,6 +275,16 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ),
             ConfigPolicyRule("/runtime/agent/run/mode", "next_session", "next_session"),
             ConfigPolicyRule("/runtime/gateway/connection/**", "next_job", "next_job"),
+            ConfigPolicyRule(
+                "/runtime/compaction/catalog/trusted_sources",
+                "restart_workspace",
+                "restart_workspace",
+            ),
+            ConfigPolicyRule(
+                "/runtime/compaction/catalog/trusted_sources/**",
+                "restart_workspace",
+                "restart_workspace",
+            ),
             ConfigPolicyRule("/context/resource_activation", "next_job", "next_job"),
             ConfigPolicyRule("/context/resource_activation/**", "next_job", "next_job"),
             ConfigPolicyRule("/context/compaction", "next_job", "next_job"),

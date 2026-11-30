@@ -128,24 +128,31 @@ class ThreadCreationRecord:
     # 与创建 lease 同事务冻结；传输恢复复用原 Trace，不参与业务 preimage。
     fork_delivery_request_id: str | None = None
 
+    @property
+    def delegating_thread_id(self) -> str | None:
+        if self.delegation_id is None or self.task_reference is None:
+            return None
+        return json.loads(self.task_reference).get("parent_thread_id")
+
 
 class ThreadCreationRecordMixin:
     """thread creation record 的 create-or-get 与行投影方法族。"""
 
-    def list_fork_thread_creations(self, *, state: str | None = None) -> tuple[ThreadCreationRecord, ...]:
+    def list_fork_thread_creations(self, *, state: str | None = None, active_threads_only: bool = False) -> tuple[ThreadCreationRecord, ...]:
         self._ensure_open()
         if state not in {None, "preparing", "published", "aborted"}:
             raise ValueError(f"thread creation state 非法: {state}")
         rows = self._connection.execute(
             f"SELECT {_THREAD_CREATION_RECORD_COLUMNS} FROM thread_creation_records "
             "WHERE request_intent_json IS NOT NULL" + (" AND state=?" if state is not None else "")
+            + (" AND child_thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL)" if active_threads_only else "")
             + " ORDER BY thread_creation_idempotency_key",
             (state,) if state is not None else (),
         ).fetchall()
         return tuple(self._thread_creation_record_from_row(row) for row in rows)
 
     def list_pending_thread_creations(self) -> tuple[ThreadCreationRecord, ...]:
-        """删除排空按原创建记录枚举未终态操作，不生成另一份 lease。"""
+        """按原创建记录枚举待结算操作。"""
         self._ensure_open()
         rows = self._connection.execute(
             f"SELECT {_THREAD_CREATION_RECORD_COLUMNS} FROM thread_creation_records "

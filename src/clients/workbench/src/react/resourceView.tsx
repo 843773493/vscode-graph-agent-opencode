@@ -26,9 +26,10 @@ import NodeDebugWorkbench from '../../../web/src/components/nodeDebug/NodeDebugW
 import { useNodeDebugController } from '../../../web/src/hooks/nodeDebug/useNodeDebugController.js';
 import { revealWorkspaceFileEntry } from '../../../web/src/api/workspaceFilesystem.js';
 import { sendExecutionSteer } from '../../../web/src/api/session/sessionMessages.js';
-import ChildThreadPanel from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
+import { useArchiveFilter, useArchivePage } from './useArchivePage.js';
+import ChildThreadPanel, { ChildThreadRowButton } from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
 import type { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
-import { changeChildThreadMembership, controlTeamTask, listTeamMembershipChanges } from '../../../web/src/api/session/sessions.js';
+import { changeChildThreadMembership, controlTeamTask, createSessionTeam, listTeamMembershipChanges, listThreadDirectory } from '../../../web/src/api/session/sessions.js';
 import { useChildThreadConversation } from '../../../web/src/hooks/sessionTurnHistory/useChildThreadConversation.js';
 import WorkspaceFilePreviewArea from '../../../web/src/components/workspace/WorkspaceFilePreviewArea.js';
 import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
@@ -42,7 +43,7 @@ function reportResourceStatus(message: string): void { console.info('会话资�
 
 /** 文件树、变更审阅和资源操作均使用旧前端完整组件。 */
 export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
-  childrenSnapshot: children, teamFilter, onTeamFilterChange }: {
+  childrenSnapshot: children, archiveScope, onToggleArchiveScope, teamFilter, onTeamFilterChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   onFileOpenMenu: FileOpenMenuHandler;
   reportRequest: InternalDisplayProvenance | null;
@@ -50,6 +51,8 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   onForkThread: (threadId: string, point: ChildThreadForkPoint) => void;
   onError: (message: string) => void;
   childrenSnapshot: ReturnType<typeof useChildThreadLoader>;
+  archiveScope: boolean;
+  onToggleArchiveScope: () => void;
   teamFilter: string;
   onTeamFilterChange: (filter: string) => void;
 }) {
@@ -74,6 +77,23 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const debug = useNodeDebugController({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
     threadId: owner.threadId, enabled: visible && tab === 'debug', onStatusChange: reportResourceStatus });
   const threadsVisible = visible && tab === 'threads';
+  const selection = state.threadSelection;
+  const sessionArchived = Boolean(selection?.session_archived_at);
+  const showDirectory = archiveScope || sessionArchived;
+  const { filter, setFilter, query } = useArchiveFilter();
+  const readArchive = useCallback((cursor: string | undefined, signal: AbortSignal) =>
+    listThreadDirectory(0, owner.workspaceKey, owner.sessionId, { scope: archiveScope ? 'archived' : 'all', query, cursor, signal }),
+    [owner.workspaceKey, owner.sessionId, archiveScope, query]);
+  const archive = useArchivePage(threadsVisible && showDirectory && runtime.archiveConfirmed,
+    `${selection?.session_node_revision}:${selection?.thread_catalog_revision}`, readArchive);
+  const { setArchived } = runtime;
+  const archiveButton = <div className="child-thread-team-actions">
+    <button type="button" className="child-thread-team-control button-with-icon" aria-pressed={archiveScope}
+      onClick={onToggleArchiveScope}>
+      <span className="codicon codicon-archive" aria-hidden="true" />
+      {t(archiveScope ? 'thread.archive.showActive' : 'thread.archive.threads')}
+    </button>
+  </div>;
   const loadMembershipChanges = useCallback((teamId: string, signal: AbortSignal) =>
     listTeamMembershipChanges(0, owner.workspaceKey, owner.sessionId, teamId, signal), [owner.workspaceKey, owner.sessionId]);
   const childConversation = useChildThreadConversation({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
@@ -169,8 +189,44 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
           if (!root) throw new Error(t('thread.resources.debugRootMissing'));
           await editors.openEditor({ resource: workspaceFileUri(owner, file.path, root), options: { sourceGroup: groupId } });
         }} onStatusChange={reportResourceStatus} />}
-      threadPanel={<ChildThreadPanel {...children} sessionId={owner.sessionId}
+      threadPanel={showDirectory ? <section className="panel-view child-thread-panel" aria-busy={archive.loading} aria-label={t('child.panel')}>
+        {archiveButton}
+        <input type="search" className="archive-filter" aria-label={t('thread.archive.searchThreads')}
+          placeholder={t('thread.archive.searchThreads')} value={filter} maxLength={512}
+          onChange={event => setFilter(event.currentTarget.value)} />
+        {archive.error ? <div className="panel-feedback" role="alert">{archive.error}
+          <button type="button" onClick={() => void archive.read()}>{t('thread.archive.retry')}</button>
+        </div> : null}
+        {archive.items.length === 0 && !archive.loading && !archive.error ? <div className="empty-state">
+          {t(archiveScope && !query ? 'thread.archive.noThreads' : 'thread.archive.noMatches')}
+        </div> : null}
+        <div className="child-thread-list" role="list">
+          {archive.items.map(row => <article className="child-thread-item" role="listitem" key={row.thread_id} data-thread-id={row.thread_id}>
+            <div className="child-thread-row">
+              <ChildThreadRowButton type="button" className="child-thread-main button-with-icon" title={row.thread_id}
+                aria-current={row.thread_id === owner.threadId ? 'page' : undefined} onClick={() => openThread(row.thread_id, row.title)}
+                actions={!sessionArchived && row.archived_at ? () => [{
+                  id: 'restoreThread', label: t('thread.archive.restoreThread'), tooltip: t('thread.archive.restoreThread'), run: () => setArchived(row.thread_id, false),
+                }] : undefined}>
+                <span className={`child-thread-icon codicon ${row.archived_at ? 'codicon-archive' : 'codicon-git-branch'}`} aria-hidden="true" />
+                <span className="child-thread-copy"><strong>{row.kind === 'main' ? t('child.main') : row.title}</strong></span>
+                <span className="child-thread-status">{t(sessionArchived ? 'thread.archive.sessionArchived' : 'thread.archive.threadArchived')}</span>
+              </ChildThreadRowButton>
+            </div>
+          </article>)}
+        </div>
+        {archive.cursor ? <button type="button" disabled={archive.loading} onClick={() => void archive.read(archive.cursor)}>{t('thread.archive.more')}</button> : null}
+      </section> : <ChildThreadPanel {...children} archiveButton={archiveButton}
+        onArchiveThread={runtime.archiveConfirmed ? threadId => setArchived(threadId, true) : undefined} sessionId={owner.sessionId}
         teamFilter={teamFilter} onTeamFilterChange={onTeamFilterChange}
+        onCreateTeam={async name => {
+          try {
+            const team = await createSessionTeam(0, owner.workspaceKey, owner.sessionId, { name });
+            onTeamFilterChange(team.team_id);
+          } finally {
+            await children.refresh({ silent: true });
+          }
+        }}
         loadMembershipChanges={threadsVisible ? loadMembershipChanges : undefined}
         submissionScope={threadsVisible ? { port: 0, owner: { workspaceKey: owner.workspaceKey, sessionId: owner.sessionId },
           onAccepted: () => { void children.refresh({ silent: true }); } } : undefined}

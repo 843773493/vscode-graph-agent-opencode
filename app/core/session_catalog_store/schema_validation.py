@@ -66,6 +66,7 @@ def require_catalog_schema(
     old_selection = {"current_agent_id", model_column} if current <= 13 else set()
     if (
         node_columns & old_selection_columns != old_selection
+        or (current >= 15 and "archived_at" not in node_columns)
         or not {"title_source", "session_kind",
              "context_source_session_id", "generation_origin_json", "updated_at"}
         <= node_columns

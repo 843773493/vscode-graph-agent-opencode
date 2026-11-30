@@ -737,7 +737,7 @@ try {
   const aroundPayload = await (await aroundResponse).json();
   expect(aroundPayload.data.items.map(turn => turn.ordinal)).toEqual([29, 30, 31, 32, 33, 34, 35]);
   await expect.poll(() => pendingNavigation.size).toBe(0);
-  await expect(thread.getByRole('status').filter({hasText:'已定位指定轮次'})).toBeVisible();
+  await expect(thread.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
   await expect(thread.locator('.chat-turn[data-turn-id="job-0032"]').last()).toBeVisible();
   const appendPages = [];
   result.appendPages = appendPages;

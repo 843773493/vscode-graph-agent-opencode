@@ -20,6 +20,7 @@ from app.abstractions.internal_message import (
     RuntimeContextReceipt,
 )
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.failures import failure_detail
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
@@ -85,7 +86,7 @@ class RuntimeSourceDispatcher:
                 pause.session_id, pause.thread_id, message, source_id="execution_resume",
                 item_id=f"item-resume-{digest}", context_mode="event",
             )
-            async with self._sessions.session_write_admission(pause.session_id):
+            async with self._sessions.session_write_admission(pause.session_id, thread_id=pause.thread_id):
                 self._saver.resume_turn(
                     pause.session_id, thread_id=pause.thread_id, turn_id=admission.turn_id, job_id=job_id,
                     pause_id=pause.pause_id, expected_execution_id=pause.execution_id, resume_notice=notice,
@@ -147,11 +148,25 @@ class RuntimeSourceDispatcher:
             session_id, thread_id, message, source_id=source_id, item_id=item_id, context_mode=context_mode,
         )
         async with self._sessions.session_write_admission(session_id):
+            replay = self.context_published(
+                session_id, thread_id, message, source_id=source_id,
+                idempotency_key=idempotency_key, context_mode=context_mode,
+            )
+            if replay is None:
+                self._sessions.assert_new_work(session_id, thread_id)
             resolver = self._sessions.path_resolver
             resolver.resolve_thread_node(session_id, thread_id)
             with closing(SessionControlStore(
                 resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
             )) as control:
+                if replay is not None:
+                    prior = control.find_lease_by_operation(f"radm_{digest}")
+                    if prior is not None and prior.state == "settling":
+                        control.settle_lease(
+                            lease_id=prior.lease_id, expected_fencing_token=prior.fencing_token,
+                            outcome="completed",
+                        )
+                    return replay
                 lease = control.create_or_get_lease(
                     operation_kind="context_control", operation_identity=f"radm_{digest}",
                     preimage_hash=sha256_jcs({
@@ -249,6 +264,13 @@ class RuntimeSourceDispatcher:
                 resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
             )) as control:
                 existing = control.find_lease_by_operation(intent.admission_idempotency_key)
+                original_wakeup = None if existing is None else self._saver.runtime_wakeup_for_admission(
+                    session_id, thread_id, intent.admission_idempotency_key,
+                )
+                if original_wakeup is None:
+                    if existing is not None and existing.state not in {"active", "settling"}:
+                        raise RuntimeError("runtime wakeup 的原准入已结算，缺少可重放的原回执")
+                    self._sessions.assert_new_work(session_id, thread_id)
                 if existing is None:
                     selection = continuation_selection or await self._sessions.resolve_thread_input_selection(
                         session_id, thread_id, expected_agent_id=expected_agent_id,
@@ -315,22 +337,25 @@ class RuntimeSourceDispatcher:
         async with (
             self._jobs.thread_input_admission(wakeup.session_id, wakeup.thread_id, require_open_admission=False),
             self._dispatch_locks.lock_for(wakeup.admission_idempotency_key),
-            self._sessions.session_write_admission(wakeup.session_id),
         ):
-            resolver = self._sessions.path_resolver
-            resolver.resolve_thread_node(wakeup.session_id, wakeup.thread_id)
-            with closing(SessionControlStore(resolver.resolve_session_node(wakeup.session_id) / CONTROL_DATABASE_NAME)) as control:
-                lease = control.get_lease(wakeup.lease_id)
-                if (
-                    control.get_fence() != ("active", wakeup.lifecycle_generation)
-                    or lease.fencing_token != wakeup.lease_fencing_token
-                    or lease.state not in {"settling", "completed"}
-                ):
-                    raise RuntimeError("runtime wakeup 的生命周期准入或 lease fencing 已失效")
-                # source 已提交、lease 尚未终结的窗口以同一 identity 收敛。
-                if lease.state == "settling":
-                    control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
-            generation = self._saver.claim_runtime_wakeup(wakeup)
+            async with self._sessions.session_write_admission(wakeup.session_id):
+                resolver = self._sessions.path_resolver
+                resolver.resolve_thread_node(wakeup.session_id, wakeup.thread_id)
+                with closing(SessionControlStore(resolver.resolve_session_node(wakeup.session_id) / CONTROL_DATABASE_NAME)) as control:
+                    lease = control.get_lease(wakeup.lease_id)
+                    if (
+                        control.get_fence() != ("active", wakeup.lifecycle_generation)
+                        or lease.fencing_token != wakeup.lease_fencing_token
+                        or lease.state not in {"settling", "completed"}
+                    ):
+                        raise RuntimeError("runtime wakeup 的生命周期准入或 lease fencing 已失效")
+                    # source 已提交、lease 尚未终结的窗口以同一 identity 收敛。
+                    if lease.state == "settling":
+                        control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
+                record = self._saver.execution_queue_record(wakeup.session_id, wakeup.thread_id, wakeup.job_id)
+                if record.phase != "terminal":
+                    self._sessions.assert_new_work(wakeup.session_id, wakeup.thread_id)
+                generation = self._saver.claim_runtime_wakeup(wakeup)
             return await self._dispatch_claimed(wakeup, generation)
 
 
@@ -399,4 +424,8 @@ class RuntimeSourceDispatcher:
                 threads = (str(control.get_main_thread()["thread_id"]), *(row.thread_id for row in control.list_child_thread_rows()))
             for thread_id in threads:
                 for wakeup in self._saver.pending_runtime_wakeups(session_id, thread_id):
-                    await self.dispatch(wakeup)
+                    try:
+                        await self.dispatch(wakeup)
+                    except SessionArchiveConflictError:
+                        # 归档停止由原 Job owner 结算已经持久接收的执行。
+                        continue

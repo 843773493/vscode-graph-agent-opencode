@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from datetime import datetime
@@ -29,6 +30,11 @@ from app.domain.background_work import (
 from app.domain.itemized.compaction import FrozenCompactionTaskInput
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.runtime.agent_runtime import build_model_plan_candidates
+from app.services.infrastructure.compaction_policy.models import (
+    EndpointIdentity,
+    OutputObservation,
+    ResolvedPolicySnapshot,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -45,11 +51,15 @@ class CompactionTaskHandler:
                  activation: ResourceActivationCoordinator, registry: Callable[[], BackgroundTaskRegistryProtocol],
                  workspace_id: str, workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol,
-                 provider_wait: Callable[[BackgroundTaskHandle, bool], None] | None = None) -> None:
+                 generation_completed: Callable[[BackgroundTaskHandle], None] | None = None,
+                 summary_dispatch: Callable[[BackgroundTaskHandle, EndpointIdentity], None] | None = None,
+                 observe_output: Callable[[BackgroundTaskHandle, OutputObservation], None] | None = None) -> None:
         self._saver, self._config, self._activation, self._registry = saver, config, activation, registry
         self._workspace_id, self._workspace_root, self._session_catalog = workspace_id, workspace_root, session_catalog
-        self._provider_wait = provider_wait
         self._trace_sink = trace_sink
+        self._generation_completed = generation_completed
+        self._summary_dispatch = summary_dispatch
+        self._observe_output = observe_output
 
     @staticmethod
     def descriptor_input(descriptor: BackgroundTaskDescriptor) -> tuple[DetailRef, str, datetime]:
@@ -137,10 +147,26 @@ class CompactionTaskHandler:
                         release=lambda model: resources.push_async_callback(run_cleanup_shielded, model.aclose),
                     )
                 resources.callback(reset_current_model_plan, set_current_model_plan(value.model_plan))
+                policies = {}
+                frozen_policies = {} if value.target_constraint is None else value.target_constraint.get("output_policies", {})
+                for candidate in candidates:
+                    endpoint = candidate.model.compaction_endpoint
+                    if endpoint is None:
+                        continue
+                    identity = EndpointIdentity.model_validate(endpoint)
+                    if identity.stable_key in frozen_policies:
+                        policies[identity.stable_key] = ResolvedPolicySnapshot.model_validate_json(
+                            json.dumps(frozen_policies[identity.stable_key]),
+                        )
+                def observe_dispatch(model) -> None:
+                    if self._summary_dispatch is not None and model.compaction_endpoint is not None:
+                        self._summary_dispatch(handle, EndpointIdentity.model_validate(model.compaction_endpoint))
+
                 await CompactionGenerator(saver=self._saver, candidates=candidates, activation=self._activation, trace_sink=self._trace_sink,
                     target_constraint=value.target_constraint,
-                    initial_sources=value.initial_sources, initial_tool_set=value.initial_tool_set,
-                    provider_wait=None if self._provider_wait is None else lambda active: self._provider_wait(handle, active)).generate(
+                    output_policies=policies, observe_output=None if self._observe_output is None else lambda observation: self._observe_output(handle, observation),
+                    observe_dispatch=observe_dispatch,
+                    initial_sources=value.initial_sources, initial_tool_set=value.initial_tool_set).generate(
                     value.frozen, budget=budget, derived_summaries=() if previous is None else (previous,),
                     allow_external_retry=retryable,
                     publication_gate=self._registry().derived_publication(handle),
@@ -148,4 +174,6 @@ class CompactionTaskHandler:
             result = await run_sync_shielded(self.result, handle)
             if result is None:
                 raise RuntimeError("compaction-result-unavailable: 生成返回后没有完整 ready 结果")
+            if self._generation_completed is not None:
+                self._generation_completed(handle)
             return result

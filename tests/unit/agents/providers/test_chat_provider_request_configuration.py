@@ -35,7 +35,7 @@ def test_build_model_omits_unspecified_generation_parameters(direct_proxy_routes
     """最小 provider 配置不得人为限制采样策略或输出长度。"""
     model = build_model_from_provider(
         provider={
-            "id": "primary",
+            "provider_id": "primary", "model_id": "work-model",
             "custom_llm_provider": "openai",
             "model": "work-model",
             "api_key": "test-key",
@@ -74,7 +74,7 @@ async def test_minimal_model_does_not_send_unspecified_generation_parameters(
     )
     model = build_model_from_provider(
         provider={
-            "id": "primary",
+            "provider_id": "primary", "model_id": "work-model",
             "custom_llm_provider": "openai",
             "model": "work-model",
             "api_key": "test-key",
@@ -162,7 +162,7 @@ def test_build_model_passes_provider_request_parameters(direct_proxy_routes):
     """未声明 Agent 参数时透传模型参数。"""
     model = build_model_from_provider(
         provider={
-            "id": "backup_3",
+            "provider_id": "backup_3", "model_id": "work-model",
             "custom_llm_provider": "openai",
             "model": "gpt-5.4-mini",
             "api_key": "test-key",
@@ -220,7 +220,7 @@ def test_build_model_resolves_direct_proxy_routes(provider_with_direct_network):
     """Provider 网络声明解析为模型实际使用的直连路由。"""
     model = build_model_from_provider(
         provider={
-            "id": "backup_3",
+            "provider_id": "backup_3", "model_id": "work-model",
             "custom_llm_provider": "openai",
             "model": "gpt-5.4-mini",
             "api_key": "test-key",
@@ -239,7 +239,7 @@ def test_build_model_uses_provider_network_policy(provider_with_direct_network):
     """模型实例接收已解析的 Provider 网络策略。"""
     model = build_model_from_provider(
         provider={
-            "id": "backup_3",
+            "provider_id": "backup_3", "model_id": "work-model",
             "custom_llm_provider": "openai",
             "model": "DeepSeek-V4.1-Flash",
             "api_key": "test-key",
@@ -274,7 +274,7 @@ def test_build_model_rejects_unknown_provider_request_options():
     with pytest.raises(ValueError, match="extra_body"):
         build_model_from_provider(
             provider={
-                "id": "backup_3",
+                "provider_id": "backup_3", "model_id": "work-model",
                 "custom_llm_provider": "openai",
                 "model": "gpt-5.4-mini",
                 "api_key": "test-key",

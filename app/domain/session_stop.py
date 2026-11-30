@@ -42,3 +42,9 @@ DELETE_SESSION_POLICY = SessionStopPolicy(
     background_task="delete", terminal="release", browser="release",
     collaboration="stop", goal="keep", thread_runtime="close",
 )
+
+ARCHIVE_SESSION_POLICY = SessionStopPolicy(
+    scope="session", jobs="cancel", pending_messages="keep", debug="stop",
+    background_task="stop", terminal="release", browser="release",
+    collaboration="stop", goal="pause", thread_runtime="close",
+)

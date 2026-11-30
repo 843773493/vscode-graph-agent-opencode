@@ -199,7 +199,8 @@ export class SettingsEditor2 extends EditorPane {`);
         this.rootElement.classList.toggle('boxteam-settings-management', active);
         if (!active && wasActive) this.refreshTree();
         if (this.dimension) this.layoutSplitView(this.dimension);
-      }, target => this.settingsNavigation.openGatewayConfiguration(target)));`);
+      }, target => this.settingsNavigation.openGatewayConfiguration(target),
+      () => { if (this.dimension) this.layoutSplitView(this.dimension); }));`);
     contents = replaceOnce(contents, '\t\t\t\tthis.settingsTree.layout(height, width);', `
         if (height !== undefined) this.entityContainer.style.height = height + 'px';
         if (this.isSettingsTreeVisible()) this.settingsTree.layout(height === undefined ? height : Math.max(0, height - this.managementView.headerHeight), width);`);
@@ -286,10 +287,11 @@ export class SettingsEditor2 extends EditorPane {`);
     const settingsGroup = category === 'agents' ? options.settingsGroup : undefined;
     this.settingsNavigation.setCategory(category, settingsGroup);
     this.refreshTOCTree();
-    const group = settingsGroup && this.settingsNavigation.currentGroup(settingsGroup);
-    this.viewState.categoryFilter = group || this.settingsNavigation.filter;
+    const group = settingsGroup ? this.settingsNavigation.currentGroup(settingsGroup) : undefined;
+    const section = options.settingsSection ? this.settingsNavigation.currentGroup(options.settingsSection) : undefined;
+    this.viewState.categoryFilter = group || section || this.settingsNavigation.filter;
     const root = this.settingsNavigation.selectedNode;
-    const node = this.settingsNavigation.selectedGroupNode ?? root;
+    const node = this.settingsNavigation.selectedGroupNode ?? section ?? root;
     if (this.currentSettingsModel && this.tocTree.hasElement(node)) {
       if (node !== root) this.tocTree.expand(root);
       this.tocFocusedElement = node;
@@ -299,7 +301,7 @@ export class SettingsEditor2 extends EditorPane {`);
     this.showDefinitions(!settingsGroup && (category === 'providers' || category === 'agents' || category === 'modelPlans') ? category : undefined, id, false, modelId, options.revealAgentTools);
     this.managementView.show(category, this.targetSettingsContext.target, options, !!this.searchWidget.getValue().trim());
     if (this.currentSettingsModel) this.renderTree(undefined, true);
-    if (settingsGroup) this.settingsTree.scrollTop = 0;
+    if (settingsGroup || section) this.settingsTree.scrollTop = 0;
   }
 
   private showDefinitions(kind?: DefinitionEditorOptions['definitionKind'], id?: string, hideManagement = true, modelId?: string, revealAgentTools = false): void {
@@ -335,10 +337,7 @@ export class SettingsEditor2 extends EditorPane {`);
                 this.showCategory('agents', undefined, { settingsGroup: group.id as AgentSharedGroup });
                 return;
               }
-              this.tocFocusedElement = element;
-              this.tocTree.setFocus([element]); this.tocTree.setSelection([element]);
-              this.showDefinitions(); this.viewState.categoryFilter = group;
-              this.renderTree(undefined, true); this.settingsTree.scrollTop = 0;
+              this.showCategory(category.id, undefined, { settingsSection: group.id });
             }
           }
         }).catch(error => { if (!isCancellationError(error)) this.notificationService.error(error); });

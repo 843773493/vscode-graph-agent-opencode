@@ -26,7 +26,8 @@ import { WorkspaceSymbolsQuickAccess } from '../../../../../src/clients/workbenc
 import { WorkspaceSymbolProviderRegistry } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/search/common/search.js';
 import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
 import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
-export { contentBranchContract, nameBranchContract, fileBranchContract, cursorRejectionContract, branchStateContract } from './federated_branches.fixture.mjs';
+import { runSearchAction } from '../../../../../src/clients/workbench/src/search/quickAccessInvocation.js';
+export { contentBranchContract, nameBranchContract, fileBranchContract, cursorRejectionContract, branchStateContract, pagingRecoveryContract } from './federated_branches.fixture.mjs';
 export { contentSelectionContract } from './content_selection.fixture.mjs';
 export { quickAccessControllerContract } from './quick_access_controller.fixture.mjs';
 export { typingSearchContract } from './typing_performance.fixture.mjs';
@@ -317,7 +318,15 @@ export async function quickNavigateContract() {
   const registry = Registry.as(Extensions.Quickaccess);
   const registration = registry.registerQuickAccessProvider({ prefix: '_navigation-contract ', ctor: class {},
     helpEntries: [{ description: '不能混入历史的帮助', commandCenterOrder: 1 }] });
-  globalThis.fetch = async input => { calls.push(String(input)); throw new Error('历史导航不得发起网络查询'); };
+  globalThis.fetch = async input => {
+    const path = new URL(String(input), location.origin).pathname;
+    if (path === '/api/gateway/auth/local-credential') return Response.json({ data: { token: 'history-visibility' } });
+    calls.push(path);
+    if (path === '/api/v1/sessions/session-a/thread-directory') return Response.json({ request_id: 'history-visibility', data: {
+      items: [], recent: [{ session_id: 'session-a', thread_id: 'thread-a' }],
+    } }, { headers: { 'X-Request-ID': 'history-visibility' } });
+    throw new Error('历史导航不得发起搜索查询');
+  };
   const thread = new ThreadInput({ ...owner, workspaceKey: '', sessionId: 'session-a', threadId: 'thread-a', title: 'needle Thread' });
   const first = { resource: uri('needle-recent.txt'), label: 'needle recent' };
   const history = [first, { resource: workspaceFileUri({ ...owner, workspaceId: 'workspace-b' },
@@ -329,6 +338,7 @@ export async function quickNavigateContract() {
     f = defaultAccess({ searchOwner: owner, includeHelp: true, additionPicks: [{ label: 'needle extra' }],
       filter: item => item.label !== 'needle hidden' }, history, undefined,
       { openEditor(input, group) { opened.push({ resource: input.resource.toString(), group, options: input.options }); return Promise.resolve(); } }, true);
+    for (let count = 0; count < 100 && !f.picker.items.some(item => item.id === thread.resource.toString()); count++) await new Promise(resolve => setTimeout(resolve, 1));
     const empty = f.picker.items.map(item => ({ id: item.id, label: item.label }));
     f.change('needle');
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -470,8 +480,9 @@ export async function historyScopeIdentityContract(kind) {
   workspaceContext.publish({ ...before, gatewayId: owner.gatewayId, loading: false, error: null,
     workspaces: [{ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: '原历史范围', status: 'ready' }] });
   let selection;
-  const quick = { quickAccess: { show: (...args) => reopened.push(args) },
-    pick(items, _options, token) { selection = { items, token }; return pending.promise; } };
+  const show = new Emitter();
+  const quick = { onShow: show.event, currentQuickInput: undefined, quickAccess: { show: (...args) => reopened.push(args) },
+    pick(items, _options, token) { selection = { items, token }; quick.currentQuickInput = {}; show.fire(); return pending.promise; } };
   const f = defaultAccess({ searchOwner: owner }, [{ resource: uri('history.txt') }], undefined, undefined, false, undefined,
     { error: cause => errors.push(String(cause)) }, quick);
   try {
@@ -480,11 +491,12 @@ export async function historyScopeIdentityContract(kind) {
     // 原 Quick Input 切换 Provider 后释放旧 run，范围选择仍须拥有独立身份生命周期。
     f.dispose();
     if (kind === 'credential') invalidateGatewayToken(0);
+    else if (kind === 'takeover') { quick.currentQuickInput = {}; show.fire(); quick.currentQuickInput = undefined; }
     else workspaceContext.publish({ ...before, gatewayId: 'gateway-b' });
     pending.resolve(selection.items);
     await new Promise(resolve => setTimeout(resolve, 0));
     return { reopened, errors, cancelled: selection.token?.isCancellationRequested ?? false };
-  } finally { pending.resolve(undefined); f.dispose(); workspaceContext.publish(before); }
+  } finally { pending.resolve(undefined); show.dispose(); f.dispose(); workspaceContext.publish(before); }
 }
 
 export function selectContract() {
@@ -511,7 +523,7 @@ export async function symbolContract() {
     { getWorkspace: () => ({ folders: ['workspace-a', 'workspace-b'].map(workspaceId => ({ uri: workspaceFileUri({ ...owner, workspaceId },
       `boxteam://workspace/${workspaceId}/resources/files/root`, `boxteam://workspace/${workspaceId}/resources/files/root`) })) }) }, { activeGroup: { id: 7 } });
   const changes = new Emitter(), accepts = new Emitter(), itemButtons = new Emitter(), token = new CancellationTokenSource();
-  const picker = { value: '#needle', items: [], activeItems: [], keyMods: { alt: false, ctrlCmd: false },
+  const picker = { value: '#needle', items: [], activeItems: [], selectedItems: [], keyMods: { alt: false, ctrlCmd: false },
     onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None };
   const lifetime = [];
   try {
@@ -561,7 +573,7 @@ export async function symbolProviderFailuresContract(mode) {
   const provider = new WorkspaceSymbolsQuickAccess({ getUriLabel: () => 'symbol-owner.ts' }, {}, {}, { getValue: () => ({}) }, {}, {},
     { getWorkspace: () => ({ folders: ['workspace-a', 'workspace-b'].map(workspaceId => ({ uri: workspaceFileUri({ ...owner, workspaceId },
       `boxteam://workspace/${workspaceId}/resources/files/root`, `boxteam://workspace/${workspaceId}/resources/files/root`) })) }) }, { activeGroup: { id: 7 } });
-  const picker = { value: '#needle', items: [], activeItems: [], keyMods: { alt: false, ctrlCmd: false },
+  const picker = { value: '#needle', items: [], activeItems: [], selectedItems: [], keyMods: { alt: false, ctrlCmd: false },
     onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None };
   let lifetime;
   try {
@@ -612,16 +624,20 @@ export function helpContract() {
 
 /** 真实符号 Provider、异步 resolve 与原 finder 共用同一发起组。 */
 export async function symbolGroupContract(mode) {
+  const before = workspaceContext.getSnapshot();
+  workspaceContext.publish({ ...before, gatewayId: owner.gatewayId });
   const unscoped = mode.startsWith('unscoped-');
   const action = unscoped ? mode.slice('unscoped-'.length) : mode;
+  const invalidated = action.endsWith('-after-hide');
   const button = action === 'button' || action === 'button-cancel';
-  const sequence = [];
+  const sequence = [], errors = [], attached = [];
+  let sourceClosed = false, actionToken;
   const { findGroup } = await import('../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupFinder.js');
   const { IEditorGroupsService } = await import('../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupsService.js');
   const source = { id: 7, editors: [], isLocked: !unscoped }, other = { id: 9, editors: [], isLocked: false };
   const neighbor = { id: 8, editors: [], isLocked: action === 'side', isActive: () => false };
   const created = { id: 10, editors: [], isLocked: false };
-  const groups = { activeGroup: other, getGroup: id => [source, other, neighbor, created].find(group => group.id === id),
+  const groups = { activeGroup: other, getGroup: id => [source, other, neighbor, created].find(group => group.id === id && (!sourceClosed || group !== source)),
     getGroups: () => [other, source, neighbor], findGroup: (_location, from) => {
       if (from !== source) throw new Error('符号侧开丢失发起组');
       return neighbor;
@@ -634,34 +650,56 @@ export async function symbolGroupContract(mode) {
     : key === 'workbench.editor.useModal' ? 'off' : key === 'workbench.editor.openSideBySideDirection' ? 'right' : false };
   const symbol = { name: 'group-symbol', kind: 1, location: { uri: uri('symbol.ts') } };
   const registration = WorkspaceSymbolProviderRegistry.register({ provideWorkspaceSymbols: () => [symbol],
-    resolveWorkspaceSymbol: async () => { resolving.resolve(); await resolved.promise; return symbol; } });
+    resolveWorkspaceSymbol: async (_symbol, token) => { actionToken = token; resolving.resolve(); await resolved.promise; return symbol; } });
   const provider = new WorkspaceSymbolsQuickAccess({ getUriLabel: () => 'symbol.ts' }, {}, {
     openEditor: async (input, preferred) => {
       const [target, activation] = await findGroup({ get: service => service === IEditorGroupsService ? groups : configuration }, input, preferred);
       opened.push({ target: target.id, activation, sourceGroup: input.options.sourceGroup }); sequence.push("open"); opening.resolve();
     },
-  }, configuration, {}, {}, { getWorkspace: () => ({ folders: [{ uri: uri('') }] }) }, groups);
+  }, configuration, {}, { lastFocusedWidget: { attachmentModel: { addContext: entry => attached.push(entry) } } },
+  { getWorkspace: () => ({ folders: [{ uri: uri('') }] }) }, groups);
   const changes = new Emitter(), accepts = new Emitter(), itemButtons = new Emitter(), token = new CancellationTokenSource();
-  const picker = { value: '#group', items: [], activeItems: [], selectedItems: [], keyMods: { alt: action !== 'open', ctrlCmd: false },
+  const picker = { value: '#group', items: [], activeItems: [], selectedItems: [], keyMods: { alt: action !== 'open' && action !== 'attach-shift', ctrlCmd: false, shift: action === 'attach-shift' },
     onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerItemButton: itemButtons.event, onDidTriggerSeparatorButton: Event.None,
     hide() { sequence.push("hide"); if (!this.selectedItems.length) token.cancel(); lifetime.dispose(); } };
-  const lifetime = provider.provide(picker, token.token, { searchGroup: source.id, ...(unscoped ? {} : { searchOwners: [owner] }) });
+  const options = { searchGroup: source.id, ...(unscoped ? {} : { searchOwners: [owner] }) };
+  const lifetime = provider.provide(picker, token.token, options);
   try {
     for (let index = 0; index < 100 && !picker.items.some(item => item.symbol); index++) await new Promise(resolve => setTimeout(resolve, 10));
     const pick = picker.items.find(item => item.symbol);
     if (!pick) throw new Error('原符号 Provider 未生成候选');
     picker.activeItems = [pick];
-    if (button) itemButtons.fire({ item: pick, button: pick.buttons[0] });
+    let accepted;
+    if (invalidated) {
+      picker.selectedItems = [pick]; picker.hide();
+      // 原 Picker 的隐藏顺序已由事件合同覆盖；此处捕获真实接受 Promise 的明确拒绝。
+      accepted = runSearchAction(options, () => pick.accept({ ...picker.keyMods }, { inBackground: false })).catch(error => errors.push(String(error)));
+    } else if (button) itemButtons.fire({ item: pick, button: pick.buttons[0] });
     else { picker.selectedItems = [pick]; accepts.fire({ inBackground: action === 'background-side' }); }
+    if (action === 'attach-shift') return { opened, sequence, attached: attached.map(entry => ({ kind: entry.kind, name: entry.name })) };
     await resolving.promise;
     groups.activeGroup = other;
+    if (action === 'attach-alt-hide') {
+      picker.hide();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (actionToken.isCancellationRequested) throw new Error('原 attach fallback 提前释放确认动作');
+    }
     if (action === 'button-cancel') picker.hide();
+    if (action === 'identity-after-hide') invalidateGatewayToken(0);
+    if (action === 'gateway-after-hide') {
+      workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: 'gateway-transient' });
+      workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: owner.gatewayId });
+    }
+    if (action === 'group-closed-after-hide') sourceClosed = true;
     resolved.resolve();
-    if (action !== 'button-cancel') await opening.promise;
+    if (invalidated) await accepted;
+    else if (action !== 'button-cancel') await opening.promise;
     await new Promise(resolve => setTimeout(resolve, 0));
-    return button ? { opened, sequence } : opened;
+    if (invalidated) return { opened, sequence, errors, actionTokenCancelled: actionToken.isCancellationRequested };
+    return button || action === 'attach-alt-hide' ? { opened, sequence } : opened;
   } finally {
     resolved.resolve(); lifetime.dispose(); token.dispose(true); provider.dispose(); registration.dispose(); changes.dispose(); accepts.dispose(); itemButtons.dispose();
+    workspaceContext.publish(before);
   }
 }
 

@@ -79,6 +79,16 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
     return { ...submitted, operation };
   }, [sessionCatalogOutboxRuntime, submitCatalogMutation]);
 
+  const setSessionArchived = useCallback(async (workspaceId: string, sessionId: string, archived: boolean) => {
+    const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, workspaceRequestTarget(workspaceId), sessionId);
+    const node = breadcrumb.items.find(item => item.node_id === sessionId);
+    if (!node || node.kind !== "session") throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+    await commitCatalogMutation(workspaceId, {
+      kind: archived ? "archive_session" : "restore_session", targetNodeId: sessionId,
+    }, breadcrumb.catalog_revision, node.node_revision);
+    invalidateWorkspaceSessionListSnapshot(apiPort, workspaceId);
+  }, [apiPort, workspaceRequestTarget, commitCatalogMutation]);
+
   const renameSession = useCallback(
     async (sessionId: string, title: string, workspaceId?: string | null) => {
       const workspaceIdForRequest =
@@ -356,5 +366,5 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
     ],
   );
 
-  return { deleteSession, renameSession, setSessionParent };
+  return { deleteSession, renameSession, setSessionParent, setSessionArchived };
 }

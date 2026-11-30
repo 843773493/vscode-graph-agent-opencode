@@ -52,7 +52,8 @@ export function ChatTurnUserSection({
     && (!userMessage.content.trim() || userMessage.metadata?.internal === true),
   );
   const canEditUserMessage = Boolean(
-    userMessage
+    actions.canReplay
+    && userMessage
     && !summaryOnly
     && !conversation.pending
     && !actions.isInternalDisplayMessage,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +15,8 @@ import pytest
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
+from app.agents.model_capability_routing import ProviderModelCandidate
+from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.core.checkpoint_config import build_checkpoint_config
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
@@ -67,7 +70,10 @@ async def test_bounded_preparation_and_seal_with_large_canonical_history(
         "app/domain/itemized/compaction.py", "app/services/mapping/itemized/carrier_dedup.py",
         "app/services/orchestration/background_work/registry.py",
         "app/services/orchestration/background_work/compaction.py",
-        "app/runtime/context_compaction.py",
+        "app/runtime/context_compaction.py", "app/runtime/compaction_observation.py",
+        "app/runtime/provider_model.py", "app/agents/providers/request_budget.py",
+        *(path.relative_to(Path.cwd()).as_posix() for path in
+          (Path.cwd() / "app/services/infrastructure/compaction_policy").rglob("*.py")),
         *(path.relative_to(Path.cwd()).as_posix() for path in
           (Path.cwd() / "app/services/infrastructure/rollout_context").rglob("*.py")),
         *(path.relative_to(Path.cwd()).as_posix() for path in
@@ -150,42 +156,59 @@ async def test_bounded_preparation_and_seal_with_large_canonical_history(
         opened.set_progress_handler(progress, 1000)
         return opened
 
-    assemblies_before = connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone()[0]
-    with monkeypatch.context() as patch:
-        patch.setattr(storage, "read_items", bounded_read)
-        patch.setattr(storage, "_connect", observed_connect)
-        for index in range(20):
-            item_reads.clear()
-            sql_count[0] = vm_steps[0] = 0
+    for index in range(20):
+        if index:
+            # 每个样本从同一真实旧 checkpoint 开始，重新走生成与采用；不能把采用后的普通 seal 冒充热采用。
+            saver.rewind(config, checkpoint_id=checkpoint_id)
+            frozen = saver._storage.compactions.freeze(
+                session, thread, candidate_id=f"hot-adoption-{index}", task_id=f"hot-adoption-task-{index}",
+                item_ids=candidate_ids, model_config_hash=frozen.model_config_hash,
+            )
+            await CompactionGenerator(
+                saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+                activation=execution._resource_activation,
+            ).generate(frozen, budget=SummaryCallBudget(time.time() + 60))
+        item_reads.clear()
+        sql_count[0] = vm_steps[0] = 0
+        assemblies_before = connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone()[0]
+        stage_samples: dict[str, list[float]] = {}
+
+        def timed(operation, label, samples=stage_samples):
+            def observed(*args, **kwargs):
+                started = perf_counter()
+                try:
+                    return operation(*args, **kwargs)
+                finally:
+                    samples.setdefault(label, []).append((perf_counter() - started) * 1000)
+            return observed
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "read_items", bounded_read)
+            patch.setattr(storage, "_connect", observed_connect)
+            for target, name in ((execution, "_frozen_preparation"), (execution, "_complete_preparation"),
+                                 (saver, "prepare_model_call_boundary"), (saver, "adopt_candidate"),
+                                 (saver, "get_tuple"), (saver, "apply_compaction_candidate"),
+                                 (saver, "_put_checkpoint"),
+                                 (saver, "freeze_context_for_provider"), (saver, "seal_context_for_provider")):
+                patch.setattr(target, name, timed(getattr(target, name), name))
             started = perf_counter()
             with execution.graph_request_scope() as adopted:
                 prepared = await execution._aprepare(incoming(f"large-history-hot-{index}"))
-                assert adopted() is None
+                assert adopted() is not None
             elapsed_ms = (perf_counter() - started) * 1000
             snapshot = prepared["snapshot"]
             measurements.append({"elapsed_ms": elapsed_ms, "assembly_id": snapshot.assembly_id,
                                  "request_hash": snapshot.request_hash, "item_read_sizes": list(item_reads),
-                                 "sql_statements": sql_count[0], "sqlite_vm_steps_lower_bound": vm_steps[0]})
+                                 "sql_statements": sql_count[0], "sqlite_vm_steps_lower_bound": vm_steps[0],
+                                 "stage_elapsed_ms": stage_samples})
             assert "保留新的最终目标" in str(snapshot.request_hash_preimage)
             assert "performance-history-" not in str(snapshot.request_hash_preimage)
-    assert connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone()[0] == assemblies_before + 20
+            assert "需要保留的旧约束。" * 10 not in str(snapshot.request_hash_preimage)
+        assert connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone()[0] == assemblies_before + 1
+        assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
+                                  (frozen.candidate_id,)).fetchone()[0] is not None
     assert len({row["assembly_id"] for row in measurements}) == 20
-    assert controller.transport.hit_counts == {0: 1}
-    # 采用也走相同模型准备入口，证明 measured ready 不是测试预制的结果。
-    model.profile = {**model.profile, "max_input_tokens": int(tokens / 0.95)}
-    item_reads.clear()
-    sql_count[0] = vm_steps[0] = 0
-    adopt_started = perf_counter()
-    with monkeypatch.context() as patch:
-        patch.setattr(storage, "read_items", bounded_read)
-        patch.setattr(storage, "_connect", observed_connect)
-        with execution.graph_request_scope() as adopted:
-            compacted = await execution._aprepare(incoming("large-history-adopt"))
-            assert adopted() is not None
-    adoption_prepare_ms = (perf_counter() - adopt_started) * 1000
-    assert "需要保留的旧约束。" * 10 not in str(compacted["snapshot"].request_hash_preimage)
-    assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
-                              (frozen.candidate_id,)).fetchone()[0] is not None
+    assert controller.transport.hit_counts == {0: 20}
     samples = [row["elapsed_ms"] for row in measurements]
     p95 = quantiles(samples, n=100, method="inclusive")[94]
     after_sources = {path: sha256((Path.cwd() / path).read_bytes()).hexdigest() for path in source_paths}
@@ -198,11 +221,9 @@ async def test_bounded_preparation_and_seal_with_large_canonical_history(
         "p50_ms": median(samples), "p95_ms": p95, "max_ms": max(samples),
         "seed_ms": seed_ms, "rewind_ms": rewind_ms, "first_prepare_ms": first_prepare_ms,
         "generation_wait_ms": generation_wait_ms, "cold_ready_read_ms": cold_ready_read_ms,
-        "adoption_prepare_ms": adoption_prepare_ms, "adoption_sqlite_vm_steps_lower_bound": vm_steps[0],
         "sources_before": before_sources, "sources_after": after_sources,
-        "boundary": "真实Saver追加并rewind保留物理历史；SDK生成ready；20次主模型准备、模拟与seal，最后真实采用。",
+        "boundary": "真实Saver追加并rewind保留物理历史；20次独立SDK生成ready后由主模型准备、实际采用和完整seal。",
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     assert before_sources == after_sources, "性能样本期间相关源码发生变化"
-    assert p95 <= 500 and max(samples) <= 1500 and adoption_prepare_ms <= 1500
+    assert p95 <= 500 and max(samples) <= 1500
     assert max(row["sqlite_vm_steps_lower_bound"] for row in measurements) < 100_000
-    assert vm_steps[0] < 100_000

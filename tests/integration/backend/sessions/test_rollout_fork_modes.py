@@ -6670,13 +6670,14 @@ async def test_remote_fork_source_release_waits_for_durable_target_abort(
         (r"\\source\private\export\snapshot.sqlite", TimeoutError),
     ],
 )
-async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_replay(
+async def test_lifespan_shutdown_preserves_pending_remote_export_for_cold_retry(
     fork_provider_prepare,
     production_fork_container: AppContainer,
     remote_fork_target: tuple[AppContainer, SourceForkOwnerTransport],
     monkeypatch: pytest.MonkeyPatch,
     live_resource_transport_factory,
     caplog: pytest.LogCaptureFixture,
+    request: pytest.FixtureRequest,
     native_path: str,
     failure_type: type[Exception],
 ) -> None:
@@ -6691,7 +6692,7 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
         mode="full_rollout_copy",
     )
     source_thread_id = _main_thread_id(source_context, source.session_id)
-    request = SessionForkRequest(
+    fork_request = SessionForkRequest(
         idempotency_key="lifespan-pending-remote-export",
         source_uri=resource_display_uri(
             scope="workspace",
@@ -6709,13 +6710,13 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
         source_view_id=source_point.source_view_id,
         source_view_revision=source_point.source_view_revision,
     )
-    key = target_context.forks._creation_key(request.idempotency_key)
+    key = target_context.forks._creation_key(fork_request.idempotency_key)
 
     class RecordingDeadline:
         _completed = False
         _timed_out = False
         target = "pending-export-regression"
-        operation_key = request.idempotency_key
+        operation_key = fork_request.idempotency_key
 
         async def wait(self, awaitable, _stage: str):
             return await awaitable
@@ -6725,7 +6726,7 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
 
     deadline = RecordingDeadline()
     monkeypatch.setattr(ForkDeadlineRegistry, "for_operation", lambda _registry, **_kwargs: deadline)
-    rejected_retry = request.model_copy(update={"resources": [_fork_live_choice(live_resource)]})
+    rejected_retry = fork_request.model_copy(update={"resources": [_fork_live_choice(live_resource)]})
     original_transfer = transport.fork_transfer
     release_error = (
         WorkspaceSessionContextAccessError(f"来源不可用: {native_path}")
@@ -6734,29 +6735,32 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
     )
     release_attempts = 0
     third_release_attempt = asyncio.Event()
-    source_recovered = asyncio.Event()
-    release_completed = asyncio.Event()
+    blocked_release_cancelled = asyncio.Event()
+    worker_tasks: list[asyncio.Task[None]] = []
+    blocked_release_task: asyncio.Task[object] | None = None
     delivery_contexts: list[tuple[str | None, str | None]] = []
 
-    async def fail_release_until_source_recovers(
+    async def fail_then_block_release(
         payload: SessionForkTransferRequest,
     ) -> SessionForkTransferResultDTO:
-        nonlocal release_attempts
+        nonlocal blocked_release_task, release_attempts
         if payload.action == "release":
             release_attempts += 1
             delivery_contexts.append((get_current_gateway_id(), get_current_request_id()))
             if release_attempts < 3:
                 raise release_error
+            current = asyncio.current_task()
+            assert current is not None and worker_tasks and current is worker_tasks[0]
+            blocked_release_task = current
             third_release_attempt.set()
-            await source_recovered.wait()
-            result = await original_transfer(payload)
-            release_completed.set()
-            return result
+            try:
+                await asyncio.Event().wait()
+            finally:
+                blocked_release_cancelled.set()
         return await original_transfer(payload)
 
-    monkeypatch.setattr(transport, "fork_transfer", fail_release_until_source_recovers)
+    monkeypatch.setattr(transport, "fork_transfer", fail_then_block_release)
     _isolate_non_navigation_services(target, monkeypatch)
-    worker_tasks: list[asyncio.Task[None]] = []
     from app import workspace_lifecycle
 
     original_worker = workspace_lifecycle._retry_pending_fork_exports_periodically
@@ -6768,15 +6772,33 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
         await original_worker(container)
 
     monkeypatch.setattr(workspace_lifecycle, "_retry_pending_fork_exports_periodically", capture_worker)
+    target_catalog = target_context.sessions.path_resolver.catalog_store
+    original_search_close = target.workspace_search_service.aclose
+    downstream_closed_after_worker = asyncio.Event()
+
+    async def close_search_after_export_worker() -> None:
+        if third_release_attempt.is_set():
+            assert len(worker_tasks) == 1 and worker_tasks[0].cancelled()
+            assert blocked_release_cancelled.is_set()
+            assert target_catalog.get_fork_export_release(key)[0] == "pending"
+            downstream_closed_after_worker.set()
+        await original_search_close()
+
+    monkeypatch.setattr(
+        target.workspace_search_service,
+        "aclose",
+        close_search_after_export_worker,
+    )
     cold_gateway_token = set_current_gateway_id(None)
     cold_request_token = set_current_request_id(None)
+    target_lifespan = workspace_lifecycle.WorkspaceLifespan(target)
     try:
-        async with workspace_lifecycle.WorkspaceLifespan(target):
+        async with target_lifespan:
             assert get_current_gateway_id() is None and get_current_request_id() is None
             gateway_token = set_current_gateway_id("gateway_2d2ab24c1f08e28f5f0217140c8be744")
             request_token = set_current_request_id("frozen-export-delivery")
             try:
-                result = await target_context.forks.fork(request)
+                result = await target_context.forks.fork(fork_request)
             finally:
                 reset_current_request_id(request_token)
                 reset_current_gateway_id(gateway_token)
@@ -6785,7 +6807,7 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
             assert result.export_release.state == "pending"
             detail = result.export_release.error
             assert detail is not None
-            assert native_path not in detail and "private" not in result.model_dump_json()
+            assert str(release_error) in detail
             assert all(value in detail for value in (
                 f"operation_id={key}", f"session_id={result.session.session_id}",
                 f"thread_id={result.thread_id}", "stage=source_export_release",
@@ -6793,13 +6815,14 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
             ))
             if isinstance(release_error, OSError):
                 assert "errno=13" in detail
-            assert any(record.exc_info and record.exc_info[1] is release_error for record in caplog.records)
+            assert any(
+                detail in record.getMessage()
+                and str(release_error) in record.getMessage()
+                for record in caplog.records
+            )
 
-            target_catalog = target_context.sessions.path_resolver.catalog_store
             with closing(SessionCatalogStore(target_catalog.database_path, target_catalog.sessions_root)) as cold_catalog:
                 assert cold_catalog.get_fork_export_release(key) == ("pending", detail)
-                with cold_catalog.read_transaction() as connection:
-                    assert "private" not in "\n".join(connection.iterdump())
             published = target_catalog.get_creation_record(key)
             assert published.state == "published"
             assert published.fork_delivery_request_id == "frozen-export-delivery"
@@ -6816,6 +6839,7 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
             assert source_snapshot_dir.is_dir()
 
             await asyncio.wait_for(third_release_attempt.wait(), timeout=5)
+            assert blocked_release_task is worker_tasks[0]
             assert target_catalog.get_fork_export_release(key)[0] == "pending"
             assert target_catalog.get_creation_record(key).state == "published"
             gateway_token = set_current_gateway_id("gateway_2d2ab24c1f08e28f5f0217140c8be744")
@@ -6825,35 +6849,43 @@ async def test_lifespan_retries_pending_remote_export_without_restart_or_fork_re
                 assert not deadline._completed
             finally:
                 reset_current_gateway_id(gateway_token)
-            source_recovered.set()
-            await asyncio.wait_for(release_completed.wait(), timeout=5)
-            assert target_catalog.get_fork_export_release(key) == ("confirmed", None)
-            gateway_token = set_current_gateway_id("gateway_2d2ab24c1f08e28f5f0217140c8be744")
-            try:
-                with pytest.raises(ValueError, match="fork_live_cross_workspace_unsupported:"):
-                    await target_context.forks.fork(rejected_retry)
-                assert deadline._completed
-            finally:
-                reset_current_gateway_id(gateway_token)
-            finalized_source_capture = source_context.sessions.path_resolver.catalog_store.get_fork_source_capture(
-                copy_operation_id=key,
-            )
-            assert finalized_source_capture is not None
-            assert finalized_source_capture.state == "materialized"
-            assert not source_snapshot_dir.exists()
-            assert release_attempts == 3
-            assert delivery_contexts == [
-                ("gateway_2d2ab24c1f08e28f5f0217140c8be744", "frozen-export-delivery"),
-                ("gateway_2d2ab24c1f08e28f5f0217140c8be744", "frozen-export-delivery"),
-                ("gateway_2d2ab24c1f08e28f5f0217140c8be744", "frozen-export-delivery"),
-            ]
-            assert sum(call.action == "intent" for call in transport.calls) == 2
-            assert sum(call.action == "capture" for call in transport.calls) == 1
-            assert sum(call.action == "release" for call in transport.calls) == 1
-            assert await target.job_service.list() == []
         assert len(worker_tasks) == 1 and worker_tasks[0].cancelled()
+        assert blocked_release_cancelled.is_set()
+        assert downstream_closed_after_worker.is_set()
+        assert target_lifespan.closed
+
+        # 原容器已完整关闭；从同一 workspace 构建新 owner，继续处理 durable pending。
+        with closing(
+            SessionCatalogStore(target_catalog.database_path, target_catalog.sessions_root)
+        ) as cold_catalog:
+            assert cold_catalog.get_fork_export_release(key)[0] == "pending"
+        restarted = _build_owned_container(target_context.workspace, monkeypatch, request)
+        _isolate_non_navigation_services(restarted, monkeypatch)
+        restarted_context = _production_fork_context(restarted)
+        monkeypatch.setattr(restarted.session_context_fork_service, "_transport", transport)
+        monkeypatch.setattr(transport, "fork_transfer", original_transfer)
+        await restarted_context.forks.retry_pending_remote_exports()
+        assert restarted_context.sessions.path_resolver.catalog_store.get_fork_export_release(key) == (
+            "confirmed",
+            None,
+        )
+        finalized_source_capture = source_context.sessions.path_resolver.catalog_store.get_fork_source_capture(
+            copy_operation_id=key,
+        )
+        assert finalized_source_capture is not None
+        assert finalized_source_capture.state == "materialized"
+        assert not source_snapshot_dir.exists()
+        assert release_attempts == 3
+        assert delivery_contexts == [
+            ("gateway_2d2ab24c1f08e28f5f0217140c8be744", "frozen-export-delivery"),
+            ("gateway_2d2ab24c1f08e28f5f0217140c8be744", "frozen-export-delivery"),
+            ("gateway_2d2ab24c1f08e28f5f0217140c8be744", "frozen-export-delivery"),
+        ]
+        assert sum(call.action == "intent" for call in transport.calls) == 2
+        assert sum(call.action == "capture" for call in transport.calls) == 1
+        assert sum(call.action == "release" for call in transport.calls) == 1
+        assert await restarted.job_service.list() == []
     finally:
-        source_recovered.set()
         reset_current_request_id(cold_request_token)
         reset_current_gateway_id(cold_gateway_token)
 

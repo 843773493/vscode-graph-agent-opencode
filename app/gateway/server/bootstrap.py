@@ -256,9 +256,9 @@ async def _complete_registry_startup(
             raise ValueError("外部默认后端不能替换共享 managed Backend 组")
         registry.discard_stopped_backend_owner(owner)
         owner = None
-    plugin_creation = persisted_default.plugin_creation if persisted_default is not None else None
+    plugin_creation = persisted_default.plugin_creation if persisted_default is not None and external_backend_url is None else None
     defaults = workspace_default_bindings(resolved_gateway_config.payload)
-    if persisted_default is None and defaults:
+    if persisted_default is None and external_backend_url is None and defaults:
         plugin_creation = WorkspacePluginCreation(
             intent_id=f"workspace-create-{uuid4().hex}",
             revision=resolved_gateway_config.revision,
