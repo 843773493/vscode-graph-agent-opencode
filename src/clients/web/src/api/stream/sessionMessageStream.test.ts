@@ -4,6 +4,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
 import { getSessionMessageStreamSnapshot, streamSessionMessageEvents } from "./sessionMessageStream";
+import { RealtimeConnectionExhaustedError } from "./realtime";
 
 const originalFetch = globalThis.fetch;
 
@@ -122,12 +123,12 @@ describe("Turn 消息流空闲超时", () => {
 
   test("连接建立后一个字节都不发：到默认阈值才响亮失败，并取消旧响应流", async () => {
     const port = 49_870;
-    let streamCancelled = false;
+    let streamCancelled = 0;
     installStreamBackend(port, () => new Response(
       new ReadableStream<Uint8Array>({
         start() {},
         cancel() {
-          streamCancelled = true;
+          streamCancelled += 1;
         },
       }),
       sseInit(),
@@ -157,12 +158,26 @@ describe("Turn 消息流空闲超时", () => {
     await flushMicrotasks();
     expect(settled.outcome).toBeNull();
 
-    // 越过阈值即响亮失败，绝不在无字节连接上无限挂起。
+    // 越过阈值后进入共享恢复预算；单次超时不会在业务 Hook 外层重开预算。
     jest.advanceTimersByTime(1);
     await flushMicrotasks();
+    expect(settled.outcome).toBeNull();
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+      jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS + delay);
+      await flushMicrotasks();
+    }
+    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS);
+    await flushMicrotasks();
     expect(settled.outcome).toBe("rejected");
-    expect(settled.failure?.message).toContain("未收到任何数据");
-    expect(streamCancelled).toBe(true);
+    expect(settled.failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    expect(settled.failure).toMatchObject({
+      cause: {
+        cause: expect.objectContaining({
+          message: expect.stringContaining("未收到任何数据"),
+        }),
+      },
+    });
+    expect(streamCancelled).toBe(7);
   });
 
   test("心跳注释会重置空闲计时，而不是从建连起固定判死", async () => {
@@ -256,8 +271,13 @@ describe("Turn 消息流 SSE 序号校验", () => {
     const received: number[] = [];
     installStreamBackend(port, () => streamResponse([messageBlock("1", 1)]));
 
+    const controller = new AbortController();
     await streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002",
-      onEvent: (event) => received.push(event.event_seq),
+      signal: controller.signal,
+      onEvent: (event) => {
+        received.push(event.event_seq);
+        controller.abort();
+      },
     });
 
     expect(received).toEqual([1]);

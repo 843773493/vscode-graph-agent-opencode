@@ -2,11 +2,16 @@ import { afterEach, expect, test, jest } from 'bun:test';
 import { RealtimeTestSocket, useRealtimeSocket } from '../../../../../../tests/harness/js/realtime-socket';
 import { consumeRealtimeSubscription, RealtimeConnectionExhaustedError } from './realtime';
 import { HttpRequestError } from '../http';
-import { defineRealtimeEvent } from '../../../../../shared/realtime.js';
+import {
+  defineRealtimeEvent,
+  RealtimeDisconnectedError,
+  runWithRealtimeReconnect,
+} from '../../../../../shared/realtime.js';
 import { gatewayWorkspaceKey } from '../workspaceIdentity';
 import { observeWorkspaceResources } from '../workspaceResources';
 import { observeThreadExecution } from '../jobs';
 import { openRealtimeSubscription } from '../../../../../shared/realtime.js';
+import type { RealtimeEventDefinition } from '../../../../../shared/realtime.js';
 
 useRealtimeSocket();
 const originalFetch = globalThis.fetch;
@@ -14,6 +19,9 @@ afterEach(() => { jest.useRealTimers(); globalThis.fetch = originalFetch; });
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 100; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 1)); }
   throw new Error('测试条件未收敛');
+}
+async function flushMicrotasks(rounds = 150): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) await Promise.resolve();
 }
 function backend(handler: (url: URL, init?: RequestInit) => Response | Promise<Response>): void {
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -137,24 +145,44 @@ test('执行观察的迟到视图回放失败会释放自身，最后正常视�
 });
 
 test('其它订阅持续心跳不会掩盖一个 source 的空闲超时', async () => {
+  jest.useFakeTimers();
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let active = 0;
+  let active = 0, silentAttempts = 0;
   backend(url => new Response(new ReadableStream<Uint8Array>({
     start(controller) {
       if (url.pathname === '/healthy') heartbeat = setInterval(() => {
         active++;
         controller.enqueue(new TextEncoder().encode('{"type":"heartbeat"}\n'));
-      }, 5);
+      }, 500);
+      else silentAttempts += 1;
     }, cancel() { if (url.pathname === '/healthy') clearInterval(heartbeat); },
   }), { headers: { 'Content-Type': 'application/x-ndjson' } }));
   const controller = new AbortController();
   const healthy = consumeRealtimeSubscription(49955, () => ({ path: '/healthy' }), {
-    signal: controller.signal, idleTimeoutMs: 100, events: {},
+    signal: controller.signal, idleTimeoutMs: 100_000, events: {},
   });
   try {
-    await expect(consumeRealtimeSubscription(49955, () => ({ path: '/silent' }), {
+    const silent = consumeRealtimeSubscription(49955, () => ({ path: '/silent' }), {
       idleTimeoutMs: 35, events: {}, idleTimeoutError: () => new Error('silent-source-idle'),
-    })).rejects.toThrow('silent-source-idle');
+    }).catch((error: unknown) => error);
+    await flushMicrotasks();
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+      jest.advanceTimersByTime(35);
+      await flushMicrotasks();
+      jest.advanceTimersByTime(delay);
+      await flushMicrotasks();
+    }
+    jest.advanceTimersByTime(35);
+    await flushMicrotasks();
+    const failure = await silent;
+    expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    expect(failure).toMatchObject({
+      cause: {
+        path: '/silent',
+        cause: expect.objectContaining({ message: 'silent-source-idle' }),
+      },
+    });
+    expect(silentAttempts).toBe(7);
     expect(active).toBeGreaterThan(1);
     expect(RealtimeTestSocket.sockets).toHaveLength(1);
     expect(RealtimeTestSocket.sockets[0]!.readyState).toBe(1);
@@ -190,6 +218,35 @@ test('首帧认证拒绝沿唯一凭据缓存刷新一次，不在 URL 暴露 to
     expect(RealtimeTestSocket.sockets.map(socket => new URL(socket.url).search)).toEqual(['', '']);
     expect(RealtimeTestSocket.sockets[1]!.commands.find(command => command.type === 'auth')!.token).toBe('credential-2');
   } finally { controller.abort(); globalThis.WebSocket = socketClass; }
+});
+
+test('刷新后的凭据仍被拒绝时保留 401，不进入传输重试预算', async () => {
+  let credentials = 0;
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    return url.pathname.endsWith('/local-credential')
+      ? Response.json({ data: { token: `credential-${++credentials}` } })
+      : new Response(new ReadableStream(), { headers: { 'Content-Type': 'application/x-ndjson' } });
+  }, { preconnect: originalFetch.preconnect });
+  const socketClass = globalThis.WebSocket;
+  class RejectedAuthSocket extends RealtimeTestSocket {
+    override send(raw: string): void {
+      const command = JSON.parse(raw);
+      if (command.type === 'auth') {
+        this.commands.push(command);
+        this.control({ type: 'error', status: 401, message: '401: invalid local token', request_id: `auth-${command.token}` });
+      } else super.send(raw);
+    }
+  }
+  globalThis.WebSocket = RejectedAuthSocket as unknown as typeof WebSocket;
+  try {
+    await expect(consumeRealtimeSubscription(49970, () => ({ path: '/events' }), { events: {} }))
+      .rejects.toMatchObject({ status: 401, path: '/events' });
+    expect(credentials).toBe(2);
+    expect(RealtimeTestSocket.sockets).toHaveLength(2);
+  } finally {
+    globalThis.WebSocket = socketClass;
+  }
 });
 
 test('同一 WS 中各订阅保留自己的响应头期限', async () => {
@@ -403,4 +460,129 @@ test('每次都收到快照后立即 EOF 的源仍最多重试六次', async () 
     jest.advanceTimersByTime(300000);await flush();
     expect(attempts).toBe(7);
   } finally {controller.abort();jest.useRealTimers();await finished;}
+});
+
+test('503 耗尽共享预算后保留原 HTTP 请求归属和 request_id', async () => {
+  jest.useFakeTimers();
+  let attempts = 0, disconnected = 0;
+  backend(() => {
+    attempts += 1;
+    return Response.json({ detail: '临时不可用' }, {
+      status: 503,
+      headers: { 'X-Request-ID': `request-503-${attempts}` },
+    });
+  });
+  const finished = consumeRealtimeSubscription(49968, () => ({ path: '/temporary' }), {
+    events: {},
+    onDisconnected: () => { disconnected += 1; },
+  }).catch((error: unknown) => error);
+  await flushMicrotasks();
+  for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+    jest.advanceTimersByTime(delay);
+    await flushMicrotasks();
+  }
+  const failure = await finished;
+  expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+  expect(failure).toMatchObject({
+    cause: {
+      path: '/temporary',
+      cause: {
+        status: 503,
+        path: '/temporary',
+        requestId: 'request-503-7',
+      },
+    },
+  });
+  expect(attempts).toBe(7);
+  expect(disconnected).toBe(7);
+});
+
+test('500、403、协议与消费错误都只尝试一次', async () => {
+  const cases = [
+    { port: 49_680, label: '500', response: () => Response.json({ detail: 'owner failure' }, { status: 500 }) },
+    { port: 49_681, label: '403', response: () => Response.json({ detail: 'owner denied' }, { status: 403 }) },
+    { port: 49_682, label: '协议', response: () => new Response('{"type":"event","event":"unknown","data":{}}\n',
+      { headers: { 'content-type': 'application/x-ndjson' } }) },
+    { port: 49_683, label: '消费', response: () => new Response('{"type":"event","event":"changed","data":{}}\n',
+      { headers: { 'content-type': 'application/x-ndjson' } }) },
+  ];
+  for (const item of cases) {
+    let attempts = 0;
+    backend(() => { attempts += 1; return item.response(); });
+    const events: Readonly<Record<string, RealtimeEventDefinition<unknown>>> = item.label === '消费'
+      ? { changed: defineRealtimeEvent(data => data, () => { throw new TypeError('consumer failed'); }) }
+      : {};
+    await expect(consumeRealtimeSubscription(item.port, () => ({ path: `/${item.label}` }), { events }))
+      .rejects.toBeInstanceOf(Error);
+    expect(attempts).toBe(1);
+  }
+});
+
+test('退避期间取消一项不会再次请求，兄弟订阅继续消费原连接', async () => {
+  jest.useFakeTimers();
+  let failedAttempts = 0;
+  let siblingSource!: ReadableStreamDefaultController<Uint8Array>;
+  backend(url => {
+    if (url.pathname === '/cancel-during-backoff') {
+      failedAttempts += 1;
+      return Response.json({ detail: '临时不可用' }, { status: 503 });
+    }
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { siblingSource = controller; },
+    }), { headers: { 'content-type': 'application/x-ndjson' } });
+  });
+  const cancelled = new AbortController();
+  const siblingController = new AbortController();
+  const received: string[] = [];
+  const sibling = consumeRealtimeSubscription(49969, () => ({ path: '/sibling-alive' }), {
+    signal: siblingController.signal,
+    events: { changed: defineRealtimeEvent(String, value => received.push(value)) },
+  });
+  const failing = consumeRealtimeSubscription(49969, () => ({ path: '/cancel-during-backoff' }), {
+    signal: cancelled.signal,
+    events: {},
+  });
+  try {
+    await flushMicrotasks();
+    expect(failedAttempts).toBe(1);
+    cancelled.abort();
+    await failing;
+    siblingSource.enqueue(new TextEncoder().encode('{"type":"event","event":"changed","data":"alive"}\n'));
+    await flushMicrotasks();
+    expect(received).toEqual(['alive']);
+    expect(RealtimeTestSocket.sockets).toHaveLength(1);
+    expect(RealtimeTestSocket.sockets[0]!.readyState).toBe(1);
+    jest.advanceTimersByTime(300_000);
+    await flushMicrotasks();
+    expect(failedAttempts).toBe(1);
+  } finally {
+    siblingController.abort();
+    await sibling;
+  }
+});
+
+test('稳定窗口从订阅建立后计时，响应头前等待不能重置预算', async () => {
+  jest.useFakeTimers();
+  const controller = new AbortController();
+  let attempts = 0;
+  let outcome: unknown;
+  const finished = runWithRealtimeReconnect(async (markEstablished) => {
+    attempts += 1;
+    await new Promise(resolve => setTimeout(resolve, 31_000));
+    markEstablished();
+    throw new RealtimeDisconnectedError('建立后立即断开', { path: '/late-headers' });
+  }, controller.signal).catch((error: unknown) => { outcome = error; });
+  await flushMicrotasks();
+  for (const [attempt, delay] of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, undefined].entries()) {
+    jest.advanceTimersByTime(31_000);
+    await flushMicrotasks();
+    if (attempt < 6) {
+      jest.advanceTimersByTime(delay!);
+      await flushMicrotasks();
+    }
+  }
+  expect(attempts).toBe(7);
+  expect(outcome).toBeInstanceOf(RealtimeConnectionExhaustedError);
+  controller.abort();
+  await finished;
 });

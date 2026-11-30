@@ -314,7 +314,7 @@ describe("useSessionEventStream 有界重连", () => {
     try {
       for (let round = 0; round < 10; round += 1) await flush();
       expect(streamSpy).toHaveBeenCalledTimes(1);
-      expect(state.value.status).toContain("未确认，已停止自动重连");
+      expect(state.value.status).toContain("未确认");
       expect(state.value.sessionExecutionSyncError).toBe(error.message);
     } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); }
   });
@@ -334,43 +334,39 @@ describe("useSessionEventStream 有界重连", () => {
     } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); read.mockRestore(); }
   });
 
-  test("连续建连失败到达上限后停止重连并给出可见终态", async () => {
+  test("共享入口交付的建连失败只报告一次，不在 Hook 外层重开预算", async () => {
     installWindow();
     const streamSpy = spyOn(traceStream, "streamSessionEvents")
       .mockRejectedValue(new Error("连接被拒绝"));
     const state = { value: initialAppState() };
     const renderer = await mountSessionStream(state);
 
-    // 冲刷远超上限的轮次：若上限判定缺失，重连次数会继续无界增长。
     for (let round = 0; round < SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 10; round += 1) {
       await flush();
     }
 
-    expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.value.status).toContain("已停止自动重连");
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(state.value.status).toContain("事件流已停止");
+    expect(state.value.sessionExecutionSyncError).toBe("连接被拒绝");
     streamSpy.mockRestore();
     act(() => renderer.unmount());
   });
 
-  test("连接建立并持续有心跳活动时不会被上限误判为放弃", async () => {
+  test("共享入口恢复期间通过 onDisconnected 显示状态且不重建 Hook 订阅", async () => {
     installWindow();
-    // 每次建连都立即报告活动（等价于收到心跳注释），随后断开重连；
-    // onActivity 归零计数，因此连续 20 次「先建立后断开」必须一直重连。
     const streamSpy = spyOn(traceStream, "streamSessionEvents")
       .mockImplementation(async (_port, _sessionId, options) => {
-        options?.onActivity?.();
-        throw new Error("断开");
+        options?.onDisconnected?.(new TypeError("连接断开"));
+        await new Promise<void>((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
       });
     const state = { value: initialAppState() };
     const renderer = await mountSessionStream(state);
 
-    for (let round = 0; round < SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 14; round += 1) {
-      await flush();
-    }
-
-    expect(streamSpy.mock.calls.length)
-      .toBeGreaterThan(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.value.status).not.toContain("已停止自动重连");
+    await flush();
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(state.value.status).toContain("正在由共享订阅恢复: 连接断开");
     streamSpy.mockRestore();
     act(() => renderer.unmount());
   });

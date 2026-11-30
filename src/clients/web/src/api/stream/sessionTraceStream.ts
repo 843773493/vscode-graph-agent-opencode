@@ -82,6 +82,7 @@ export async function streamSessionEvents(
     onError?: (error: unknown) => void;
     onActivity?: () => void;
     onConnected?: (routeRevision: string | null) => void;
+    onDisconnected?: (error: unknown) => void;
     idleTimeoutMs?: number;
     signal?: AbortSignal;
   },
@@ -96,6 +97,7 @@ export async function streamSessionEvents(
       idleTimeoutMs,
       idleTimeoutError: (timeoutMs) => new SessionStreamIdleTimeoutError(timeoutMs),
       onActivity: options?.onActivity,
+      onDisconnected: options?.onDisconnected,
       onConnected: (headers) => {
         const routeRevision = headers.get("X-BoxTeam-Route-Revision");
         connected = true;

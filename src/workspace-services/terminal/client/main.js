@@ -364,7 +364,7 @@ async function startStatusObservation() {
       await observeHostResources(controller);
       return;
     }
-    await runWithRealtimeReconnect(async () => {
+    await runWithRealtimeReconnect(async markEstablished => {
       const url = new URL('/api/gateway/realtime', ownerApiBase);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       const response = await openRealtimeSubscription(url.href, gatewayToken, {
@@ -374,11 +374,18 @@ async function startStatusObservation() {
       }, controller.signal);
       if (!response.ok) {
         await response.events.cancel();
-        throw Object.assign(new RealtimeTransportError(response.status,
+        const failure = new RealtimeTransportError(response.status,
           `终端状态订阅失败: HTTP ${response.status}: ${response.errorBody ?? ''}`,
-          response.headers.get('X-Request-ID'), { detail: response.errorBody, path: '/api/v1/resources/events' }),
-          { retryable: response.status >= 500 || response.status === 429 });
+          response.headers.get('X-Request-ID'), { detail: response.errorBody, path: '/api/v1/resources/events' });
+        if (response.status >= 500 || response.status === 409 || response.status === 429) {
+          throw new RealtimeDisconnectedError(failure.message, {
+            cause: failure,
+            path: '/api/v1/resources/events',
+          });
+        }
+        throw failure;
       }
+      markEstablished();
       await consumeRealtimeEvents(response, {
         signal: controller.signal, idleTimeoutMs: 45_000,
         events: { resources_changed: defineRealtimeEvent(value => value, value => {

@@ -1,6 +1,6 @@
 import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 useRealtimeSocket();
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import {
   listSessionTraceHistory,
@@ -8,6 +8,7 @@ import {
   streamSessionEvents,
   TraceCursorGoneError,
 } from "./sessionTraceStream";
+import { RealtimeConnectionExhaustedError } from "./realtime";
 import type { SessionStreamEvent } from "../../types/backend";
 import { gatewayWorkspaceKey } from "../workspaceIdentity";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../session/sessionApiFetchMock";
@@ -87,6 +88,7 @@ function traceBlock(
 }
 
 afterEach(() => {
+  jest.useRealTimers();
   unwrapSessionApiFetch();
   const count = businessRequests.length;
   businessRequests.length = 0;
@@ -118,14 +120,14 @@ describe("会话 SSE 客户端", () => {
 
   test("无字节的半死连接触发空闲超时并取消旧响应流", async () => {
     const port = 49_002;
-    let streamCancelled = false;
+    let streamCancelled = 0;
     installStreamBackend(
       port,
       () =>
         new Response(
           new ReadableStream<Uint8Array>({
             cancel() {
-              streamCancelled = true;
+              streamCancelled += 1;
             },
           }),
           {
@@ -135,10 +137,29 @@ describe("会话 SSE 客户端", () => {
         ),
     );
 
-    await expect(
-      streamSessionEvents(port, "ses_idle_test", { workspaceId: WORKSPACE_KEY, idleTimeoutMs: 10 }),
-    ).rejects.toBeInstanceOf(SessionStreamIdleTimeoutError);
-    expect(streamCancelled).toBe(true);
+    jest.useFakeTimers();
+    const pending = streamSessionEvents(port, "ses_idle_test", {
+      workspaceId: WORKSPACE_KEY,
+      idleTimeoutMs: 10,
+    }).catch((error: unknown) => error);
+    for (let round = 0; round < 150; round += 1) await Promise.resolve();
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+      jest.advanceTimersByTime(10);
+      for (let round = 0; round < 150; round += 1) await Promise.resolve();
+      jest.advanceTimersByTime(delay);
+      for (let round = 0; round < 150; round += 1) await Promise.resolve();
+    }
+    jest.advanceTimersByTime(10);
+    for (let round = 0; round < 150; round += 1) await Promise.resolve();
+    const failure = await pending;
+    expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    expect(failure).toMatchObject({
+      cause: {
+        path: "/api/v1/sessions/ses_idle_test/traces/stream?",
+        cause: expect.any(SessionStreamIdleTimeoutError),
+      },
+    });
+    expect(streamCancelled).toBe(7);
   });
 
   test("重连请求携带独立after_event_id且只交付服务端返回的新事件", async () => {

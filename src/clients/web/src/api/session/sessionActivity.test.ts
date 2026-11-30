@@ -2,6 +2,7 @@ import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-s
 useRealtimeSocket();
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { REALTIME_IDLE_TIMEOUT_MS } from "../stream/realtimeIdleTimeout";
+import { RealtimeConnectionExhaustedError } from "../stream/realtime";
 import {
   listSessionActivity,
   streamSessionActivity,
@@ -112,11 +113,11 @@ describe("Workspace 会话活动流空闲超时", () => {
     expect(REALTIME_IDLE_TIMEOUT_MS).toBeGreaterThan(15_000);
 
     const port = 48_204;
-    let streamCancelled = false;
+    let streamCancelled = 0;
     installSessionApiFetchMock(({ init }) => new Response(new ReadableStream<Uint8Array>({
         start() {},
         cancel() {
-          streamCancelled = true;
+          streamCancelled += 1;
         },
       }), {
         status: 200,
@@ -147,8 +148,22 @@ describe("Workspace 会话活动流空闲超时", () => {
 
     jest.advanceTimersByTime(1);
     await flushMicrotasks();
+    expect(settled.outcome).toBeNull();
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+      jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS + delay);
+      await flushMicrotasks();
+    }
+    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS);
+    await flushMicrotasks();
     expect(settled.outcome).toBe("rejected");
-    expect(settled.failure?.message).toContain("未收到任何数据");
-    expect(streamCancelled).toBe(true);
+    expect(settled.failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    expect(settled.failure).toMatchObject({
+      cause: {
+        cause: expect.objectContaining({
+          message: expect.stringContaining("未收到任何数据"),
+        }),
+      },
+    });
+    expect(streamCancelled).toBe(7);
   });
 });

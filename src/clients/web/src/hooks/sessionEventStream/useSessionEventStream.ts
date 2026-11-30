@@ -9,16 +9,14 @@ import {
   streamSessionEvents,
   TraceCursorGoneError,
 } from "../../api/stream/sessionTraceStream";
-import { HttpRequestError, isTransientNetworkError } from "../../api/http";
+import { HttpRequestError } from "../../api/http";
 import { SseProtocolError } from "../../sse/sseClient";
 import { REALTIME_IDLE_TIMEOUT_MS } from "../../api/stream/realtimeIdleTimeout";
 import { isJobTerminalTraceType, tracePayloadString } from "../../state/traceEvents";
 import type { SessionStreamEvent } from "../../types/backend";
 import {
   SESSION_STREAM_MAX_RECONNECT_ATTEMPTS,
-  sessionStreamReconnectDelay,
 } from "./sessionEventStreamPolicy";
-import { waitForReconnect } from "./waitForReconnect";
 import {
   flushSessionStreamEventBatch,
 } from "./batchUpdates";
@@ -181,104 +179,80 @@ export function useSessionEventStream({
     };
 
     const connect = async () => {
-      let reconnectAttempt = 0;
-      while (!controller.signal.aborted) {
-        try {
-          await streamSessionEvents(apiPort, sessionId, {
-            workspaceId: targetWorkspaceId,
-            threadId,
-            afterCursor: lastEventCursorRef.current,
-            signal: controller.signal,
-            onEvent: enqueueStreamEvent,
-            onActivity: () => {
-              reconnectAttempt = 0;
-              // 连接真正建立（收到任意字节，含心跳注释）说明游标已可用，
-              // 允许下一轮失效重新走完整的有界恢复。
-              cursorGoneRecoveryRef.current.count = 0;
-            },
-            onConnected: (routeRevision) => {
-              const previousRevision = routeRevisionRef.current;
-              routeRevisionRef.current = routeRevision;
-              if (
-                previousRevision
-                && routeRevision
-                && previousRevision !== routeRevision
-              ) {
-                setState((previous) => ({
-                  ...previous,
-                  status: "工作区后端已换代，正在恢复实时事件流",
-                }));
-              }
-            },
-            idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
-          });
-        } catch (error) {
-          if (controller.signal.aborted) {
-            return;
-          }
-          if (error instanceof RealtimeConnectionExhaustedError) {
-            setState(previous => ({ ...previous, status: error.message }));
-            return;
-          }
-          if (error instanceof TraceCursorGoneError) {
-            // 410 恢复不能像普通重连那样只靠局部计数：它会触发 Turn bootstrap
-            // 重载并用 refreshTurnHistory 重建本 effect，局部计数每次都会被清零。
-            // 因此这里累加 ref 计数并给出可见终态，杜绝「上游持续 410」的无上限风暴。
-            cursorGoneRecoveryRef.current.count += 1;
+      try {
+        await streamSessionEvents(apiPort, sessionId, {
+          workspaceId: targetWorkspaceId,
+          threadId,
+          afterCursor: lastEventCursorRef.current,
+          signal: controller.signal,
+          onEvent: enqueueStreamEvent,
+          onActivity: () => {
+            // 连接取得活动后，下一次领域游标失效可以重新走完整的有界补读。
+            // 传输重试预算由共享入口的稳定窗口独立管理，不在这里重置。
+            cursorGoneRecoveryRef.current.count = 0;
+          },
+          onDisconnected: (error) => {
+            if (controller.signal.aborted) return;
+            const timeout = error instanceof Error
+              && error.cause instanceof SessionStreamIdleTimeoutError;
+            setState((previous) => ({
+              ...previous,
+              status: `${timeout ? "事件流心跳超时" : "事件流断开"}，正在由共享订阅恢复: ${errorMessage(error)}`,
+            }));
+          },
+          onConnected: (routeRevision) => {
+            const previousRevision = routeRevisionRef.current;
+            routeRevisionRef.current = routeRevision;
             if (
-              cursorGoneRecoveryRef.current.count
-              >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS
+              previousRevision
+              && routeRevision
+              && previousRevision !== routeRevision
             ) {
-              setState((prev) => ({
-                ...prev,
-                status: `事件流连续 ${SESSION_STREAM_MAX_RECONNECT_ATTEMPTS} 次游标失效，已停止自动恢复；请手动刷新或切换会话后重试`,
+              setState((previous) => ({
+                ...previous,
+                status: "工作区后端已换代，正在恢复实时事件流",
               }));
-              return;
             }
-            setState((prev) => ({
-              ...prev,
-              status: "事件游标已失效，正在重新加载有界 Turn bootstrap",
-            }));
-            refreshTurnHistory();
-            return;
-          } else if (error instanceof SseProtocolError
-            || (error instanceof HttpRequestError && error.status >= 400 && error.status < 500)) {
-            setState((previous) => ({ ...previous,
-              status: `事件流未确认，已停止自动重连: ${errorMessage(error)}`,
-              sessionExecutionSyncError: errorMessage(error),
-            }));
-            return;
-          } else {
-            const message = isTransientNetworkError(error)
-              ? "本地服务连接暂时变化"
-              : errorMessage(error);
-            setState((prev) => ({
-              ...prev,
-              status: error instanceof SessionStreamIdleTimeoutError
-                ? `事件流心跳超时，正在重连: ${message}`
-                : `事件流断开，正在重连: ${message}`,
-            }));
-          }
-        }
-
-        if (controller.signal.aborted) {
+          },
+          idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
+        });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof RealtimeConnectionExhaustedError) {
+          setState(previous => ({ ...previous, status: error.message }));
           return;
         }
-        // 有界重连：连续到达上限后停止重连并给出可见终态说明，不再无限刷屏。
-        // onActivity 会在连接真正建立（收到任意字节，含心跳注释）时把计数归零，
-        // 因此这里限制的是「连续若干次都没能建立连接」。
-        if (reconnectAttempt >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) {
+        if (error instanceof TraceCursorGoneError) {
+          // 410 恢复不能像普通重连那样只靠局部计数：它会触发 Turn bootstrap
+          // 重载并用 refreshTurnHistory 重建本 effect，局部计数每次都会被清零。
+          // 因此这里累加 ref 计数并给出可见终态，杜绝「上游持续 410」的无上限风暴。
+          cursorGoneRecoveryRef.current.count += 1;
+          if (
+            cursorGoneRecoveryRef.current.count
+            >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS
+          ) {
+            setState((prev) => ({
+              ...prev,
+              status: `事件流连续 ${SESSION_STREAM_MAX_RECONNECT_ATTEMPTS} 次游标失效，已停止自动恢复；请手动刷新或切换会话后重试`,
+            }));
+            return;
+          }
           setState((prev) => ({
             ...prev,
-            status: `事件流连续 ${SESSION_STREAM_MAX_RECONNECT_ATTEMPTS} 次重连失败，已停止自动重连；请手动刷新或切换会话后重试`,
+            status: "事件游标已失效，正在重新加载有界 Turn bootstrap",
           }));
+          refreshTurnHistory();
           return;
         }
-        await waitForReconnect(
-          controller.signal,
-          sessionStreamReconnectDelay(reconnectAttempt),
-        );
-        reconnectAttempt += 1;
+        const message = errorMessage(error);
+        setState((previous) => ({
+          ...previous,
+          status: `${error instanceof SseProtocolError
+            || (error instanceof HttpRequestError && error.status >= 400 && error.status < 500)
+            ? "事件流未确认"
+            : "事件流已停止"}: ${message}`,
+          sessionExecutionSyncError: message,
+        }));
       }
     };
 
@@ -301,7 +275,7 @@ export function useSessionEventStream({
     loadTerminalJobTurn,
     refreshExecution,
     refreshTurnHistory,
-      sessionCacheKey,
+    sessionCacheKey,
     sessionId,
     threadId,
     setState,

@@ -26,7 +26,6 @@ import {
   sessionStreamReconnectDelay,
 } from "../sessionEventStream/sessionEventStreamPolicy";
 import { waitForReconnect } from "../sessionEventStream/waitForReconnect";
-import { isTransientNetworkError, HttpRequestError } from "../../api/http";
 import { errorMessage } from "../../utils/errorMessage";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { hasSessionOwner } from "../../state/session/sessions";
@@ -75,8 +74,7 @@ export function useSessionMessageStream({
     let terminalStateApplied = false;
     let terminalStatus: MessageStreamState["streamStatus"] = "open";
     let terminalFailure: MessageStreamState["failure"] = null;
-    let reconnectAttempt = 0;
-    let lastFailureMessage: string | null = null;
+    let cursorRecoveryAttempt = 0;
 
     const updateState = (update: (current: MessageStreamState) => MessageStreamState) => {
       setState((previous) => {
@@ -239,6 +237,7 @@ export function useSessionMessageStream({
       // 的 after_seq 重连，并在 事件流结束时才一次性从历史看到完整响应。
       const previousSeq = lastEventSeq;
       lastEventSeq = Math.max(lastEventSeq, event.event_seq);
+      cursorRecoveryAttempt = 0;
       const receivedAt = performance.now();
       updateState((current) => {
         const updated = applyMessageStreamEvent(current, event);
@@ -283,8 +282,13 @@ export function useSessionMessageStream({
               executionId,
               afterSeq: lastEventSeq,
               signal: controller.signal,
-              onActivity: () => {
-                reconnectAttempt = 0;
+              onDisconnected: (error) => {
+                if (controller.signal.aborted) return;
+                updateState((current) => ({
+                  ...current,
+                  connectionStatus: "disconnected",
+                  protocolError: errorMessage(error),
+                }));
               },
               onConnected: (resolvedStreamId) => {
                 turnStreamId = resolvedStreamId ?? turnStreamId;
@@ -301,19 +305,35 @@ export function useSessionMessageStream({
           // 先让 实时订阅 完整消费终态帧，再清理活动 Job，避免最后一个
           // 正常响应被流清理误判为 ERR_ABORTED。
           notifyTerminal();
+          if (!terminalSeen && !controller.signal.aborted) {
+            updateState((current) => ({
+              ...current,
+              connectionStatus: "disconnected",
+              protocolError: "消息流在终态前意外结束",
+            }));
+          }
+          return;
         } catch (error) {
           if (controller.signal.aborted) return;
           if (error instanceof RealtimeConnectionExhaustedError) {
-            updateState(current => ({ ...current, connectionStatus: "retry_exhausted", protocolError: error.message }));
+            updateState(current => ({
+              ...current,
+              connectionStatus: "retry_exhausted",
+              protocolError: errorMessage(error.cause ?? error),
+            }));
             return;
           }
           if (error instanceof MessageStreamCursorGoneError) {
-            // 游标失效说明服务端保留窗口已裁掉 after_seq：先用权威快照补齐本地镜像，
-            // 再落回下方与普通重连同一口径的有界退避。这里绝不能直接 continue，
-            // 那条路径既不退避也不累加 reconnectAttempt，会让「上游持续 410 且快照
-            // 仍可用」退化成无上限紧循环：状态永远停在 connecting，用户既看不到
-            // 终结也拿不到诊断。
-            lastFailureMessage = errorMessage(error);
+            // 410 是消息流 owner 的领域恢复：读取权威快照后以新 after_seq 重建同一
+            // 逻辑订阅。传输异常不能进入这层循环，否则会叠加第二份恢复预算。
+            if (cursorRecoveryAttempt >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) {
+              updateState((current) => ({
+                ...current,
+                connectionStatus: "retry_exhausted",
+                protocolError: errorMessage(error),
+              }));
+              return;
+            }
             try {
               await applySnapshot();
               if (terminalSeen) {
@@ -322,51 +342,29 @@ export function useSessionMessageStream({
               }
             } catch (snapshotError) {
               if (controller.signal.aborted) return;
-              lastFailureMessage = errorMessage(snapshotError);
               updateState((current) => ({
                 ...current,
                 connectionStatus: "disconnected",
-                protocolError: lastFailureMessage,
+                protocolError: errorMessage(snapshotError),
               }));
+              return;
             }
-          } else if (
-            isTransientNetworkError(error)
-            || error instanceof HttpRequestError
-          ) {
-            // 连接失败统一走持续重连：runGatewayRequest 对非 2xx（含 404
-            // “流尚未就绪”）先抛 HttpRequestError，本地服务重连窗口抛 TypeError；
-            // 这类故障会自愈，只标记断开并退回重试。
-            markConnection("disconnected");
-            lastFailureMessage = errorMessage(error);
-          } else {
-            // 事件解码/协议校验失败不会因为重连自愈（同一字节永远解析失败）。
-            // 必须把真实原因写进诊断字段，否则界面只显示“正在重连”，用户和
-            // 开发者都看不到根因。
-            lastFailureMessage = errorMessage(error);
-            updateState((current) => ({
-              ...current,
-              connectionStatus: "disconnected",
-              protocolError: lastFailureMessage,
-            }));
+            await waitForReconnect(
+              controller.signal,
+              sessionStreamReconnectDelay(cursorRecoveryAttempt),
+            );
+            if (controller.signal.aborted) return;
+            cursorRecoveryAttempt += 1;
+            continue;
           }
-        }
-        if (terminalSeen || controller.signal.aborted) return;
-        // 有界重连：连续到达上限后停止重连并给出可见终态，不再无限重连。
-        // onActivity 会在连接真正建立（收到任意字节，含心跳）时把计数归零，
-        // 因此这里限制的是「连续若干次都没能建立连接」。
-        if (reconnectAttempt >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) {
+          // 协议、消费、永久 HTTP 与补读外的领域错误不会因重建相同请求而自愈。
           updateState((current) => ({
             ...current,
-            connectionStatus: "retry_exhausted",
-            protocolError: lastFailureMessage,
+            connectionStatus: "disconnected",
+            protocolError: errorMessage(error),
           }));
           return;
         }
-        await waitForReconnect(
-          controller.signal,
-          sessionStreamReconnectDelay(reconnectAttempt),
-        );
-        reconnectAttempt += 1;
       }
     };
     // StrictMode 的同步 cleanup 先撤销探测订阅；存活的 effect 在微任务中

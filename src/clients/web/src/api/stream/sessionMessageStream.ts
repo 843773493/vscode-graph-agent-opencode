@@ -88,6 +88,7 @@ export async function streamSessionMessageEvents(
     onEvent?: (event: MessageStreamEvent) => void;
     onActivity?: () => void;
     onConnected?: (turnStreamId: string | null) => void;
+    onDisconnected?: (error: unknown) => void;
     signal?: AbortSignal;
   },
 ): Promise<void> {
@@ -96,62 +97,80 @@ export async function streamSessionMessageEvents(
   const deliveredEventSeqs = new Set<number>();
   let frozenStreamId = options.turnStreamId;
   let afterSeq = options.afterSeq;
+  let completed = false;
   try {
-  await consumeRealtimeSubscription(port, () => {
-    const params = new URLSearchParams({ thread_id: targetThreadId });
-    if (options.executionId) params.set("execution_id", options.executionId);
-    if (frozenStreamId) params.set("turn_stream_id", frozenStreamId);
-    if (afterSeq !== undefined) params.set("after_seq", String(afterSeq));
-    return { path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/message-stream?${params}`,
-      headers: workspaceHeader(options.workspaceId) };
-  }, {
-    allowEnd: true,
-    onConnected: headers => {
-      const streamId = headers.get("X-Message-Stream-ID");
-      if (!streamId || frozenStreamId && frozenStreamId !== streamId) throw new Error("消息流响应 stream owner 与请求不一致");
-      frozenStreamId = streamId;
-      options.onConnected?.(streamId);
-    },
-    signal: options.signal,
-    // 当前订阅每15s收到结构化心跳，其他订阅的活动不能掩盖本流停滞。
-    idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
-    onActivity: options.onActivity,
-    yieldBetweenEvents: true,
-    events: {
-      "*": defineRealtimeEvent(
-        (data, frame) => {
-          if (!frame.id) throw new Error("消息事件流缺少 event_seq id");
-          const event = validateMessageStreamEvent(data);
-          if (event.session_id !== sessionId || event.turn_id !== turnId
-            || event.thread_id !== targetThreadId
-            || (frozenStreamId && event.turn_stream_id !== frozenStreamId)
-            || (options.executionId && event.execution_id !== options.executionId)) {
-            throw new Error("消息流事件 owner 与冻结请求不一致");
-          }
-          frozenStreamId = event.turn_stream_id;
-          const frameEventSeq = Number(frame.id);
-          if (!Number.isSafeInteger(frameEventSeq) || frameEventSeq < 0) {
-            throw new Error(`消息事件流 id 必须是非负整数: ${frame.id}`);
-          }
-          if (frameEventSeq !== event.event_seq) {
-            throw new Error(
-              `消息事件流 id 与 event_seq 不一致: id=${frame.id} event_seq=${event.event_seq}`,
-            );
-          }
-          if (deliveredEventSeqs.has(frameEventSeq)) {
-            throw new Error(`消息事件流重复 event_seq: ${frameEventSeq}`);
-          }
-          deliveredEventSeqs.add(frameEventSeq);
-          return event;
-        },
-        (event) => { options.onEvent?.(event); afterSeq = event.event_seq; },
-      ),
-    },
-  });
+    await consumeRealtimeSubscription(port, () => {
+      const params = new URLSearchParams({ thread_id: targetThreadId });
+      if (options.executionId) params.set("execution_id", options.executionId);
+      if (frozenStreamId) params.set("turn_stream_id", frozenStreamId);
+      if (afterSeq !== undefined) params.set("after_seq", String(afterSeq));
+      return { path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/message-stream?${params}`,
+        headers: workspaceHeader(options.workspaceId) };
+    }, {
+      allowEnd: () => completed,
+      onConnected: headers => {
+        const streamId = headers.get("X-Message-Stream-ID");
+        if (!streamId || (frozenStreamId && frozenStreamId !== streamId)) {
+          throw new Error("消息流响应 stream owner 与请求不一致");
+        }
+        frozenStreamId = streamId;
+        options.onConnected?.(streamId);
+      },
+      signal: options.signal,
+      onDisconnected: options.onDisconnected,
+      // 当前订阅每15s收到结构化心跳，其他订阅的活动不能掩盖本流停滞。
+      idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
+      onActivity: options.onActivity,
+      yieldBetweenEvents: true,
+      events: {
+        "*": defineRealtimeEvent(
+          (data, frame) => {
+            if (!frame.id) throw new Error("消息事件流缺少 event_seq id");
+            const event = validateMessageStreamEvent(data);
+            if (event.session_id !== sessionId || event.turn_id !== turnId
+              || event.thread_id !== targetThreadId
+              || (frozenStreamId && event.turn_stream_id !== frozenStreamId)
+              || (options.executionId && event.execution_id !== options.executionId)) {
+              throw new Error("消息流事件 owner 与冻结请求不一致");
+            }
+            frozenStreamId = event.turn_stream_id;
+            const frameEventSeq = Number(frame.id);
+            if (!Number.isSafeInteger(frameEventSeq) || frameEventSeq < 0) {
+              throw new Error(`消息事件流 id 必须是非负整数: ${frame.id}`);
+            }
+            if (frameEventSeq !== event.event_seq) {
+              throw new Error(
+                `消息事件流 id 与 event_seq 不一致: id=${frame.id} event_seq=${event.event_seq}`,
+              );
+            }
+            if (deliveredEventSeqs.has(frameEventSeq)) {
+              throw new Error(`消息事件流重复 event_seq: ${frameEventSeq}`);
+            }
+            deliveredEventSeqs.add(frameEventSeq);
+            return event;
+          },
+          (event) => {
+            options.onEvent?.(event);
+            afterSeq = event.event_seq;
+            completed ||= isTerminalMessageStreamEvent(event);
+          },
+        ),
+      },
+    });
   } catch (error) {
     if (error instanceof HttpRequestError && error.status === 410) throw new MessageStreamCursorGoneError(afterSeq ?? 0);
     throw error;
   }
+}
+
+function isTerminalMessageStreamEvent(event: MessageStreamEvent): boolean {
+  if (event.type === "stream.completed" || event.type === "stream.interrupted" || event.type === "stream.failed") {
+    return true;
+  }
+  if (event.type !== "stream.snapshot") return false;
+  return event.payload.stream_status === "completed"
+    || event.payload.stream_status === "interrupted"
+    || event.payload.stream_status === "failed";
 }
 
 function validateMessageStreamEvent(value: unknown): MessageStreamEvent {

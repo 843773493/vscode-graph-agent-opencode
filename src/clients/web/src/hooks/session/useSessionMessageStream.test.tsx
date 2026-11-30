@@ -451,7 +451,7 @@ describe("useSessionMessageStream 有界重连", () => {
     }
   });
 
-  test("连续建连失败到达上限后停止重连并写出可见终态", async () => {
+  test("共享入口交付的永久 HTTP 错误只报告一次，不在 Hook 外层重开预算", async () => {
     installZeroDelayWindow();
     const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
       .mockRejectedValue(new HttpRequestError(404, "Not Found", "not found", "/stream", null));
@@ -462,24 +462,23 @@ describe("useSessionMessageStream 有界重连", () => {
       turnId: "turn_bounded",
       workspaceId: "ws_bounded",
     });
-    // 冲刷远超上限的轮次：若上限判定缺失，重连次数会继续无界增长。
     await flushReconnectRounds(Harness);
 
-    expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(streamOf(mirror)?.connectionStatus).toBe("retry_exhausted");
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(streamOf(mirror)?.connectionStatus).toBe("disconnected");
     expect(streamOf(mirror)?.protocolError).toBe("not found");
     streamSpy.mockRestore();
   });
 
-  test("建立连接并持续有心跳活动时不会被上限误判为放弃", async () => {
+  test("共享入口恢复期间通过 onDisconnected 显示状态且不重建 Hook 订阅", async () => {
     installZeroDelayWindow();
-    // 每次建连都立即报告活动（等价于收到心跳），随后断开重连；onActivity
-    // 归零计数，因此连续远超上限次「先建立后断开」必须一直重连。
     const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
       .mockImplementation(async (_port, _sessionId, _turnId, options) => {
-        options?.onActivity?.();
         options?.onConnected?.(null);
-        throw new Error("断开");
+        options?.onDisconnected?.(new TypeError("断开"));
+        await new Promise<void>((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
       });
 
     const { mirror, Harness } = streamHarness({
@@ -490,9 +489,9 @@ describe("useSessionMessageStream 有界重连", () => {
     });
     await flushReconnectRounds(Harness);
 
-    expect(streamSpy.mock.calls.length)
-      .toBeGreaterThan(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(streamOf(mirror)?.connectionStatus).not.toBe("retry_exhausted");
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(streamOf(mirror)?.connectionStatus).toBe("disconnected");
+    expect(streamOf(mirror)?.protocolError).toBe("断开");
     streamSpy.mockRestore();
   });
 
@@ -519,9 +518,9 @@ describe("useSessionMessageStream 有界重连", () => {
     });
     await flushReconnectRounds(Harness);
 
-    // 快照恢复能力必须保留：每一轮都先读了权威快照。
-    expect(snapshotSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    // 到达上限即停止，流请求次数与普通重连完全一致，不得无界增长。
+    // 六次领域恢复各自读取权威快照；第七次 410 只负责收口，不再额外补读。
+    expect(snapshotSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS);
+    // 到达上限即停止，流请求次数保持有界，不得无界增长。
     expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
     expect(streamOf(mirror)?.connectionStatus).toBe("retry_exhausted");
     expect(streamOf(mirror)?.protocolError).toBe("消息流 event_seq 游标已失效: 7");
@@ -682,7 +681,7 @@ describe("useSessionMessageStream 首次连接", () => {
     }
   });
 
-  test("首个 404 后有限退避重试，随后 200 继续消费终态", async () => {
+  test("首个 503 由共享入口有限退避重试，随后 200 继续消费终态", async () => {
     const port = 49_410;
     installGatewayTestWindow(port);
     let streamRequests = 0;
@@ -690,7 +689,7 @@ describe("useSessionMessageStream 首次连接", () => {
       expectOwnerHeaders(init);
       streamRequests += 1;
       if (streamRequests === 1) {
-        return new Response("not ready", { status: 404, statusText: "Not Found" });
+        return new Response("not ready", { status: 503, statusText: "Service Unavailable" });
       }
       return terminalStreamResponse("stream_retry", "ses_stream_retry", "turn_stream_retry");
     }, { token: "stream-retry-token" });

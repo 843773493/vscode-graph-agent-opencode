@@ -6,6 +6,7 @@ import {
   invalidateGatewayToken,
   readHttpErrorDetail,
   HttpRequestError,
+  isTransientNetworkError,
   onGatewayTokenInvalidated,
   RAW_RESPONSE_HEADER_TIMEOUT_MS,
 } from "../http";
@@ -20,9 +21,9 @@ export type { RealtimeSubscriptionRequest } from "../../../../../shared/realtime
 import type { RealtimeSubscriptionRequest } from "../../../../../shared/realtime.js";
 export type RealtimeSubscriptionOptions = ConsumeRealtimeEventsOptions & {
   onConnected?: (headers: Headers) => void;
-  onDisconnected?: () => void;
+  onDisconnected?: (error: unknown) => void;
   /** 有限领域流允许 owner 正常结束，常驻观察默认恢复。 */
-  allowEnd?: boolean;
+  allowEnd?: boolean | (() => boolean);
 };
 /** 连接重试已由统一入口结清，业务层不能再叠加传输重试。 */
 export { RealtimeConnectionExhaustedError } from "../../../../../shared/realtime.js";
@@ -42,17 +43,18 @@ export async function consumeRealtimeSubscription(
     invalidateRealtimeConnection(url.href),
   );
   try {
-    let refreshedCredential = false;
-    await runWithRealtimeReconnect(async () => {
+    await runWithRealtimeReconnect(async (markEstablished) => {
+      let refreshedCredential = false;
       while (!options.signal?.aborted) {
         let response: RealtimeSubscription | undefined;
+        let subscription: RealtimeSubscriptionRequest | undefined;
         let consumed = false;
         const controller = new AbortController();
         const abort = () => controller.abort(options.signal?.reason);
         options.signal?.addEventListener("abort", abort, { once: true });
         const tokenPromise = getGatewayToken(port);
         try {
-          const subscription = request();
+          subscription = request();
           response = await openRealtimeSubscription(
             url.href,
             tokenPromise,
@@ -62,7 +64,7 @@ export async function consumeRealtimeSubscription(
           );
           if (!response.ok) {
             const body = await readHttpErrorDetail(new Response(response.errorBody, { status: response.status, headers: response.headers }), controller.signal);
-            throw new HttpRequestError(
+            throw classifyRealtimeError(new HttpRequestError(
               response.status,
               "Realtime rejected",
               body.detail,
@@ -70,19 +72,25 @@ export async function consumeRealtimeSubscription(
               response.headers.get("X-Request-ID"),
               response.headers.get("X-BoxTeam-Error-Context"),
               { body: body.diagnostic },
-            );
+            ));
           }
           options.onConnected?.(response.headers);
+          markEstablished();
           consumed = true;
           await consumeRealtimeEvents(response, {
             ...options,
             idleTimeoutMs: options.idleTimeoutMs ?? REALTIME_IDLE_TIMEOUT_MS,
           });
-          if (!options.signal?.aborted && !options.allowEnd)
-            throw new RealtimeDisconnectedError("常驻实时订阅意外结束");
+          const allowEnd = typeof options.allowEnd === "function"
+            ? options.allowEnd()
+            : options.allowEnd;
+          if (!options.signal?.aborted && !allowEnd)
+            throw new RealtimeDisconnectedError("常驻实时订阅意外结束", {
+              path: subscription.path,
+            });
           return;
         } catch (failure) {
-          const error =
+          const error = classifyRealtimeError(
             failure instanceof RealtimeTransportError
               ? new HttpRequestError(
                   failure.status,
@@ -93,9 +101,11 @@ export async function consumeRealtimeSubscription(
                   null,
                   { cause: failure },
                 )
-              : failure;
+              : failure,
+            subscription?.path,
+          );
           if (options.signal?.aborted) return;
-          if (consumed && error instanceof RealtimeDisconnectedError) options.onDisconnected?.();
+          if (error instanceof RealtimeDisconnectedError) options.onDisconnected?.(error);
           if (
             !refreshedCredential &&
             error instanceof HttpRequestError &&
@@ -118,4 +128,26 @@ export async function consumeRealtimeSubscription(
   } finally {
     releaseToken();
   }
+}
+
+function classifyRealtimeError(error: unknown, path?: string): unknown {
+  if (error instanceof RealtimeDisconnectedError) {
+    if (error.path !== undefined || path === undefined) return error;
+    return new RealtimeDisconnectedError(error.message, {
+      cause: error.cause ?? error,
+      path,
+      subscriptionId: error.subscriptionId,
+      stableWindowEligible: error.stableWindowEligible,
+    });
+  }
+  if (
+    (error instanceof HttpRequestError && [502, 503, 504].includes(error.status))
+    || isTransientNetworkError(error)
+  ) {
+    return new RealtimeDisconnectedError(error instanceof Error ? error.message : "实时传输失败", {
+      cause: error,
+      path: error instanceof HttpRequestError ? error.path : path,
+    });
+  }
+  return error;
 }

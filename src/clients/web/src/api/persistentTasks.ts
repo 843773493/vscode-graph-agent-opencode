@@ -5,10 +5,8 @@ import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { parseSessionGoalSnapshot } from "../protocol/sessionGoal";
 import { validateSseError } from "../sse/sseRuntimeSchemas";
-import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData, HttpRequestError } from "./http";
+import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "./http";
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
-import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS, sessionStreamReconnectDelay } from "../hooks/sessionEventStream/sessionEventStreamPolicy";
-import { waitForReconnect } from "../hooks/sessionEventStream/waitForReconnect";
 
 export type { PersistentTaskChangedDTO, PersistentTaskConfigurationDTO, PersistentTaskDTO, PersistentTaskRunDTO, PersistentTaskRunSummaryDTO, PersistentTaskRunListDTO, PersistentTaskRunDetailDTO, TaskRuntimeStatusDTO, TaskThreadTargetDTO };
 export type PersistentTaskSnapshot = Omit<PersistentTaskListDTO, "session_goal"> & { runtime: TaskRuntimeStatusDTO; session_goal?: SessionGoalSnapshotDTO | null };
@@ -26,8 +24,6 @@ function snapshot(value: unknown, sessionId?: string): PersistentTaskSnapshot {
   return result;
 }
 
-class TaskStreamConnectionError extends Error {}
-
 async function request<T>(port: number, target: GatewayWorkspaceRequestTarget, path: string, signal: AbortSignal, init: RequestInit = {}): Promise<T> {
   return unwrapApiData(await requestJson<APIResponse<T>>(port, root + path, {
     ...init, signal, headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store",
@@ -38,7 +34,8 @@ export async function listPersistentTasks(port: number, target: GatewayWorkspace
   return snapshot(await request<unknown>(port, target, sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "", signal), sessionId);
 }
 
-async function streamPersistentTasks(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal, onSnapshot: (value: PersistentTaskSnapshot) => void, onChanged: (value: PersistentTaskChangedDTO) => void, sessionId?: string) {
+/** 工作区列表和会话 Goal 由共享实时入口恢复；每次重连由服务端重发权威快照。 */
+export async function watchPersistentTasks(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal, onSnapshot: (value: PersistentTaskSnapshot) => void, onChanged: (value: PersistentTaskChangedDTO) => void, sessionId?: string) {
   await consumeRealtimeSubscription(port, () => ({ path: root + '/events' + (sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''), headers: gatewayWorkspaceRequestHeaders(target) }), { signal, events: {
     snapshot: defineRealtimeEvent((data, frame) => snapshot(data, sessionId), onSnapshot),
     changed: defineRealtimeEvent((data, frame) => {
@@ -48,27 +45,10 @@ async function streamPersistentTasks(port: number, target: GatewayWorkspaceReque
     }, onChanged),
     error: defineRealtimeEvent((data, frame) => validateSseError(data), (error) => { throw new RealtimeProtocolError(error.message); }),
   } });
-  if (!signal.aborted) throw new TaskStreamConnectionError("持久任务状态连接已关闭");
 }
 
-/** 工作区列表和会话 Goal 使用相同恢复规则；每次重连由服务端重发权威快照。 */
-export async function watchPersistentTasks(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal, onSnapshot: (value: PersistentTaskSnapshot) => void, onChanged: (value: PersistentTaskChangedDTO) => void, sessionId?: string) {
-  let attempt = 0;
-  while (!signal.aborted) {
-    try {
-      await streamPersistentTasks(port, target, signal, value => { onSnapshot(value); attempt = 0; }, onChanged, sessionId);
-    } catch (cause) {
-      if (signal.aborted) return;
-      const retryable = cause instanceof TaskStreamConnectionError || cause instanceof TypeError
-        || cause instanceof HttpRequestError && cause.status >= 500;
-      if (!retryable || attempt >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) throw cause;
-      await waitForReconnect(signal, sessionStreamReconnectDelay(attempt++));
-    }
-  }
-}
-
-export function createPersistentTask(port: number, target: GatewayWorkspaceRequestTarget, configuration: PersistentTaskConfigurationDTO, idempotencyKey: string, signal: AbortSignal) {
-  return request<PersistentTaskDTO>(port, target, "", signal, { method: "POST", body: JSON.stringify({ configuration, idempotency_key: idempotencyKey }) });
+export function createPersistentTask(port: number, target: GatewayWorkspaceRequestTarget, configuration: PersistentTaskConfigurationDTO, idempotencyKey: string, signal: AbortSignal, enabled = true) {
+  return request<PersistentTaskDTO>(port, target, "", signal, { method: "POST", body: JSON.stringify({ configuration, idempotency_key: idempotencyKey, enabled }) });
 }
 
 export function updatePersistentTask(port: number, target: GatewayWorkspaceRequestTarget, task: PersistentTaskDTO, configuration: PersistentTaskConfigurationDTO, signal: AbortSignal) {

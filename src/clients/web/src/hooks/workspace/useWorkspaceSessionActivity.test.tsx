@@ -271,7 +271,7 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     ]);
   });
 
-  test("流持续关闭时有界重连，耗尽后给可见终态而不是无限重连", async () => {
+  test("共享入口返回意外结束时只报告一次，不在 Hook 外层重开预算", async () => {
     installWindow();
     const listSpy = spyOn(sessionActivityApi, "listSessionActivity")
       .mockResolvedValue({ items: [], next_cursor: 0 } as never);
@@ -280,13 +280,12 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     const state = appState();
     await mountActivity(state, () => undefined);
 
-    // 冲刷到重连上限耗尽。
     for (let round = 0; round < SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 3; round += 1) {
       await flush();
     }
 
-    expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.status).toContain("已停止自动重连");
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(state.status).toContain("意外结束");
     listSpy.mockRestore();
     streamSpy.mockRestore();
   });
@@ -327,25 +326,29 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     refreshSpy.mockRestore();
   });
 
-  test("退避等待期间卸载时不再发起新的会话活动订阅", async () => {
+  test("共享入口恢复期间卸载会取消原订阅且不发起第二次调用", async () => {
     installControlledWindow();
     const listSpy = spyOn(sessionActivityApi, "listSessionActivity")
       .mockResolvedValue({ items: [], next_cursor: 0 } as never);
     const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity")
-      .mockRejectedValue(new Error("断开"));
-    await mountActivity(appState(), () => undefined);
+      .mockImplementation(async (_port, _target, options) => {
+        options?.onDisconnected?.(new TypeError("断开"));
+        await new Promise<void>((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      });
+    const state = appState();
+    await mountActivity(state, () => undefined);
 
-    // 首轮 list + stream 只依赖微任务；排空后即停在 waitForReconnect 退避等待中。
     await drainMicrotasks();
     expect(streamSpy.mock.calls.length).toBe(1);
+    expect(state.status).toContain("正在由共享订阅恢复: 断开");
     const listsAtUnmount = listSpy.mock.calls.length;
     const streamsAtUnmount = streamSpy.mock.calls.length;
     act(() => {
       renderer!.unmount();
       renderer = undefined;
     });
-    // 卸载会 abort；waitForReconnect 的 abort 监听同步兑现，若不复查 abort 就
-    // 递归重连，这里会在没有推进任何定时器的情况下再发出 list + stream。
     await drainMicrotasks();
 
     expect(listSpy.mock.calls.length).toBe(listsAtUnmount);
@@ -371,10 +374,11 @@ describe("useWorkspaceSessionActivity 游标失效有界重连", () => {
       await flush();
     }
 
-    // 游标恢复能力必须保留：每轮都刷新了会话摘要。
-    expect(refreshSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
+    // 六次领域恢复各自刷新会话摘要并重读有效 activity cursor；第七次 410 收口。
+    expect(refreshSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS);
+    expect(listSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
     expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.status).toContain("已停止自动重连");
+    expect(state.status).toContain("已停止自动恢复");
     listSpy.mockRestore();
     streamSpy.mockRestore();
     refreshSpy.mockRestore();

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as realtime from "./stream/realtime";
-import * as reconnect from "../hooks/sessionEventStream/waitForReconnect";
 import { watchPersistentTasks } from "./persistentTasks";
 import { installGatewayTestWindow } from "../tests/fixtures/session/gatewayBrowserGlobals";
 import { restoreGatewayTestEnvironment } from "../tests/fixtures/session/gatewayEnvironment";
@@ -17,20 +16,26 @@ async function stream(value: unknown, options: Parameters<typeof realtime.consum
 beforeEach(() => { installGatewayTestWindow(8111); });
 afterEach(() => { restores.splice(0).forEach(restore => restore()); restoreGatewayTestEnvironment(); });
 
-test("断线退避后恢复同一owner的完整槽位，不补Goal GET；取消即停止", async () => {
-  const retry = spyOn(reconnect, "waitForReconnect").mockResolvedValue(undefined);
-  const request = spyOn(realtime, "consumeRealtimeSubscription").mockRejectedValueOnce(new TypeError("网络断开"))
-    .mockImplementationOnce(async (_port, _request, options) => stream(snapshot, options));
-  restores.push(() => retry.mockRestore(), () => request.mockRestore());
+test("同一 owner 的完整槽位只交给共享订阅入口恢复，不补 Goal GET", async () => {
+  const request = spyOn(realtime, "consumeRealtimeSubscription")
+    .mockImplementation(async (_port, _request, options) => stream(snapshot, options));
+  restores.push(() => request.mockRestore());
   const controller = new AbortController();
   const received: unknown[] = [];
   await watchPersistentTasks(8111, target, controller.signal, value => { received.push(value.session_goal); controller.abort(); }, () => {}, "session");
   expect(received).toEqual([slot]);
-  expect(request).toHaveBeenCalledTimes(2);
-  expect(retry).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(1);
   expect(request.mock.calls.every(([, path]) => path().path === "/api/v1/persistent-tasks/events?session_id=session")).toBe(true);
+  expect(new Headers(request.mock.calls[0]?.[1]().headers).get("X-BoxTeam-Target-Gateway-Id")).toBe("gateway-one");
+});
 
-  expect(new Headers(request.mock.calls[1]?.[1]().headers).get("X-BoxTeam-Target-Gateway-Id")).toBe("gateway-one");
+test("共享入口交付的传输错误直接上抛，不在业务层重开第二份预算", async () => {
+  const request = spyOn(realtime, "consumeRealtimeSubscription")
+    .mockRejectedValue(new TypeError("网络断开"));
+  restores.push(() => request.mockRestore());
+  await expect(watchPersistentTasks(8111, target, new AbortController().signal, () => {}, () => {}, "session"))
+    .rejects.toThrow("网络断开");
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 test("协议缺少Goal槽位明确失败，不用无限重连掩盖", async () => {

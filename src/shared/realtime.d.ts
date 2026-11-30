@@ -4,9 +4,22 @@ export interface RealtimeSubscriptionRequest {
   headers?: Record<string, string>;
   body?: string;
 }
-export class RealtimeDisconnectedError extends TypeError {}
+export class RealtimeDisconnectedError extends TypeError {
+  constructor(message: string, context?: {
+    subscriptionId?: number;
+    path?: string;
+    cause?: unknown;
+    stableWindowEligible?: boolean;
+  });
+  readonly subscriptionId?: number;
+  readonly path?: string;
+  readonly stableWindowEligible: boolean;
+}
 export class RealtimeConnectionExhaustedError extends Error {}
-export function runWithRealtimeReconnect(operation: () => Promise<void>, signal?: AbortSignal): Promise<void>;
+export function runWithRealtimeReconnect(
+  operation: (markEstablished: () => void) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void>;
 export class RealtimeTransportError extends Error {
   constructor(status: number, message: string, requestId: string | null, context?: {
     detail?: unknown; subscriptionId?: number; path?: string; cause?: unknown;

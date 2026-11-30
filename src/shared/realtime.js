@@ -3,21 +3,37 @@ import { readStreamChunk } from "./streamReader.js";
 export class RealtimeProtocolError extends Error {}
 export function defineRealtimeEvent(decode, handle) { return { decode, handle }; }
 
-export class RealtimeDisconnectedError extends TypeError {}
+export class RealtimeDisconnectedError extends TypeError {
+  constructor(message, context = {}) {
+    super(message, { cause: context.cause });
+    this.subscriptionId = context.subscriptionId;
+    this.path = context.path;
+    this.stableWindowEligible = context.stableWindowEligible ?? true;
+  }
+}
 export class RealtimeConnectionExhaustedError extends Error {}
+function realtimeDisconnection(error) {
+  if (error instanceof RealtimeDisconnectedError) return error;
+  return error?.cause instanceof RealtimeDisconnectedError ? error.cause : undefined;
+}
 
 /** 工作台与独立页面共用重试预算；永久拒绝与协议错误不重试。 */
 export async function runWithRealtimeReconnect(operation, signal) {
   let attempt = 0;
   while (!signal?.aborted) {
-    const started = performance.now();
-    try { return await operation(); }
+    let establishedAt;
+    try {
+      return await operation(() => {
+        establishedAt ??= performance.now();
+      });
+    }
     catch (error) {
       if (signal?.aborted) return;
-      if (!(error instanceof RealtimeDisconnectedError)
-        && !(error?.cause instanceof RealtimeDisconnectedError) && error?.retryable !== true) throw error;
+      const disconnection = realtimeDisconnection(error);
+      if (!disconnection) throw error;
       // 首帧快照后立即断开的源不能反复清零；至少稳定运行两个心跳周期。
-      if (performance.now() - started >= 30_000) attempt = 0;
+      if (disconnection.stableWindowEligible
+        && establishedAt !== undefined && performance.now() - establishedAt >= 30_000) attempt = 0;
       if (attempt >= 6) throw new RealtimeConnectionExhaustedError(
         "实时订阅连续重连失败，已停止重试", { cause: error });
       await new Promise(resolve => {
@@ -218,8 +234,9 @@ class RealtimeChannel {
         cancel: () => signal?.removeEventListener("abort", abort),
         unacknowledged: 0,
         timer: setTimeout(() => {
-          const error = new Error(
+          const error = new RealtimeDisconnectedError(
             `请求超时: ${request.path}；等待实时响应头超过 ${headerTimeoutMs}ms`,
+            { subscriptionId: identity, path: request.path },
           );
           reject(error);
           controller.error(error);
@@ -273,6 +290,10 @@ class RealtimeChannel {
       const failure = error instanceof RealtimeTransportError
         ? new RealtimeTransportError(error.status, error.message, error.requestId,
           { detail: error.detail, path: pending.path, subscriptionId: identity, cause: error })
+        : error instanceof RealtimeDisconnectedError
+          ? new RealtimeDisconnectedError(error.message,
+            { path: pending.path, subscriptionId: identity, cause: error,
+              stableWindowEligible: error.stableWindowEligible })
         : error;
       this.rejectSubscription(identity, failure);
     }
@@ -313,7 +334,16 @@ export async function consumeRealtimeEvents(subscription, options) {
   try {
     while (!options.signal?.aborted) {
       const started = performance.now();
-      const { done, value } = await readStreamChunk(reader, options, cause => {
+      const { done, value } = await readStreamChunk(reader, {
+        ...options,
+        idleTimeoutError: options.idleTimeoutMs === undefined ? undefined : timeoutMs => {
+          const cause = options.idleTimeoutError?.(timeoutMs);
+          return new RealtimeDisconnectedError(
+            cause?.message ?? `实时订阅超过 ${timeoutMs}ms 未收到任何数据`,
+            { cause, stableWindowEligible: false },
+          );
+        },
+      }, cause => {
         readFailed = true;
         return options.readError?.(cause) ?? cause;
       });

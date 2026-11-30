@@ -3,10 +3,8 @@ import type { UserQuestionPageDTO, UserQuestionSummaryDTO } from "../types/proto
 import { validateUserQuestionSummaryDTO } from "../../../../shared/sseRuntimeValidators.js";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { validateSseError } from "../sse/sseRuntimeSchemas";
-import { HttpRequestError, requestJson, unwrapApiData, workspaceHeader } from "./http";
+import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { consumeRealtimeSubscription } from "./stream/realtime";
-import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS, sessionStreamReconnectDelay } from "../hooks/sessionEventStream/sessionEventStreamPolicy";
-import { waitForReconnect } from "../hooks/sessionEventStream/waitForReconnect";
 
 export type { UserQuestionPageDTO, UserQuestionSummaryDTO };
 export interface UserQuestionOwner { port: number; workspaceKey: string; sessionId: string; threadId: string }
@@ -21,30 +19,16 @@ export async function deleteUserQuestion(owner: UserQuestionOwner, questionId: s
     `${path(owner)}/${encodeURIComponent(questionId)}`, { method: "DELETE", signal, headers: workspaceHeader(owner.workspaceKey) }));
 }
 
-class QuestionStreamDisconnected extends Error {}
-
 /** 只订阅数量与版本；每次重连获得当前快照，不补读留言正文或工具历史。 */
 export async function watchUserQuestions(owner: UserQuestionOwner, signal: AbortSignal, onSummary: (value: UserQuestionSummaryDTO) => void) {
-  let attempt = 0;
-  while (!signal.aborted) {
-    try {
-      await consumeRealtimeSubscription(owner.port, () => ({ path: path(owner) + '/events', headers: workspaceHeader(owner.workspaceKey) }), { signal, readError: cause => new QuestionStreamDisconnected("留言订阅读取失败", { cause }), events: {
-        changed: defineRealtimeEvent((data, frame) => {
-          const value: unknown = data;
-          if (!validateUserQuestionSummaryDTO(value)) throw new RealtimeProtocolError("留言摘要协议无效");
-          const summary = value as UserQuestionSummaryDTO;
-          if (summary.session_id !== owner.sessionId || summary.thread_id !== owner.threadId) throw new RealtimeProtocolError("留言归属不一致");
-          return summary;
-        }, summary => { attempt = 0; onSummary(summary); }),
-        error: defineRealtimeEvent((data, frame) => validateSseError(data), error => { throw new RealtimeProtocolError(error.message); }),
-      } });
-      if (!signal.aborted) throw new QuestionStreamDisconnected("留言订阅已关闭");
-    } catch (error) {
-      if (signal.aborted) return;
-      const retryable = error instanceof QuestionStreamDisconnected || error instanceof TypeError
-        || error instanceof HttpRequestError && error.status >= 500;
-      if (!retryable || attempt >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) throw error;
-      await waitForReconnect(signal, sessionStreamReconnectDelay(attempt++));
-    }
-  }
+  await consumeRealtimeSubscription(owner.port, () => ({ path: path(owner) + '/events', headers: workspaceHeader(owner.workspaceKey) }), { signal, events: {
+    changed: defineRealtimeEvent((data, frame) => {
+      const value: unknown = data;
+      if (!validateUserQuestionSummaryDTO(value)) throw new RealtimeProtocolError("留言摘要协议无效");
+      const summary = value as UserQuestionSummaryDTO;
+      if (summary.session_id !== owner.sessionId || summary.thread_id !== owner.threadId) throw new RealtimeProtocolError("留言归属不一致");
+      return summary;
+    }, onSummary),
+    error: defineRealtimeEvent((data, frame) => validateSseError(data), error => { throw new RealtimeProtocolError(error.message); }),
+  } });
 }
