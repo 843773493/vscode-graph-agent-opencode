@@ -177,6 +177,34 @@ async def test_watcher_initial_reconcile_reports_failure_and_observes_repair(val
         await service.stop()
 
 
+async def test_initial_reconcile_observes_repair_of_new_parent_source(validation_owner) -> None:
+    _, service, store, config_path, _, original = validation_owner
+    active = store.get_active_config_snapshot("gateway")
+    parent = config_path.parent / "profiles" / "shared.jsonc"
+    parent.parent.mkdir()
+    config_path.write_text(json.dumps({
+        **json.loads(original), "extends": "./profiles/shared.jsonc",
+    }), encoding="utf-8")
+    try:
+        await service.start()
+        assert service.status().reason == "invalid_config"
+        assert store.get_active_config_snapshot("gateway") == active
+        parent.write_text(original, encoding="utf-8")
+        async with asyncio.timeout(3):
+            while not service.status().healthy:
+                await asyncio.sleep(0.05)
+        assert parent in service.config.source_paths
+        restored = store.get_active_config_snapshot("gateway")
+        assert restored.active_revision == active.active_revision
+        assert restored.source_baseline != active.source_baseline
+        (event,) = service.list_events()
+        assert (event.source, event.result, event.active_revision) == (
+            "config-sources", "unchanged", active.active_revision,
+        )
+    finally:
+        await service.stop()
+
+
 async def test_watcher_callback_preserves_caller_cancellation(
     validation_owner, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

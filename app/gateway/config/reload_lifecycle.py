@@ -297,8 +297,13 @@ class ReloadLifecycleMixin:
             candidate_paths=self._config.source_paths,
             on_change=self._reload_from_watcher,
         )
-        await watcher.start()
+        # 首次对账也可能发现新的父来源，回调运行前就必须能重绑监听。
         self._watcher = watcher
+        try:
+            await watcher.start()
+        except BaseException:
+            self._watcher = None
+            raise
         self._event_prune_task = asyncio.create_task(
             self._prune_events_periodically(), name="gateway-config-events-prune",
         )
