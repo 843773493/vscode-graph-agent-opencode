@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import aclosing
 from pathlib import Path
 
 from watchfiles import Change, awatch
@@ -83,7 +84,7 @@ class ConfigFileWatcher:
         while not self._stopping:
             self._rebind.clear()
             first_iteration = True
-            async for changes in awatch(
+            changes = awatch(
                 *self._directories,
                 debounce=200,
                 step=50,
@@ -92,14 +93,16 @@ class ConfigFileWatcher:
                 stop_event=self._rebind,
                 # 每个依赖只监听直接父目录；不递归进入会话运行时数据。
                 recursive=False,
-            ):
-                if self._stopping:
-                    break
-                if first_iteration or self._contains_candidate_change(changes):
-                    await self._on_change()
-                if first_iteration:
-                    self._ready.set()
-                first_iteration = False
+            )
+            async with aclosing(changes):
+                async for batch in changes:
+                    if self._stopping:
+                        break
+                    if first_iteration or self._contains_candidate_change(batch):
+                        await self._on_change()
+                    if first_iteration:
+                        self._ready.set()
+                    first_iteration = False
 
     def _contains_candidate_change(
         self,

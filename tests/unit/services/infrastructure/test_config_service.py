@@ -2572,6 +2572,42 @@ async def test_config_watcher_stop_drains_inflight_apply(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+async def test_config_watcher_stop_waits_for_directory_subscription_close(tmp_path, monkeypatch):
+    candidate = tmp_path / "workspace.jsonc"
+    finalized, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def watch(*_paths, stop_event, **_options):
+        try:
+            yield set()
+            await stop_event.wait()
+            yield {(Change.modified, str(candidate))}
+        finally:
+            finalized.set()
+            await release.wait()
+            calls.append("closed")
+
+    async def apply():
+        calls.append("apply")
+
+    async def stop(watcher):
+        await watcher.stop()
+        calls.append("stopped")
+
+    monkeypatch.setattr("app.services.infrastructure.config.watcher.awatch", watch)
+    watcher = ConfigFileWatcher(directories=[tmp_path], candidate_paths=[candidate], on_change=apply)
+    await watcher.start()
+    stopping = asyncio.create_task(stop(watcher))
+    try:
+        await asyncio.wait_for(finalized.wait(), timeout=2)
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        await stopping
+    assert calls == ["apply", "closed", "stopped"]
+
+
+@pytest.mark.asyncio
 async def test_sqlite_migrated_source_change_is_imported_on_reload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
