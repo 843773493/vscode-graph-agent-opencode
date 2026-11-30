@@ -374,16 +374,9 @@ async function startStatusObservation() {
       }, controller.signal);
       if (!response.ok) {
         await response.events.cancel();
-        const failure = new RealtimeTransportError(response.status,
+        throw new RealtimeTransportError(response.status,
           `终端状态订阅失败: HTTP ${response.status}: ${response.errorBody ?? ''}`,
           response.headers.get('X-Request-ID'), { detail: response.errorBody, path: '/api/v1/resources/events' });
-        if (response.status >= 500 || response.status === 409 || response.status === 429) {
-          throw new RealtimeDisconnectedError(failure.message, {
-            cause: failure,
-            path: '/api/v1/resources/events',
-          });
-        }
-        throw failure;
       }
       markEstablished();
       await consumeRealtimeEvents(response, {

@@ -16,6 +16,7 @@ export class RealtimeDisconnectedError extends TypeError {
   readonly stableWindowEligible: boolean;
 }
 export class RealtimeConnectionExhaustedError extends Error {}
+export function isTemporaryRealtimeStatus(status: number): boolean;
 export function runWithRealtimeReconnect(
   operation: (markEstablished: () => void) => Promise<void>,
   signal?: AbortSignal,

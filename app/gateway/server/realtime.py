@@ -8,6 +8,7 @@ import logging
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+import httpx
 from boxteam_plugin_sdk.failures import public_error
 from boxteam_plugin_sdk.http import get_request_id
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -137,7 +138,11 @@ async def realtime(websocket: WebSocket) -> None:
             detail = public_error(error, stage="realtime-subscription", secrets=(token,))
             report_failure(error, detail=f"实时订阅失败: subscription={identity} request_id={request_id}",
                            diagnostic_logger=logger, secrets=(token,))
-            await send({"type": "error", "subscription_id": identity, "message": detail["message"],
+            # 上游响应体断开保留传输失败归属；领域及 NDJSON 校验异常仍按原失败交付。
+            status = 504 if isinstance(error, httpx.ReadTimeout) else (
+                502 if isinstance(error, (httpx.ReadError, httpx.RemoteProtocolError)) else 500
+            )
+            await send({"type": "error", "subscription_id": identity, "status": status, "message": detail["message"],
                         "detail": detail, "path": command.path, "request_id": request_id})
 
     try:

@@ -5,6 +5,7 @@ import asyncio
 import json
 import threading
 
+import httpx
 import pytest
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -36,6 +37,10 @@ def realtime_client(monkeypatch):
             try:
                 if after == 500:
                     raise RuntimeError("owner-failed credential test-token")
+                if after == 502:
+                    raise httpx.RemoteProtocolError("owner-failed credential test-token")
+                if after == 504:
+                    raise httpx.ReadTimeout("owner-failed credential test-token")
                 if after == 23:
                     raw = encode_event("changed", {"text": "中文\n下一行"}, id=23).encode()
                     boundary = raw.index("中".encode()) + 1
@@ -121,7 +126,12 @@ def test_http_failure_preserves_status_and_other_subscription(realtime_client):
         socket.receive_json()
 
 
-def test_stream_failure_preserves_safe_reason_and_exact_request_without_closing_sibling(realtime_client, caplog):
+@pytest.mark.parametrize(("status", "error_type"), [
+    (500, "RuntimeError"), (502, "RemoteProtocolError"), (504, "ReadTimeout"),
+])
+def test_stream_failure_preserves_safe_reason_and_exact_request_without_closing_sibling(
+    realtime_client, caplog, status, error_type,
+):
     client, calls, closed = realtime_client
     with authenticate(client) as socket:
         socket.send_json({'type': 'auth', 'token': 'test-token'})
@@ -129,23 +139,24 @@ def test_stream_failure_preserves_safe_reason_and_exact_request_without_closing_
         subscribe(socket, 1, 7, 'healthy')
         socket.receive_json()
         socket.receive_json()
-        subscribe(socket, 2, 500, 'failed')
+        subscribe(socket, 2, status, 'failed')
         headers = socket.receive_json()
         error = socket.receive_json()
         assert headers['type'] == 'headers' and headers['status'] == 200
         assert error['type'] == 'error' and error['subscription_id'] == 2
-        assert error['path'] == '/api/v1/session-catalog/events/stream?after=500'
+        assert error['status'] == status
+        assert error['path'] == f'/api/v1/session-catalog/events/stream?after={status}'
         assert error['request_id'] == headers['headers']['x-request-id'] == calls[1][2]
         assert error['request_id'] != connection_id
         assert 'owner-failed' in error['message']
-        assert error['detail']['details']['error_type'] == 'RuntimeError'
+        assert error['detail']['details']['error_type'] == error_type
         assert error['detail']['details']['stage'] == 'realtime-subscription'
         assert 'test-token' not in json.dumps(error) and 'test-token' not in caplog.text
         assert 7 not in closed
         subscribe(socket, 3, 8, 'later')
         assert socket.receive_json()['subscription_id'] == 3
         assert socket.receive_json()['subscription_id'] == 3
-    assert set(closed) == {7, 500, 8}
+    assert set(closed) == {7, status, 8}
 
 
 def test_slow_large_subscription_does_not_block_control_or_other_stream(realtime_client):

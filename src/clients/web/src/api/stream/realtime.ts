@@ -13,6 +13,7 @@ import {
 import {
   openRealtimeSubscription,
   invalidateRealtimeConnection,
+  isTemporaryRealtimeStatus,
   RealtimeDisconnectedError,
   RealtimeTransportError,
   runWithRealtimeReconnect,
@@ -146,7 +147,7 @@ function classifyRealtimeError(error: unknown, path?: string): unknown {
     });
   }
   if (
-    (error instanceof HttpRequestError && [502, 503, 504].includes(error.status))
+    (error instanceof HttpRequestError && isTemporaryRealtimeStatus(error.status))
     || isTransientNetworkError(error)
   ) {
     return new RealtimeDisconnectedError(error instanceof Error ? error.message : "实时传输失败", {

@@ -12,9 +12,9 @@ export class RealtimeDisconnectedError extends TypeError {
   }
 }
 export class RealtimeConnectionExhaustedError extends Error {}
-function realtimeDisconnection(error) {
-  if (error instanceof RealtimeDisconnectedError) return error;
-  return error?.cause instanceof RealtimeDisconnectedError ? error.cause : undefined;
+
+export function isTemporaryRealtimeStatus(status) {
+  return status === 502 || status === 503 || status === 504;
 }
 
 /** 工作台与独立页面共用重试预算；永久拒绝与协议错误不重试。 */
@@ -29,10 +29,11 @@ export async function runWithRealtimeReconnect(operation, signal) {
     }
     catch (error) {
       if (signal?.aborted) return;
-      const disconnection = realtimeDisconnection(error);
-      if (!disconnection) throw error;
+      const disconnection = error instanceof RealtimeDisconnectedError;
+      if (!disconnection && !(error instanceof RealtimeTransportError && isTemporaryRealtimeStatus(error.status)))
+        throw error;
       // 首帧快照后立即断开的源不能反复清零；至少稳定运行两个心跳周期。
-      if (disconnection.stableWindowEligible
+      if ((!disconnection || error.stableWindowEligible)
         && establishedAt !== undefined && performance.now() - establishedAt >= 30_000) attempt = 0;
       if (attempt >= 6) throw new RealtimeConnectionExhaustedError(
         "实时订阅连续重连失败，已停止重试", { cause: error });

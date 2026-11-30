@@ -3,8 +3,10 @@ import { RealtimeTestSocket, useRealtimeSocket } from '../../../../../../tests/h
 import { consumeRealtimeSubscription, RealtimeConnectionExhaustedError } from './realtime';
 import { HttpRequestError } from '../http';
 import {
+  consumeRealtimeEvents,
   defineRealtimeEvent,
   RealtimeDisconnectedError,
+  RealtimeTransportError,
   runWithRealtimeReconnect,
 } from '../../../../../shared/realtime.js';
 import { gatewayWorkspaceKey } from '../workspaceIdentity';
@@ -517,6 +519,69 @@ test('500、403、协议与消费错误都只尝试一次', async () => {
     if (item.label === '消费') await expect(pending).rejects.toBe(consumerFailure);
     else await expect(pending).rejects.toBeInstanceOf(Error);
     expect(attempts).toBe(1);
+  }
+});
+
+test('业务异常引用断线原因时，共享重试仍只交付原异常', async () => {
+  jest.useFakeTimers();
+  let attempts = 0;
+  backend(() => {
+    attempts += 1;
+    return new Response('{"type":"event","event":"changed","data":{}}\n', {
+      headers: { 'content-type': 'application/x-ndjson' },
+    });
+  });
+  const controller = new AbortController();
+  const failure = new Error('业务补读失败', { cause: new RealtimeDisconnectedError('其它订阅断开') });
+  const finished = consumeRealtimeSubscription(49972, () => ({ path: '/owner-error' }), {
+    signal: controller.signal,
+    events: { changed: defineRealtimeEvent(data => data, () => { throw failure; }) },
+  }).catch(error => error);
+  try {
+    await flushMicrotasks();
+    jest.advanceTimersByTime(1000);
+    await flushMicrotasks();
+    expect(attempts).toBe(1);
+    expect(await finished).toBe(failure);
+  } finally {
+    controller.abort();
+    await finished;
+  }
+});
+
+test('独立页面收到响应头后的 503 按共享预算重连，后续 500 保留原拒绝', async () => {
+  jest.useFakeTimers();
+  backend(() => new Response(new ReadableStream()));
+  const controller = new AbortController();
+  const url = 'ws://127.0.0.1:49973/api/gateway/realtime';
+  const path = '/api/v1/resources/events';
+  const sockets = RealtimeTestSocket.sockets;
+  const finished = runWithRealtimeReconnect(async markEstablished => {
+    const response = await openRealtimeSubscription(url, 'token', { path }, controller.signal);
+    markEstablished();
+    await consumeRealtimeEvents(response, { signal: controller.signal, events: {} });
+  }, controller.signal).catch(error => error);
+  const reject = (socket: RealtimeTestSocket, status: number) => {
+    const subscription = socket.commands.find(command => command.type === 'subscribe')!;
+    socket.event(Number(subscription.subscription_id), { type: 'error', status, request_id: `owner-${status}` });
+  };
+  try {
+    await flushMicrotasks();
+    reject(sockets[0]!, 503);
+    await flushMicrotasks();
+    jest.advanceTimersByTime(1000);
+    await flushMicrotasks();
+    expect(sockets).toHaveLength(2);
+    reject(sockets[1]!, 500);
+    await flushMicrotasks();
+    jest.advanceTimersByTime(2000);
+    await flushMicrotasks();
+    expect(sockets).toHaveLength(2);
+    expect(await finished).toBeInstanceOf(RealtimeTransportError);
+    expect(await finished).toMatchObject({ status: 500, path, requestId: 'owner-500' });
+  } finally {
+    controller.abort();
+    await finished;
   }
 });
 
