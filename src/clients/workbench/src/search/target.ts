@@ -76,11 +76,17 @@ export function captureSearchOwner(editors: IEditorService, input: IEditorServic
 
 export async function loadSearchRoots(owners: readonly WorkspaceOwner[], signal: AbortSignal): Promise<PromiseSettledResult<SearchScope['workspaces'][number]>[]> {
   if (!owners.length) throw new Error(t('quickAccess.search.workspaceRequired'));
-  const routes = await gateway.workspaces(false, signal), limiter = new Limiter<SearchScope['workspaces'][number]>(3);
+  const snapshot = workspaceContext.getSnapshot();
+  // 已就绪的本机路由由导航发布，实际根读取仍由 Gateway 重新鉴权和校验目标。
+  const knownLocalRoutes = snapshot.gatewayId && !snapshot.loading && !snapshot.error && owners.every(owner =>
+    owner.gatewayId === snapshot.gatewayId && snapshot.workspaces.some(target =>
+      target.gateway_id === owner.gatewayId && target.workspace_id === owner.workspaceId && target.status === 'ready'));
+  const routes = knownLocalRoutes ? snapshot.workspaces : (await gateway.workspaces(false, signal)).items;
+  const limiter = new Limiter<SearchScope['workspaces'][number]>(3);
   try {
     return await Promise.allSettled(owners.map(owner => limiter.queue(async () => {
       signal.throwIfAborted();
-      const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
+      const target = requireGatewayWorkspaceRequestTarget(routes, owner);
       if (target.status !== 'ready') throw new Error(t('quickAccess.search.workspaceUnavailable', target.name, target.status));
       const roots = await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots',
         { signal, headers: gatewayWorkspaceRequestHeaders(target) }, gatewayWorkspaceKey(target));

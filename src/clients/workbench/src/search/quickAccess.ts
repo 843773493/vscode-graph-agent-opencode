@@ -333,8 +333,8 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
         }, { skipLocal: true, sourceGroup: run.group, openToken: run.token });
       }
     };
-    // 历史同步展示；目标文件无本地索引，沿原 Anything 的冷查询延迟合并连续输入。
-    if (this.contentMode) search();
+    // 打开时已给定查询就立即发出；后续键入沿原 Anything 的延迟合并连续输入。
+    if (this.contentMode || (previousFilter === undefined && filter.length > 0)) search();
     else queryDisposables.add(new RunOnceScheduler(search, 200)).schedule();
     updateBusy();
     return accepted([...fast, { id: 'search-pending', label: t('quickAccess.querying') }]);
