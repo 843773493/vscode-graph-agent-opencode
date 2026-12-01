@@ -1,5 +1,6 @@
 import React, { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
+import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { queuedThreadMessages, threadStatusSyncError, type ThreadStatusInput } from "../../state/threadStatus";
 import QueueDetails from "../chat/pending/PendingQueueBar";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
@@ -17,22 +18,23 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   tasks?: ComposerTasks;
   teams?: { items: Pick<ChildThreadList["teams"][number], "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   questionOwner?: UserQuestionOwner;
+  historySync?: { error: string | null; onRetry: () => void };
   systemNotices?: Omit<React.ComponentProps<typeof ThreadSystemNotices>, "notices" | "onDismiss" | "onClear"> & {
     notices?: readonly ThreadSystemNotice[]; selected?: ThreadSystemNotice;
   };
 }
 
-type Section = "tasks" | "queue" | "questions" | "teams" | "system";
+type Section = "tasks" | "queue" | "questions" | "teams" | "system" | "history-sync";
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions, submission, tasks, teams, questionOwner, systemNotices, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions, submission, tasks, teams, questionOwner, historySync, systemNotices, ...input }: ThreadStatusBarProps) {
   const queued = queuedThreadMessages(input.conversations);
   const report = useContext(ComposerDiagnosticsContext);
   const [presentation, setPresentation] = useState<{
     ids: Section[]; open: Section[]; selected?: ThreadSystemNotice; dismissed: ReadonlySet<string>;
   }>({ ids: [], open: [], dismissed: new Set() });
   const questions = useUserQuestions(questionOwner, presentation.open.includes("questions"), report);
-  const syncError = threadStatusSyncError(input);
+  const syncError = historySync?.error ?? threadStatusSyncError(input);
   useEffect(() => { if (syncError) report(`${t("thread.status.syncFailed")}: ${syncError}`); }, [report, syncError]);
   useEffect(() => { if (tasks?.error) report(`${t("composer.tasks.title")}: ${tasks.error}`); }, [report, tasks?.error]);
   useEffect(() => { if (teams?.error) report(`${t("child.teams")}: ${teams.error}`); }, [report, teams?.error]);
@@ -43,18 +45,35 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
   const sources = systemNotices?.notices ?? [];
   const selected = systemNotices?.selected;
   const reveal = selected && selected !== presentation.selected;
+  const dismissed = [...presentation.dismissed].filter(id => sources.some(notice => notice.id === id));
   const notices = sources.filter(notice => !presentation.dismissed.has(notice.id) || reveal && notice.id === selected.id);
   const dismiss = (ids: readonly string[]) => setPresentation(current => ({
     ...current, dismissed: new Set(sources.filter(notice => ids.includes(notice.id) || current.dismissed.has(notice.id))
       .map(notice => notice.id)),
   }));
+  const attention = notices.some(notice => notice.kind !== "feedback");
+  const onlyNotice = notices.length === 1 ? notices[0] : undefined;
   if (notices.length) items.push({ id: "system", title: t("thread.status.system"),
     label: notices.some(notice => notice.kind === "submission") ? t("thread.status.sendBlocked")
-      : t("thread.status.systemCount", notices.length),
-    icon: "codicon-warning", attention: true,
+      : onlyNotice?.kind === "feedback" ? onlyNotice.message
+        : onlyNotice?.kind === "execution-control" ? t("thread.status.executionControlFailed") : t("thread.status.systemCount", notices.length),
+    icon: attention ? "codicon-warning" : "codicon-info", attention,
     content: <ThreadSystemNotices notices={notices} onLocate={systemNotices?.onLocate}
       onPickModel={systemNotices?.onPickModel} onInspectContext={systemNotices?.onInspectContext}
+      onRefreshExecution={systemNotices?.onRefreshExecution}
       onDismiss={id => dismiss([id])} onClear={() => dismiss(notices.map(notice => notice.id))} /> });
+  if (historySync) items.push({ id: "history-sync", title: t("thread.status.synchronization"),
+    label: t(historySync.error ? "thread.status.syncFailed" : "thread.status.syncing"),
+    icon: historySync.error ? "codicon-warning" : "codicon-sync codicon-modifier-spin",
+    attention: Boolean(historySync.error),
+    content: <>
+      <p>{t("thread.status.cached")}</p>
+      {historySync.error ? <>
+        <p title={historySync.error}>{failureSummary(historySync.error)}</p>
+        <button type="button" onClick={historySync.onRetry}>{t("thread.status.refresh")}</button>
+      </> : null}
+    </>,
+  });
   if (tasks && tasks.items.length > 0) items.push({ id: "tasks", title: t("composer.tasks.title"), icon: "codicon-checklist",
     label: tasks.loaded ? t("composer.tasks.count", tasks.items.length) : t("composer.tasks.title"),
     attention: Boolean(tasks.error), content: <ComposerTaskList {...tasks} /> });
@@ -81,12 +100,12 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
   const ids = items.map(item => item.id);
   // 只在条目增删时协调展示态；普通状态更新保留手动折叠和首次出现顺序。
   if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))
-    || selected !== presentation.selected) {
+    || selected !== presentation.selected || dismissed.length !== presentation.dismissed.size) {
     const added = ids.filter(id => !presentation.ids.includes(id));
     const open = [...presentation.open.filter(id => ids.includes(id)), ...added.filter(id => id === "queue")];
     if (reveal && ids.includes("system") && !open.includes("system")) open.push("system");
     setPresentation({ ids: [...presentation.ids.filter(id => ids.includes(id)), ...added], open, selected,
-      dismissed: reveal ? new Set([...presentation.dismissed].filter(id => id !== selected.id)) : presentation.dismissed });
+      dismissed: new Set(reveal ? dismissed.filter(id => id !== selected.id) : dismissed) });
   }
   const previousOpen = useRef(presentation.open);
   useLayoutEffect(() => {

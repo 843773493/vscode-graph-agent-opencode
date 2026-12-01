@@ -104,16 +104,24 @@ describe("ChatTurn 历史的三层过程", () => {
     const value = conversation("done");
     value.activityStats = {duration_ms:16000,item_count:1};
     const renderer = create(<TranscriptTestView><TurnActivitySummary conversation={value} groups={[]} showRawDetails={false}
-      usage={{modelUsage:{finalModelId:"provider/model"}, tokenUsage:{inputTokens:32000,outputTokens:843,totalTokens:32843,
-        cacheReadInputTokens:12000,modelCalls:1,reportedModelCalls:1}}} /></TranscriptTestView>);
+      usage={{modelUsage:{finalModelId:"provider/model"}, tokenUsage:{inputTokens:1_032_000,outputTokens:843,totalTokens:1_032_843,
+        cacheReadInputTokens:387_000,modelCalls:1,reportedModelCalls:1}}} /></TranscriptTestView>);
     const description = processButton(renderer).props["aria-description"] as string;
-    for (const detail of ["耗时 16s","Item 1 项","输入：32,000","输出：843","缓存命中：12,000","最后一次请求模型：provider/model"]) {
+    for (const detail of ["耗时 16s","Item 1 项","输入：1,032,000","输出：843","缓存命中：387,000","最后一次请求模型：provider/model"]) {
       expect(description).toContain(detail);
     }
+    expect(renderer.root.findByProps({className:"chat-usage-total"}).children).toEqual(["Token 1.03M"]);
+    expect(renderer.root.findByProps({className:"chat-usage-cache"}).children).toEqual(["缓存命中 37.5%"]);
+    renderer.update(<TranscriptTestView><TurnActivitySummary conversation={value} groups={[]} showRawDetails={false}
+      usage={{modelUsage:null, tokenUsage:{inputTokens:13_245,outputTokens:25,totalTokens:13_270,
+        cacheReadInputTokens:0,modelCalls:1,reportedModelCalls:1}}} /></TranscriptTestView>);
+    expect(renderer.root.findByProps({className:"chat-usage-total"}).children).toEqual(["Token 13.3k"]);
+    expect(renderer.root.findByProps({className:"chat-usage-cache"}).children).toEqual(["缓存命中 0%"]);
     renderer.update(<TranscriptTestView><TurnActivitySummary conversation={value} groups={[]} showRawDetails={false}
       usage={{modelUsage:{finalModelId:"provider/model"},tokenUsage:null}} /></TranscriptTestView>);
     expect(processButton(renderer).props["aria-description"]).toContain("用量未报告");
-    expect(renderer.root.findAllByProps({className:"chat-usage-context"})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({className:"chat-usage-total"})).toHaveLength(0);
+    expect(renderer.root.findAllByProps({className:"chat-usage-cache"})).toHaveLength(0);
     renderer.unmount();
   });
 

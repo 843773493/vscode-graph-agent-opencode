@@ -7,13 +7,11 @@ import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 export default function ComposerAttachmentTray({
   attachments,
   error,
-  notice,
   onRemove,
   onRetry,
 }: {
   attachments: SelectedAttachment[];
   error: string;
-  notice: string;
   onRemove: (fileId: string) => void;
   onRetry: (fileId: string) => void;
 }): React.ReactNode {
@@ -68,7 +66,6 @@ export default function ComposerAttachmentTray({
           ))}
         </div>
       )}
-      {notice && <div className="composer-attachment-notice">{notice}</div>}
       {error && <div className="composer-attachment-error" role="alert" {...menu}>{failureSummary(error)}</div>}
     </>
   );

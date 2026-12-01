@@ -25,8 +25,8 @@ describe("ChatTurn 用户动作", () => {
       try {
         const header = renderer.root.findByProps({ className: "chat-thinking-toggle" });
         const usage = header.findByProps({ className: "chat-response-token-usage" });
-        expect(usage.findByProps({ className: "chat-usage-total" }).children).toEqual(["本次 0"]);
-        expect(usage.findByProps({ className: "chat-usage-cache" }).children).toEqual(["缓存 0"]);
+        expect(usage.findByProps({ className: "chat-usage-total" }).children).toEqual(["Token 0"]);
+        expect(usage.findAllByProps({ className: "chat-usage-cache" })).toHaveLength(0);
         expect(usage.props["aria-label"]).toContain("非整个 Thread 总计");
         expect(usage.props["aria-label"]).toContain("输入：0");
         expect(usage.props["aria-label"]).toContain("输出：0");

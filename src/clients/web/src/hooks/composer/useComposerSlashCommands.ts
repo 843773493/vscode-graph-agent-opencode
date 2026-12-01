@@ -42,7 +42,7 @@ export function useComposerSlashCommands({
   setInput: Dispatch<SetStateAction<string>>;
   clearAttachments: () => void;
   setAttachmentError: Dispatch<SetStateAction<string>>;
-  setComposerNotice: Dispatch<SetStateAction<string>>;
+  setComposerNotice: (message: string) => void;
   setAgentMenuOpen: Dispatch<SetStateAction<boolean>>;
   setViewMenuOpen: Dispatch<SetStateAction<boolean>>;
   setStatus: (text: string) => void;

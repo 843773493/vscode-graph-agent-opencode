@@ -783,12 +783,6 @@ body > #root {
   font-size: var(--bt-font-size-small);
   line-height: var(--bt-line-height-small);
 }
-.composer-attachment-notice {
-  padding: 4px 4px 0;
-  color: var(--bt-status-success);
-  font-size: var(--bt-font-size-small);
-  line-height: var(--bt-line-height-small);
-}
 .composer-slash-menu {
   width: min(520px, calc(100vw - 40px), var(--anchored-overlay-available-width, 520px));
   max-height: min(320px, 48vh, var(--anchored-overlay-available-height, 320px));

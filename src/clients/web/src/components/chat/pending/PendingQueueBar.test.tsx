@@ -52,7 +52,7 @@ describe("PendingQueueBar", () => {
     const order = () => renderer.root.findAllByProps({ role: "listitem" }).map(node => node.props["data-message-id"]);
     expect(order()).toEqual(["a", "system", "b"]);
     act(() => {
-      renderer.root.findAllByProps({ className: "chat-pending-icon-button chat-pending-drag-handle" })[1]!.props.onKeyDown({
+      renderer.root.findAllByProps({ className: "chat-pending-drag-handle" })[1]!.props.onKeyDown({
         altKey: true, key: "ArrowUp", preventDefault() {}, stopPropagation() {},
       });
     });
@@ -103,6 +103,10 @@ describe("PendingQueueBar", () => {
     expect(hasText("等待第一条完成")).toHaveLength(1);
     expect(hasText("等待中断边界")).toHaveLength(1);
     expect(activeRenderer.root.findAllByType("textarea")).toHaveLength(0);
+    expect(hasText("已排队")).toHaveLength(0);
+    const clearAction = () => activeRenderer.root.findAllByProps({ role: "menuitem" })
+      .find(button => button.children.includes("全部撤回"));
+    expect(clearAction()).toBeUndefined();
 
     expect(activeRenderer.root.findAllByProps({
       className: "chat-pending-direction-button",
@@ -113,14 +117,13 @@ describe("PendingQueueBar", () => {
     act(() => {
       directionButtons[0]?.props.onClick();
     });
-    expect(activeRenderer.root.findAllByProps({
-      className: "chat-pending-direction-menu",
-    })).toHaveLength(1);
+    expect(activeRenderer.root.findAllByProps({ role: "menu" })).toHaveLength(1);
 
     await act(async () => {
-      activeRenderer.root.findByProps({ "aria-label": "全部撤回" }).props.onClick();
+      clearAction()!.props.onClick();
     });
     expect(cleared).toBe(1);
+    expect(activeRenderer.root.findAllByProps({ role: "menu" })).toHaveLength(0);
     activeRenderer.unmount();
   });
 });

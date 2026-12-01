@@ -132,7 +132,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         onChange={event => setEdited(current => ({ ...current, [record.request.operation_id]: event.target.value }))} />
         : <span title={record.request.message.content}>{record.request.message.content}</span>}
       </div>
-      <span className={`chat-pending-composer-item-status${failed ? " needs-attention" : ""}`}
+      <span className={`composer-submission-status${failed ? " needs-attention" : ""}`}
         role={failed ? "alert" : undefined}
         title={[record.error ?? (rejected ? t("composer.submission.rejected")
           : record.state === "unconfirmed" ? t("composer.submission.unknown") : status),

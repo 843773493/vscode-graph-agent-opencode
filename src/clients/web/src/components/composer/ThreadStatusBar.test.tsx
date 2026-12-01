@@ -69,6 +69,60 @@ test("执行阶段、缓存恢复和同步失败均不会凭空增加业务入�
   act(() => renderer.unmount());
 });
 
+test("只读缓存的同步状态和重试复用状态栏", () => {
+  let retried = 0;
+  let renderer!: ReactTestRenderer;
+  const view = (error: string | null) => <ThreadStatusBar {...props()}
+    historySync={{ error, onRetry: () => retried++ }} />;
+  act(() => { renderer = create(view(null)); });
+  const trigger = () => renderer.root.findByProps({ "data-status-section": "history-sync" });
+  expect(trigger().props["aria-label"]).toBe("同步中");
+  expect(panel(renderer, "history-sync").findAllByType("button")).toHaveLength(0);
+  act(() => renderer.update(view("后端暂时无法同步")));
+  expect(trigger().props["aria-label"]).toBe("同步失败");
+  click(renderer, "history-sync");
+  act(() => panel(renderer, "history-sync").findByType("button").props.onClick());
+  expect(retried).toBe(1);
+  act(() => renderer.update(<ThreadStatusBar {...props()} />));
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.unmount());
+});
+
+test("编辑器反馈在系统提示内显示，关闭一条反馈后仍可显示下一次操作", () => {
+  let renderer!: ReactTestRenderer;
+  const view = (id: string) => <ThreadStatusBar {...props()}
+    systemNotices={{ notices: [{ id, kind: "feedback", message: "当前草稿已清空" }] }} />;
+  act(() => { renderer = create(view("first")); });
+  const trigger = () => renderer.root.findByProps({ "data-status-section": "system" });
+  expect(trigger().props["aria-label"]).toBe("当前草稿已清空");
+  expect(trigger().props.className).not.toContain("needs-attention");
+  click(renderer, "system");
+  act(() => panel(renderer, "system").findByProps({ "aria-label": "关闭提示" }).props.onClick());
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view("second")));
+  expect(trigger().props["aria-label"]).toBe("当前草稿已清空");
+  act(() => renderer.unmount());
+});
+
+test("执行控制失败可重新读取状态，并在恢复后重新报告同一故障", () => {
+  let refreshed = 0;
+  let renderer!: ReactTestRenderer;
+  const notice = { id: "execution-control", kind: "execution-control", message: "执行控制不可用" } as const;
+  const view = (failed: boolean) => <ThreadStatusBar {...props()}
+    systemNotices={{ notices: failed ? [notice] : [], onRefreshExecution: () => refreshed++ }} />;
+  act(() => { renderer = create(view(true)); });
+  click(renderer, "system");
+  const refresh = panel(renderer, "system").findAllByType("button").find(button => button.children.includes("重新同步"));
+  act(() => refresh!.props.onClick());
+  expect(refreshed).toBe(1);
+  act(() => panel(renderer, "system").findByProps({ "aria-label": "关闭提示" }).props.onClick());
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view(false)));
+  act(() => renderer.update(view(true)));
+  expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("执行控制失败");
+  act(() => renderer.unmount());
+});
+
 test("已有队列同步出错不改变条目、展开状态或消息内容", () => {
   let renderer!: ReactTestRenderer;
   const messages: string[] = [];
@@ -211,21 +265,29 @@ test("Escape 只折叠当前详情并归焦，子控件已处理的 Escape 不�
   act(() => renderer.unmount());
 });
 
-test("队列复用原投递边界、撤回及清空 writer，隐藏不丢子菜单", async () => {
+test("队列菜单复用投递边界、撤回和清空 writer", async () => {
   const calls: unknown[] = [];
   const value = { ...props(), conversations: [queued], queueActions: {
     onClear: async () => { calls.push("clear"); }, onRemove: async (id: string) => { calls.push(id); },
     onChangePolicy: async (...args: unknown[]) => { calls.push(args); } } };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar {...value} />); });
-  act(() => renderer.root.findByProps({ className: "chat-pending-direction-button" }).props.onClick());
   click(renderer, "queue"); click(renderer, "queue");
+  const openActions = () => act(() => renderer.root.findAllByProps({ className: "chat-pending-direction-button" })[0]!.props.onClick());
+  const action = (text: string) => renderer.root.findAllByProps({ role: "menuitem" }).find(button => button.children.includes(text));
+  openActions();
   expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(2);
+  expect(action("全部撤回")).toBeUndefined();
   await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
   expect(calls[0]).toEqual([queued.userMessage!.message_id, "after_execution_interrupt", 7]);
-  await act(async () => renderer.root.findByProps({ "aria-label": "撤回排队消息" }).props.onClick());
+  openActions();
+  await act(async () => action("撤回排队消息")!.props.onClick());
   expect(calls[1]).toBe(queued.userMessage!.message_id);
-  await act(async () => renderer.root.findByProps({ className: "chat-pending-composer-clear" }).props.onClick());
+  const second = { ...queued, conversationId: "queued_later", jobId: "job_2",
+    userMessage: { ...queued.userMessage!, message_id: "queued_later" } };
+  act(() => renderer.update(<ThreadStatusBar {...value} conversations={[queued, second]} />));
+  openActions();
+  await act(async () => action("全部撤回")!.props.onClick());
   expect(calls[2]).toBe("clear");
   act(() => renderer.update(<ThreadStatusBar {...value} conversations={[]} />));
   expect(renderer.toJSON()).toBeNull();
@@ -242,7 +304,7 @@ test("边界切换失败只标记原消息，保留原边界，详细原因交�
   </ComposerDiagnosticsContext.Provider>); });
   act(() => renderer.root.findByProps({ className: "chat-pending-direction-button" }).props.onClick());
   await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
-  expect(renderer.root.findByProps({ className: "chat-pending-direction-button" }).props["aria-label"]).toBe("执行结束后");
+  expect(renderer.root.findByProps({ className: "chat-pending-direction-button" }).props["aria-label"]).toBe("投递时机：执行结束后");
   expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(1);
   expect(renderer.root.findByProps({ role: "alert" }).type).toBe("span");
   expect(JSON.stringify(renderer.toJSON())).not.toContain("HTTP 409");

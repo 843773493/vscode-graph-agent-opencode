@@ -26,13 +26,6 @@ export function CachedThreadHistory({ owner, timeline, error, onRetry }: {
         onRetryHistory={onRetry} />
     </fieldset>
     <ThreadStatusBar conversations={conversations} timeline={timeline} activeJobId={null} active
-      syncError={error} />
-    <div className="thread-history-sync panel-feedback" data-thread-history-sync role="status">
-      <span className={`codicon ${error ? "codicon-warning" : "codicon-sync codicon-modifier-spin"}`} aria-hidden="true" />
-      <span>{t(error ? "thread.status.syncFailed" : "thread.status.syncing")}</span>
-      <button type="button" disabled={!error} aria-label={t("thread.status.refresh")} title={t("thread.status.refresh")} onClick={onRetry}>
-        <span className="codicon codicon-refresh" aria-hidden="true" />
-      </button>
-    </div>
+      historySync={{ error, onRetry }} />
   </div>;
 }

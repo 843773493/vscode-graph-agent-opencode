@@ -7,13 +7,20 @@ import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 /** 当前编辑器把历史失败交给同一会话状态栏呈现。 */
 export const ThreadSystemNoticeContext = createContext<((notice: ThreadSystemNotice) => void) | null>(null);
 
-export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onPickModel, onInspectContext }: {
+const failureTitles = {
+  submission: "thread.status.sendBlocked",
+  execution: "chat.status.turnFailed",
+  "execution-control": "thread.status.executionControlFailed",
+} as const;
+
+export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onPickModel, onInspectContext, onRefreshExecution }: {
   notices: readonly ThreadSystemNotice[];
   onDismiss: (id: string) => void;
   onClear: () => void;
   onLocate?: (location: TranscriptNodeKey) => void;
   onPickModel?: (anchor: HTMLButtonElement) => void;
   onInspectContext?: () => void;
+  onRefreshExecution?: () => void;
 }) {
   const clearLabel = t("thread.status.clearNotices");
   const dismissLabel = t("child.dismiss");
@@ -31,14 +38,15 @@ export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onP
       const available = budget?.input_budget_tokens;
       const hasBudget = typeof input === "number" && typeof available === "number";
       const location = notice.location;
+      const refresh = notice.kind === "execution-control" ? onRefreshExecution : undefined;
       return <li key={notice.id} className="thread-system-notice">
         <div className="thread-system-notice-heading">
-          <strong>{t(hasBudget ? "thread.status.contextBlocked" : notice.kind === "submission"
-            ? "thread.status.sendBlocked" : "chat.status.turnFailed")}</strong>
+          <strong>{notice.kind === "feedback" ? notice.message
+            : t(hasBudget ? "thread.status.contextBlocked" : failureTitles[notice.kind])}</strong>
           <button type="button" className="composer-status-icon" aria-label={dismissLabel} title={dismissLabel}
             onClick={() => onDismiss(notice.id)}><span className="codicon codicon-close" aria-hidden="true" /></button>
         </div>
-        {hasBudget ? <>
+        {notice.kind === "feedback" ? null : hasBudget ? <>
           <dl>
             <div><dt>{t(budget?.scope === "retained" ? "thread.status.retainedInput" : "thread.status.requestInput")}</dt>
               <dd>{t(budget?.count_quality === "unknown" ? "thread.status.knownTokens" : "thread.status.estimatedTokens", formatNumber(input))}</dd></div>
@@ -50,12 +58,13 @@ export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onP
           </dl>
           <p>{t("thread.status.modelRequestBlocked")}</p>
         </> : <p title={notice.message || undefined}>{notice.message ? failureSummary(notice.message) : t("chat.status.noDetails")}</p>}
-        {(hasBudget && (onPickModel || onInspectContext) || location && onLocate) ? <div className="thread-system-notice-actions">
+        {(hasBudget && (onPickModel || onInspectContext) || location && onLocate || refresh) ? <div className="thread-system-notice-actions">
           {hasBudget && onInspectContext ? <button type="button" onClick={onInspectContext}>
             {t("thread.status.inspectContext")}</button> : null}
           {hasBudget && onPickModel ? <button type="button" onClick={event => onPickModel(event.currentTarget)}>
             {t("thread.status.switchModelPlan")}</button> : null}
           {location && onLocate ? <button type="button" onClick={() => onLocate(location)}>{t("thread.status.locateExecution")}</button> : null}
+          {refresh ? <button type="button" onClick={refresh}>{t("thread.status.refresh")}</button> : null}
         </div> : null}
       </li>;
     })}

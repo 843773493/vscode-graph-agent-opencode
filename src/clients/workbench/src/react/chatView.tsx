@@ -116,6 +116,20 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     return () => subscription.dispose();
   }, [input, acceptSession]);
   const { timeline, history, actions, state, content } = runtime;
+  const [replayFeedback, setReplayFeedback] = useState<{ owner: typeof owner; notice: ThreadSystemNotice }>();
+  const replay = actions.replayTurn;
+  const replayWithFeedback = useCallback(async (...args: Parameters<typeof replay>) => {
+    await replay(...args);
+    const [messageId, action] = args;
+    const message = t(action === 'edit_and_continue' ? 'chat.status.editRewind'
+      : action === 'regenerate' ? 'chat.status.regenerateRewind' : 'chat.status.retryRewind');
+    setReplayFeedback({ owner, notice: { id: `replay:${messageId}`, kind: 'feedback', message } });
+  }, [owner, replay]);
+  useEffect(() => {
+    if (!replayFeedback) return;
+    const timer = setTimeout(() => setReplayFeedback(undefined), 7000);
+    return () => clearTimeout(timer);
+  }, [replayFeedback]);
   const sessionArchived = Boolean(state.threadSelection?.session_archived_at);
   const childArchived = Boolean(state.threadSelection?.archived_at);
   const stopping = [state.threadSelection?.session_archive_operation, state.threadSelection?.thread_archive_operation]
@@ -218,7 +232,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         onLoadTurnDetails={history.loadTurnDetails}
         onRetainTurnBodies={history.retainTurnBodies}
         onLoadAgentStateMessageRawContent={content.loadAgentStateMessageRawContent}
-        onRetryHistory={history.refreshTurnHistory} onReplayTurn={readOnlyComposer ? undefined : actions.replayTurn} onOpenChanges={openChanges}
+        onRetryHistory={history.refreshTurnHistory} onReplayTurn={readOnlyComposer ? undefined : replayWithFeedback} onOpenChanges={openChanges}
         onForkConversation={point => {
           if (point.workspaceId !== owner.workspaceKey || point.sessionId !== owner.sessionId || point.threadId !== owner.threadId) throw new Error(t('thread.host.forkOwnerMismatch'));
           fork(point);
@@ -236,6 +250,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
       <Composer readOnly={readOnlyComposer} threadId={owner.threadId} onDraftReady={onDraftReady} onPickModel={onPickModel}
         status={{ conversations: runtime.conversations, timeline,
           systemNotices: { selected: selectedSystemNotice,
+            notices: replayFeedback?.owner === owner ? [replayFeedback.notice] : undefined,
             onLocate: onLocateSystemNotice, onInspectContext: () => {
               setOutlinePreview(false);
               onCloseNavigation();

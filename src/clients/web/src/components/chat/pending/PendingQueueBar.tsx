@@ -10,16 +10,19 @@ import type { QueueDispatchPolicy } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { queuedThreadMessages } from "../../../state/threadStatus";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
+import AnchoredOverlay from "../../overlays/AnchoredOverlay";
 
 const PendingQueueItem = React.memo(function PendingQueueItem({
   conversation,
   onRemove,
   onChangePolicy,
+  onClear,
   reorder,
 }: {
   reorder?: { disabled: boolean; start: () => void; end: () => void; drop: () => void; move: (direction: number) => void };
   conversation: ConversationView;
   onRemove: (messageId: string) => Promise<void>;
+  onClear?: () => Promise<void>;
   onChangePolicy: (
     messageId: string,
     policy: QueueDispatchPolicy,
@@ -27,22 +30,27 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   ) => Promise<void>;
 }): React.ReactNode {
   const userMessage = conversation.userMessage;
-  const [directionOpen, setDirectionOpen] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
   const [actionRunning, setActionRunning] = React.useState(false);
   const [error, setError] = React.useState(false);
+  const menuAnchor = React.useRef<HTMLButtonElement>(null);
+  const closeMenu = React.useCallback(() => setMenuOpen(false), []);
   const report = React.useContext(ComposerDiagnosticsContext);
 
   React.useEffect(() => {
-    setDirectionOpen(false);
+    setMenuOpen(false);
     setError(false);
   }, [userMessage?.content, userMessage?.message_id]);
 
   if (!userMessage || !conversation.queueDispatchPolicy) {
     return null;
   }
+  const policyLabel = QUEUE_DISPATCH_POLICY_LABELS[conversation.queueDispatchPolicy];
+  const deliveryLabel = t("chat.pending.direction", policyLabel);
 
   const runAction = async (action: () => Promise<void>) => {
     if (actionRunning) return;
+    closeMenu();
     setActionRunning(true);
     setError(false);
     try {
@@ -62,12 +70,18 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
       data-message-id={userMessage.message_id}
       data-turn-id={conversation.turnId}
       aria-label={t("chat.pending.item", conversation.enqueueSequence ?? conversation.pendingPosition ?? "", userMessage.content)}
-      title={conversation.waitingReason ?? undefined}
+      onKeyDown={event => {
+        if (!menuOpen || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu();
+        menuAnchor.current?.focus({ preventScroll: true });
+      }}
       onDragOver={event => { if (reorder && !reorder.disabled) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }}
       onDrop={event => { event.preventDefault(); event.stopPropagation(); reorder?.drop(); }}
     >
       <div className="chat-pending-composer-item-row">
-        {reorder ? <button type="button" className="chat-pending-icon-button chat-pending-drag-handle"
+        {reorder ? <button type="button" className="chat-pending-drag-handle"
           draggable={!reorder.disabled} disabled={reorder.disabled} title={t("chat.pending.reorder")} aria-label={t("chat.pending.reorder")}
           onDragStart={event => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move";
             event.dataTransfer.setData("application/x-boxteam-pending-message", userMessage.message_id); reorder.start(); }}
@@ -76,63 +90,71 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
               event.preventDefault(); event.stopPropagation(); reorder.move(event.key === "ArrowUp" ? -1 : 1);
             }
           }}><span className="codicon codicon-gripper" aria-hidden="true" /></button> : null}
-        <span className="chat-pending-composer-item-content">
+        <span className="chat-pending-composer-item-content" title={userMessage.content || undefined}>
           {userMessage.content || t("chat.pending.attachment")}
         </span>
-        <span className={`chat-pending-composer-item-status${error ? " needs-attention" : ""}`}
-          role={error ? "alert" : undefined} title={error ? t("composer.operationFailed") : conversation.waitingReason ?? t("chat.pending.queued")}>
-          {error ? t("composer.operationFailed") : t("chat.pending.queued")}
-        </span>
-        <div className="chat-pending-composer-item-actions">
-          <button
-            type="button"
-            className="chat-pending-direction-button"
-            disabled={actionRunning}
-            aria-label={QUEUE_DISPATCH_POLICY_LABELS[conversation.queueDispatchPolicy]}
-            title={QUEUE_DISPATCH_POLICY_LABELS[conversation.queueDispatchPolicy]}
-            aria-expanded={directionOpen}
-            aria-haspopup="menu"
-            onClick={() => setDirectionOpen((open) => !open)}
-          >
-            <span className="codicon codicon-arrow-right" aria-hidden="true" />
-            <span className="codicon codicon-chevron-down" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="chat-pending-icon-button"
-            disabled={actionRunning}
-            title={t("chat.pending.withdraw")}
-            aria-label={t("chat.pending.withdraw")}
-            onClick={() => void runAction(() => onRemove(userMessage.message_id))}
-          >
-            <span className="codicon codicon-trash" aria-hidden="true" />
-          </button>
-        </div>
+        {error ? <span className="chat-pending-error needs-attention" role="alert" title={t("composer.operationFailed")}>
+          <span className="codicon codicon-warning" aria-hidden="true" />
+          <span>{t("composer.operationFailed")}</span>
+        </span> : null}
+        <button
+          ref={menuAnchor}
+          type="button"
+          className="chat-pending-direction-button"
+          aria-disabled={actionRunning}
+          aria-busy={actionRunning}
+          aria-label={deliveryLabel}
+          title={conversation.waitingReason ? `${deliveryLabel}\n${conversation.waitingReason}` : deliveryLabel}
+          aria-expanded={menuOpen}
+          aria-haspopup="menu"
+          onClick={() => { if (!actionRunning) setMenuOpen(open => !open); }}
+        >
+          <span className="chat-pending-compact-label">{policyLabel}</span>
+          <span className={`codicon ${conversation.queueDispatchPolicy === "after_execution" ? "codicon-clock" : "codicon-debug-pause"} chat-pending-policy-icon`} aria-hidden="true" />
+          <span className={`codicon ${actionRunning ? "codicon-loading codicon-modifier-spin" : "codicon-chevron-down"}`} aria-hidden="true" />
+        </button>
       </div>
-      {directionOpen ? (
-        <div className="chat-pending-direction-menu" role="menu" aria-label={t("chat.pending.directionMenu")}>
+      <AnchoredOverlay open={menuOpen} anchorRef={menuAnchor} placement="top-end" manageFocus onClose={closeMenu}>
+        <div className="composer-view-menu chat-pending-direction-menu" role="menu" aria-label={t("chat.pending.directionMenu")}
+          onKeyDown={event => {
+            const { key } = event;
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+            const index = items.indexOf(event.target as HTMLButtonElement);
+            const next = key === "Home" ? 0 : key === "End" ? items.length - 1
+              : (index + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }}>
           {QUEUE_DISPATCH_POLICIES.map((policy) => (
             <button
               key={policy}
               type="button"
               role="menuitemradio"
               aria-checked={conversation.queueDispatchPolicy === policy}
-              disabled={actionRunning || conversation.queueDispatchPolicy === policy}
               onClick={() => {
-                setDirectionOpen(false);
-                void runAction(() => onChangePolicy(
+                if (conversation.queueDispatchPolicy === policy) closeMenu();
+                else void runAction(() => onChangePolicy(
                   userMessage.message_id,
                   policy,
                   conversation.queueThreadRevision,
                 ));
               }}
             >
-              <span>{QUEUE_DISPATCH_POLICY_LABELS[policy]}</span>
-              {conversation.queueDispatchPolicy === policy ? <span aria-hidden="true">✓</span> : null}
+              <span className="codicon codicon-check" aria-hidden="true" />
+              {QUEUE_DISPATCH_POLICY_LABELS[policy]}
             </button>
           ))}
+          <div className="chat-pending-menu-separator" role="separator" />
+          <button type="button" role="menuitem" onClick={() => void runAction(() => onRemove(userMessage.message_id))}>
+            <span className="codicon codicon-trash" aria-hidden="true" />{t("chat.pending.withdraw")}
+          </button>
+          {onClear ? <button type="button" role="menuitem" onClick={() => void runAction(onClear)}>
+            <span className="codicon" aria-hidden="true" />{t("chat.pending.withdrawAll")}
+          </button> : null}
         </div>
-      ) : null}
+      </AnchoredOverlay>
     </div>
   );
 });
@@ -182,27 +204,11 @@ export default function PendingQueueBar({
       .finally(() => setOptimistic(current => current === intent ? undefined : current));
     // 乐观顺序只属于展示；对账失败也恢复最近的权威快照，由原实时订阅继续同步。
   };
-  const [clearing, setClearing] = React.useState(false);
-  const [error, setError] = React.useState(false);
   const report = React.useContext(ComposerDiagnosticsContext);
 
   if (queued.length === 0) {
     return null;
   }
-
-  const clear = async () => {
-    if (clearing) return;
-    setClearing(true);
-    setError(false);
-    try {
-      await onClear();
-    } catch (clearError) {
-      setError(true);
-      report(`${t("chat.pending.withdrawAll")}: ${errorMessage(clearError)}`);
-    } finally {
-      setClearing(false);
-    }
-  };
 
   return (
     <div
@@ -210,7 +216,7 @@ export default function PendingQueueBar({
       aria-label={t("chat.pending.count", queued.length)}
       data-queue-size={queued.length}
     >
-      <div className="chat-pending-composer-items" role="list">
+      <div role="list">
         {ordered.map((conversation) => (
           <PendingQueueItem
             key={conversation.conversationId}
@@ -224,19 +230,10 @@ export default function PendingQueueBar({
             } : undefined}
             onRemove={onRemove}
             onChangePolicy={onChangePolicy}
+            onClear={queued.length > 1 ? onClear : undefined}
           />
         ))}
       </div>
-      <button
-        type="button"
-        className="chat-pending-composer-clear"
-        disabled={clearing}
-        title={error ? t("composer.operationFailed") : t("chat.pending.withdrawAll")}
-        aria-label={t("chat.pending.withdrawAll")}
-        onClick={() => void clear()}
-      >
-        <span className={`codicon ${error ? "codicon-warning" : "codicon-trash"}`} aria-hidden="true" />
-      </button>
     </div>
   );
 }

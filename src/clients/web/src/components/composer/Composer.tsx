@@ -1,5 +1,5 @@
 import { t } from "../../../../shared/core/i18n/index.js";
-import React, { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import { discardSessionAttachment, uploadSessionAttachment, MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
 import { useComposerState } from "../../hooks/app/appContext";
@@ -103,7 +103,8 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const [attachmentError, setAttachmentError] = useState("");
   const [sendFailure, setSendFailure] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
   const sendFailureSequence = useRef(0);
-  const [composerNotice, setComposerNotice] = useState("");
+  const [composerNotice, setComposerFeedback] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
+  const feedbackSequence = useRef(0);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [slashCommandIndex, setSlashCommandIndex] = useState(0);
@@ -149,6 +150,11 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   // 否则用户在发送在途期间切走会话后，失败回填会把上一个会话的输入写进新会话。
   const currentScopeKeyRef = useRef(currentSessionCacheKey);
   currentScopeKeyRef.current = currentSessionCacheKey;
+  const setComposerNotice = useCallback((message: string) => {
+    if (currentScopeKeyRef.current !== currentSessionCacheKey) return;
+    setComposerFeedback(message ? { scope: currentSessionCacheKey,
+      notice: { id: `composer:${++feedbackSequence.current}`, kind: "feedback", message } } : undefined);
+  }, [currentSessionCacheKey]);
   const attachmentScope = useMemo(() => ({
     active: false, preparing: new Set<symbol>(), pending: new Map<string, AbortController>(),
   }), [currentSessionCacheKey]);
@@ -200,6 +206,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   });
   const showInterrupt = Boolean(executionControls.snapshot?.job_id);
   useEffect(() => { if (executionControls.error) reportDiagnostic(executionControls.error); }, [executionControls.error, reportDiagnostic]);
+  const refreshExecutionControls = () => { void executionControls.refresh().catch(() => {}); };
 
   useEffect(() => {
     resizeTextarea(textareaRef.current);
@@ -329,7 +336,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     setComposerNotice("");
     try {
       await operation();
-      setStatus(successMessage);
+      setComposerNotice(successMessage);
     } catch (error) {
       const message = errorMessage(error);
       setAttachmentError(t("composer.goalFailed", message));
@@ -813,13 +820,19 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
             const failure = (sendFailure?.scope === currentSessionCacheKey ? sendFailure.notice : undefined) ?? submission.rejection;
             const selectedNotice = status?.systemNotices?.selected;
             const latestNotice = latestThreadExecutionNotice(conversations, Boolean(status?.timeline?.hasAfter));
-            const notices = [failure, selectedNotice, latestNotice?.id === selectedNotice?.id ? null : latestNotice]
+            const feedback = composerNotice?.scope === currentSessionCacheKey ? composerNotice.notice : undefined;
+            const controlFailure: ThreadSystemNotice | undefined = executionControls.error ? {
+              id: `execution-control:${executionControls.error}`, kind: "execution-control", message: executionControls.error,
+            } : undefined;
+            const notices = [failure, selectedNotice, latestNotice?.id === selectedNotice?.id ? null : latestNotice,
+              controlFailure, ...(status?.systemNotices?.notices ?? []), feedback]
               .filter((notice): notice is ThreadSystemNotice => Boolean(notice));
             return <ThreadStatusBar key={currentSessionCacheKey} {...(readOnly ? undefined : status)}
               conversations={conversations} timeline={status?.timeline ?? null}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
               syncError={state.sessionExecutionSyncError} submission={submission}
               systemNotices={{ ...status?.systemNotices, notices,
+                onRefreshExecution: readOnly ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId ? status?.systemNotices?.onInspectContext : undefined,
                 onPickModel: !readOnly && onPickModel && directory && selection && !selectionBlocked ? handleModelPicker : undefined }} />;
           }} />
@@ -863,8 +876,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
               />
               <ComposerAttachmentTray
                 attachments={attachments}
-                error={[attachmentError, executionControls.error].filter(Boolean).join("\n")}
-                notice={composerNotice}
+                error={attachmentError}
                 onRemove={handleRemoveAttachment}
                 onRetry={fileId => {
                   const attachment = attachments.find(item => item.file_id === fileId);
@@ -963,7 +975,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
                     advancementPaused={executionControls.snapshot?.advancement_paused ?? false}
                     onClear={handleClear}
                     onControl={action => { void executionControls.control(action); }}
-                    onRefreshControl={() => { void executionControls.refresh().catch(() => {}); }}
+                    onRefreshControl={refreshExecutionControls}
                     onSend={() => handleSend(defaultQueueDispatchPolicy)}
                     canSteer={!slashCommandMode && Boolean(executionControls.snapshot?.can_steer)}
                     steerUnavailableReason={executionControls.snapshot?.steer_unavailable_reason ?? "idle"}

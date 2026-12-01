@@ -7,6 +7,12 @@ export interface ResponseUsageProps {
   modelUsage: ConversationModelUsage | null;
 }
 
+function formatCompactTokens(tokens: number): string {
+  const rounded = Number(tokens.toPrecision(3));
+  const [scale, suffix] = rounded >= 1_000_000 ? [1_000_000, "M"] : rounded >= 1_000 ? [1_000, "k"] : [1, ""];
+  return formatNumber(rounded / scale, { maximumSignificantDigits: 3, useGrouping: false }) + suffix;
+}
+
 export function responseUsageDetails({ tokenUsage, modelUsage }: ResponseUsageProps): string {
   return [
     t("chat.actions.usageScope"),
@@ -28,14 +34,15 @@ export function responseUsageDetails({ tokenUsage, modelUsage }: ResponseUsagePr
 
 export default function ResponseUsage({ tokenUsage, modelUsage }: ResponseUsageProps): React.ReactNode {
   if (!tokenUsage && !modelUsage) return null;
+  const cacheHitRate = tokenUsage && tokenUsage.inputTokens > 0 && tokenUsage.cacheReadInputTokens !== null
+    ? formatNumber(tokenUsage.cacheReadInputTokens / tokenUsage.inputTokens, { style: "percent", maximumFractionDigits: 1 })
+    : null;
   return (
     <span className="chat-response-token-usage" aria-label={responseUsageDetails({ tokenUsage, modelUsage })}>
-      {tokenUsage ? <>
-        <span className="chat-usage-context">{t("chat.actions.contextBadge", formatNumber(tokenUsage.inputTokens))}</span>
-        <span className="chat-usage-total">{t("chat.actions.tokensBadge", formatNumber(tokenUsage.totalTokens))}</span>
-      </> : null}
-      {tokenUsage?.cacheReadInputTokens != null ?
-        <span className="chat-usage-cache">{t("chat.actions.cacheBadge", formatNumber(tokenUsage.cacheReadInputTokens))}</span> : null}
+      {tokenUsage ?
+        <span className="chat-usage-total">{t("chat.actions.tokensBadge", formatCompactTokens(tokenUsage.totalTokens))}</span> : null}
+      {cacheHitRate !== null ?
+        <span className="chat-usage-cache">{t("chat.actions.cacheBadge", cacheHitRate)}</span> : null}
       {modelUsage ? <span className="chat-usage-model">{t("chat.actions.modelBadge", modelUsage.finalModelId)}</span> : null}
     </span>
   );

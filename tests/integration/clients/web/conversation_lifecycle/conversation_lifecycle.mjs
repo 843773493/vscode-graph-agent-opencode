@@ -1941,8 +1941,7 @@ async function runGoalOwner(surface) {
   const refresh = responseFor("GET");
   await command("/goal");
   await readResponse(refresh);
-  await waitUntil(async () => (await threadSurface(owner).locator(".composer-attachment-notice").innerText())
-    .includes(initial.objective), "主窗口显示暂停 Goal");
+  await expect(threadSurface(owner).locator('[data-status-section="system"]')).toContainText(initial.objective);
   await command("/goal edit");
   const dialog = owner.page.getByRole("dialog", { name: "编辑 Goal", exact: true });
   await dialog.getByRole("textbox").fill("浏览器已编辑的暂停目标");
@@ -1959,8 +1958,7 @@ async function runGoalOwner(surface) {
   const reread = responseFor("GET");
   await command("/goal");
   assert.deepEqual(await readResponse(reread), edited);
-  await waitUntil(async () => (await threadSurface(owner).locator(".composer-attachment-notice").innerText())
-    .includes(edited.objective), "刷新后显示后端 Goal");
+  await expect(threadSurface(owner).locator('[data-status-section="system"]')).toContainText(edited.objective);
   const clear = responseFor("DELETE");
   await command("/goal clear");
   const cleared = await readResponse(clear);
@@ -1972,7 +1970,7 @@ async function runGoalOwner(surface) {
   const clearedRead = responseFor("GET");
   await command("/goal");
   assert.equal(await readResponse(clearedRead), null);
-  await expect(threadSurface(owner).locator(".composer-attachment-notice"))
+  await expect(threadSurface(owner).locator('[data-status-section="system"]'))
     .toContainText("当前会话没有 Goal");
   return { ...expectedOwner, initial, edited, cleared };
 }
@@ -10425,9 +10423,8 @@ async function runSkillUntrack(surface) {
       assert.equal(receipt.tracked, false);
       assert.equal(receipt.queued, false);
       assert.equal(receipt.error, null);
-      await waitUntil(async () => (await threadSurface(owner).locator(".composer-attachment-notice").innerText())
-        === (explicitThread ? `${skillName} 在该线程未被跟踪，已有上下文保留` : `已停止跟踪 ${skillName}，已有上下文保留`),
-      "输入框显示完整后端停止跟踪结果");
+      await expect(threadSurface(owner).locator('[data-status-section="system"]')).toHaveText(
+        explicitThread ? `${skillName} 在该线程未被跟踪，已有上下文保留` : `已停止跟踪 ${skillName}，已有上下文保留`);
       assert.equal(await input.inputValue(), "");
       receipts.push(payload);
     }
@@ -11198,7 +11195,9 @@ async function runForkSuccessorRewind(surfaces) {
   ]);
   assert.equal(response.status(), 200, await response.text());
   const replayRequest = response.request();
-  assert.deepEqual(replayRequest.postDataJSON(), { action: "edit_and_continue", content: replacement, acknowledge_context_only: true });
+  const { selection_revision: selectionRevision, ...replayBody } = replayRequest.postDataJSON();
+  assert.ok(Number.isInteger(selectionRevision) && selectionRevision >= 1);
+  assert.deepEqual(replayBody, { action: "edit_and_continue", content: replacement, acknowledge_context_only: true });
   assert.deepEqual([replayRequest.headers()["x-boxteam-workspace-id"], replayRequest.headers()["x-boxteam-target-gateway-id"]],
     [main.owner.workspaceId, main.owner.gatewayId]);
   const accepted = await response.json();
@@ -11209,6 +11208,8 @@ async function runForkSuccessorRewind(surfaces) {
   assert.notEqual(accepted.data.message_id, main.first.sent.accepted.message_id);
   assert.notEqual(accepted.data.turn_id, main.first.sent.turnId);
   assert.notEqual(accepted.data.job_id, main.first.sent.jobId);
+  await expect(threadSurface(main.owner).locator('[data-status-section="system"]'))
+    .toHaveText("已回退上下文，从编辑后的消息继续");
   const replaySent = { prompt: replacement, accepted: accepted.data, turnId: accepted.data.turn_id,
     jobId: accepted.data.job_id, requestId: accepted.request_id };
   await waitForJobStatus(main.owner, replaySent.jobId);
@@ -11225,11 +11226,9 @@ async function runForkSuccessorRewind(surfaces) {
   ], "有效 history 必须精确裁掉旧用户轮次和尾部，只增加一个新回退 Turn");
   const replayTranscript = expectedTranscript(afterReplay.history);
   await visitTranscriptIndex(main.owner, replayTranscript, replayTranscript.findIndex(item => item.turnId === replaySent.turnId));
-  const notice = () => threadSurface(main.owner).locator(`.chat-turn[data-turn-id="${replaySent.turnId}"]`)
-    .getByText("已回退上下文，从编辑后的消息继续", { exact: true });
-  await expect(notice()).toBeVisible();
+  await expect(threadSurface(main.owner).locator(`.chat-turn[data-turn-id="${replaySent.turnId}"]`)
+    .getByText("已回退上下文，从编辑后的消息继续", { exact: true })).toHaveCount(0);
   const replayDom = await verifyOwnerTurns(main.owner);
-  await expect(notice()).toBeVisible();
   assert.deepEqual(await mcpAssemblies(main.owner, [...main.first.calls, ...main.afterRestart.calls]), nativeBeforeReplay,
     "回退只改变有效 view，不得改写被裁掉调用的 sealed bytes/hash");
   const next = await completeOwnerTurn(main.owner, "回退完成后的下一轮独立用户输入。", [

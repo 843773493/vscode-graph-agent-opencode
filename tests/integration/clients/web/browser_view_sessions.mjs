@@ -168,8 +168,7 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
     let cachedControlCount = 0;
     if (expectCache) {
       await expect(cached).toBeVisible();
-      await expect(cached.locator('[data-thread-history-sync]')).toBeVisible();
-      await expect(cached.locator('[data-thread-history-sync]')).toContainText("同步中");
+      await expect(cached.locator('[data-testid="thread-status"] [data-status-section="history-sync"]')).toHaveText("同步中");
       assert.equal(await cached.locator(".native-thread-status").count(), 0, "同步状态不插入 transcript 顶部");
       // Playwright 的 disabled matcher 只识别表单控件，不识别 fieldset 自身。
       await expect(cached.locator("fieldset")).toHaveJSProperty("disabled", true);

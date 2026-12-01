@@ -6,6 +6,13 @@ import OriginalChatTurn from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 
 describe("ChatTurn response 展示", () => {
+  test("回退来源元数据不会在回读历史时重播操作回执", () => {
+    const value = conversation("done");
+    value.userMessage = { ...value.userMessage!, metadata: { replay_action: "edit_and_continue", replaced_message_id: "old" } };
+    const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
+    expect(html).not.toContain("已回退上下文，从编辑后的消息继续");
+  });
+
   test("最终媒体按单Item补读并在原定位节点展示，不藏入过程或降为Markdown", async () => {
     const value = conversation("done");
     value.responseItems = [{id: "image", kind: "content", projection: "summary", status: "completed",

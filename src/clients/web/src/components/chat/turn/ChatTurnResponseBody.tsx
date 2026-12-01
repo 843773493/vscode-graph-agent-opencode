@@ -7,7 +7,7 @@ import type { ConversationView } from "../../../types/frontend";
 import type { AttachmentRef } from "../../../types/backend";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { LoadTurnDetails } from "./types";
-import { RewindStatusPart, MessageStreamStatusPart, ExecutionLostRecoveryPart } from "./responseStatusParts";
+import { MessageStreamStatusPart, ExecutionLostRecoveryPart } from "./responseStatusParts";
 import { TurnActivitySummary } from "./TurnActivitySummary";
 import type { ChatTurnHandlers } from "./types";
 import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
@@ -77,7 +77,6 @@ export default function ChatTurnResponseBody({
     ? { tokenUsage, modelUsage } : undefined;
   return (
     <>
-      <RewindStatusPart conversation={conversation} />
       {workspaceId && hasConnectionOperation ? <a target="_blank" rel="noopener noreferrer"
         href={`/?mcp_workspace=${encodeURIComponent(workspaceId)}`}>{t("chat.turn.mcpStatus")}</a> : null}
       <TurnActivitySummary

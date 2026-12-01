@@ -1,13 +1,11 @@
 .thread-status-region { flex: 0 0 auto; min-width: 0; max-width: 100%; margin-bottom: 4px; }
-.thread-history-sync { display: flex; align-items: center; gap: 6px; height: 26px; color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
-.thread-history-sync button { margin-left: auto; border: 0; padding: 2px; color: inherit; background: transparent; }
 .thread-status { container: composer-status / inline-size; min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid var(--bt-panel-border); border-radius: 6px; color: var(--bt-text-muted); background: var(--bt-page-background); }
 .thread-status-stack { max-height: 48dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .thread-status-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; padding: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
 .thread-status-row.has-details { border-top: 1px solid var(--bt-panel-border); }
 .thread-status-trigger { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-width: 0; max-width: 192px; min-height: 24px; padding: 0 2px; background: transparent; border: 0; border-radius: 4px; color: inherit; font: inherit; font-size: var(--bt-font-size-small); cursor: pointer; white-space: nowrap; text-align: left; }
 .thread-status-trigger:hover, .thread-status-trigger[aria-expanded="true"] { background: var(--vscode-toolbar-hoverBackground); }
-.thread-status-trigger, .chat-pending-composer-item-status, .composer-task-status, .composer-question-heading { line-height: var(--bt-line-height-small); }
+.thread-status-trigger, .composer-submission-status, .composer-task-status, .composer-question-heading { line-height: var(--bt-line-height-small); }
 .thread-status-trigger:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .thread-status-label { overflow: hidden; text-overflow: ellipsis; }
 .thread-status-trigger .codicon { flex: 0 0 auto; font-size: 16px; }
@@ -31,17 +29,26 @@
 .thread-system-notice-actions { display: flex; flex-wrap: wrap; gap: 2px 8px; }
 .thread-system-notice-actions button { min-height: 24px; padding: 0 4px; border: 0; border-radius: 3px; background: transparent; color: var(--vscode-textLink-foreground); font: inherit; cursor: pointer; }
 .thread-status-team { display: block; width: 100%; min-height: 24px; padding: 2px 4px; color: inherit; background: transparent; border: 0; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.thread-status-detail-body .chat-pending-composer-bar { margin: 0; max-height: none; padding: 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
-.thread-status-detail-body .chat-pending-composer-items { max-height: none; overflow: visible; }
-.thread-status-detail-body .chat-pending-composer-item { padding: 0; }
-.thread-status-detail-body .chat-pending-composer-item-row { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 6px; min-height: 22px; }
-.thread-status-detail-body .chat-pending-composer-item-content { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.thread-status-detail-body .chat-pending-composer-item-actions { margin-left: auto; }
-.chat-pending-composer-item-status { flex: 0 0 auto; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--bt-font-size-small); color: var(--bt-text-muted); }
+.chat-pending-composer-item-row { display: flex; align-items: center; gap: 6px; min-height: 30px; padding-inline: 3px; }
+.chat-pending-composer-item + .chat-pending-composer-item { border-top: 1px solid var(--bt-panel-border); }
+.chat-pending-composer-item-content { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-pending-error { display: inline-flex; align-items: center; gap: 4px; min-width: 16px; max-width: 40%; font-size: var(--bt-font-size-small); }
+.chat-pending-error span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-pending-direction-button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 24px; padding: 0 6px; border: 0; border-radius: 4px; color: var(--bt-text-muted); background: color-mix(in srgb, var(--bt-text-muted) 8%, transparent); font: inherit; font-size: var(--bt-font-size-small); white-space: nowrap; cursor: pointer; }
+.chat-pending-direction-button .codicon { font-size: 12px; }
+.chat-pending-direction-button .chat-pending-policy-icon { display: none; font-size: 14px; }
+.chat-pending-direction-button[aria-expanded="true"] { background: var(--vscode-toolbar-hoverBackground); color: var(--bt-text-primary); }
+.chat-pending-direction-button[aria-disabled="true"] { cursor: default; }
+.composer-view-menu.chat-pending-direction-menu { box-sizing: border-box; width: min(180px, var(--anchored-overlay-available-width, 180px)); font-size: var(--bt-font-size-small); }
+.chat-pending-direction-menu > button { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: 6px; min-height: 26px; padding: 2px 6px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.chat-pending-direction-menu > button:is(:hover, :focus-visible) { background: var(--bt-hover-background); }
+.chat-pending-direction-menu > button:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
+.chat-pending-direction-menu [aria-checked="false"] .codicon-check { visibility: hidden; }
+.chat-pending-menu-separator { border-top: 1px solid var(--bt-menu-separator-background); margin-block: 2px; }
 .thread-status .needs-attention { color: var(--vscode-editorWarning-foreground); }
 .composer-submission-row { display: flex; align-items: center; gap: 6px; min-height: 22px; padding: 0; }
-.thread-status :is(.composer-status-icon, .composer-submission-action, .chat-pending-icon-button, .chat-pending-composer-clear, .chat-pending-direction-button) { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; color: var(--bt-text-muted); background: transparent; border: 0; border-radius: 4px; cursor: pointer; }
-.thread-status-detail-body .chat-pending-direction-button { width: 34px; gap: 2px; }
+.composer-submission-status { flex: 0 0 auto; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--bt-font-size-small); color: var(--bt-text-muted); }
+.thread-status :is(.composer-status-icon, .composer-submission-action, .chat-pending-drag-handle) { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; color: var(--bt-text-muted); background: transparent; border: 0; border-radius: 4px; cursor: pointer; }
 .thread-status button:hover:not(:disabled) { background: var(--vscode-toolbar-hoverBackground); }
 .thread-status button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .thread-status-detail-body button:disabled { opacity: 0.5; cursor: default; }
@@ -54,14 +61,15 @@
 .composer-submission-message { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-submission-message textarea { display: block; box-sizing: border-box; width: 100%; min-height: 26px; resize: vertical; font: inherit; color: inherit; background: transparent; border: 1px solid var(--bt-panel-border); }
 @container composer-status (max-width: 380px) {
-  .chat-pending-composer-item-status, .composer-task-status { max-width: 40px; }
+  .composer-submission-status, .composer-task-status { max-width: 40px; }
   .composer-task-row { gap: 4px; }
+}
+@container composer-status (max-width: 320px) {
+  .chat-pending-direction-button .chat-pending-compact-label { display: none; }
+  .chat-pending-direction-button .chat-pending-policy-icon { display: inline-block; }
 }
 .composer-question { min-width: 0; padding: 8px 0; overflow-wrap: anywhere; }
 .composer-question + .composer-question { border-top: 1px solid var(--bt-panel-border); }
 .composer-question-heading { display: flex; align-items: center; justify-content: space-between; color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
 .composer-question .markdown-content { color: var(--bt-text); }
-.chat-pending-drag-handle { cursor: grab; touch-action: none; }
-.chat-pending-composer-item[draggable] { cursor: default; }
-
-.thread-status-detail-body .chat-pending-composer-item-row:not(:has(.chat-pending-drag-handle)) { grid-template-columns: minmax(0, 1fr) auto auto; }
+.thread-status .chat-pending-drag-handle { cursor: grab; touch-action: none; }

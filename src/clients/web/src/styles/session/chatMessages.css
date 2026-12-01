@@ -311,127 +311,6 @@
   color: var(--bt-link-foreground);
 }
 
-.chat-pending-composer-bar {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 184px;
-  padding: 6px 8px;
-  overflow: auto;
-  border: 1px solid var(--bt-border);
-  border-bottom: 0;
-  border-radius: 8px 8px 0 0;
-  color: var(--bt-text-muted);
-  background: var(--bt-overlay-background);
-  font-size: var(--bt-font-size-small);
-}
-
-.chat-pending-composer-items {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  padding-right: 28px;
-}
-
-.chat-pending-composer-item {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 3px 4px;
-  border-radius: 5px;
-}
-
-.chat-pending-composer-item:hover,
-.chat-pending-composer-item:focus-within {
-  background: color-mix(in srgb, var(--bt-toolbar-hover-background) 70%, transparent);
-}
-
-.chat-pending-composer-item-row {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-  gap: 7px;
-  align-items: center;
-  min-width: 0;
-}
-
-.chat-pending-composer-item-content {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-pending-composer-item-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  white-space: nowrap;
-}
-
-.chat-pending-composer-bar button {
-  flex: 0 0 auto;
-  border: 0;
-  border-radius: 4px;
-  padding: 3px 5px;
-  color: inherit;
-  background: transparent;
-  cursor: pointer;
-}
-
-.chat-pending-composer-bar button:hover:not(:disabled) {
-  color: var(--bt-text-primary);
-  background: var(--bt-toolbar-hover-background);
-}
-
-.chat-pending-direction-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.chat-pending-icon-button {
-  width: 24px;
-  height: 24px;
-  padding: 0 !important;
-}
-
-.chat-pending-direction-menu {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin: 3px 0 2px 25px;
-  padding: 3px;
-  border: 1px solid var(--bt-border);
-  border-radius: 5px;
-  background: var(--bt-floating-surface);
-  box-shadow: var(--bt-surface-shadow);
-}
-
-.chat-pending-direction-menu button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  text-align: left;
-}
-
-.chat-pending-composer-clear {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 24px;
-  height: 24px;
-  padding: 0 !important;
-  opacity: 0;
-}
-
-.chat-pending-composer-bar:hover .chat-pending-composer-clear,
-.chat-pending-composer-clear:focus-visible {
-  opacity: 1;
-}
-
 .chat-user-bubble:focus-visible,
 .chat-activity-item:focus-visible,
 .chat-markdown[aria-haspopup="menu"]:focus-visible {
@@ -1010,8 +889,7 @@
 .chat-working,
 .chat-inline-cancelled,
 .chat-inline-error,
-.chat-inline-activity,
-.chat-inline-rewind {
+.chat-inline-activity {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1032,8 +910,7 @@
   gap: 4px;
 }
 
-.chat-inline-activity,
-.chat-inline-rewind {
+.chat-inline-activity {
   padding: 7px 9px;
   border-left: 3px solid var(--bt-text-muted);
   background: color-mix(in srgb, var(--bt-text-muted) 7%, transparent);
@@ -1050,11 +927,6 @@
 .chat-inline-activity.is-completed {
   border-left-color: var(--bt-status-success);
   color: var(--bt-status-success);
-}
-
-.chat-inline-rewind {
-  border-left-color: var(--bt-focus-border);
-  background: color-mix(in srgb, var(--bt-focus-border) 8%, transparent);
 }
 
 .chat-process-header { display: flex; align-items: center; gap: 4px; }

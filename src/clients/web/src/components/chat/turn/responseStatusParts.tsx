@@ -43,29 +43,6 @@ export function CancelledPart({
   );
 }
 
-export function RewindStatusPart({ conversation }: { conversation: ConversationView }) {
-  const action = conversation.userMessage?.metadata?.replay_action;
-  if (
-    action !== "retry_failed"
-    && action !== "regenerate"
-    && action !== "edit_and_continue"
-  ) {
-    return null;
-  }
-  const label = action === "edit_and_continue"
-    ? t("chat.status.editRewind")
-    : action === "regenerate"
-      ? t("chat.status.regenerateRewind")
-      : t("chat.status.retryRewind");
-  return (
-    <div className="chat-inline-rewind" role="status" data-status-kind="rewind">
-      <span className="codicon codicon-history" aria-hidden="true" />
-      <span>{label}</span>
-      <span className="chat-working-detail">{t("chat.status.filesKept")}</span>
-    </div>
-  );
-}
-
 function activityIcon(status: MessageStreamActivity["status"]): string {
   if (status === "completed") return "codicon-check";
   if (status === "failed") return "codicon-error";
