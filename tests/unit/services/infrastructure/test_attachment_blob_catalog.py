@@ -307,8 +307,12 @@ def fork_source_point_service(attachment_tool_owner):
     async def get_goal(session_id):
         assert session_id == owner.session_id
 
+    async def thread_selection(session_id, thread_id):
+        assert (session_id, thread_id) == (owner.session_id, owner.thread_id)
+        return SimpleNamespace(agent_id="workspace-assistant")
+
     service = SessionContextForkService(
-        session_service=SimpleNamespace(get=get_session),
+        session_service=SimpleNamespace(get=get_session, thread_selection=thread_selection),
         checkpointer=attachment_tool_owner.saver,
         thread_creation_factory=SimpleNamespace(), goal_service=SimpleNamespace(get=get_goal),
         terminal_resource_owner=SimpleNamespace(list_resources=AsyncMock(return_value=[])),
@@ -560,13 +564,14 @@ async def test_fork_source_attachment_candidates_require_frozen_ref_thread(
         ).fetchall() == []
         assert connection.execute("SELECT resource_uri FROM item_resource_references WHERE item_id=?", (root.item_id,)).fetchall() == [(case.ref.file_id,)]
     observed = []
-    project = case.saver.forks.source.project_display_resources
+    project = case.saver.forks.source._project_display_resources
 
-    async def project_resources(**kwargs):
-        observed.append((kwargs["source_owner"], kwargs["source_view_id"], kwargs["source_view_revision"]))
-        return await project(**kwargs)
+    def project_resources(connection, **kwargs):
+        point = kwargs["point"]
+        observed.append((kwargs["source_owner"], point.source_view_id, point.source_view_revision))
+        return project(connection, **kwargs)
 
-    monkeypatch.setattr(case.saver.forks.source, "project_display_resources", project_resources)
+    monkeypatch.setattr(case.saver.forks.source, "_project_display_resources", project_resources)
     assert get_current_gateway_id() == "gateway_332f92ee6191880e797569a47e22922b"
     point = await fork_source_point_service.source_point(
         session_id=SESSION_A, thread_id=case.owner.thread_id, item_id=answer.item_id,

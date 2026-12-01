@@ -1,5 +1,5 @@
 :host {
-  color: var(--vscode-foreground);
+  color: var(--bt-text-body);
   background: var(--bt-canvas-background);
   background-image: var(--bt-surface-background-images, var(--bt-background-overlay, none), var(--bt-background-image, none));
   background-position: center, var(--bt-background-position, center);
@@ -14,12 +14,11 @@ small { font-size: var(--bt-font-size-small); }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .5; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 1px solid var(--bt-focus-border); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .anchored-overlay-positioner { z-index: 2575; width: max-content; max-width: calc(100vw - 16px); outline: none; }
-.react-session-overlays .workspace-dialog-backdrop { position: fixed; padding: 16px; }
 .react-session-overlays .workspace-dialog { max-width: 100%; }
-.react-session-content [role=alert] { color: var(--vscode-errorForeground); }
+.react-session-content [role=alert] { color: var(--bt-status-danger); }
 .failure-summary { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty-state.failure-summary, .error-message.failure-summary, .node-debug-source-state.failure-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .app-fatal-error-card > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }

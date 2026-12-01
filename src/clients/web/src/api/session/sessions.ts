@@ -279,6 +279,7 @@ export async function getSessionForkSourcePoint(
     threadId?: string; turnId?: string; itemId?: string;
     sourceViewId?: string; sourceViewRevision?: number;
     mode?: SessionForkRequest["mode"]; anchorMode?: SessionForkRequest["anchor_mode"];
+    quick?: true;
   },
   workspaceId: string,
 ): Promise<SessionForkSourcePoint> {
@@ -290,6 +291,7 @@ export async function getSessionForkSourcePoint(
   if (selection.sourceViewRevision !== undefined) query.set("source_view_revision", String(selection.sourceViewRevision));
   if (selection.mode) query.set("mode", selection.mode);
   if (selection.anchorMode) query.set("anchor_mode", selection.anchorMode);
+  if (selection.quick) query.set("quick", "true");
   return unwrapApiData(await requestJson<APIResponse<SessionForkSourcePoint>>(
     port,
     `/api/v1/sessions/${encodeURIComponent(sessionId)}/fork-source-point?${query}`,

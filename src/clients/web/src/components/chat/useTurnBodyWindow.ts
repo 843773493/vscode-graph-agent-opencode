@@ -4,16 +4,15 @@ import type { ChatTranscriptItem } from "./transcriptItems";
 import type { ExecutionItemReference } from "../../state/session/internalExecutionHistory";
 
 /** 复用虚拟列表实际挂载范围和测量高度，正文释放不折叠历史滚动空间。 */
-export function useTurnBodyWindow({ items, scopeKey, retain, onError, onRendered }: {
+export function useTurnBodyWindow({ items, scopeKey, retain, onRendered }: {
   items: readonly ChatTranscriptItem[];
   scopeKey: string;
-  retain?: (turnIds: string[], executionItems?: ExecutionItemReference[]) => Promise<void>;
-  onError: (error: unknown) => void;
+  retain?: (turnIds: string[], executionItems?: ExecutionItemReference[]) => void;
   onRendered: () => void;
 }) {
   const heights = React.useMemo(() => new Map<string, number>(), [scopeKey]);
-  const latest = React.useRef({ items, retain, onError, onRendered });
-  latest.current = { items, retain, onError, onRendered };
+  const latest = React.useRef({ items, retain, onRendered });
+  latest.current = { items, retain, onRendered };
   const frame = React.useRef<number | null>(null);
   const previousWindow = React.useRef("");
   React.useEffect(() => {
@@ -48,7 +47,7 @@ export function useTurnBodyWindow({ items, scopeKey, retain, onError, onRendered
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
-      void latest.current.retain?.(ids, executionItems).catch(latest.current.onError);
+      latest.current.retain?.(ids, executionItems);
     });
   }, [heights]);
   return { heights, itemsRendered };

@@ -1,9 +1,8 @@
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { errorMessage } from "../../utils/errorMessage";
-import { OverlayRootContext } from "./OverlayRootContext";
+import ModalDialog from "./ModalDialog";
 
 interface WarmActionDialogProps {
   open: boolean;
@@ -40,7 +39,6 @@ export default function WarmActionDialog({
   onClose,
   onConfirm,
 }: WarmActionDialogProps) {
-  const overlayRoot = useContext(OverlayRootContext);
   const [value, setValue] = useState(initialValue);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,19 +53,6 @@ export default function WarmActionDialog({
     setSubmitting(false);
     setError(null);
   }, [initialValue, open]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !pending) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, open, pending]);
 
   if (!open) {
     return null;
@@ -92,24 +77,13 @@ export default function WarmActionDialog({
     }
   };
 
-  return createPortal(
-    <div
-      className="workspace-dialog-backdrop"
-      role="presentation"
-      onPointerDown={() => {
-        if (!pending) {
-          onClose();
-        }
-      }}
+  return (
+    <ModalDialog
+      className={`workspace-dialog workspace-action-dialog${inputMultiline ? " workspace-action-dialog-multiline" : ""}`}
+      labelledBy={titleId} initialFocus=".workspace-dialog-wide :is(input, textarea)"
+      dismissOnBackdrop busy={pending} onClose={onClose}
     >
       <form
-        className={`workspace-dialog workspace-action-dialog${
-          inputMultiline ? " workspace-action-dialog-multiline" : ""
-        }`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onPointerDown={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -134,7 +108,6 @@ export default function WarmActionDialog({
               <span>{inputLabel}</span>
               {inputMultiline ? (
                 <textarea
-                  autoFocus
                   value={value}
                   disabled={pending}
                   maxLength={inputMaxLength}
@@ -146,7 +119,6 @@ export default function WarmActionDialog({
                 />
               ) : (
                 <input
-                  autoFocus
                   value={value}
                   disabled={pending}
                   maxLength={inputMaxLength}
@@ -172,7 +144,6 @@ export default function WarmActionDialog({
           </button>
         </footer>
       </form>
-    </div>,
-    overlayRoot ?? document.body,
+    </ModalDialog>
   );
 }

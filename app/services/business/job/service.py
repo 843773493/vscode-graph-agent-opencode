@@ -574,11 +574,12 @@ class JobService:
         session_id: str,
         operation: Callable[[], Awaitable[T]],
         *,
+        thread_id: str | None = None,
         require_open_admission: bool = True,
     ) -> T:
         """登记会话存储窗口；外部新准入检查 admission，既有工作恢复可显式跳过。"""
         async with self._session_preparation(
-            session_id, require_open_admission=require_open_admission,
+            session_id, thread_id=thread_id, require_open_admission=require_open_admission,
         ):
             return await operation()
 
@@ -639,8 +640,9 @@ class JobService:
                 return False
         return True
 
-    def assert_session_control_open(self, session_id: str) -> None:
-        if self._control_closed(session_id):
+    def assert_session_control_open(self, session_id: str, thread_id: str | None = None) -> None:
+        """同一事件循环内，调用方核对后同步提交，或进入受停止排空保护的准备。"""
+        if self._control_closed(session_id, thread_id):
             raise SessionDeletionPendingError(f"会话停止或删除中，拒绝新业务操作: {session_id}")
 
     async def run_session_control_operation(

@@ -1085,6 +1085,7 @@ def _build_app_container(
     )
     session_subagent_service = SessionSubagentService(
         thread_creation_factory=thread_creation_factory,
+        jobs=job_service,
         initial_execution_binder=thread_initial_execution_service.binder,
         bind_owner=thread_initial_execution_service.bind_owner,
         context_forks=session_context_fork_service,

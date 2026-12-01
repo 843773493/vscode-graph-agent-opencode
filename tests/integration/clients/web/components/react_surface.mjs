@@ -5,17 +5,18 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../../harness/js/run-context.mjs";
+import { configureChromiumTemporaryDirectory } from "../workspace_files/chromium-temporary-directory.mjs";
 
 const file = fileURLToPath(import.meta.url);
 const scope = await TestRunContext.fromTestFile(file).prepare();
 const runtime = scope.runtimeDir;
-for (const name of ["TMPDIR", "TMP", "TEMP"]) process.env[name] = runtime;
 const observations = { classification: "Integration: 真实 ReactSurface 组件宿主，文件根与授权为显式 HTTP 替身，无 Gateway 或业务后端", errors: [], requests: [], apiRequests: [] };
 let page;
 let failure;
 const { createServer } = await import(pathToFileURL(join(scope.projectRoot, "src/clients/web/node_modules/vite/dist/node/index.js")).href);
 
 try {
+  scope.addCleanup("ReactSurface Chromium 临时目录", await configureChromiumTemporaryDirectory(runtime));
   const vite = await createServer({
     configFile: false, root: dirname(file), cacheDir: join(runtime, "vite-cache"), logLevel: "error",
     plugins: [{ name: "react-surface-text-styles", enforce: "pre", async resolveId(id, importer) {
@@ -96,6 +97,71 @@ try {
     assert.deepEqual(colors, Array.from({ length: 6 }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
     observations.resourceTabs.push({ tab, colors });
   }
+  const tabs = first.getByRole("tablist");
+  const files = tabs.getByRole("tab", { name: "文件", exact: true });
+  const changes = tabs.getByRole("tab", { name: "更改", exact: true });
+  const viewport = page.viewportSize();
+  await expect(files.locator(".button-label")).toBeHidden();
+  await first.evaluate(node => { node.style.width = "540px"; });
+  await expect(files.locator(".button-label")).toBeVisible();
+  await changes.dragTo(files);
+  await expect(tabs.getByRole("tab").first()).toHaveAccessibleName("更改");
+  await files.click();
+  await expect(files).toHaveAttribute("aria-selected", "true");
+  assert.deepEqual(page.viewportSize(), viewport);
+  await first.evaluate(node => { node.style.width = ""; });
+  await expect(files.locator(".button-label")).toBeHidden();
+
+  const group = first.locator(".button-group-flush");
+  const middle = group.getByRole("button", { name: "乙", exact: true });
+  await middle.hover();
+  const hint = first.getByRole("tooltip");
+  await expect(hint).toHaveText("打开乙操作");
+  await hint.hover();
+  await expect(hint).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(hint).toBeHidden();
+  for (const label of ["甲", "乙", "丙"]) {
+    const button = group.getByRole("button", { name: label, exact: true });
+    await button.click();
+    await expect(first.getByLabel("first 活动操作")).toHaveText(label);
+  }
+  await group.getByRole("button", { name: "甲", exact: true }).press("Tab");
+  await expect(middle).toBeFocused();
+  await expect(hint).toHaveText("打开乙操作");
+  await expect(middle).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Escape");
+  await expect(hint).toBeHidden();
+  const seams = await group.getByRole("button").evaluateAll(nodes => nodes.map(node => {
+    const border = getComputedStyle(node, "::after");
+    return [border.borderLeftWidth, border.borderRightWidth, border.borderImageSource];
+  }));
+  assert.deepEqual(seams.map(pair => pair.slice(0, 2)), [["2px", "0px"], ["0px", "0px"], ["0px", "2px"]]);
+  assert(seams.every(border => border[2].includes("gradient")));
+
+  const openModal = first.getByRole("button", { name: "first 打开对话框" });
+  await openModal.click();
+  const dialog = first.getByRole("dialog", { name: "first 测试对话框" });
+  await openModal.evaluate(button => button.focus());
+  await expect(openModal).not.toBeFocused();
+  const menuTrigger = dialog.getByRole("button", { name: "打开选择列表" });
+  await menuTrigger.click();
+  const option = dialog.getByRole("option", { name: "一个选项" });
+  await expect(option).toBeFocused();
+  const bounds = await dialog.getByTestId("dialog-scroll-boundary").boundingBox();
+  const optionBounds = await option.boundingBox();
+  assert(optionBounds.y + optionBounds.height / 2 > bounds.y + bounds.height);
+  assert(await option.evaluate(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return node.contains(node.getRootNode().elementFromPoint(x + width / 2, y + height / 2));
+  }), "对话框中的选择列表须越过触发器滚动边界并可操作");
+  await page.keyboard.press("Escape");
+  await expect(option).toBeHidden();
+  await expect(menuTrigger).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(openModal).toBeFocused();
+  observations.sharedControls = { splitWidth: true, tooltipPointerAndKeyboard: true, seams, modalFocusRestored: true, modalScrollBoundary: true };
   await first.getByRole("button", { name: "first 浮层", exact: true }).click();
   await expect(first.locator(".react-session-overlays").getByRole("note")).toHaveText("first 的浮层");
   await expect(second.getByRole("note")).toHaveCount(0);

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
+from typing import Literal
 
 from app.domain.itemized.hashing import sha256_jcs
 
@@ -48,27 +49,30 @@ def validate_block_order(connection: sqlite3.Connection) -> None:
         raise RuntimeError(f"context view 成员块为空或逻辑坐标顺序冲突: {invalid[0]}/{invalid[1]}")
 
 
-def store_block(connection: sqlite3.Connection, members: list[Member]) -> int:
+def store_block(
+    connection: sqlite3.Connection, members: list[Member], *,
+    database: Literal["main", "frozen"] = "main",
+) -> int:
     """只存不可变有序块；view 级唯一性由发布入口整体检查。"""
     if not connection.in_transaction:
         raise RuntimeError("view members 写入必须位于原事务内")
     key = sha256_jcs([list(row) for row in members])
     existing = connection.execute(
-        "SELECT block_id FROM context_membership_blocks WHERE content_hash=?", (key,),
+        f"SELECT block_id FROM {database}.context_membership_blocks WHERE content_hash=?", (key,),
     ).fetchone()
     if existing is not None:
         stored = [tuple(row) for row in connection.execute(
-            f"SELECT {COLUMNS} FROM context_membership_items WHERE block_id=? ORDER BY member_index",
+            f"SELECT {COLUMNS} FROM {database}.context_membership_items WHERE block_id=? ORDER BY member_index",
             (existing[0],),
         )]
         if stored != members:
             raise ValueError(f"source-mismatch: view member block 同版本异内容: {key}")
         return existing[0]
     block = connection.execute(
-        "INSERT INTO context_membership_blocks(content_hash) VALUES (?)", (key,),
+        f"INSERT INTO {database}.context_membership_blocks(content_hash) VALUES (?)", (key,),
     ).lastrowid
     connection.executemany(
-        f"INSERT INTO context_membership_items(block_id,member_index,{COLUMNS}) VALUES (?,?,?,?,?,?,?,?)",
+        f"INSERT INTO {database}.context_membership_items(block_id,member_index,{COLUMNS}) VALUES (?,?,?,?,?,?,?,?)",
         ((block, index, *row) for index, row in enumerate(members)),
     )
     return block

@@ -432,12 +432,24 @@ def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str
         for theme in plugin.contributes.themes:
             images = ([theme.background.image] if theme.background else [])
             images += [image for surface in theme.surfaces.values() for image in surface.ornament.values()]
-            for image in images:
-                if _declared_file(image, available, f"主题图片: {theme.id}") is None:
-                    raise ValueError(f"主题图片文件不存在: {theme.id}: {image}")
-                image_format, _, _ = validate_ui_image(read_file(image))
+            image_slices: dict[str, list[tuple[str, int]]] = {image: [] for image in images}
+            for field, texture in theme.button_textures():
+                image_slices.setdefault(texture.path, []).append((field, texture.slice))
+            for image, declarations in image_slices.items():
+                label = f"主题 {theme.id} 纹理 {declarations[0][0]}.path" if declarations else f"主题图片 {theme.id}"
+                if _declared_file(image, available, label) is None:
+                    raise ValueError(f"{label} 指定的文件不存在: {image}")
+                try:
+                    image_format, _, _, dimensions = validate_ui_image(read_file(image))
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"{label} 无法读取 {image}: {error}") from error
                 if PurePosixPath(image).suffix.lower() not in SUPPORTED_EXTENSIONS[image_format]:
-                    raise ValueError(f"主题图片扩展名与图片格式不符: {theme.id}")
+                    raise ValueError(f"{label} 的扩展名与图片格式不符: {image}")
+                if declarations and image_format not in {"PNG", "WEBP"}:
+                    raise ValueError(f"{label} 须引用 PNG 或 WebP: {image}")
+                for field, slice_size in declarations:
+                    if 2 * slice_size >= min(dimensions):
+                        raise ValueError(f"主题 {theme.id} 的 {field}.slice 须小于图片宽高的一半: {image}")
         if plugin.runtime is not None:
             entrypoint = plugin.entrypoint
             if entrypoint is None or _declared_file(entrypoint[0], available, f"插件入口: {plugin.id}") is None:

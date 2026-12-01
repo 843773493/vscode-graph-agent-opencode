@@ -133,7 +133,8 @@ export async function renderFolderMenu(folderMenu: {
         resourceDialog={null}
         setResourceDialog={() => undefined}
         explorer={explorer}
-        onCreateSessionInFolder={async () => undefined}
+        canCreateInSessionFolder
+        onCreateCatalogSession={() => undefined}
         onSessionFolderDeleted={async () => undefined}
         onStatusChange={(message) => statuses.push(message)}
         onClearError={() => undefined}

@@ -10,25 +10,57 @@ import codiconStyle from '../../node_modules/@vscode/codicons/dist/codicon.css?t
 /** 每个编辑器实例拥有自己的 React 根和浮层，业务样式不会进入原版工作台。 */
 export class ReactSurface {
   private readonly root: Root;
-  private readonly overlay = document.createElement('div');
-  private readonly host = document.createElement('div');
+  private readonly overlay: HTMLElement;
+  private readonly host: HTMLElement;
+  private readonly sheets = new WeakMap<Document, CSSStyleSheet>();
 
-  constructor(container: HTMLElement, styles: readonly string[], private readonly onDiagnostic?: (message: string) => void) {
+  constructor(container: HTMLElement, private readonly styles: readonly string[], private readonly onDiagnostic?: (message: string) => void) {
+    const document = container.ownerDocument;
+    this.host = document.createElement('div');
+    this.overlay = document.createElement('div');
     this.host.className = 'boxteam-react-surface';
     this.host.style.cssText = 'display:block;position:relative;min-width:0;height:100%';
     // 上游工作台根节点会取消 wheel 默认行为；React 产品区域使用浏览器原生滚动。
     this.host.addEventListener('wheel', event => event.stopPropagation(), { passive: true });
     const shadow = this.host.attachShadow({ mode: 'open' });
-    const sheet = new CSSStyleSheet();
-    // 字体由原版工作台注册；ShadowRoot 仅复用图标类，避免重载相对字体 URL。
-    sheet.replaceSync([themeStyle.replaceAll(':root', ':host'), baseStyle, codiconStyle.slice(codiconStyle.indexOf('.codicon')), ...styles].join('\n'));
-    shadow.adoptedStyleSheets = [sheet];
     const mount = document.createElement('div');
     mount.className = 'react-session-content';
     this.overlay.className = 'react-session-overlays';
     shadow.append(mount, this.overlay);
-    container.replaceChildren(this.host);
+    this.attach(container);
     this.root = createRoot(mount);
+  }
+
+  private style(shadow: ShadowRoot): void {
+    const document = shadow.ownerDocument;
+    let sheet = this.sheets.get(document);
+    if (!sheet) {
+      sheet = new document.defaultView!.CSSStyleSheet();
+      // 构造样式表归所属文档。字体由工作台注册，ShadowRoot 只复用图标类。
+      sheet.replaceSync([themeStyle.replaceAll(':root', ':host'), baseStyle,
+        codiconStyle.slice(codiconStyle.indexOf('.codicon')), ...this.styles].join('\n'));
+      this.sheets.set(document, sheet);
+    }
+    shadow.adoptedStyleSheets = [sheet];
+  }
+
+  attach(container: HTMLElement): void {
+    container.replaceChildren(this.host);
+    this.style(this.host.shadowRoot!);
+  }
+
+  portalMount(container: HTMLElement): HTMLElement {
+    const document = container.ownerDocument;
+    const host = document.createElement('div');
+    host.style.height = '100%';
+    host.addEventListener('wheel', event => event.stopPropagation(), { passive: true });
+    const shadow = host.attachShadow({ mode: 'open' });
+    const mount = document.createElement('div');
+    mount.className = 'react-session-content';
+    shadow.append(mount);
+    container.replaceChildren(host);
+    this.style(shadow);
+    return mount;
   }
 
   render(children: ReactNode): void {

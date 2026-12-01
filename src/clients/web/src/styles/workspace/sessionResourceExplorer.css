@@ -144,41 +144,9 @@
   cursor: pointer;
 }
 
-.session-resource-row-action {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  place-items: center;
-  border: 0;
-  border-radius: 4px;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.session-resource-row:hover > .session-resource-row-action,
-.session-resource-row:focus-within > .session-resource-row-action,
-.session-resource-row-action[aria-busy="true"] {
-  opacity: 1;
-}
-
-.session-resource-row-action:hover {
-  background: var(--vscode-toolbar-hoverBackground, var(--bt-hover-background));
-}
-
-.session-resource-main-action:focus-visible,
-.session-resource-row-action:focus-visible {
+.session-resource-main-action:focus-visible {
   outline: 1px solid var(--bt-focus-border);
   outline-offset: -1px;
-}
-
-@media (hover: none) {
-  .session-resource-row-action {
-    opacity: 1;
-  }
 }
 
 .session-resource-opening-icon {
@@ -202,7 +170,7 @@
 }
 
 .session-resource-pending-state {
-  color: var(--vscode-descriptionForeground, #888);
+  color: var(--bt-text-muted, #888);
   font-size: var(--bt-font-size-small);
   white-space: nowrap;
 }
@@ -262,29 +230,22 @@
   color: var(--bt-status-danger);
 }
 
-.session-resource-workspace-status {
-  display: inline-flex;
+.session-resource-workspace-meta {
   min-width: 0;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 4px;
-  margin-left: 5px;
-  color: var(--bt-status-danger);
+  max-width: 50%;
+  margin-inline-start: 4px;
+  color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
+  font-weight: normal;
   line-height: var(--bt-line-height-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.session-resource-workspace-status i {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.session-resource-workspace-status.removing {
-  color: var(--bt-text-muted);
+.session-resource-create:disabled {
+  color: var(--bt-text-disabled);
+  cursor: default;
 }
 
 .session-resource-error-card {

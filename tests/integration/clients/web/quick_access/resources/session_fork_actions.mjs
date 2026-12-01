@@ -47,7 +47,8 @@ try {
     pendingReceipts.push((async () => {
       const response = await request.response(), body = await response.json();
       record.receipt = { status: response.status(), requestId: body.request_id,
-        header: response.headers()['x-request-id'], data: body.data };
+        header: response.headers()['x-request-id'], data: body.data, finishedAtMs: performance.now(),
+        elapsedMs: request.timing().responseEnd };
       if (/\/fork-source-point$/.test(record.path)) result.sourcePointReceipts.push(record);
     })().catch(cause => receiptErrors.push(String(cause))));
   });
@@ -280,11 +281,36 @@ try {
   await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
 
+  result.phase = 'quick-child-session';
+  const sourcePane = page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"]`);
+  const sourceMessage = '为 Session fork 验收创建真实来源消息。';
+  await sourcePane.locator('.chat-user-bubble').filter({ hasText: sourceMessage }).click({ button: 'right' });
+  const confirmedAt = performance.now();
+  await page.getByRole('menuitem', { name: '分支为子会话', exact: true }).click();
+  await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
+  const childSession = forkWrites()[0].receipt.data;
+  expect(childSession.creation_kind).toBe('new_session_main');
+  expect(childSession.session.session_id).not.toBe(beta.session_id);
+  expect(childSession.session.parent_session_id).toBe(beta.session_id);
+  const childSessionPane = page.locator(`section.boxteam-thread[data-session-id="${childSession.session.session_id}"][data-thread-id="${childSession.thread_id}"]`);
+  await expect(childSessionPane.getByTestId('composer-input')).toBeEditable();
+  result.quickForkTiming = {
+    confirmedToPublishedMs: forkWrites()[0].receipt.finishedAtMs - confirmedAt,
+    publishedToEditableComposerMs: performance.now() - forkWrites()[0].receipt.finishedAtMs,
+    preflight: forkReads()[0]?.receipt,
+  };
+  expect(result.quickForkTiming.confirmedToPublishedMs).toBeLessThanOrEqual(60_000);
+  expect(result.quickForkTiming.publishedToEditableComposerMs).toBeLessThanOrEqual(2_000);
+  await expect(childSessionPane).toContainText(sourceMessage);
+  await expect(childSessionPane).not.toContainText('用于分支验收的来源消息。');
+  await expect(dialog).toBeHidden();
+  result.quickChildSessionId = childSession.session.session_id;
+
   await Promise.all(pendingReceipts);
   expect(receiptErrors).toEqual([]);
   expect(result.sourcePointReceipts.every(item => item.receipt?.status === 200
     && item.receipt.requestId === item.receipt.header)).toBe(true);
-  expect(result.forkWrites).toHaveLength(2);
+  expect(result.forkWrites).toHaveLength(3);
   expect(result.messageWrites).toHaveLength(1);
   expect(result.messageWrites[0].phase).toBe('create-history');
   expect(result.pageErrors).toEqual([]);

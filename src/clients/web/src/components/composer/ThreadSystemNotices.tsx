@@ -3,6 +3,7 @@ import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 
 /** 当前编辑器把历史失败交给同一会话状态栏呈现。 */
 export const ThreadSystemNoticeContext = createContext<((notice: ThreadSystemNotice) => void) | null>(null);
@@ -11,7 +12,15 @@ const failureTitles = {
   submission: "thread.status.sendBlocked",
   execution: "chat.status.turnFailed",
   "execution-control": "thread.status.executionControlFailed",
+  navigation: "thread.status.navigationFailed",
 } as const;
+
+function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
+  const menu = useChatItemMenu(() => [copyItemAction(notice.diagnostic ?? notice.message)], notice.kind === "navigation");
+  return <p title={notice.message || undefined} {...menu}>
+    {notice.message ? failureSummary(notice.message) : t("chat.status.noDetails")}
+  </p>;
+}
 
 export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onPickModel, onInspectContext, onRefreshExecution }: {
   notices: readonly ThreadSystemNotice[];
@@ -57,7 +66,7 @@ export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onP
               <dt>{t("thread.status.compactionLimit")}</dt><dd>{t("thread.status.tokens", formatNumber(Math.ceil(available * budget.apply_fraction)))}</dd></div> : null}
           </dl>
           <p>{t("thread.status.modelRequestBlocked")}</p>
-        </> : <p title={notice.message || undefined}>{notice.message ? failureSummary(notice.message) : t("chat.status.noDetails")}</p>}
+        </> : <NoticeMessage notice={notice} />}
         {(hasBudget && (onPickModel || onInspectContext) || location && onLocate || refresh) ? <div className="thread-system-notice-actions">
           {hasBudget && onInspectContext ? <button type="button" onClick={onInspectContext}>
             {t("thread.status.inspectContext")}</button> : null}

@@ -29,7 +29,20 @@
   background: transparent !important;
   backdrop-filter: none;
 }
-/* 编辑器内容保留锐利壁纸；只沿原浮动间距为外侧间隙着色，不改变 Grid 或 Sash 的尺寸。 */
+/* 工作台留白透出壁纸，编辑器正文由各自的渲染器绘制。 */
+.monaco-workbench.boxteam-theme-background .part.editor {
+  background-color: transparent !important;
+}
+.monaco-workbench.boxteam-theme-background .part.editor .editor-container:has(> .editor-instance > .boxteam-thread) {
+  background-color: var(--vscode-editorPane-background, var(--vscode-editor-background)) !important;
+}
+.monaco-workbench.boxteam-theme-background .editor-group-watermark .watermark-box {
+  background: var(--bt-reading-background);
+  border-radius: var(--bt-control-radius-medium, 6px);
+}
+.monaco-workbench.boxteam-theme-background .editor-group-watermark .watermark-entry {
+  color: var(--bt-reading-foreground);
+}
 .monaco-workbench.boxteam-theme-background.floating-panels .part.editor {
   box-shadow: 0 0 0 var(--modern-ui-floating-card-margin) var(--vscode-modernUI-shellBackground);
 }

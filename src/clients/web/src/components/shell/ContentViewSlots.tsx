@@ -52,7 +52,6 @@ interface ContentViewSlotsProps extends Pick<
   | "onLoadTurnDetails"
   | "onRetainTurnBodies"
   | "onLoadAgentStateMessageRawContent"
-  | "onRetryHistory"
   | "onOpenChanges"
   | "onReplayTurn"
   | "onOpenAttachment"
@@ -60,6 +59,7 @@ interface ContentViewSlotsProps extends Pick<
   | "onOpenChildReport"
   | "onViewStateChange"
   | "onViewStateRestoreStatus"
+  | "onNavigationNoticeChange"
   | "messageNavigation"
   | "onCloseMessageNavigation"
   | "onViewportReady"
@@ -189,7 +189,6 @@ export default function ContentViewSlots({
   onLoadTurnDetails,
   onRetainTurnBodies,
   onLoadAgentStateMessageRawContent,
-  onRetryHistory,
   onOpenChanges,
   onReplayTurn,
   onOpenAttachment,
@@ -197,6 +196,7 @@ export default function ContentViewSlots({
   onOpenChildReport,
   onViewStateChange,
   onViewStateRestoreStatus,
+  onNavigationNoticeChange,
 }: ContentViewSlotsProps) {
   if (error) {
     return (
@@ -292,6 +292,8 @@ export default function ContentViewSlots({
           loadingNewerMessages={activeTurnTimeline?.loadingAfter ?? false}
           historyLoading={hasActiveSession && (
             !activeTurnTimeline || activeTurnTimeline.phase === "bootstrapping"
+              && activeTurnTimeline.orderedTurnIds.length === 0
+              && activeTurnTimeline.internalExecutions.length === 0
           )}
           projectionState={activeTurnTimeline?.projectionState ?? "ready"}
           historyError={activeTurnTimeline?.error ?? null}
@@ -305,7 +307,6 @@ export default function ContentViewSlots({
           onLoadTurnDetails={onLoadTurnDetails}
           onRetainTurnBodies={onRetainTurnBodies}
           onLoadAgentStateMessageRawContent={onLoadAgentStateMessageRawContent}
-          onRetryHistory={onRetryHistory}
           sessionChangeSummary={activeSessionChangeHint}
           sessionChangesLoading={changesHintLoading}
           onOpenChanges={onOpenChanges}
@@ -320,6 +321,7 @@ export default function ContentViewSlots({
           }
           onViewStateChange={onViewStateChange}
           onViewStateRestoreStatus={onViewStateRestoreStatus}
+          onNavigationNoticeChange={onNavigationNoticeChange}
         />
       </ContentViewSlot>
     </>

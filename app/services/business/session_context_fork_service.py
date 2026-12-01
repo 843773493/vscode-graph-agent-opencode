@@ -240,49 +240,42 @@ class SessionContextForkService:
         turn_id: str | None = None, item_id: str | None = None,
         source_view_id: str | None = None, source_view_revision: int | None = None,
         mode: SessionForkMode = "view_prefix_fork", anchor_mode: str = "inclusive",
+        quick: bool = False,
     ) -> SessionForkSourcePointDTO:
+        if quick and (mode != "view_prefix_fork" or anchor_mode != "inclusive" or (turn_id is None and item_id is None)):
+            raise ValueError("快捷分支必须从选中的历史消息开始")
         session = await self._session_service.get(session_id)
         if thread_id is None:
             thread_id = await self._session_service.resolve_main_thread(session_id)
         owner = self._checkpointer.forks.source.resolve_thread_owner(session_id, thread_id)
-        if mode != "view_prefix_fork" and (source_view_id is None) != (source_view_revision is None):
-            raise ValueError("来源必须同时携带 source view/revision")
-        if source_view_id is not None and turn_id is None and item_id is None:
-            point = await self._checkpointer.forks.source.preflight_fork(
-                source_session_id=session_id, source_owner=owner,
-                mode="full_rollout_copy" if mode == "view_prefix_fork" and item_id is None else mode,
-                source_view_id=source_view_id, source_view_revision=source_view_revision,
-                anchor_item_id=item_id if mode == "view_prefix_fork" else None,
-                anchor_mode="inclusive" if mode == "view_prefix_fork" and item_id is None else anchor_mode,
-            )
-        else:
-            point = await self._checkpointer.forks.source.freeze_display_point(
-                source_session_id=session_id, source_owner=owner, turn_id=turn_id, item_id=item_id,
-                source_view_id=source_view_id, source_view_revision=source_view_revision,
-                mode=mode, anchor_mode=anchor_mode,
-            )
+        source_uri = thread_resource_uri(session.workspace_id, session_id, thread_id)
+        point, resources, anchor_kind, anchor_preview = await self._checkpointer.forks.source.read_display_point(
+            source_session_id=session_id, source_owner=owner, source_uri=source_uri, turn_id=turn_id, item_id=item_id,
+            source_view_id=source_view_id, source_view_revision=source_view_revision,
+            mode=mode, anchor_mode=anchor_mode, quick=quick,
+        )
         if point.source_view_id is None or point.source_view_revision is None:
             raise RuntimeError("fork source point 缺少真实 view/revision")
-        resources = await self._checkpointer.forks.source.project_display_resources(
-            source_session_id=session_id, source_owner=owner, mode=mode, anchor_mode=anchor_mode,
-            source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
-            anchor_item_id=point.anchor_item_id,
-            source_uri=thread_resource_uri(session.workspace_id, session_id, thread_id),
-        ) if mode != "view_prefix_fork" or point.anchor_item_id is not None else ()
-        anchor_kind, anchor_preview = (
-            self._checkpointer.forks.source.describe_anchor(owner, point.anchor_item_id)
-            if point.anchor_item_id is not None else (None, None)
-        )
+        main_container_uri = workspace_session_inventory_uri(session.workspace_id)
+        if quick:
+            catalog = self._session_service.path_resolver.catalog_store
+            parent_id = catalog.get_node(session_id).parent_node_id
+            if parent_id is not None:
+                parent = catalog.get_node(parent_id)
+                main_container_uri = resource_display_uri(
+                    scope="workspace", scope_id=session.workspace_id, kind=parent.kind,
+                    tail_segments=(parent.node_id,),
+                )
         return SessionForkSourcePointDTO(
-            source_uri=thread_resource_uri(session.workspace_id, session_id, thread_id),
+            source_uri=source_uri,
             source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
             anchor_item_id=point.anchor_item_id, child_container_uri=session.uri,
-            main_container_uri=workspace_session_inventory_uri(session.workspace_id),
+            main_container_uri=main_container_uri,
             title=f"{session.title}（上下文分支）", goal_available=await self._goals.get(session_id) is not None,
             source_agent_id=(await self._session_service.thread_selection(session_id, thread_id)).agent_id,
-            resources=list(resources), resource_mode=mode, resource_anchor_mode=anchor_mode,
+            resources=list(resources), resource_mode=mode, resource_anchor_mode=point.anchor_mode,
             anchor_kind=anchor_kind, anchor_preview=anchor_preview,
-            live_resources=[WorkspaceResourceDTO.from_owner(snapshot)
+            live_resources=[] if quick else [WorkspaceResourceDTO.from_owner(snapshot)
                             for owner in (self._terminal_owner, self._browser_owner)
                             for snapshot in await owner.list_resources()],
         )

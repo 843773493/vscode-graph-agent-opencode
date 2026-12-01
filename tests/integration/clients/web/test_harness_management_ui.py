@@ -76,7 +76,7 @@ async def test_management_sidebar_and_native_editors(mcp_plugin_case: McpPluginC
     assert observed["approvalRequests"] == []
     assert [write["workspace_id"] for write in observed["writes"]] == [case.workspace_id, case.workspace_id]
     assert observed["welcomeManagement"] == {
-        "entries": ["boxteam.manageProviders", "boxteam.manageAgents", "boxteam.manageGateway"],
+        "entries": ["模型与 Provider", "Agent", "Gateway"],
         "noSession": True,
         "activeWorkspacePreserved": True,
         "owner": {"gatewayId": case.gateway_id, "workspaceId": case.workspace_id},

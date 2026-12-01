@@ -20,6 +20,7 @@ from app.core.job_event_bus import EventType
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store import ThreadExecutionIntent
 from app.core.session_control_store.contracts import ThreadSelection
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
@@ -105,6 +106,11 @@ class ThreadInitialExecutionService:
             self._sessions.assert_new_work(intent.session_id, intent.thread_id)
         except SessionArchiveConflictError:
             return False
+        # Worker 持 Session 写准入，同步完成 eligibility、claim 和 seed 提交。
+        try:
+            self._jobs.assert_session_control_open(intent.session_id, intent.thread_id)
+        except SessionDeletionPendingError:
+            return False
         return True
 
     async def bind_owner(self, session_id: str) -> None:
@@ -120,7 +126,7 @@ class ThreadInitialExecutionService:
                         worker.stop()
                     intents = control.list_initial_execution_intents()
             for intent in intents:
-                # 本轮可绑定项均已结算。归档中的 pending 由原停止操作终结。
+                # 归档时由停止操作结算 pending，临时关闭时保留原 intent 供恢复。
                 if intent.initial_state == "idle" or intent.state != "bound":
                     continue
                 target = InitialExecutionBindingTarget(intent=intent, execution_binding_id=intent.execution_binding_id, job_id=intent.job_id)

@@ -264,6 +264,9 @@ class RuntimeSourceDispatcher:
                 resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
             )) as control:
                 existing = control.find_lease_by_operation(intent.admission_idempotency_key)
+                reference = None if existing is None else existing.recovery_ref
+                if reference is not None and reference.startswith(_CONTEXT_RECOVERY_REF):
+                    raise RuntimeError("runtime source preimage 冲突：同一幂等键已用于仅发布上下文")
                 original_wakeup = None if existing is None else self._saver.runtime_wakeup_for_admission(
                     session_id, thread_id, intent.admission_idempotency_key,
                 )
@@ -277,7 +280,6 @@ class RuntimeSourceDispatcher:
                     )
                     frozen = [intent.execution_id, selection.agent_id, selection.model_plan_id]
                 else:
-                    reference = existing.recovery_ref
                     if reference is None or not reference.startswith(_WAKEUP_RECOVERY_REF):
                         raise RuntimeError("runtime wakeup lease 缺少冻结选择")
                     frozen = json.loads(reference.removeprefix(_WAKEUP_RECOVERY_REF))
@@ -285,6 +287,9 @@ class RuntimeSourceDispatcher:
                 if execution_id != intent.execution_id:
                     raise RuntimeError("runtime wakeup lease 与冻结执行身份不一致")
                 message_metadata = {**message.metadata, "boxteam_model_plan_id": model}
+                if original_wakeup is None:
+                    # 模型选择可以等待；从这里到 source 与队列落盘均同步执行。
+                    self._jobs.assert_session_control_open(session_id, thread_id)
                 lease = control.create_or_get_lease(
                     operation_kind="context_control",
                     operation_identity=intent.admission_idempotency_key,

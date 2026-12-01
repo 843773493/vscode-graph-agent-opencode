@@ -1,8 +1,7 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
-import { useCallback, useContext, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useState } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
-import { OverlayRootContext } from "../../overlays/OverlayRootContext";
+import ModalDialog from "../../overlays/ModalDialog";
 import { createGatewayDeviceConnection, listGatewayDeviceAccessAddresses } from "../../../gatewayApi";
 import type { CreatedGatewayDeviceConnection, GatewayDeviceAccessAddress } from "../../../types/backend";
 import { copyTextToClipboard } from "../../../utils/clipboard";
@@ -28,7 +27,6 @@ function connectionInfoText(result: CreatedGatewayDeviceConnection): string {
 }
 
 export default function GatewayConnectionDialog({ open, apiPort, onClose, onDeviceConnectionsChanged }: GatewayConnectionDialogProps) {
-  const overlayRoot = useContext(OverlayRootContext);
   const [page, setPage] = useState<'external-device' | 'device-info'>('external-device');
   const [deviceName, setDeviceName] = useState(() => t('gateway.connection.defaultDeviceName'));
   const [gatewayUrl, setGatewayUrl] = useState('');
@@ -108,9 +106,8 @@ export default function GatewayConnectionDialog({ open, apiPort, onClose, onDevi
     })(),
   );
 
-  return createPortal(<div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget && !submitting) onClose(); }}>
-    <section className="modal gateway-connection-dialog" role="dialog" aria-modal="true" aria-labelledby="gateway-device-dialog-title"
-      onKeyDown={event => { if (event.key === 'Escape' && !submitting) { event.stopPropagation(); onClose(); } }}>
+  return <ModalDialog className="gateway-connection-dialog" labelledBy="gateway-device-dialog-title"
+    initialFocus="input" busy={submitting} onClose={onClose} dismissOnBackdrop>
       <header className="modal-header"><h2 id="gateway-device-dialog-title">{t('gateway.inbound.addDevice')}</h2>
         <button type="button" disabled={submitting} onClick={onClose} aria-label={t('gateway.connection.cancel')}><span className="codicon codicon-close" /></button></header>
       <div className="modal-body">
@@ -119,7 +116,7 @@ export default function GatewayConnectionDialog({ open, apiPort, onClose, onDevi
             <div className="gateway-device-form">
               <label>
                 <span>{t("gateway.connection.deviceName")}</span>
-                <input autoFocus value={deviceName} onChange={(event) => setDeviceName(event.target.value)} disabled={submitting} />
+                <input value={deviceName} onChange={(event) => setDeviceName(event.target.value)} disabled={submitting} />
               </label>
               <fieldset className="gateway-device-addresses">
                 <legend>{t("gateway.connection.deviceAccessAddresses")}</legend>
@@ -161,6 +158,5 @@ export default function GatewayConnectionDialog({ open, apiPort, onClose, onDevi
             </div>
           ) : null}
       </div>
-    </section>
-  </div>, overlayRoot ?? document.body);
+  </ModalDialog>;
 }

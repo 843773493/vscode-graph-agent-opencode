@@ -9,6 +9,7 @@ const run = await TestRunContext.fromTestFile('tests/integration/clients/web/qui
 const workbench = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'runtime-actions.mjs');
 await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/resources/runtime_actions.fixture.mjs')],
   outfile: bundle, bundle: true, format: 'esm', platform: 'browser', target: 'es2024', tsconfig: join(workbench, 'tsconfig.jsonc'),
+  loader: { '.svg': 'dataurl' },
   plugins: [buildSourcePlugin(workbench, sourceTransform(workbench, { commit: pinnedUpstreamCommit }, []))], logLevel: 'silent' });
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
   return new URL(request.url).pathname === '/' ? new Response('<!doctype html><title>资源动作合同</title>')
@@ -168,7 +169,7 @@ test('资源picker二级取消返回原范围，零写入', async () => {
 });
 test('资源picker退出主列表后的动作选择仍拒绝Gateway离开后切回，零写入或旧列表重开', async () => {
   const result = await exercise('action-gateway-returned');
-  expect(result.errors).toEqual(['Error: 访问凭据已改变，请重新选择资源']);
+  expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
   expect(writes(result)).toEqual([]); expect(result.shows).toEqual([]); expect(result.sourceCalls).toEqual([]);
 });
 for (const mode of ['identity', 'delete-cancel', 'illegal-attach', 'source-mismatch']) test(`${mode}在副作用前拒绝或取消`, async () => {

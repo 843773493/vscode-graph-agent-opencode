@@ -78,14 +78,17 @@ async function start() {
     contents.on('will-navigate', restrictNavigation);
     contents.on('will-redirect', restrictNavigation);
     contents.setWindowOpenHandler(({ url }) => {
-      if (['https:', 'http:'].includes(new URL(url).protocol)) {
+      // 扩展工作台窗口从 about:blank 继承 opener 的同源文档，由工作台在其中挂载编辑器。
+      if ((url === 'about:blank' && navigationOrigin === origin) || ['https:', 'http:'].includes(new URL(url).protocol)) {
         return { action: 'allow', overrideBrowserWindowOptions: { webPreferences, icon } };
       }
       console.error(`拒绝不受支持的窗口协议：${new URL(url).protocol}`);
       return { action: 'deny' };
     });
     contents.on('will-attach-webview', event => event.preventDefault());
-    contents.on('did-create-window', (child, details) => attachWindow(child, new URL(details.url).origin));
+    contents.on('did-create-window', (child, details) => {
+      attachWindow(child, details.url === 'about:blank' ? navigationOrigin : new URL(details.url).origin);
+    });
     contents.on('render-process-gone', (_event, details) => {
       console.error('Electron renderer 退出', details);
       app.exit(1);

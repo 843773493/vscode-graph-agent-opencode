@@ -223,8 +223,45 @@ class PluginThemeSurface(_message.Message):
     ornament: _containers.ScalarMap[str, str]
     def __init__(self, radius: _Optional[int] = ..., blur: _Optional[int] = ..., border_width: _Optional[int] = ..., border_color: _Optional[str] = ..., shadow: _Optional[str] = ..., tint: _Optional[_Union[PluginThemeTint, _Mapping]] = ..., saturation: _Optional[int] = ..., fade: _Optional[str] = ..., ornament: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
+class PluginThemeButtonTexture(_message.Message):
+    __slots__ = ("mode", "path", "slice")
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    SLICE_FIELD_NUMBER: _ClassVar[int]
+    mode: str
+    path: str
+    slice: int
+    def __init__(self, mode: _Optional[str] = ..., path: _Optional[str] = ..., slice: _Optional[int] = ...) -> None: ...
+
+class PluginThemeButtonStyle(_message.Message):
+    __slots__ = ("border_texture",)
+    BORDER_TEXTURE_FIELD_NUMBER: _ClassVar[int]
+    border_texture: PluginThemeButtonTexture
+    def __init__(self, border_texture: _Optional[_Union[PluginThemeButtonTexture, _Mapping]] = ...) -> None: ...
+
+class PluginThemeButton(_message.Message):
+    __slots__ = ("default", "slots")
+    class SlotsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: PluginThemeButtonStyle
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[PluginThemeButtonStyle, _Mapping]] = ...) -> None: ...
+    DEFAULT_FIELD_NUMBER: _ClassVar[int]
+    SLOTS_FIELD_NUMBER: _ClassVar[int]
+    default: PluginThemeButtonStyle
+    slots: _containers.MessageMap[str, PluginThemeButtonStyle]
+    def __init__(self, default: _Optional[_Union[PluginThemeButtonStyle, _Mapping]] = ..., slots: _Optional[_Mapping[str, PluginThemeButtonStyle]] = ...) -> None: ...
+
+class PluginThemeControls(_message.Message):
+    __slots__ = ("button",)
+    BUTTON_FIELD_NUMBER: _ClassVar[int]
+    button: PluginThemeButton
+    def __init__(self, button: _Optional[_Union[PluginThemeButton, _Mapping]] = ...) -> None: ...
+
 class PluginThemeContribution(_message.Message):
-    __slots__ = ("id", "name", "colors", "background", "surfaces")
+    __slots__ = ("id", "name", "colors", "background", "surfaces", "controls")
     class ColorsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -244,12 +281,14 @@ class PluginThemeContribution(_message.Message):
     COLORS_FIELD_NUMBER: _ClassVar[int]
     BACKGROUND_FIELD_NUMBER: _ClassVar[int]
     SURFACES_FIELD_NUMBER: _ClassVar[int]
+    CONTROLS_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     colors: _containers.ScalarMap[str, str]
     background: PluginThemeBackground
     surfaces: _containers.MessageMap[str, PluginThemeSurface]
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., colors: _Optional[_Mapping[str, str]] = ..., background: _Optional[_Union[PluginThemeBackground, _Mapping]] = ..., surfaces: _Optional[_Mapping[str, PluginThemeSurface]] = ...) -> None: ...
+    controls: PluginThemeControls
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., colors: _Optional[_Mapping[str, str]] = ..., background: _Optional[_Union[PluginThemeBackground, _Mapping]] = ..., surfaces: _Optional[_Mapping[str, PluginThemeSurface]] = ..., controls: _Optional[_Union[PluginThemeControls, _Mapping]] = ...) -> None: ...
 
 class PluginContributions(_message.Message):
     __slots__ = ("commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes")

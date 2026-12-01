@@ -128,7 +128,7 @@ export async function runtimeActionContract(mode) {
     }
     throw new Error(`非预期资源请求：${method} ${path}`);
   });
-  const quick = { quickAccess: { show: (value, options) => shows.push({ value, options }), async pick(value, options) {
+  const quick = { onShow: Event.None, quickAccess: { show: (value, options) => shows.push({ value, options }), async pick(value, options) {
     threadSelections.push({ value, options });
     if (mode === 'attach-selection-cancel') return undefined;
     if (mode === 'attach-selection-identity') {

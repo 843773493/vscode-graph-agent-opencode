@@ -23,6 +23,7 @@ workspace/  (所有文件直接位于本目录；测试与被测实现按缩进�
 │   └── useWorkspaceResources.test.tsx
 ├── useTerminalFrameObservation.ts        iframe 可见订阅转接宿主统一实时入口
 │   └── useTerminalFrameObservation.test.tsx
+├── useResourceAppearance.ts              附着文档就绪及外观交付，按宿主文档接收更新
 ├── resourceActions.ts                    运行资源管理的临时动作句柄及唯一写入结算
 └── useWorkspaceInformationClipboard.ts            工作区信息复制
 ```

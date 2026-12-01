@@ -85,7 +85,8 @@ try {
   result.phase = 'wait-navigation';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator(`button[data-session-id="${session.session_id}"]`)).toContainText('Trace 原文定位验收');
+  await expect(page.getByRole('button', { name: '查看会话 Trace 原文定位验收', exact: true })
+    .and(page.locator(`button[data-session-id="${session.session_id}"]`))).toBeAttached();
   expect(await page.locator(`section.boxteam-thread[data-thread-id="${child}"]`).count()).toBe(0);
   result.phase = 'choose-category';
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });

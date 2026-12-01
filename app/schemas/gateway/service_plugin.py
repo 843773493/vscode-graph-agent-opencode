@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
+from importlib.resources import files
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
 import boxteam_plugin_sdk.commands as _plugin_commands
 from boxteam_plugin_sdk.tool_ui import PluginServiceUi
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    model_validator,
+)
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
 
@@ -178,6 +188,53 @@ class PluginThemeSurface(_PluginValue):
         return self
 
 
+_BUTTON_THEME_SLOTS = frozenset(json.loads(files(__package__).joinpath("button_theme_slots.json").read_text(encoding="utf-8")).values())
+
+
+def _check_button_theme_slot(value: str) -> str:
+    if value not in _BUTTON_THEME_SLOTS:
+        raise ValueError(f"未知按钮主题位置: {value}")
+    return value
+
+
+def _optional_theme_field():
+    return Field(default=None, exclude_if=lambda value: value is None)
+
+
+def _require_declared_theme_value(value: object) -> object:
+    if value is None:
+        raise ValueError("省略字段以继承，不能显式填写 null")
+    return value
+
+
+class PluginThemeTextureNone(_PluginValue):
+    mode: Literal["none"]
+
+
+class PluginThemeTextureImage(_PluginValue):
+    mode: Literal["image"]
+    path: str = Field(min_length=1)
+    slice: int = Field(gt=0, le=2_147_483_647)
+
+
+PluginThemeTexture = Annotated[PluginThemeTextureNone | PluginThemeTextureImage, Field(discriminator="mode")]
+
+
+class PluginThemeButtonStyle(_PluginValue):
+    border_texture: Annotated[PluginThemeTexture | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+
+
+class PluginThemeButton(_PluginValue):
+    default: Annotated[PluginThemeButtonStyle | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+    slots: dict[Annotated[str, AfterValidator(_check_button_theme_slot)], PluginThemeButtonStyle] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+
+
+class PluginThemeControls(_PluginValue):
+    button: Annotated[PluginThemeButton | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+
+
 class PluginThemeContribution(_PluginValue):
     """纯配置主题；颜色交原 Workbench，图片只引用包内资产。"""
 
@@ -186,6 +243,16 @@ class PluginThemeContribution(_PluginValue):
     colors: dict[str, str] = Field(default_factory=dict)
     background: PluginThemeBackground | None = None
     surfaces: dict[Literal["dialog", "chatBubble", "composer", "sidebar", "chrome"], PluginThemeSurface] = Field(default_factory=dict)
+    controls: Annotated[PluginThemeControls | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+
+    def button_textures(self) -> Iterator[tuple[str, PluginThemeTextureImage]]:
+        button = self.controls.button if self.controls else None
+        if button is None:
+            return
+        styles = {"default": button.default, **{f"slots.{slot}": style for slot, style in button.slots.items()}}
+        for position, style in styles.items():
+            if style and isinstance(style.border_texture, PluginThemeTextureImage):
+                yield f"controls.button.{position}.border_texture", style.border_texture
 
     @model_validator(mode="after")
     def valid_colors(self) -> PluginThemeContribution:

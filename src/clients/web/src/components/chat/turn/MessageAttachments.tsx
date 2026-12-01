@@ -1,8 +1,8 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import { createPortal } from "react-dom";
 import type { AttachmentRef } from "../../../types/backend";
+import ModalDialog from "../../overlays/ModalDialog";
 import { useMessageMediaSources } from "../../../hooks/media/useMessageMediaSources";
 import {
   buildMessageMediaItems,
@@ -59,37 +59,19 @@ function ImageViewer({
   );
   const source = sources.get(item.id);
 
-  React.useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      } else if (event.key === "ArrowLeft" && items.length > 1) {
-        setIndex((current) => (current - 1 + items.length) % items.length);
-        setScale(1);
-      } else if (event.key === "ArrowRight" && items.length > 1) {
-        setIndex((current) => (current + 1) % items.length);
-        setScale(1);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [items.length, onClose]);
-
-  React.useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, []);
-
-  return createPortal(
-    <div
+  return (
+    <ModalDialog
       className="message-media-viewer"
-      role="dialog"
-      aria-modal="true"
       aria-label={t("chat.media.view", item.name)}
-      onClick={onClose}
+      onClose={onClose}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+      onKeyDown={event => {
+        if (items.length < 2 || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+        event.preventDefault();
+        const step = event.key === "ArrowLeft" ? -1 : 1;
+        setIndex(current => (current + step + items.length) % items.length);
+        setScale(1);
+      }}
     >
       <header className="message-media-viewer-toolbar" onClick={(event) => event.stopPropagation()}>
         <div className="message-media-viewer-title">
@@ -138,8 +120,7 @@ function ImageViewer({
           <div className="message-media-load-error" role="alert">{t("chat.media.unavailable")}</div>
         )}
       </div>
-    </div>,
-    document.body,
+    </ModalDialog>
   );
 }
 

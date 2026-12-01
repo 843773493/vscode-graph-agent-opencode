@@ -1,8 +1,6 @@
 import { t } from "../../../../shared/core/i18n/index.js";
-import { useContext } from "react";
-import { OverlayRootContext } from "./OverlayRootContext";
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import ModalDialog from "./ModalDialog";
 
 interface SessionNameDialogProps {
   open: boolean;
@@ -27,7 +25,6 @@ export default function SessionNameDialog({
   onCancel,
   onSubmit,
 }: SessionNameDialogProps): React.ReactNode {
-  const overlayRoot = useContext(OverlayRootContext);
   const [draft, setDraft] = useState(initialValue);
   const [localError, setLocalError] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -40,26 +37,8 @@ export default function SessionNameDialog({
 
     setDraft(initialValue);
     setLocalError('');
-    window.setTimeout(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    }, 0);
+    inputRef.current?.select();
   }, [initialValue, open]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submitting) {
-        onCancel();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onCancel, open, submitting]);
 
   if (!open) {
     return null;
@@ -78,22 +57,12 @@ export default function SessionNameDialog({
     onSubmit(normalizedDraft);
   };
 
-  return createPortal(
-    <div
-      className="session-name-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={`${inputId}-title`}
-      onPointerDown={() => {
-        if (!submitting) {
-          onCancel();
-        }
-      }}
+  return (
+    <ModalDialog className="session-name-dialog" labelledBy={`${inputId}-title`}
+      initialFocus="input" dismissOnBackdrop busy={submitting} onClose={onCancel}
     >
       <form
-        className="session-name-dialog"
         onSubmit={handleSubmit}
-        onPointerDown={(event) => event.stopPropagation()}
       >
         <div className="session-name-header">
           <h2 id={`${inputId}-title`}>{title}</h2>
@@ -132,7 +101,6 @@ export default function SessionNameDialog({
           </button>
         </div>
       </form>
-    </div>,
-    overlayRoot ?? document.body,
+    </ModalDialog>
   );
 }

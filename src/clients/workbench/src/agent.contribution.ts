@@ -4,7 +4,7 @@ import actionTitles from '../../shared/core/i18n/actionTitles.en.json';
 import { SyncDescriptor } from '../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { Extensions as ViewExtensions, IViewsRegistry, IViewContainersRegistry, ViewContainerLocation } from '../upstream/src/vs/workbench/common/views.js';
 import { VIEW_CONTAINER } from '../upstream/src/vs/workbench/contrib/files/browser/explorerViewlet.js';
-import { SessionNavigation } from './sessionNavigation.js';
+import { ArchivedSessionsPane, SessionNavigation } from './sessionNavigation.js';
 import { ViewPaneContainer } from '../upstream/src/vs/workbench/browser/parts/views/viewPaneContainer.js';
 import { Codicon } from '../upstream/src/vs/base/common/codicons.js';
 import { WorkspacePanel } from './workspacePanel.js';
@@ -31,6 +31,10 @@ views.onViewsRegistered(events => { if (events.some(event => event.viewContainer
 views.registerViews([{
   id: 'boxteam.sessions', name: { value: t('workbench.view.sessions'), original: actionTitles['workbench.view.sessions'] }, ctorDescriptor: new SyncDescriptor(SessionNavigation),
   order: 0, canToggleVisibility: true, canMoveView: true, collapsed: false,
+}, {
+  id: 'boxteam.archivedSessions', name: { value: t('thread.archive.sessions'), original: actionTitles['thread.archive.sessions'] },
+  ctorDescriptor: new SyncDescriptor(ArchivedSessionsPane),
+  order: 1, canToggleVisibility: true, canMoveView: true, collapsed: true,
 }], VIEW_CONTAINER);
 
 const automation = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({

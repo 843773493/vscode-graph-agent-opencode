@@ -55,7 +55,8 @@ def test_goal_sidebar_through_real_workbench(goal_sidebar_gateway):
     }
     result = subprocess.run(
         ["node", "tests/e2e/clients/web/goal_sidebar.mjs"],
-        env=environment, capture_output=True, text=True, timeout=90, check=False,
+        # 该用户流程包括真实工作台冷启动、重载和 46 秒空闲观察。
+        env=environment, capture_output=True, text=True, timeout=120, check=False,
     )
     (artifacts / "browser.log").write_text(result.stdout + result.stderr)
     (artifacts / "browser-process.json").write_text(json.dumps({

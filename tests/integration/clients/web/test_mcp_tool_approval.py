@@ -27,7 +27,7 @@ from tests.integration.backend.agents.test_mcp_tool_approval import (
     product_case as product_case,  # noqa: PLC0414 - 同一产品进程装具
 )
 from tests.integration.backend.agents.test_mcp_tool_approval import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 当前文件正式隔离工作区
+    product_workspace as product_workspace,  # noqa: PLC0414 - 当前文件正式隔离工作区
 )
 from tests.support.api_helpers import create_session
 from tests.support.api_waiters import wait_for_job_done

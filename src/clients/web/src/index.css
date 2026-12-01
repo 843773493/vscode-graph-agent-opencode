@@ -249,37 +249,32 @@ body > #root {
   line-height: var(--bt-line-height-small);
 }
 
-.session-name-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: color-mix(in srgb, var(--bt-text-primary) 26%, transparent);
-}
-
 .session-name-dialog {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: min(380px, 100%);
+  width: min(380px, calc(100% - 40px));
   padding: 16px;
   border: var(--boxteam-theme-dialog-border-width, 1px) solid var(--boxteam-theme-dialog-border-color, var(--bt-panel-border));
   border-radius: var(--boxteam-theme-dialog-radius, var(--bt-radius-large));
   background: var(--bt-menu-background);
-  color: var(--bt-text-primary);
+  color: var(--bt-menu-foreground);
   box-shadow: var(--boxteam-theme-dialog-shadow, 0 22px 48px color-mix(in srgb, var(--bt-text-primary) 28%, transparent));
 }
 
+.session-name-dialog > form {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-height: 0;
+}
+
 .session-context-fork-dialog {
-  width: min(540px, 100%);
+  width: min(540px, calc(100% - 40px));
   max-height: calc(100dvh - 40px);
 }
 
-.session-context-fork-dialog > .session-name-header,
-.session-context-fork-dialog > .session-name-actions {
+.session-context-fork-dialog :is(.session-name-header, .session-name-actions) {
   flex-shrink: 0;
 }
 
@@ -381,7 +376,7 @@ body > #root {
 }
 
 .fork-destination-list button:hover {
-  background: var(--vscode-list-hoverBackground, var(--bt-hover-background));
+  background: var(--bt-hover-background);
 }
 
 .fork-footer-details {
@@ -408,14 +403,14 @@ body > #root {
   min-width: 0;
   height: 34px;
   padding-inline: 9px;
-  border: 1px solid var(--vscode-dropdown-border, var(--bt-panel-border));
+  border: 1px solid var(--bt-dropdown-border, var(--bt-panel-border));
   border-radius: var(--bt-radius-small);
-  background: var(--vscode-dropdown-background, var(--bt-surface-raised));
-  color: var(--vscode-dropdown-foreground, var(--bt-text-primary));
+  background: var(--bt-dropdown-background, var(--bt-surface-raised));
+  color: var(--bt-dropdown-foreground, var(--bt-text-primary));
 }
 
 .session-context-fork-body :is(select, summary, input[type="checkbox"]):focus-visible {
-  outline: 1px solid var(--vscode-focusBorder, var(--bt-accent));
+  outline: 1px solid var(--bt-focus-border, var(--bt-accent));
   outline-offset: -1px;
 }
 
@@ -1458,7 +1453,7 @@ body {
   width: 100%;
   min-height: 86px;
   margin-top: 0;
-  padding: var(--boxteam-theme-composer-ornament-clearance, 0px) 0 0;
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1466,6 +1461,9 @@ body {
 }
 
 .new-chat-input-area {
+  --bt-text-muted: var(--bt-chat-input-placeholder);
+  --bt-icon-foreground: var(--bt-chat-input-foreground);
+  --bt-text-primary: var(--bt-chat-input-foreground);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1483,7 +1481,7 @@ body {
 
 .composer-copy.sessions-chat-editor {
   flex: 1 1 auto;
-  padding: var(--boxteam-theme-composer-ornament-input-padding, 8px 10px 0);
+  padding: 8px 10px 0;
 }
 
 .composer textarea {
@@ -1503,7 +1501,7 @@ body {
   display: flex;
   align-items: center;
   min-height: 31px;
-  padding: var(--boxteam-theme-composer-ornament-toolbar-padding, 4px 6px 6px);
+  padding: 4px 6px 6px;
   gap: 4px;
 }
 

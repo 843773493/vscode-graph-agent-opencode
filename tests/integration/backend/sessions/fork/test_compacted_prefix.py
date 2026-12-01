@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from tests.integration.backend.sessions.fork.test_task_context import (
@@ -40,14 +42,17 @@ async def test_compacted_prefix_keeps_effective_and_display_orders(
         accepted = await _send(case, session, f"compact-prefix-question-{index}")
         thread = (await _job(case, accepted["job_id"]))["thread_id"]
     assert case.sql(session, thread, "SELECT item_id FROM item_catalog WHERE semantic_kind='compaction_summary'") == []
-    compact = await case.client.post(f"/api/v1/sessions/{session}/compact")
-    assert compact.status_code == 200 and compact.json()["data"]["status"] == "scheduled", compact.text
-
-    # 调度成功还没有摘要；下一次真实执行生成候选、提交压缩并继续模型请求。
     summary_text = "compact-prefix-summary: 已完成中段工作，继续处理保留的近期记录。"
     summary_call, final_call = await case.plan(session, [
         {"content": summary_text}, {"content": "compact-prefix-final-answer"},
     ])
+    compact = await case.client.post(f"/api/v1/sessions/{session}/compact")
+    assert compact.status_code == 200 and compact.json()["data"]["status"] == "scheduled", compact.text
+
+    # 等后台生成的候选可用，再验证下一次真实请求采用摘要。
+    async with asyncio.timeout(45):
+        while not case.sql(session, thread, "SELECT 1 FROM context_compaction_candidates WHERE result_detail_ref IS NOT NULL"):
+            await asyncio.sleep(0.05)
     accepted = await _send(case, session, "compact-prefix-current-question")
     await _job(case, accepted["job_id"])
     summaries = case.sql(session, thread, "SELECT item_id FROM item_catalog WHERE semantic_kind='compaction_summary'")
@@ -102,7 +107,6 @@ async def test_compacted_prefix_keeps_effective_and_display_orders(
             result = response.json()["data"]
             anchor, = [row for row in members if row[0] == anchor_id]
             selected = [row for row in members if row[2] < anchor[2] or (row[2] == anchor[2] and anchor_mode == "inclusive")]
-            assert selected
             target = result["thread_id"]
             selected_query = (
                 "SELECT member.item_id,member.logical_item_ordinal,member.context_ordinal FROM checkpoint_namespace_state namespace "

@@ -1,5 +1,4 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { errorMessage } from "../utils/errorMessage";
 
 export const APPEARANCE_SETTING = "boxteam.appearance";
 export const DEFAULT_THEME_BACKGROUND_OVERLAY = "linear-gradient(180deg, rgb(17 19 24 / 0.08) 0%, rgb(17 19 24 / 0.16) 54%, rgb(17 19 24 / 0.44) 100%)";
@@ -12,7 +11,6 @@ export interface AppearanceBackground {
   repeat: "no-repeat" | "repeat" | "repeat-x" | "repeat-y" | "space" | "round";
   overlay: string;
 }
-
 export const DEFAULT_BACKGROUND: AppearanceBackground = {
   image: "", position: "center", size: "cover", repeat: "no-repeat", overlay: DEFAULT_THEME_BACKGROUND_OVERLAY,
 };
@@ -32,15 +30,39 @@ export function readAppearanceBackground(value: unknown): AppearanceBackground {
   return background;
 }
 
-export function preloadThemeBackground(
+export interface ImageDimensions { width: number; height: number }
+
+/** 预载原 URL，保留浏览器原生跨域显示能力。取消同时停止等待读取和解码。 */
+export async function preloadThemeImage(
   url: string,
+  signal: AbortSignal,
   createImage: () => HTMLImageElement = () => new Image(),
-): Promise<void> {
-  if (!url) return Promise.resolve();
+): Promise<ImageDimensions> {
+  signal.throwIfAborted();
+  const image = createImage();
   return new Promise((resolve, reject) => {
-    const image = createImage();
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error(t('appearance.imageLoadFailed', url)));
+    const dispose = () => {
+      signal.removeEventListener('abort', abort);
+      image.onload = image.onerror = null;
+    };
+    const abort = () => {
+      dispose();
+      image.removeAttribute('src');
+      reject(signal.reason);
+    };
+    const fail = () => {
+      dispose();
+      reject(new Error(t('appearance.imageLoadFailed', url)));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    image.onload = () => {
+      void image.decode().then(() => {
+        dispose();
+        if (image.naturalWidth && image.naturalHeight) resolve({ width: image.naturalWidth, height: image.naturalHeight });
+        else fail();
+      }, fail);
+    };
+    image.onerror = fail;
     image.src = url;
   });
 }
@@ -51,22 +73,4 @@ export function applyBackground(background: AppearanceBackground, root: HTMLElem
     if (background.image) root.style.setProperty(`--bt-background-${key}`, background[key]);
     else root.style.removeProperty(`--bt-background-${key}`);
   }
-}
-
-/** 只发布当前配置的图片；配色和 color-scheme 始终由 Workbench 决定。 */
-export async function loadAndApplyBackground(
-  background: AppearanceBackground,
-  options: { root: HTMLElement; createImage?: () => HTMLImageElement; signal?: AbortSignal },
-): Promise<{ backgroundWarning: string | null }> {
-  options.signal?.throwIfAborted();
-  try {
-    await preloadThemeBackground(background.image, options.createImage);
-  } catch (error) {
-    options.signal?.throwIfAborted();
-    applyBackground({ ...background, image: "" }, options.root);
-    return { backgroundWarning: t('appearance.imageWarning', errorMessage(error)) };
-  }
-  options.signal?.throwIfAborted();
-  applyBackground(background, options.root);
-  return { backgroundWarning: null };
 }

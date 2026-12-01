@@ -203,7 +203,6 @@ from app.services.infrastructure.rollout_context.fork import (
     node_debug_materialization,
     retention_release,
     snapshot_copy,
-    source_snapshot,
 )
 from app.services.infrastructure.rollout_context.fork import transfer as fork_transfer
 from app.services.infrastructure.rollout_context.fork.source_capture import (
@@ -6963,6 +6962,7 @@ async def test_production_lifespan_recovers_unpublished_fork(
         ):
             storage.storage._connect(capture.source_thread_id, session_id=capture.source_session_id)
     # 新容器从同一 durable record 装配，实际 main lifespan 必须在 ready 前收敛。
+    await production_fork_container.summarization_compactor.close()
     production_fork_container.workspace_activity_service.store.close()
     production_fork_container.session_catalog.close()
     restarted = _build_owned_container(context.workspace, monkeypatch)
@@ -7053,6 +7053,7 @@ async def test_qualified_local_fork_lifespan_recovers_without_http_context(
         reset_current_request_id(request_token)
         reset_current_gateway_id(gateway_token)
 
+    await production_fork_container.summarization_compactor.close()
     production_fork_container.workspace_activity_service.store.close()
     production_fork_container.session_catalog.close()
     restarted = _build_owned_container(context.workspace, monkeypatch)
@@ -7344,18 +7345,13 @@ async def test_cancelled_source_copy_holds_read_lease_until_worker_finishes(
     release_worker, worker_finished = threading.Event(), threading.Event()
     writer_ready, release_writer = threading.Event(), threading.Event()
     loop = asyncio.get_running_loop()
-    original_ignore = source_snapshot._copy_ignore
-    original_capture = fork_source.capture_fork_rollout_snapshot
-
-    def pause_live_copy(directory: str, names: list[str]) -> set[str]:
-        if Path(directory) == source_root:
-            loop.call_soon_threadsafe(started.set)
-            if not release_worker.wait(timeout=10):
-                raise TimeoutError("测试未及时释放真实 source copy worker")
-        return original_ignore(directory, names)
+    original_capture = fork_source.capture_prefix_artifact
 
     def record_capture(*args, **kwargs):
+        loop.call_soon_threadsafe(started.set)
         try:
+            if not release_worker.wait(timeout=10):
+                raise TimeoutError("测试未及时释放前缀捕获 worker")
             return original_capture(*args, **kwargs)
         finally:
             worker_finished.set()
@@ -7366,8 +7362,7 @@ async def test_cancelled_source_copy_holds_read_lease_until_worker_finishes(
             assert worker_finished.is_set(), "worker 仍在读取 live source 时 writer 不得获准"
             assert release_writer.wait(timeout=10)
 
-    monkeypatch.setattr(source_snapshot, "_copy_ignore", pause_live_copy)
-    monkeypatch.setattr(fork_source, "capture_fork_rollout_snapshot", record_capture)
+    monkeypatch.setattr(fork_source, "capture_prefix_artifact", record_capture)
     operation = asyncio.create_task(context.forks.fork(request))
     probe = None
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -8002,6 +7997,46 @@ async def test_completed_turn_fork_excludes_later_internal_input_header(
 
 
 @pytest.mark.asyncio
+async def test_quick_fork_before_tool_group_uses_same_folder_and_excludes_tail(
+    fork_provider_prepare, production_fork_container: AppContainer,
+) -> None:
+    context = _production_fork_context(production_fork_container)
+    source, _ = await _seed_retry_tool_source(context, fork_provider_prepare)
+    catalog = production_fork_container.session_catalog_service
+    folder = await submit_catalog_intent(catalog, create_catalog_intent(catalog, "create_folder", name="原目录"))
+    assert folder.state == "committed" and folder.result_node_id
+    moved = await submit_catalog_intent(catalog, create_catalog_intent(
+        catalog, "move_node", target_node_id=source.session_id, parent_node_id=folder.result_node_id,
+    ))
+    assert moved.state == "committed"
+
+    thread = _main_thread_id(context, source.session_id)
+    call = next(item for item in context.saver._storage.storage.read_items(source.session_id, thread)
+                if item.semantic_kind == SemanticKind.TOOL_CALL)
+    original = context.saver.load_history(source.session_id, thread, TurnHistoryLoadRequest(direction="tail"))
+    selection = {
+        "session_id": source.session_id, "thread_id": thread, "item_id": call.item_id,
+        "source_view_id": original.source_view_id, "source_view_revision": original.source_view_revision,
+    }
+    with pytest.raises(ToolProtocolBoundaryConflict):
+        await context.forks.source_point(**selection)
+    point = await context.forks.source_point(**selection, quick=True)
+    assert point.resource_anchor_mode == "before"
+    result = await context.forks.fork(SessionForkRequest(
+        idempotency_key="quick-fork-before-tool", source_uri=point.source_uri,
+        source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
+        anchor_item_id=point.anchor_item_id, anchor_mode=point.resource_anchor_mode,
+        target_container_uri=point.main_container_uri, creation_kind="new_session_main",
+    ))
+    store = context.sessions.path_resolver.catalog_store
+    assert store.get_node(result.session.session_id).parent_node_id == folder.result_node_id
+    view = context.saver.load_history(result.session.session_id, result.thread_id, TurnHistoryLoadRequest(direction="tail"))
+    assert len(view.items) == 1
+    assert all(item.kind not in {"tool_call", "tool_result", "final_text"} for item in view.items[0].response_items)
+    assert context.saver.load_history(source.session_id, thread, TurnHistoryLoadRequest(direction="tail")) == original
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"])
 async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
     fork_provider_prepare,
@@ -8018,7 +8053,10 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
     target_owner = context.saver.forks.source.resolve_main_thread_owner(child.session_id)
     target_items = context.saver._storage.storage.read_items(child.session_id, target_owner.thread_id)
     assert len(target_items) == len(source_items)
-    with sqlite3.connect(_main_thread_node(context, child.session_id) / "rollout" / "index.sqlite") as connection:
+    with (
+        sqlite3.connect(_main_thread_node(context, child.session_id) / "rollout" / "index.sqlite") as connection,
+        sqlite3.connect(_main_thread_node(context, source.session_id) / "rollout" / "index.sqlite") as source_connection,
+    ):
         executions = connection.execute(
             "SELECT execution_id, turn_id, execution_origin, job_id, admission_idempotency_key, "
             "admission_payload_hash, resumed_from_execution_id, accepted_ingress_id FROM executions"
@@ -8071,13 +8109,13 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
             cursor, excluded = context.saver._storage.executions.execution_context_fence(
                 admission, connection=connection,
             )
+            source_cursor, source_excluded = context.saver._storage.executions.execution_context_fence(
+                admission, connection=source_connection,
+            )
+            assert (cursor, excluded) == (source_cursor, source_excluded)
             cursors[row[0]] = cursor.commit_id
-            assert cursor.commit_kind == ("execution_admission" if row is internal else "acceptance")
-            # internal 排除未来用户 Turn；同一用户 Turn 的 retry 复用 acceptance 冻结的 notice 排除集。
-            expected = ({item.item_id for item in target_items if item.turn_id == initial[1]}
-                        if row is internal else {"item-retry-notice"})
-            assert excluded == expected
-        assert cursors[internal[0]] < cursors[initial[0]] == cursors[retry[0]]
+            assert cursor.commit_kind == ("acceptance" if row is initial else "execution_admission")
+        assert cursors[internal[0]] < cursors[initial[0]] < cursors[retry[0]]
         root_commit = connection.execute(
             "SELECT commit_id FROM item_catalog WHERE item_id=(SELECT root_input_item_id FROM turn_records)",
         ).fetchone()[0]
@@ -9694,6 +9732,7 @@ async def test_production_lifespan_recovers_detached_fork_after_source_deletion(
         context.forks._creation_key(request.idempotency_key)
     )
     assert record.state == "preparing"
+    await production_fork_container.summarization_compactor.close()
     production_fork_container.workspace_activity_service.store.close()
     production_fork_container.session_catalog.close()
     restarted = _build_owned_container(context.workspace, monkeypatch)

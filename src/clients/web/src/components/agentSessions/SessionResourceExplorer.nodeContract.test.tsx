@@ -81,7 +81,7 @@ async function renderWithBranchItem(
         onActivateWorkspace={async () => undefined}
         onSetWorkspaceParent={async () => undefined}
         onRefreshWorkspaceSessions={async () => undefined}
-        onCreateSessionInFolder={async () => undefined}
+        onCreateCatalogSession={() => undefined}
         onSessionFolderDeleted={async () => undefined}
         catalogRefreshVersions={new Map()}
         onSelectSession={() => undefined}

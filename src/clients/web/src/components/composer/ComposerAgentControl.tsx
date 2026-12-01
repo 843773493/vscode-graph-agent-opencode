@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import type { Agent } from "../../types/backend";
 import { useChatHover } from "../chat/itemContextMenu";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
+import TooltipButton from "../overlays/TooltipButton";
 
 function AgentOption({ agent, selected, onSelect }: {
   agent: Agent;
@@ -67,11 +68,11 @@ export default function ComposerAgentControl({
       className="composer-agent-control"
       onKeyDown={onKeyDown}
     >
-      <button
+      <TooltipButton
         id="agentSelectButton"
         type="button"
-        className="composer-agent-button"
-        title={hint}
+        className="composer-agent-button button-with-icon"
+        tooltip={open ? undefined : hint}
         aria-label={hint}
         aria-busy={pending}
         aria-haspopup="dialog"
@@ -83,9 +84,9 @@ export default function ComposerAgentControl({
           className={`codicon codicon-${pending ? "loading codicon-modifier-spin" : invalid ? "warning composer-picker-warning" : "robot"} composer-picker-button-icon`}
           aria-hidden="true"
         />
-        <span className="composer-agent-label">{name ?? t("workbench.settings.agents")}</span>
+        <span className="composer-agent-label button-label">{name ?? t("workbench.settings.agents")}</span>
         <span className="codicon codicon-chevron-down composer-picker-chevron" aria-hidden="true" />
-      </button>
+      </TooltipButton>
       <AnchoredOverlay
         open={open}
         anchorRef={controlRef}

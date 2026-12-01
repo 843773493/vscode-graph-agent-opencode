@@ -67,7 +67,10 @@ def capture_files(tmp_path: Path) -> CaptureFiles:
 
 @pytest.fixture
 def frozen(capture_files: CaptureFiles) -> CaptureFiles:
-    item = capture_files
+    return seal_capture_files(capture_files)
+
+
+def seal_capture_files(item: CaptureFiles) -> CaptureFiles:
     marker = capture.publish_captured_snapshot(item.record, item.snapshot)
     return replace(item, record=replace(
         item.record, state="source_captured", marker_sha256=marker, snapshot_sha256=item.snapshot.snapshot_sha256,

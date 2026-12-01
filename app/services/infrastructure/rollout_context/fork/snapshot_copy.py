@@ -36,6 +36,7 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     HISTORY_NAMESPACE_SCHEMA_SQL,
+    ensure_fork_indexes,
 )
 
 if TYPE_CHECKING:
@@ -125,6 +126,7 @@ def prepare_target_snapshot(
         connection.execute("PRAGMA journal_mode=DELETE")
         connection.execute(HISTORY_NAMESPACE_SCHEMA_SQL)
         connection.execute("BEGIN IMMEDIATE")
+        ensure_fork_indexes(connection)
         # 队列/claim 属于当前执行控制，不能随历史复制到目标。
         connection.execute("DELETE FROM user_questions")
         connection.execute("UPDATE user_question_state SET revision=0 WHERE singleton_id=1")
@@ -145,12 +147,12 @@ def prepare_target_snapshot(
             source_uri=parsed.display_uri, source_rollout_id=source_rollout_id,
             source_snapshot_sha256=snapshot.snapshot_sha256,
         ))
-        if prefix:
+        if prefix and not snapshot.rollout.selected_prefix:
             select_view_prefix(
                 storage, connection, stage=stage, source_view_id=source_view_id,
                 anchor_item_id=anchor_item_id, anchor_mode=anchor_mode,
                 source_view_revision=source_view_revision,
-                source_checkpoint_id=source_checkpoint_id,
+                source_checkpoint_id=source_checkpoint_id, checkpoint_ns=checkpoint_ns,
             )
         # 候选记录属于来源 Thread 的任务，已采用记录也不能成为目标的任务。
         # 历史摘要、provenance 与封存正文仍由各自不可变引用保留。
@@ -204,13 +206,18 @@ def prepare_target_snapshot(
                 target_thread_id=target_thread_id, checkpoint_ns=checkpoint_ns,
                 view_id=requested_view, staging_connection=connection,
             )
-            if target_checkpoint_id is not None:
+            if snapshot.rollout.selected_prefix:
+                connection.execute("DROP TABLE fork_selected_items")
+                connection.execute("DROP TABLE fork_visible_messages")
+            elif target_checkpoint_id is not None:
                 connection.execute(
                     "INSERT INTO fork_selected_checkpoints(checkpoint_id) VALUES (?)",
                     (target_checkpoint_id,),
                 )
-            prune_view_prefix(connection, stage=stage)
-        collect_unreferenced_content(connection)
+            if not snapshot.rollout.selected_prefix:
+                prune_view_prefix(connection, stage=stage)
+        if not snapshot.rollout.selected_prefix:
+            collect_unreferenced_content(connection)
         connection.commit()
     _fsync_tree(stage)
     return requested_view

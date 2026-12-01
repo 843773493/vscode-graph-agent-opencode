@@ -20,6 +20,7 @@ from app.schemas.internal_v2.session import SessionForkRequest, SessionForkResul
 FORK_TRANSFER_CHUNK_BYTES = 64 * 1024
 FORK_TRANSFER_FILE_BATCH = 128
 FORK_TRANSFER_INLINE_BYTES = 512 * 1024
+FORK_OWNER_RESPONSE_TIMEOUT_SECONDS = 60.0
 ForkTransferAction = Literal["intent", "capture", "files", "chunk", "release", "create"]
 ForkExportReleaseState = Literal["committed", "aborted"]
 
@@ -76,6 +77,10 @@ class SessionForkTransferRequest(BaseModel):
     offset: int = Field(default=0, ge=0, description="分块起点，单位 bytes；相对 file_name 冻结文件")
     generation_origin: SessionGenerationOriginDTO | None = None
     release_state: ForkExportReleaseState | None = None
+
+    @property
+    def waits_for_owner(self) -> bool:
+        return self.action in {"capture", "create"}
 
     @model_validator(mode="after")
     def validate_scope(self) -> SessionForkTransferRequest:

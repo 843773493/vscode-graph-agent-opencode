@@ -839,6 +839,7 @@ async def get_fork_source_point(
     source_view_revision: int | None = Query(default=None, ge=0),
     mode: SessionForkMode = Query(default="view_prefix_fork"),
     anchor_mode: Literal["inclusive", "before"] = Query(default="inclusive"),
+    quick: Annotated[bool, Query()] = False,
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
     fork_service: SessionContextForkService = Depends(get_session_context_fork_service),
@@ -847,7 +848,7 @@ async def get_fork_source_point(
         result = await fork_service.source_point(
             session_id=session_id, thread_id=thread_id, turn_id=turn_id, item_id=item_id,
             source_view_id=source_view_id, source_view_revision=source_view_revision,
-            mode=mode, anchor_mode=anchor_mode,
+            mode=mode, anchor_mode=anchor_mode, quick=quick,
         )
     except ToolProtocolBoundaryConflict as error:
         raise HTTPException(status_code=409, detail={"code": error.code, "message": str(error)}) from error

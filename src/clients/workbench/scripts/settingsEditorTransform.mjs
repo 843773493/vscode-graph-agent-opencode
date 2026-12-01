@@ -219,6 +219,15 @@ export class SettingsEditor2 extends EditorPane {`);
 \t}\n\n\toverride setOptions`);
     contents = replaceOnce(contents, '\tprivate _setOptions(options: ISettingsEditorOptions): void {', `\tprivate _setOptions(options: ISettingsEditorOptions): void {
     const definition = options as ISettingsEditorOptions & DefinitionEditorOptions;
+    if (definition.settingsCategory === 'client' && this.targetSettingsContext.target) {
+      const input = this.input;
+      void this.settingsNavigation.openCategory('client').then(() => {
+        if (this.input === input && this.settingsNavigation.selected === 'client' && !this.targetSettingsContext.target) {
+          this._setOptions({ ...options, target: ConfigurationTarget.USER_LOCAL });
+        }
+      }).catch(error => { if (!isCancellationError(error)) this.notificationService.error(error); });
+      return;
+    }
     const restored = (options.viewState ?? (options.query === undefined && this.input
       ? this.editorMemento.loadEditorState(this.group, this.input) : undefined)) as DefinitionEditorOptions | undefined;
     const restoredCategory = settingsCategory('boxteam.settings.category.' + restored?.settingsCategory)?.id;

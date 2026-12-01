@@ -150,7 +150,9 @@ export class ServicePluginPackagesView extends ViewPane {
       { ariaLabel: t('plugins.managementGateway'), useCustomDrawn: true });
     this.workspaceSelector = new ManagementTargetSelect(undefined, workspaceAction, [], 0, this.contextView, defaultSelectBoxStyles,
       { ariaLabel: t('plugins.managementWorkspace'), useCustomDrawn: true });
-    this.scopeSelector = new ManagementTargetSelect(undefined, scopeAction, [], 0, this.contextView, defaultSelectBoxStyles,
+    const scopeOptions = pluginScopes.map(scope => ({ text: t(scope === 'workspace' ? 'plugins.scopeWorkspace'
+      : scope === 'gateway' ? 'plugins.scopeGateway' : 'plugins.scopeDefaults') }));
+    this.scopeSelector = new ManagementTargetSelect(undefined, scopeAction, scopeOptions, pluginScopes.indexOf(this.scope), this.contextView, defaultSelectBoxStyles,
       { ariaLabel: t('plugins.managementScope'), useCustomDrawn: true });
     const toolbar = this._register(new ActionBar(this.controls, { focusOnlyEnabledItems: true,
       actionViewItemProvider: action => action === gatewayAction ? this.gatewaySelector : action === workspaceAction ? this.workspaceSelector
@@ -312,8 +314,7 @@ export class ServicePluginPackagesView extends ViewPane {
     this.gatewayTargets = targets;
     const target = managementGateway('extensions');
     const gatewaySelect = this.gatewaySelector!, workspaceSelect = this.workspaceSelector!;
-    this.scopeSelector!.setOptions(pluginScopes.map(scope => ({ text: t(scope === 'workspace' ? 'plugins.scopeWorkspace'
-      : scope === 'gateway' ? 'plugins.scopeGateway' : 'plugins.scopeDefaults') })), pluginScopes.indexOf(this.scope));
+    this.scopeSelector!.select(pluginScopes.indexOf(this.scope));
     gatewaySelect.setOptions(targets.map(item => ({ text: managementTargetDisplayName(item) })),
       targets.findIndex(item => item.gateway_id === target.gateway_id && item.gateway_connection_id === target.gateway_connection_id));
     const workspaces = workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === target.gateway_id);

@@ -93,6 +93,7 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
   const batches: string[][] = [];
   const refreshes: string[] = [];
   let pageRevision = 1;
+  let bodyUnavailable = false;
   const execution = { execution_id: "execution-window", job_id: "execution-job", session_id: SESSION_ID,
     thread_id: THREAD_ID, status: "completed", created_at: "2026-07-28T00:00:00Z", updated_at: "2026-07-28T00:00:01Z",
     display_items: Array.from({ length: 6 }, (_, index) => ({ kind: "generated_session_result", text: `report-${index}`,
@@ -110,6 +111,7 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
       expect(request.execution_id).toBe(execution.execution_id);
       expect(request.cursor).toBeUndefined();
       batches.push(ids);
+      if (bodyUnavailable) return Response.json({ detail: "execution 正文暂时不可读" }, { status: 500 });
       if (request.source_view_revision !== pageRevision) {
         return Response.json({ detail: { code: "stale_turn_cursor", session_id: SESSION_ID,
           cursor_epoch: 1, current_epoch: 1, message: "视图已改变" } }, {status: 409});
@@ -154,6 +156,12 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
     expect(refreshed.beforeCursor).toBe("frozen-older");
     expect(refreshed.error).toBeNull();
     expect(refreshed.internalExecutions[0].display_items.map(part => part.text)).toEqual(execution.display_items.map(part => part.text));
+    await act(async () => { await history.retainTurnBodies([], []); });
+    bodyUnavailable = true;
+    await act(async () => { await history.retainTurnBodies([], window); });
+    expect(getTimeline()?.error).toContain("execution 正文暂时不可读");
+    expect(getTimeline()?.phase).toBe("ready");
+    expect(getTimeline()?.beforeCursor).toBe("frozen-older");
   } finally { act(() => renderer?.unmount()); }
 });
 

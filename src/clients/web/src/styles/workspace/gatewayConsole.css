@@ -798,15 +798,16 @@
   cursor: pointer;
 }
 
-.gateway-workspace-menu-content button:hover:not(:disabled) {
+.gateway-workspace-menu-content button:is(:hover, :focus-visible):not(:disabled) {
   background: var(--bt-menu-selection-background);
+  color: var(--bt-menu-selection-foreground);
 }
 
 .gateway-workspace-menu-content button:disabled {
   opacity: 0.42;
 }
 
-.gateway-workspace-menu-content button.danger {
+.gateway-workspace-menu-content button.danger:not(:hover, :focus-visible) {
   color: var(--bt-status-danger);
 }
 

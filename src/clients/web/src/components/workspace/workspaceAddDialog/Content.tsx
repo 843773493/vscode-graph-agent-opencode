@@ -1,14 +1,12 @@
 import {
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { createPortal } from "react-dom";
-import { OverlayRootContext } from "../../overlays/OverlayRootContext";
+import ModalDialog from "../../overlays/ModalDialog";
 import { t } from "../../../../../shared/core/i18n/index.js";
 
 import type { WorkspaceAddDialogProps } from "../WorkspaceAddDialog";
@@ -37,7 +35,6 @@ export default function WorkspaceAddDialogContent({
   onOpenConnectionManager,
   onAdd,
 }: WorkspaceAddDialogProps) {
-  const overlayRoot = useContext(OverlayRootContext);
   const choices = useMemo(() => buildWorkspaceAddGatewayChoices(workspaces), [workspaces]);
   const showGatewaySearch = choices.length > 4;
   const [selectedGatewayKey, setSelectedGatewayKey] = useState<string | null>(null);
@@ -128,17 +125,6 @@ export default function WorkspaceAddDialogContent({
     }
   }, [open, showGatewaySearch]);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || submitting) return;
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [onClose, open, submitting]);
-
   const filteredGateways = useMemo(() => {
     const normalizedQuery = gatewayQuery.trim().toLocaleLowerCase();
     return choices.filter((choice) =>
@@ -227,20 +213,9 @@ export default function WorkspaceAddDialogContent({
 
   if (!open) return null;
 
-  return createPortal(
-    <div
-      className="workspace-add-overlay"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onClose();
-      }}
-    >
-      <section
-        className="workspace-add-panel workspace-add-two-level"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="workspace-add-title"
-      >
+  return (
+    <ModalDialog className="workspace-add-panel workspace-add-two-level" labelledBy="workspace-add-title"
+      busy={submitting} onClose={onClose} dismissOnBackdrop>
         <header className="workspace-add-header">
           <div className="workspace-add-dialog-heading">
             {selectedGateway ? (
@@ -494,8 +469,6 @@ export default function WorkspaceAddDialogContent({
             </button>
           </footer>
         )}
-      </section>
-    </div>,
-    overlayRoot ?? document.body,
+    </ModalDialog>
   );
 }

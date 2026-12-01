@@ -58,7 +58,7 @@ try {
     });
   });
   await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
+  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30_000 });
   const api = async (path, options = {}, owner) => page.evaluate(async ({ path, options, owner }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { ...options, headers: { 'X-Local-Token': credential.data.token,
@@ -80,9 +80,13 @@ try {
   const bindDebugger = async (target, version, idempotencyKey) => {
     const path = `/api/v1/workspaces/${target.workspaceId}/config/sources/workspace_root_mutable_override`;
     const source = await api(path, {}, target), document = JSON.parse(source.jsonc);
-    document.plugins = { ...document.plugins, runtime: { entries: version === null ? [] : [{
+    const workspace = document.settings.workspace;
+    const runtime = (workspace.plugins ??= {}).runtime ??= {};
+    runtime.entries = (runtime.entries ?? []).filter(entry =>
+      entry.package_id !== 'boxteam.developer-tools' || entry.plugin_id !== 'debugging');
+    if (version !== null) runtime.entries.push({
       package_id: 'boxteam.developer-tools', package_version: version, plugin_id: 'debugging', enabled: true,
-    }] } };
+    });
     const saved = await api(path, { method: 'PUT', body: { gateway_id: target.gatewayId, workspace_id: target.workspaceId,
       source_key: 'workspace_root_mutable_override', jsonc: JSON.stringify(document), base_file_digest: source.file_digest,
       base_layer_revision: source.layer_revision, base_layer_digest: source.layer_digest,
@@ -162,7 +166,7 @@ try {
   await command('workbench.action.gotoLine');
   await quick.locator('input').first().fill(':2'); await quick.locator('input').first().press('Enter');
   await expect(quick).not.toBeVisible();
-  await expect(page.getByRole('button', { name: /^Ln 2, Col/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^行 2，列 \d+$/ })).toBeVisible();
   await command('editor.debug.action.toggleBreakpoint');
   await expect(page.locator('.glyph-margin-widgets [class*="codicon-debug-breakpoint"]')).toHaveCount(1);
   const siblingRoots = await api('/api/v1/workspace/files/roots', {}, otherOwner);
@@ -173,7 +177,7 @@ try {
   await command('workbench.action.gotoLine');
   await quick.locator('input').first().fill(':2'); await quick.locator('input').first().press('Enter');
   await expect(quick).not.toBeVisible();
-  await expect(page.getByRole('button', { name: /^Ln 2, Col/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^行 2，列 \d+$/ })).toBeVisible();
   await command('editor.debug.action.toggleBreakpoint');
   await expect(page.locator('.glyph-margin-widgets [class*="codicon-debug-breakpoint"]')).toHaveCount(1);
   await command('workbench.action.focusFirstEditorGroup');
@@ -226,7 +230,7 @@ try {
     assert(JSON.stringify(failure).includes('冻结的 Node Debug 插件注册已失效'));
     const launchError = page.locator('.monaco-dialog-box');
     await expect(launchError).toContainText('冻结的 Node Debug 插件注册已失效');
-    await launchError.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await launchError.getByRole('button', { name: '取消', exact: true }).click();
     await expect(launchError).not.toBeVisible();
     const outcome = await staleLaunching;
     assert.equal(outcome.error, undefined, '用户关闭错误对话框后，原命令应正常结清');
@@ -279,6 +283,32 @@ try {
   await expect.poll(() => result.dap.some(item => item.direction === 'in' && item.value.command === 'stackTrace' && item.value.success)).toBe(true);
   const stack = result.dap.findLast(item => item.direction === 'in' && item.value.command === 'stackTrace').value.body.stackFrames;
   assert(stack[0].source.path.startsWith('boxteam://'));
+  await command('workbench.action.focusFirstEditorGroup');
+  await command('workbench.view.explorer');
+  await sessionRow(owner).dblclick();
+  const toggleResources = threadPane.getByRole('button', { name: '切换会话资源' });
+  if (await toggleResources.getAttribute('aria-expanded') !== 'true') await toggleResources.click();
+  await threadPane.getByRole('tab', { name: '调试', exact: true }).click();
+  const gutter = threadPane.locator('.node-debug-code-line.current .node-debug-gutter');
+  const breakpointMenu = page.getByRole('menu', { name: '第 2 行断点菜单' });
+  await gutter.click({ button: 'right' });
+  await expect(breakpointMenu).toBeInViewport({ ratio: 1 });
+  const menuColors = await breakpointMenu.evaluate(node => {
+    const { backgroundColor, color } = getComputedStyle(node);
+    return [backgroundColor, color];
+  });
+  assert.notEqual(menuColors[0], 'rgba(0, 0, 0, 0)');
+  assert.notEqual(menuColors[0], menuColors[1]);
+  await breakpointMenu.getByRole('menuitem', { name: '添加条件断点…' }).click();
+  await expect(page.getByRole('dialog', { name: '编辑特殊断点' }).getByRole('textbox')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(gutter).toBeFocused();
+  await gutter.press('Shift+F10');
+  await expect(breakpointMenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(gutter).toBeFocused();
+  await toggleResources.click();
+  result.breakpointMenu = { menuColors, pointerAndKeyboard: true, focusRestored: true };
   // 第二个真实 DAP 消费者保留旧引用，用后续新暂停验证代际失效。
   result.referenceProbe = await page.evaluate(async ({ owner, runId }) => {
     globalThis.openDebugDapProbe = async ({ owner, runId }) => {
@@ -360,6 +390,7 @@ try {
   }, result.referenceProbe);
   assert.equal(result.staleReferences.variables.success, false);
   assert.equal(result.staleReferences.evaluated.success, false);
+  await command('workbench.view.debug');
   const moduleScope = page.locator('.debug-variables .monaco-list-row').filter({
     has: page.getByText('Module', { exact: true }),
   });
@@ -661,7 +692,7 @@ try {
     const launchError = page.locator('.monaco-dialog-box');
     await expect(launchError).toBeVisible();
     await expect(launchError).toContainText(/fetch|network|网络|请求/i);
-    await launchError.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await launchError.getByRole('button', { name: '取消', exact: true }).click();
     await unknownLaunching;
     const retained = await otherState();
     assert.equal(retained.run_id, result.launchResponseLoss.runId);

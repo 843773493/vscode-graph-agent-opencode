@@ -1,12 +1,11 @@
-import { useContext, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { getWorkspace } from "../../api/workspace";
 import type { GatewayWorkspace } from "../../types/backend";
 import { errorSummary } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
-import { OverlayRootContext } from "../overlays/OverlayRootContext";
+import ModalDialog from "../overlays/ModalDialog";
 
 export interface WorkspaceDetailsTarget { workspaceKey: string; entryGatewayId: string }
 
@@ -24,7 +23,6 @@ interface WorkspaceDetailsDialogProps {
 export default function WorkspaceDetailsDialog({ target, workspaces, onClose, onOpen,
   onRename, onRemove, onOpenSettings, onOpenLogs,
 }: WorkspaceDetailsDialogProps) {
-  const overlayRoot = useContext(OverlayRootContext);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const currentTarget = useRef({ key: target.workspaceKey });
@@ -52,12 +50,10 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
       if (currentTarget.current === snapshot) setError(cause);
     } finally { if (currentTarget.current === snapshot) setBusy(false); }
   };
-  return createPortal(<div className="workspace-dialog-backdrop" role="presentation">
-    <section className="workspace-dialog workspace-details-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-details-title"
-      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
+  return <ModalDialog className="workspace-dialog workspace-details-dialog" labelledBy="workspace-details-title" onClose={onClose}>
       <header className="workspace-dialog-header workspace-dialog-heading">
         <div><h2 id="workspace-details-title">{t("gateway.workspaceDetails.title")}</h2><p>{workspace?.name ?? owner.workspaceId}</p></div>
-        <button autoFocus type="button" className="workspace-dialog-icon-button" aria-label={t("gateway.workspaceDetails.close")} onClick={onClose}>×</button>
+        <button type="button" className="workspace-dialog-icon-button" aria-label={t("gateway.workspaceDetails.close")} onClick={onClose}>×</button>
       </header>
       <dl className="workspace-dialog-grid">
         <div><dt>{t("gateway.workspaceDetails.entryGateway")}</dt><dd><code>{target.entryGatewayId}</code></dd></div>
@@ -103,6 +99,5 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
         </> : null}
         <button type="button" onClick={onClose}>{t("gateway.workspaceDetails.close")}</button>
       </footer>
-    </section>
-  </div>, overlayRoot ?? document.body);
+  </ModalDialog>;
 }

@@ -86,9 +86,12 @@ export async function skillSourcesContract(mode) {
     } else response = Promise.resolve(result());
     return response.finally(() => { active--; });
   });
-  const quick = { quickAccess: { show(value, options) {
+  const quick = { onShow: Event.None, quickAccess: { show(value, options) {
     shows.push({ value, options }); picker.value = value; lifetime = provider.provide(picker, cancellation.token, options.providerOptions);
-  } }, async pick(items) { return mode === 'scope-pending' || mode === 'scope-change' ? [items.find(item => item.owner?.gatewayId === owners[1].gatewayId)] : undefined; } };
+  } }, async pick(items) {
+    picker.hide();
+    return mode === 'scope-pending' || mode === 'scope-change' ? [items.find(item => item.owner?.gatewayId === owners[1].gatewayId)] : undefined;
+  } };
   const groups = { activeGroup: { id: 7 }, getGroup: id => ({ id }), findGroup: () => undefined, addGroup: () => ({ id: 8 }) };
   const configuration = { getValue: key => key === 'workbench.editor.openSideBySideDirection' ? 'right' : true };
   const opener = new ResourceOpener({ registerOpener: () => ({ dispose() {} }) },

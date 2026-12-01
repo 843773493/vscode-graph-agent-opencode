@@ -74,9 +74,14 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         manifest["version"] = f"{major}.{minor}.{int(patch) + offset}"
         theme = manifest["plugins"][0]["contributes"]["themes"][0]
         theme["surfaces"]["composer"]["blur"] = 6
+        texture = {"mode": "image", "path": "foliage-corner.png", "slice": 8}
+        theme["controls"] = {"button": {"default": {"border_texture": texture}, "slots": {
+            "composer.primary_action": {"border_texture": {**texture, "slice": 10}},
+        }}}
         if offset == 2:
             theme["id"] = "replacement"
             theme["name"] = "替代主题"
+            theme["controls"]["button"]["slots"]["composer.primary_action"]["border_texture"] = {"mode": "none"}
         updated_archive = context.artifacts_dir / f"boxteam.alpine-lake-{manifest['version']}.zip"
         with ZipFile(updated_archive, "w") as archive:
             for name in expected_files:
@@ -121,17 +126,22 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                 "BOXTEAM_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
                     "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir), "updates": updates, "initialVersion": version,
+                    "performanceBaseline": os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1",
+                    "userImage": str(Path.cwd() / "resources/plugins/alpine-lake/foliage-vine-cap.png"),
                     "modelUrl": f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions"})})
         (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": result.returncode}))
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
+        evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
+        if os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1":
+            assert evidence["phase"] == "performance-baseline-complete"
+            return
         # 页面全程只用预装包；结束后再核普通安装入口可幂等安装同一份包。
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
             operation = install_plugin(lambda path, data: client.post(path, json=data), gateway_id=gateway_id, path=str(archive_path))
             assert operation.status == "succeeded"
         # 从真实设置入口分别关闭模糊和全部材质，独立验证角落与外侧中点的实际材质。
-        evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
         with Image.open(context.artifacts_dir / "alpine-lake-workbench.png") as rendered, Image.open(
             context.artifacts_dir / "corner-material-transparent.png"
         ) as clear, Image.open(context.artifacts_dir / "corner-material-no-blur.png") as sharp:

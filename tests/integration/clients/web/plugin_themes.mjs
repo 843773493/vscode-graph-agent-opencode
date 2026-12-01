@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
+import { openSessionThreads } from '../../../support/workbench/session-navigation.mjs';
 import { previewComposerFrame } from './composer_frame.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_THEME_UI_FIXTURE);
@@ -12,15 +13,24 @@ const result = { phase: 'initialization', pageErrors: [], samples: [], responses
 const inventoryReads = [], observations = [];
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 let page, root;
-const choose = async enabled => {
+const checkpoint = async phase => {
+  result.phase = phase;
+  await writeFile(path.join(input.artifacts, 'theme-progress.json'), JSON.stringify(result, null, 2));
+};
+const choose = async (enabled, name = '雪山湖泊 · Alpine Lake') => {
   await page.waitForFunction(() => !!globalThis.workbench?.commands);
+  const started = performance.now();
   await page.evaluate(() => { globalThis.themeSelectionTask = globalThis.workbench.commands.executeCommand('boxteam.appearance.selectPluginTheme'); });
   const picker = page.locator('.quick-input-widget');
   await expect(picker).toBeVisible();
-  if (enabled) await expect(picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: '雪山湖泊 · Alpine Lake' })).toHaveCount(1);
-  await picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: enabled ? '雪山湖泊 · Alpine Lake' : /关闭插件主题|Disable Plugin Theme/ }).click();
+  const choice = picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: enabled ? name : /关闭插件主题|Disable Plugin Theme/ });
+  await expect(choice).toBeVisible();
+  const menuMs = performance.now() - started;
+  const applied = performance.now();
+  await choice.click();
   await expect(picker).toBeHidden();
   await page.evaluate(async () => { await globalThis.themeSelectionTask; });
+  return { menuMs, applied };
 };
 const state = () => root.evaluate(node => ({ background: getComputedStyle(node).backgroundImage,
   sidebar: getComputedStyle(node).getPropertyValue('--vscode-sideBar-background'),
@@ -34,6 +44,138 @@ const state = () => root.evaluate(node => ({ background: getComputedStyle(node).
   materialLayerCount: node.querySelectorAll('.boxteam-theme-corner-material').length,
   tabBackground: getComputedStyle(node.querySelector('.part.editor .tab.active > .tab-fill')).backgroundColor,
   chromeBlur: getComputedStyle(node.querySelector('.part.titlebar')).backdropFilter }));
+const paint = async () => {
+  const paintId = crypto.randomUUID();
+  await root.evaluate((node, id) => {
+    const style = getComputedStyle(node);
+    const values = [style.backgroundImage, ...['center', 'cap', 'body', 'corner', 'edging']
+      .map(role => style.getPropertyValue(`--boxteam-theme-composer-ornament-${role}`)),
+      style.getPropertyValue('--boxteam-theme-button-texture-default'),
+      style.getPropertyValue('--boxteam-theme-button-texture-composer-primary-action')];
+    const urls = new Set(values.flatMap(value => [...value.matchAll(/url\("([^"]+)"\)/g)].map(match => match[1])));
+    Promise.all([...urls].map(async url => {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+    })).then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      .then(() => { globalThis.themePaint = { id }; }, error => { globalThis.themePaint = { id, error: String(error) }; });
+  }, paintId);
+  const completed = await page.waitForFunction(id => globalThis.themePaint?.id === id && globalThis.themePaint,
+    paintId, { timeout: 15000 });
+  const frame = await completed.jsonValue();
+  assert.equal(frame.error, undefined, frame.error);
+};
+const selectBaseTheme = async (name, scheme) => {
+  // 编辑器恢复可先于内置主题扩展注册完成；原生选择器打开时固定候选列表。
+  await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+  const selected = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+  const picker = page.locator('.quick-input-widget input');
+  await expect(picker).toBeVisible();
+  await picker.fill(name);
+  await page.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
+  await selected;
+  await expect(root).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+};
+const colorsAt = locator => locator.evaluate(node => {
+  const bounds = node.getBoundingClientRect().toJSON();
+  const { color, outlineColor, outlineStyle } = getComputedStyle(node);
+  const backgrounds = [];
+  for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+    const { backgroundColor, backgroundImage } = getComputedStyle(ancestor);
+    if (backgroundColor !== 'rgba(0, 0, 0, 0)' || backgroundImage !== 'none') {
+      backgrounds.push({ backgroundColor, backgroundImage });
+    }
+  }
+  return { text: node.textContent.trim(), color, outlineColor, outlineStyle, backgrounds, bounds };
+});
+function contrast({ color, backgrounds }) {
+  const rgb = css => css.match(/[\d.]+/g).map(Number);
+  let mixture = [0, 0, 0];
+  let coverage = 0;
+  for (const { backgroundColor, backgroundImage } of backgrounds) {
+    assert.equal(backgroundImage, 'none', '文字应位于可核验的阅读或浮层底面上');
+    const [r, g, b, opacity = 1] = rgb(backgroundColor);
+    const alpha = (1 - coverage) * opacity;
+    mixture = mixture.map((value, index) => value + [r, g, b][index] * alpha);
+    coverage += alpha;
+    if (coverage >= 0.999) break;
+  }
+  assert(coverage >= 0.999, '未找到不透出壁纸的可读底面');
+  const luminance = channels => channels.map(value => {
+    const srgb = value / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+  const [low, high] = [luminance(rgb(color)), luminance(mixture)].sort((a, b) => a - b);
+  return (high + 0.05) / (low + 0.05);
+}
+const capturePluginSurfaces = async () => {
+  await selectBaseTheme('Light Modern', 'vs');
+  const first = await choose(true);
+  await expect(root).toHaveClass(/boxteam-plugin-theme/);
+  await expect(root).toHaveCSS('background-image', /\/theme-packages\//);
+  await paint();
+  result.firstApply = { menuMs: first.menuMs, elapsedMs: performance.now() - first.applied };
+  if (!input.performanceBaseline) {
+    const welcome = page.locator('.boxteam-welcome:visible');
+    await expect(welcome.getByRole('heading', { name: 'BoxTeam', exact: true })).toBeVisible();
+    result.welcomeSurface = await Promise.all([
+      colorsAt(welcome.getByRole('heading', { name: 'BoxTeam', exact: true })),
+      colorsAt(welcome.getByRole('button', { name: /模型与 Provider|Models and Providers/ }).locator('span').last()),
+    ]);
+    for (const sample of result.welcomeSurface) {
+      sample.contrast = contrast(sample);
+      assert(sample.contrast >= 4.5, `${sample.text} 对比度 ${sample.contrast.toFixed(2)}:1`);
+    }
+  }
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
+  const plugins = page.locator('.service-plugin-packages-view');
+  const scope = plugins.getByRole('combobox', { name: /插件管理范围|Plugin Management Scope/, exact: true });
+  await scope.click();
+  const dropdown = page.locator('.monaco-select-box-dropdown-container:visible');
+  const focused = dropdown.locator('.monaco-list-row.focused');
+  await expect(focused).toBeVisible();
+  const ordinary = await colorsAt(dropdown.locator('.monaco-list-row:not(.focused, .option-disabled)').first());
+  const measurements = result.pluginSurfaces = { ordinary };
+  await dropdown.getByRole('option', { name: ordinary.text, exact: true }).hover();
+  await expect(focused).toHaveText(ordinary.text);
+  measurements.hover = await colorsAt(focused);
+  await page.keyboard.press('Home');
+  measurements.focused = await colorsAt(focused);
+  await page.screenshot({ path: path.join(input.artifacts, 'light-plugin-scope-open.png') });
+  await page.keyboard.press('Escape');
+  await expect(dropdown).toBeHidden();
+  await expect(scope).toBeFocused();
+  await scope.press('Enter');
+  await expect(dropdown).toBeVisible();
+  await dropdown.getByRole('option', { name: /^(当前 Gateway|Current Gateway)$/ }).click();
+  await expect(dropdown).toBeHidden();
+  await plugins.locator('[data-package-id="boxteam.alpine-lake"][data-plugin-id="alpine-lake"] .name').dblclick();
+  const details = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
+  const heading = details.getByRole('heading', { level: 1 });
+  const overviewTab = details.getByText(/^(详细信息|Details)$/);
+  const contributionsTab = details.getByText(/^(功能贡献|Feature Contributions)$/);
+  await expect(heading).toBeVisible();
+  measurements.details = await Promise.all([
+    colorsAt(heading), colorsAt(overviewTab), colorsAt(contributionsTab),
+    colorsAt(details.locator('.service-plugin-owner').first()),
+  ]);
+  await page.screenshot({ path: path.join(input.artifacts, 'light-plugin-details.png') });
+  await contributionsTab.click();
+  const contribution = details.locator('.service-plugin-document:visible');
+  await expect(contribution).toBeVisible();
+  measurements.contributions = await Promise.all([colorsAt(overviewTab), colorsAt(contributionsTab)]);
+  await page.screenshot({ path: path.join(input.artifacts, 'light-plugin-contributions.png') });
+  if (input.performanceBaseline !== true) {
+    for (const item of [measurements.ordinary, measurements.hover, measurements.focused,
+      ...measurements.details, ...measurements.contributions]) {
+      item.contrast = contrast(item);
+      assert(item.contrast >= 4.5, `${item.text} 对比度 ${item.contrast.toFixed(2)}:1`);
+    }
+  }
+  await choose(false);
+  await selectBaseTheme('Dark Modern', 'vs-dark');
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+};
 try {
   page = await browser.newPage({ viewport: { width: 1268, height: 794 }, deviceScaleFactor: 1.25 });
   root = page.locator('.monaco-workbench');
@@ -63,6 +205,9 @@ try {
   await expect(root).toBeVisible();
   result.startupMs = performance.now() - startupStarted;
   await page.waitForFunction(() => !!globalThis.workbench?.commands);
+  result.phase = 'plugin-surface-contrast';
+  await capturePluginSurfaces();
+  result.phase = 'session-creation';
   const created = await page.evaluate(async () => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const auth = { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json' };
@@ -76,6 +221,7 @@ try {
   assert.equal(created.status, 200, JSON.stringify(created));
   assert.equal(created.body.request_id, created.requestId);
   result.sessionId = created.body.data.session_id;
+  const previewTab = page.getByRole('tab', { name: /雪山湖泊主题预览/ });
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.sessions.refresh'));
   // 外观验收经原生资源入口打开固定标签，不依赖导航树刷新与点击之间的时序。
   await page.evaluate(async ({ owner, sessionId }) => {
@@ -93,6 +239,87 @@ try {
   const initial = result.initial = await state();
   await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
   assert.equal(initial.materialLayerCount, 0, '内置主题在用户选择前不应生效');
+  for (let index = 0; index < 10; index++) {
+    for (const enabled of [true, false]) {
+      const started = performance.now();
+      const sample = await choose(enabled);
+      if (enabled) {
+        await expect(root).toHaveCSS('background-image', /\/theme-packages\//);
+        await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
+      } else {
+        await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
+        await expect(root).toHaveCSS('background-image', initial.background);
+      }
+      await paint();
+      result.samples.push({ enabled, elapsedMs: performance.now() - started,
+        appliedMs: performance.now() - sample.applied, menuMs: sample.menuMs });
+    }
+  }
+  const summary = values => {
+    const ordered = [...values].sort((a, b) => a - b);
+    return { count: ordered.length, p95Ms: ordered[Math.ceil(ordered.length * 0.95) - 1], maxMs: ordered.at(-1) };
+  };
+  result.timing = {
+    apply: summary(result.samples.filter(sample => sample.enabled).map(sample => sample.appliedMs)),
+    close: summary(result.samples.filter(sample => !sample.enabled).map(sample => sample.appliedMs)),
+    menu: summary(result.samples.map(sample => sample.menuMs)),
+  };
+  if (input.performanceBaseline) {
+    result.phase = 'performance-baseline-complete';
+    await Promise.all(observations);
+    result.inventoryReads = inventoryReads;
+  } else {
+  result.phase = 'standalone-entrypoints';
+  const standalone = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+  try {
+    const startup = await standalone.newPage();
+    const blocker = route => route.abort();
+    await startup.route('**/out/main.js', blocker);
+    await startup.goto(input.baseUrl);
+    const diagnostic = startup.locator('#startup-error');
+    await diagnostic.locator('summary').click();
+    await expect(diagnostic.locator('pre')).toContainText('/out/main.js');
+    await diagnostic.getByRole('button', { name: '复制安全诊断', exact: true }).click();
+    assert.equal(await startup.evaluate(() => navigator.clipboard.readText()), await diagnostic.locator('pre').textContent());
+    const callback = await standalone.newPage();
+    const callbackUrl = new URL('/mcp-oauth-callback.html?code=fixture-code&state=fixture-state', input.baseUrl);
+    await callback.goto(callbackUrl.href);
+    await expect(callback.getByRole('alert')).toContainText('原授权窗口已不可达');
+    assert.equal(new URL(callback.url()).search, '');
+    const colors = [];
+    for (const colorScheme of ['light', 'dark']) {
+      await Promise.all([startup.emulateMedia({ colorScheme }), callback.emulateMedia({ colorScheme })]);
+      const startupColors = colorsAt(diagnostic.locator('pre'));
+      const callbackColors = callback.getByRole('alert').evaluate(node => {
+        // 独立回调使用浏览器画布，文档元素本身没有绘制底色。
+        const canvas = document.createElement('span');
+        canvas.style.backgroundColor = 'Canvas';
+        node.append(canvas);
+        const sample = { color: getComputedStyle(node).color,
+          backgrounds: [{ backgroundColor: getComputedStyle(canvas).backgroundColor, backgroundImage: 'none' }] };
+        canvas.remove();
+        return sample;
+      });
+      colors.push({ colorScheme, startup: await startupColors, callback: await callbackColors });
+      assert(contrast(colors.at(-1).startup) >= 4.5);
+      assert(contrast(colors.at(-1).callback) >= 4.5);
+    }
+    assert.notEqual(colors[0].callback.color, colors[1].callback.color);
+    await startup.bringToFront();
+    await startup.unroute('**/out/main.js', blocker);
+    await diagnostic.getByRole('button', { name: '重试', exact: true }).click();
+    await startup.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+    await expect(startup.locator('.monaco-workbench')).toBeVisible();
+    await startup.evaluate(url => {
+      window.callbackReceipt = new Promise(resolve => window.addEventListener('message', event => {
+        if (event.origin === location.origin && event.data?.type === 'boxteam-mcp-oauth-callback:v1') resolve(event.data);
+      }));
+      window.open(url);
+    }, callbackUrl.href);
+    const receipt = await startup.waitForFunction(async () => await window.callbackReceipt, undefined, { timeout: 5000 });
+    assert.deepEqual(await receipt.jsonValue(), { type: 'boxteam-mcp-oauth-callback:v1', code: 'fixture-code', state: 'fixture-state' });
+    result.standaloneEntrypoints = { colors, startupRetry: true, callbackDelivered: true, orphanCallback: true };
+  } finally { await standalone.close(); }
   const saveAppearance = async update => {
     await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.openSettingsJson'); });
     const editor = page.locator('.editor-group-container.active .monaco-editor:visible').last();
@@ -169,6 +396,26 @@ try {
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(thread.locator('.chat-thinking-toggle').first()).toHaveCSS('text-shadow', 'rgb(8, 36, 43) 0px 1px 2px');
+  const activityColors = await colorsAt(thread.locator('.chat-activity-summary').first());
+  const inputColors = await thread.locator('.new-chat-input-area').evaluate(node => {
+    const textarea = node.querySelector('textarea');
+    return {
+      foreground: getComputedStyle(textarea).color,
+      placeholder: getComputedStyle(textarea, '::placeholder').color,
+      gradient: getComputedStyle(node).backgroundImage,
+    };
+  });
+  // 输入文字在实际渐变的最暗合成情况下也应可读。
+  const stops = inputColors.gradient.match(/rgba?\([^)]+\)/g);
+  assert.equal(stops.length, 3);
+  const inputContrast = Math.min(...[inputColors.foreground, inputColors.placeholder].flatMap(color =>
+    stops.map(backgroundColor => contrast({ color, backgrounds: [
+      { backgroundColor, backgroundImage: 'none' },
+      { backgroundColor: 'rgb(0, 0, 0)', backgroundImage: 'none' },
+    ] }))));
+  const activityContrast = contrast(activityColors);
+  assert(inputContrast >= 4.5 && activityContrast >= 4.5, JSON.stringify({ inputColors, inputContrast, activityContrast }));
+  result.conversationContrast = { inputColors, inputContrast, activityColors, activityContrast };
   await expect(page.locator('.part.editor .editor-group-container > .title > .tabs-and-actions-container')).toHaveCSS('background-color', 'rgba(16, 54, 73, 0.13)');
   await expect(page.locator('.part.editor .tab.active > .tab-fill')).toHaveCSS('background-color', 'rgba(199, 234, 255, 0.53)');
   result.workbenchClasses = await root.getAttribute('class');
@@ -250,7 +497,7 @@ try {
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '4px');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(0)');
   await expect.poll(() => root.evaluate(node => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-tint')))
-    .toBe('linear-gradient(180deg, #eef8f018 0%, #ffffff00 50%, #cee8de14 100%)');
+    .toBe('linear-gradient(180deg, #eef8f0d1 0%, #ffffff00 50%, #cee8ded4 100%)');
   await saveAppearance(current => ({ ...current, overrides: { ...current.overrides, surfaces: { composer: { radius: 4 } } } }));
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.2)');
   await saveAppearance(current => ({ ...current, overrides: { ...current.overrides, background: { image: '' } } }));
@@ -261,7 +508,7 @@ try {
   const failure = await missingResponse;
   assert.equal(failure.status(), 404);
   assert.equal((await failure.json()).request_id, failure.headers()['x-request-id']);
-  await expect(page.locator('.notifications-toasts')).toContainText(/背景图加载失败|Background image/);
+  await expect(page.locator('.notifications-toasts')).toContainText(/背景图片?加载失败|Background image/);
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '4px');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'none');
   await saveAppearance(current => ({ ...current, overrides: { ...current.overrides, background: { image: '' } } }));
@@ -282,16 +529,6 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(root).toHaveClass(/boxteam-plugin-theme/);
   result.phase = 'toggle';
-  for (let index = 0; index < 10; index++) {
-    for (const enabled of [false, true]) {
-      const started = performance.now();
-      await choose(enabled);
-      if (enabled) await expect(root).toHaveClass(/boxteam-plugin-theme/);
-      else await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      result.samples.push({ enabled, elapsedMs: performance.now() - started });
-    }
-  }
   await choose(false);
   await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
   await expect(page.locator('.composer-ornament').first()).toBeHidden();
@@ -311,24 +548,28 @@ try {
   const pattern = '**/theme-packages/**/background';
   let releaseImage;
   const barrier = new Promise(resolve => { releaseImage = resolve; });
-  const delay = async route => { await barrier; await route.continue(); };
+  let intercepted, finishRoute;
+  const startedRoute = new Promise(resolve => { intercepted = resolve; });
+  const finishedRoute = new Promise(resolve => { finishRoute = resolve; });
+  const delay = async route => {
+    intercepted(route.request().url());
+    try { await barrier; await route.continue(); }
+    catch (error) { result.lateRouteError = String(error); }
+    finally { finishRoute(); }
+  };
   await page.route(pattern, delay);
   try {
-    const pending = page.waitForRequest(request => request.url().includes('/theme-packages/'));
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await pending;
+    result.lateAsset = await startedRoute;
     await page.waitForFunction(() => !!globalThis.workbench?.commands);
     await choose(false);
-    const responseReady = page.waitForResponse(response => response.url().includes('/theme-packages/'));
     releaseImage();
-    await (await responseReady).finished();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await finishedRoute;
+    await paint();
     await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
     assert.deepEqual(await state(), initial);
     result.lateImageIgnored = true;
   } finally { releaseImage(); await page.unroute(pattern, delay); }
-  const ordered = result.samples.map(sample => sample.elapsedMs).sort((a, b) => a - b);
-  result.timing = { count: ordered.length, p95Ms: ordered[Math.ceil(ordered.length * 0.95) - 1], maxMs: ordered.at(-1) };
   await Promise.all(observations);
   result.inventoryReads = inventoryReads;
   const warm = inventoryReads.slice(1).map(sample => sample.elapsedMs).sort((a, b) => a - b);
@@ -398,12 +639,16 @@ try {
     result.pluginEntryActions = { listApply: true, detailsCloseAndApply: true, listClose: true, independentProfile: true };
   } finally { await independent.close(); }
   result.phase = 'profile-upgrade';
-  await page.getByRole('tab', { name: /雪山湖泊主题预览/ }).click();
+  await previewTab.click();
   await choose(true);
   await saveAppearance(current => ({ ...current, theme: { ...current.theme, package_version: '1.0.9' },
     overrides: { surfaces: { composer: { radius: 7, tint: { middle: '#ffffff00' } } } } }));
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+  await page.waitForFunction(() => !!globalThis.workbench?.commands);
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.upgradeSelection'));
   await expect(root).toHaveClass(/boxteam-plugin-theme/);
+  await previewTab.click();
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('border-radius', '7px');
   await saveAppearance(current => {
     assert(!Object.hasOwn(current.theme, 'package_version'));
@@ -444,6 +689,152 @@ try {
     '--boxteam-theme-composer-ornament-cap', '--boxteam-theme-composer-ornament-body', '--boxteam-theme-composer-ornament-corner',
     '--boxteam-theme-composer-ornament-edging'].map(key => getComputedStyle(node).getPropertyValue(key)));
   assert(resourceVersions.every(value => value.includes('/' + input.updates[0].version + '/')), JSON.stringify(resourceVersions));
+  const texturePaths = await root.evaluate(node => ['default', 'composer-primary-action'].map(slot =>
+    getComputedStyle(node).getPropertyValue(`--boxteam-theme-button-texture-${slot}`).trim()));
+  const textureUrl = new URL(texturePaths[0].match(/url\("([^"]+)"\)/)[1], input.baseUrl).href;
+  assert(textureUrl.includes(`/${input.updates[0].version}/alpine-lake/alpine-lake/texture/foliage-corner.png`));
+  assert(texturePaths[0].endsWith(' 8') && texturePaths[1].endsWith(' 10') && texturePaths[1].includes(textureUrl));
+  const primary = page.locator('button[data-bt-button-slot="composer.primary_action"]:visible').first();
+  const paintedTexture = () => primary.evaluate(node => getComputedStyle(node, '::after').borderImageSource);
+  await expect.poll(paintedTexture).toContain(textureUrl);
+  const [installedTexture, unlisted] = await page.evaluate(async url => {
+    return Promise.all([url, url.replace('foliage-corner.png', 'foliage-edging.png')].map(async path => {
+      const response = await fetch(path);
+      return { status: response.status, type: response.headers.get('content-type'), requestId: response.headers.get('x-request-id') };
+    }));
+  }, textureUrl);
+  assert.equal(installedTexture.status, 200);
+  assert.equal(installedTexture.type, 'image/png');
+  assert.equal(unlisted.status, 404);
+  assert(installedTexture.requestId && unlisted.requestId);
+  result.textures = { package: texturePaths, selected: await paintedTexture(), requestId: installedTexture.requestId, rejectedRequestId: unlisted.requestId };
+  await checkpoint('team-button-texture');
+  const threads = await openSessionThreads(page, { workspaceId: created.owner.workspace_id, sessionId: result.sessionId });
+  const newTeam = threads.getByRole('button', { name: '新建团队', exact: true });
+  await expect.poll(() => newTeam.evaluate(node => getComputedStyle(node, '::after').borderImageSource)).toContain(textureUrl);
+  await newTeam.click();
+  const teamName = '主题验收团队';
+  await threads.getByRole('textbox', { name: '团队名称', exact: true }).fill(teamName);
+  const teamCreated = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/v1/sessions/${result.sessionId}/teams`);
+  await newTeam.click();
+  const teamResponse = await teamCreated;
+  const teamResult = await teamResponse.json();
+  assert.equal(teamResponse.status(), 201, JSON.stringify(teamResult));
+  assert.equal(teamResult.request_id, teamResponse.headers()['x-request-id']);
+  const teamCard = threads.locator(`[data-team-id="${teamResult.data.team_id}"]`);
+  await expect(teamCard.getByText(teamName, { exact: true })).toBeVisible();
+  result.textures.teamCreated = { name: teamName, requestId: teamResult.request_id };
+  await checkpoint('texture-accessibility');
+  const contrastAssetRequests = () => [...new Set(result.responses.filter(response => response.requestId)
+    .map(response => response.requestId))];
+  const beforeContrast = contrastAssetRequests();
+  await selectBaseTheme('Dark High Contrast', 'hc-black');
+  await expect(root).toHaveClass(/boxteam-accessible-colors/);
+  await expect.poll(paintedTexture).toBe('none');
+  await selectBaseTheme('Dark Modern', 'vs-dark');
+  await expect.poll(paintedTexture).toContain(textureUrl);
+  await page.emulateMedia({ forcedColors: 'active' });
+  // 等原生宿主完成自动高对比切换，再恢复系统配色。
+  await expect(root).toHaveClass(/\bhc-(?:black|light)\b/);
+  await expect(root).toHaveClass(/boxteam-accessible-colors/);
+  await expect.poll(paintedTexture).toBe('none');
+  await page.emulateMedia({ forcedColors: 'none' });
+  await expect(root).toHaveClass(/\bvs-dark\b/);
+  await expect.poll(paintedTexture).toContain(textureUrl);
+  // 重新显示图片时 Chromium 可以从缓存重新交付响应。Gateway 实际处理过的请求以回执去重。
+  assert.deepEqual(contrastAssetRequests(), beforeContrast);
+  result.textures.restoredAfterContrast = { gatewayAssetRequests: beforeContrast.length };
+  await checkpoint('texture-switch');
+  const textureSwitchStarted = performance.now();
+  await choose(false);
+  await expect.poll(paintedTexture).toBe('none');
+  const textureSwitch = await choose(true);
+  await expect.poll(paintedTexture).toContain(textureUrl);
+  await paint();
+  result.textures.switch = { roundTripMs: performance.now() - textureSwitchStarted,
+    menuMs: textureSwitch.menuMs, applyMs: performance.now() - textureSwitch.applied };
+  await saveAppearance(current => ({ ...current, overrides: { ...current.overrides,
+    controls: { button: { slots: { 'composer.primary_action': { border_texture: { mode: 'none' } } } } } } }));
+  await expect.poll(paintedTexture).toBe('none');
+  await expect.poll(() => root.evaluate(node => getComputedStyle(node).getPropertyValue('--boxteam-theme-button-texture-default'))).toContain(textureUrl);
+  await saveAppearance(current => {
+    const { controls, ...overrides } = current.overrides;
+    return { ...current, overrides };
+  });
+  await expect.poll(paintedTexture).toContain(textureUrl);
+  result.textures.explicitCloseRestored = true;
+  await checkpoint('user-button-texture');
+  const openImages = async () => {
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.settings.openTarget', undefined,
+      { source_scope: 'gateway' },
+      { settingsCategory: 'client', managementPage: 'theme' }));
+    const images = page.locator('.gateway-theme-section');
+    await expect(images).toBeVisible();
+    return images;
+  };
+  const images = await openImages();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(input.baseUrl).origin });
+  await images.locator('input[type=file]').setInputFiles(input.userImage);
+  const imported = images.locator('article').filter({ hasText: path.basename(input.userImage) });
+  await expect(imported).toBeVisible();
+  await imported.getByRole('button', { name: /复制纹理配置|Copy Texture Configuration/ }).click();
+  const userTexture = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+  assert.equal(userTexture.gateway_id, input.gatewayId);
+  const userTextureUrl = await imported.locator('img').evaluate(image => image.src);
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+  const userStyle = { border_texture: userTexture };
+  await saveAppearance(current => ({ ...current, overrides: { ...current.overrides,
+    controls: { button: { default: userStyle } } } }));
+  await expect.poll(paintedTexture).toContain(userTextureUrl);
+  const userTextureReads = [];
+  const countUserTexture = request => {
+    if (request.url() === userTextureUrl && request.resourceType() === 'fetch') userTextureReads.push(request);
+  };
+  page.on('request', countUserTexture);
+  await selectBaseTheme('Light Modern', 'vs');
+  await expect.poll(paintedTexture).toContain(userTextureUrl);
+  await selectBaseTheme('Dark Modern', 'vs-dark');
+  assert.equal(userTextureReads.length, 0);
+  page.off('request', countUserTexture);
+  await saveAppearance(current => ({ ...current, overrides: { ...current.overrides,
+    controls: { button: { default: userStyle, slots: { 'composer.primary_action': { border_texture: { mode: 'none' } } } } } } }));
+  await expect.poll(paintedTexture).toBe('none');
+  const textureVariables = () => root.evaluate(node => ['default', 'composer-primary-action'].map(slot =>
+    getComputedStyle(node).getPropertyValue(`--boxteam-theme-button-texture-${slot}`).trim()));
+  assert.match((await textureVariables())[0], new RegExp(userTexture.asset_id));
+  await openImages();
+  await imported.getByRole('button', { name: /^(删除|Delete)$/ }).click();
+  await expect(imported).toHaveCount(0);
+  await expect.poll(textureVariables).toEqual(['none', 'none']);
+  await expect(root).toHaveClass(/boxteam-plugin-theme/);
+  result.textures.user = { id: userTexture.asset_id, deleted: true, colorSwitchFetches: userTextureReads.length };
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+
+  await checkpoint('broken-package-texture');
+  const external = new URL('/theme-test-cross-origin.png', input.modelUrl).href;
+  const externalBody = await readFile(input.userImage);
+  const serveExternal = route => route.fulfill({ contentType: 'image/png', body: externalBody });
+  await page.route(external, serveExternal);
+  const ornaments = Object.fromEntries(['center', 'cap', 'body', 'corner', 'edging'].map(role => [role, external]));
+  await saveAppearance(current => ({ ...current, overrides: { background: { image: external },
+    surfaces: { composer: { radius: 7, ornament: ornaments } } } }));
+  await expect.poll(paintedTexture).toContain(textureUrl);
+  await choose(false);
+  const brokenTexture = route => route.abort();
+  await page.route(textureUrl, brokenTexture);
+  try {
+    await choose(true);
+    await expect(page.locator('.notifications-toasts')).toContainText(/border_texture/);
+    await expect.poll(paintedTexture).toBe('none');
+    await expect(root.locator('.boxteam-theme-corner-material')).toHaveCount(0);
+    await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
+    await expect.poll(async () => (await state()).background).toContain(external);
+    await paint();
+    result.textures.packageFailure = { userBackground: true, userOrnaments: Object.keys(ornaments), outsideOrigin: new URL(external).origin };
+  } finally { await page.unroute(textureUrl, brokenTexture); }
+  await saveAppearance(current => ({ ...current, overrides: { surfaces: { composer: { radius: 7 } } } }));
+  await page.unroute(external, serveExternal);
   await choose(true);
   await page.screenshot({ path: path.join(input.artifacts, 'theme-installed-update.png') });
   result.phase = 'removed-theme-no-old-version-fallback';
@@ -472,8 +863,64 @@ try {
   await expect(retiredDetails).toBeVisible();
   await expect(retiredDetails.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);
   await expect(retiredDetails.getByRole('button', { name: /应用主题：|Apply Theme:|关闭插件主题|Disable Plugin Theme/ })).toHaveCount(0);
+  await checkpoint('archive-row-actions');
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.explorer'));
+  const ownerKey = JSON.stringify([created.owner.gateway_id, created.owner.workspace_id]);
+  const sessionRow = page.getByTestId(`catalog-node-${ownerKey}-${result.sessionId}`);
+  const sessionTitle = sessionRow.getByText('雪山湖泊主题预览', { exact: true });
+  const sessionAction = sessionRow.locator('.row-end-action');
+  await expect(sessionTitle).toBeVisible();
+  const sessionWidth = (await sessionTitle.boundingBox()).width;
+  await sessionAction.focus();
+  await expect(sessionAction).toHaveCSS('opacity', '1');
+  const touch = await page.context().newCDPSession(page);
+  try {
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await sessionAction.evaluate(node => node.blur());
+    await expect(sessionAction).toHaveCSS('opacity', '1');
+    assert.equal((await sessionTitle.boundingBox()).width, sessionWidth);
+  } finally {
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  await sessionTitle.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '归档会话', exact: true }).click();
+  await expect(sessionRow).toHaveCount(0);
+  await page.getByTestId(`workspace-node-${ownerKey}`).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '已归档会话', exact: true }).click();
+  const archive = page.locator('.archive-session-list');
+  const row = archive.locator('.archive-session-row').filter({ hasText: '雪山湖泊主题预览' });
+  const search = archive.getByRole('searchbox');
+  const title = row.getByRole('button', { name: /雪山湖泊主题预览/ });
+  const reveal = row.getByRole('button', { name: '恢复会话', exact: true });
+  await search.hover();
+  await expect(reveal).toHaveCSS('opacity', '0');
+  const restingWidth = (await title.boundingBox()).width;
+  await row.hover();
+  await expect(reveal).toHaveCSS('opacity', '1');
+  assert.equal((await title.boundingBox()).width, restingWidth);
+  await search.hover();
+  await search.focus();
+  await page.keyboard.press('Tab');
+  await expect(title).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(reveal).toBeFocused();
+  await expect(reveal).toHaveCSS('opacity', '1');
+  try {
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await search.focus();
+    assert(await page.evaluate(() => matchMedia('(pointer: coarse)').matches));
+    await expect(reveal).toHaveCSS('opacity', '1');
+    assert.equal((await title.boundingBox()).width, restingWidth);
+  } finally {
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await touch.detach();
+  }
+  await reveal.click();
+  await expect(sessionRow).toBeVisible();
+  result.archiveActions = { keyboard: true, coarsePointer: true, stableTitleWidth: restingWidth, sessionWidth };
   assert.deepEqual(result.pageErrors, []);
   result.phase = 'complete';
+  }
 } catch (error) {
   result.error = String(error.stack ?? error);
   if (page) {

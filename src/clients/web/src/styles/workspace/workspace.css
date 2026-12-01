@@ -1,14 +1,3 @@
-.workspace-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 320;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: color-mix(in srgb, var(--bt-text-primary) 26%, transparent);
-}
-
 .workspace-dialog {
   width: min(620px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
@@ -16,13 +5,15 @@
   border: var(--boxteam-theme-dialog-border-width, 1px) solid var(--boxteam-theme-dialog-border-color, var(--bt-panel-border));
   border-radius: var(--boxteam-theme-dialog-radius, var(--bt-radius-large));
   background: var(--bt-menu-background);
-  color: var(--bt-text-primary);
+  color: var(--bt-menu-foreground);
   box-shadow: var(--boxteam-theme-dialog-shadow, 0 22px 48px color-mix(in srgb, var(--bt-text-primary) 28%, transparent));
 }
 
 .workspace-action-dialog {
   width: min(440px, calc(100vw - 32px));
 }
+
+.workspace-dialog.product-modal { padding: 0; }
 
 .workspace-action-dialog-multiline {
   width: min(620px, calc(100vw - 32px));
@@ -195,25 +186,11 @@ fieldset.workspace-dialog-grid {
   color: var(--bt-text-on-strong);
 }
 
-.workspace-add-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 340;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 48px 20px 20px;
-}
-
-.workspace-add-backdrop {
-  position: absolute;
-  inset: 0;
-  border: 0;
-  background: color-mix(in srgb, var(--bt-text-primary) 50%, transparent);
-}
-
 .workspace-add-panel {
-  position: relative;
+  position: fixed;
+  inset: 48px 0 auto;
+  margin: 0 auto;
+  padding: 0;
   display: flex;
   width: min(640px, calc(100vw - 40px));
   max-height: min(640px, calc(100vh - 96px));
@@ -222,7 +199,7 @@ fieldset.workspace-dialog-grid {
   border: 1px solid var(--bt-panel-border);
   border-radius: 12px;
   background: var(--bt-menu-background);
-  color: var(--bt-text-primary);
+  color: var(--bt-menu-foreground);
   box-shadow: 0 24px 60px color-mix(in srgb, var(--bt-text-primary) 32%, transparent);
 }
 

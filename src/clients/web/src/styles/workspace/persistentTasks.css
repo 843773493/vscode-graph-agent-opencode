@@ -10,7 +10,7 @@
 .persistent-task-layout { display: grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr); gap: 16px; }
 .persistent-task-list { display: flex; flex-direction: column; gap: 8px; }
 .persistent-task-list > button { display: flex; flex-direction: column; text-align: left; gap: 6px; padding: 12px; width: 100%; }
-.persistent-task-list > button[aria-pressed="true"] { border-color: var(--bt-accent); background: var(--bt-active-selection-background); }
+.persistent-task-list > button[aria-pressed="true"] { border-color: var(--bt-focus-border); color: var(--bt-active-selection-foreground); background: var(--bt-active-selection-background); }
 .persistent-task-row-heading { width: 100%; align-items: flex-start; }
 .persistent-task-row-heading > strong { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--bt-font-size); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .persistent-task-badge { font-size: var(--bt-font-size-small); border: 1px solid var(--bt-panel-border); border-radius: 10px; padding: 1px 7px; white-space: nowrap; }

@@ -3,6 +3,7 @@ import { installTerminalUserActions } from "./terminalUserActions.js";
 import { TerminalConnection } from "./terminalConnection.js";
 import { openRealtimeSubscription, consumeRealtimeEvents, defineRealtimeEvent, runWithRealtimeReconnect, RealtimeDisconnectedError, RealtimeTransportError } from "./shared/realtime.js";
 import { validateResourceChanges } from "./shared/sseRuntime.js";
+import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
 
 const params = new URLSearchParams(window.location.search);
 const terminalId = params.get("terminalId");
@@ -32,36 +33,25 @@ const terminalSearchPrevious = document.querySelector("#terminal-search-previous
 const terminalSearchNext = document.querySelector("#terminal-search-next");
 const terminalSearchClose = document.querySelector("#terminal-search-close");
 
-function readHostThemeToken(token, fallback) {
-  if (window.parent === window) return fallback;
-  // 独立跨域嵌入不能读取宿主样式，使用终端自身的初始配色。
-  try {
-    return window.parent.getComputedStyle(
-      window.parent.document.querySelector(".monaco-workbench") ?? window.parent.document.documentElement,
-    ).getPropertyValue(token).trim() || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-// 首帧继承宿主样式；后续配色由 Workbench 的主题变更通知完整替换。
-const terminalTheme = {
-  background: readHostThemeToken("--vscode-terminal-background", readHostThemeToken("--vscode-panel-background", "#050607")),
-  foreground: readHostThemeToken("--vscode-terminal-foreground", readHostThemeToken("--vscode-foreground", "#f8fafc")),
-  cursor: readHostThemeToken("--vscode-terminalCursor-foreground", readHostThemeToken("--vscode-foreground", "#93c5fd")),
-  selectionBackground: readHostThemeToken("--vscode-terminal-selectionBackground", "#334155"),
+const platformDark = matchMedia("(prefers-color-scheme: dark)");
+const platformTheme = () => platformDark.matches ? {
+  background: embedded ? "#00000000" : "#101214", foreground: "#eef2f7",
+  cursor: "#93c5fd", selectionBackground: "#334155",
+} : {
+  background: embedded ? "#ffffff00" : "#f8fafc", foreground: "#172033",
+  cursor: "#1d4ed8", selectionBackground: "#bfdbfe",
 };
-document.documentElement.style.setProperty("--terminal-background", terminalTheme.background);
 
 const terminal = new window.Terminal({
   // SearchAddon 的匹配装饰需要 xterm 的 marker／decoration API。
   allowProposedApi: true,
+  allowTransparency: embedded,
   cursorBlink: true,
   convertEol: true,
   reflowRows: true,
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
   fontSize: 14,
-  theme: terminalTheme,
+  theme: platformTheme(),
 });
 const fitAddon = new window.FitAddon.FitAddon();
 const searchAddon = new window.SearchAddon.SearchAddon();
@@ -69,6 +59,15 @@ terminal.loadAddon(fitAddon);
 terminal.loadAddon(searchAddon);
 terminal.open(terminalContainer);
 fitAddon.fit();
+let hostPalette = false;
+const announceAppearance = receiveResourceAppearance("terminal", terminalId, theme => {
+  if (!theme) return;
+  hostPalette = true;
+  terminal.options.theme = theme;
+});
+platformDark.addEventListener("change", () => {
+  if (!hostPalette) terminal.options.theme = platformTheme();
+});
 
 let intersecting = false;
 let visible = false;
@@ -513,11 +512,6 @@ const userActions = installTerminalUserActions({
 window.addEventListener("message", event => {
   if (!embedded || event.source !== window.parent || event.origin !== window.location.origin
     || event.data?.terminalId !== terminalId) return;
-  if (event.data.type === "boxteam.terminal.theme") {
-    terminal.options.theme = event.data.theme;
-    document.documentElement.style.setProperty("--terminal-background", event.data.theme.background);
-    return;
-  }
   if (event.data.type !== "boxteam.terminal.action") return;
   switch (event.data.action) {
     case "connect": void connection.attach(); break;
@@ -622,7 +616,7 @@ deleteButton.addEventListener("click", async () => {
 void initializeGatewayAuth()
   .then(() => {
     // HTML 加载不代表模块及 xterm 初始化成功，只有本页真正可用后才通知宿主。
-    if (embedded) window.parent.postMessage({ type: "boxteam.terminal.ready", terminalId }, window.location.origin);
+    announceAppearance();
     return resumeVisibleTerminal();
   })
   .catch((error) => {

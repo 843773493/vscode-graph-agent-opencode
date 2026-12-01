@@ -1,15 +1,14 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import {
-  useEffect,
   useRef,
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { createPortal } from "react-dom";
 
 import type { NodeDebugBreakpoint } from "../../types/backend";
+import AnchoredOverlay, { type OverlayPoint } from "../overlays/AnchoredOverlay";
 
 export interface NodeDebugBreakpointDefinition {
   condition: string | null;
@@ -33,11 +32,6 @@ interface NodeDebugBreakpointGutterProps {
 }
 
 type BreakpointEditorKind = "condition" | "hit" | "log";
-
-interface MenuPosition {
-  x: number;
-  y: number;
-}
 
 export function nodeDebugBreakpointKind(
   breakpoint: NodeDebugBreakpoint | null,
@@ -89,8 +83,8 @@ export default function NodeDebugBreakpointGutter({
   disabled,
   onChange,
 }: NodeDebugBreakpointGutterProps) {
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState<{ point?: OverlayPoint } | null>(null);
   const [editorKind, setEditorKind] = useState<BreakpointEditorKind | null>(null);
   const [condition, setCondition] = useState("");
   const [hitCondition, setHitCondition] = useState("");
@@ -100,53 +94,31 @@ export default function NodeDebugBreakpointGutter({
   const markerTitle = nodeDebugBreakpointLabel(breakpoint);
 
   const closeMenu = () => {
-    setMenuPosition(null);
+    setMenu(null);
     setEditorKind(null);
     setValidationError(null);
   };
 
-  useEffect(() => {
-    if (!menuPosition) return undefined;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) closeMenu();
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeMenu();
-    };
-    const handleWindowChange = () => closeMenu();
-    document.addEventListener("pointerdown", handlePointerDown, true);
-    document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("blur", handleWindowChange);
-    window.addEventListener("resize", handleWindowChange);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown, true);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("blur", handleWindowChange);
-      window.removeEventListener("resize", handleWindowChange);
-    };
-  }, [menuPosition]);
-
-  const openMenu = (x: number, y: number) => {
+  const openMenu = (point?: OverlayPoint) => {
     if (disabled) return;
     setCondition(breakpoint?.condition ?? "");
     setHitCondition(breakpoint?.hit_condition?.toString() ?? "");
     setLogMessage(breakpoint?.log_message ?? "");
     setValidationError(null);
     setEditorKind(null);
-    setMenuPosition({ x, y });
+    setMenu({ point });
   };
 
   const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    openMenu(event.clientX, event.clientY);
+    openMenu({ x: event.clientX, y: event.clientY });
   };
 
   const handleKeyboardMenu = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (!(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
     event.preventDefault();
-    const rectangle = event.currentTarget.getBoundingClientRect();
-    openMenu(rectangle.left + rectangle.width, rectangle.top + rectangle.height);
+    openMenu();
   };
 
   const applyDefinition = (definition: NodeDebugBreakpointDefinition) => {
@@ -184,14 +156,9 @@ export default function NodeDebugBreakpointGutter({
     });
   };
 
-  const menu = menuPosition ? createPortal(
+  const menuContent = menu && (
     <div
-      ref={menuRef}
       className={`node-debug-breakpoint-menu${editorKind ? " editing" : ""}`}
-      style={{
-        left: Math.max(8, Math.min(menuPosition.x, window.innerWidth - (editorKind ? 328 : 250))),
-        top: Math.max(8, Math.min(menuPosition.y, window.innerHeight - (editorKind ? 330 : 230))),
-      }}
       role={editorKind ? "dialog" : "menu"}
       aria-label={editorKind ? t("debug.breakpoint.editor") : t("debug.breakpoint.menu", line)}
     >
@@ -320,18 +287,18 @@ export default function NodeDebugBreakpointGutter({
           ) : null}
         </>
       )}
-    </div>,
-    document.body,
-  ) : null;
+    </div>
+  );
 
   return (
     <>
       <button
+        ref={anchorRef}
         type="button"
         className={`${className}${breakpoint ? ` has-breakpoint breakpoint-${kind}${breakpoint.verified === true ? "" : " breakpoint-unverified"}` : ""}`}
         aria-label={t(breakpoint ? "debug.breakpoint.clearAria" : "debug.breakpoint.setAria", line)}
         aria-haspopup="menu"
-        aria-expanded={menuPosition !== null}
+        aria-expanded={menu !== null}
         title={t(breakpoint ? "debug.breakpoint.clearHint" : "debug.breakpoint.addHint", markerTitle)}
         disabled={disabled}
         onClick={() => onChange(
@@ -351,7 +318,10 @@ export default function NodeDebugBreakpointGutter({
           <span className="node-debug-breakpoint-placeholder" aria-hidden="true" />
         )}
       </button>
-      {menu}
+      <AnchoredOverlay open={menu !== null} anchorRef={anchorRef} point={menu?.point}
+        manageFocus onClose={closeMenu}>
+        {menuContent}
+      </AnchoredOverlay>
     </>
   );
 }

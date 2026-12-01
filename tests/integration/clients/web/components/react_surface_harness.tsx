@@ -1,5 +1,5 @@
 import '../../../../harness/js/workbench-locale.ts';
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ReactSurface } from "../../../../../src/clients/workbench/src/react/surface";
 import { productStyles } from "../../../../../src/clients/workbench/src/react/productStyles";
@@ -8,6 +8,10 @@ import { useAppState } from "../../../../../src/clients/web/src/hooks/app/appCon
 import WorkspaceAuxiliaryPanel, { type WorkspaceAuxiliaryTab } from "../../../../../src/clients/web/src/components/workspace/WorkspaceAuxiliaryPanel";
 import { copyTextToClipboard } from "../../../../../src/clients/web/src/utils/clipboard";
 import ChatTurnErrorBoundary from "../../../../../src/clients/web/src/components/chat/turn/ChatTurnErrorBoundary";
+import AnchoredOverlay from "../../../../../src/clients/web/src/components/overlays/AnchoredOverlay";
+import TooltipButton from "../../../../../src/clients/web/src/components/overlays/TooltipButton";
+import WarmActionDialog from "../../../../../src/clients/web/src/components/overlays/WarmActionDialog";
+import WorkspaceEditorHeader from "../../../../../src/clients/web/src/components/workspace/WorkspaceEditorHeader";
 
 const events: string[] = [];
 const diagnostics: string[] = [];
@@ -18,6 +22,11 @@ function Content({ name }: { name: string }): ReactNode {
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [tab, setTab] = useState<WorkspaceAuxiliaryTab>("files");
   const [copyResult, setCopyResult] = useState("");
+  const [action, setAction] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [tabs, setTabs] = useState<WorkspaceAuxiliaryTab[]>(["files", "changes", "goal", "resources", "threads", "debug"]);
   const overlay = useContext(OverlayRootContext);
   if (!overlay) throw new Error("真实 ReactSurface 未提供浮层宿主");
   useEffect(() => {
@@ -30,6 +39,23 @@ function Content({ name }: { name: string }): ReactNode {
     <button type="button" onClick={() => { void copyTextToClipboard('原草稿😀诊断').then(() => setCopyResult('copied'), () => setCopyResult('denied')); }}>{name} 复制</button>
     <output aria-label={`${name} 复制结果`}>{copyResult}</output>
     <button type="button" onClick={() => setOverlayVisible(value => !value)}>{name} 浮层</button>
+    <WorkspaceEditorHeader auxiliaryTab={tab} tabOrder={tabs} onSelectAuxiliaryTab={setTab} onReorderAuxiliaryTabs={setTabs} />
+    <div className="button-group-flush">
+      {["甲", "乙", "丙"].map(label => <TooltipButton key={label} type="button" className="button-with-icon"
+        tooltip={`打开${label}操作`} onClick={() => setAction(label)}>{label}</TooltipButton>)}
+    </div>
+    <output aria-label={`${name} 活动操作`}>{action}</output>
+    <button type="button" onClick={() => setDialogOpen(true)}>{name} 打开对话框</button>
+    <WarmActionDialog open={dialogOpen} title={`${name} 测试对话框`} confirmText="确认"
+      onConfirm={async () => {}} onClose={() => setDialogOpen(false)}>
+      <div data-testid="dialog-scroll-boundary" style={{ height: 30, overflow: "auto" }}>
+        <button type="button" ref={trigger} onClick={() => setMenuOpen(true)}>打开选择列表</button>
+        <div aria-hidden="true" style={{ height: 36 }} />
+      </div>
+      <AnchoredOverlay open={menuOpen} anchorRef={trigger} manageFocus onClose={() => setMenuOpen(false)}>
+        <div role="listbox" aria-label="选择示例"><button role="option" type="button" aria-selected="false">一个选项</button></div>
+      </AnchoredOverlay>
+    </WarmActionDialog>
     <div data-bt-surface="layout">内部布局</div>
     <div data-bt-surface="panel">内部面板</div>
     <div data-testid="expected-panel" style={{ background: "var(--bt-panel-surface)" }}>面板颜色基准</div>

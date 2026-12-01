@@ -104,7 +104,7 @@ try {
     assert.equal(write.gateway_id, fixture.gatewayId);
     assert.equal(write.workspace_id, fixture.workspaceId);
   }
-  const saved = JSON.parse(result.writes[1].jsonc).mcp.servers;
+  const saved = JSON.parse(result.writes[1].jsonc).settings.workspace.mcp.servers;
   assert.deepEqual(Object.keys(saved).sort(), ['ui-http', 'ui-plugin']);
   assert.equal(saved['ui-plugin'].transport, 'plugin');
   assert.equal(saved['ui-plugin'].service.workspace_id, fixture.scope === 'workspace' ? fixture.workspaceId : undefined);
@@ -140,7 +140,8 @@ try {
   await expect(pluginEditor).toHaveAttribute('data-scope', fixture.scope);
   await expect(pluginEditor).toHaveAttribute('data-workspace-id', fixture.scope === 'workspace' ? fixture.workspaceId : '');
   await expect(pluginEditor.locator('.subtitle-entry.last-non-empty')).toHaveAttribute('title', `${fixture.gatewayId} · ${fixture.scope === 'workspace' ? fixture.workspaceId : 'gateway'}`);
-  const originalRuntimeIdentity = await pluginEditor.locator('.service-plugin-owner').innerText();
+  const runtimeIdentity = pluginEditor.locator('.service-plugin-owner').filter({ hasText: ' / ' });
+  const originalRuntimeIdentity = await runtimeIdentity.innerText();
   await page.screenshot({ path: path.join(artifacts, 'mcp-plugin-management.png') });
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
   await page.unroute(catalogRoute);
@@ -168,7 +169,7 @@ try {
         await expect(editor.getByRole('button', { name: '连接', exact: true })).toBeEnabled();
         await expect(pluginRow).toContainText('已就绪');
         await editor.getByRole('button', { name: '管理所属插件', exact: true }).click();
-        await expect(pluginEditor.locator('.service-plugin-owner')).toHaveText(originalRuntimeIdentity);
+        await expect(runtimeIdentity).toHaveText(originalRuntimeIdentity);
         await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
       } else await expect(pluginRow).toContainText('连接可用');
     }
@@ -233,11 +234,7 @@ try {
     return settledRow;
   };
   const openResourcePicker = async () => {
-    await page.keyboard.press('Control+Shift+P');
-    await quick.locator('input').first().fill('> 查找来源资源');
-    const command = quick.locator('.monaco-list-row').filter({ hasText: '查找来源资源' }).first();
-    await expect(command).toBeVisible();
-    await command.press('Enter');
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.quickAccess.resources'));
     await expect(quick.locator('input').first()).toHaveValue('resource ');
     await quick.getByRole('button', { name: '选择来源所属工作区', exact: true }).click();
     const owner = quick.locator('.monaco-list-row').filter({ hasText: workspace.name }).first();
@@ -271,6 +268,7 @@ try {
       throw error;
     }
   };
+  await expect.poll(readmeText, { timeout: 30000 }).toContain('ui-plugin');
   assert.equal(result.writes.length, 2);
   result.mcpQuickAccess = true;
   result.phase = 'resource-quick-access-lifecycle';
@@ -373,7 +371,7 @@ try {
   const settings = page.locator('.settings-editor:visible');
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.gatewayId);
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.workspaceId);
-  await settings.locator('.settings-context-label summary').click();
+  await settings.getByLabel('来源、保存与生效状态', { exact: true }).click();
   await expect(settings.locator('.settings-context-label').getByRole('combobox', { name: '配置来源', exact: true }))
     .toHaveValue('工作区设置');
   assert(result.managementReads.slice(sourceStart).some(item => item.kind === 'source' && item.gatewayId === fixture.gatewayId
@@ -390,8 +388,6 @@ try {
   result.phase = 'download-source-management';
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
-  const packages = page.locator('.service-plugin-packages-view');
-  await expect(packages).toContainText('空源不会访问第三方市场');
   const catalogsBefore = result.sourceCatalogRequests.length, externalBefore = result.externalRequests.length;
   const install = await pluginScopeAction(page, '安装插件包');
   await install.click({ delay: 150 });
@@ -401,7 +397,7 @@ try {
   const emptyResponse = await emptyInventory;
   assert.equal(emptyResponse.status(), 200, await emptyResponse.text());
   assert.equal((await emptyResponse.json()).data.sources.configured, false);
-  await expect(page.locator('.notifications-toasts')).toContainText('尚未启用插件下载源');
+  await expect(page.locator('.notifications-toasts')).toContainText('空源不会访问第三方市场');
   await expect(quick).not.toBeVisible();
   assert.equal(result.sourceCatalogRequests.length, catalogsBefore);
   assert.equal(result.externalRequests.length, externalBefore);
@@ -447,7 +443,15 @@ try {
   assert.equal(sourceWrite.workspace_id, undefined);
   assert.equal(sourceWrite.source_key, 'gateway_mutable_override');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.extensions.action.refreshExtension'));
-  await expect(packages).toContainText('尚未启用插件下载源');
+  const reopenedDownload = await pluginScopeAction(page, '安装插件包');
+  await reopenedDownload.click({ delay: 150 });
+  const disabledInventory = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.endsWith('/service-plugins/inventory'));
+  await pick('自有来源');
+  const disabledResponse = await disabledInventory;
+  assert.equal(disabledResponse.status(), 200, await disabledResponse.text());
+  assert.equal((await disabledResponse.json()).data.sources.configured, false);
+  await expect(page.locator('.notifications-toasts')).toContainText('空源不会访问第三方市场');
   assert.equal(result.sourceCatalogRequests.length, catalogsBefore);
   assert.equal(result.externalRequests.length, externalBefore);
   result.downloadSourceManagement = { owner: { gatewayId: fixture.gatewayId }, sourceKey: sourceWrite.source_key,

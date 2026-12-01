@@ -74,7 +74,15 @@ describe("Item 原生菜单接线", () => {
       await act(async () => { renderer.root.findByProps({ className: "chat-activity-group" }).findByType("button").props.onClick(); });
       const card = renderer.root.findByProps({ "data-chat-item-id": "call" });
       card.props.onContextMenu(menuEvent());
-      expect(menu!.actions.map(action => action.id)).toEqual(["copyItem", "copyArguments", "copyResult", "forkItem"]);
+      expect(menu!.actions.map(action => action.id)).toEqual([
+        "copyItem", "copyArguments", "copyResult", "forkItemQuick", "forkItemChildSession", "forkItem",
+      ]);
+      menu!.actions.find(action => action.id === "forkItemQuick")!.run();
+      expect(fork).toHaveBeenCalledWith({ workspaceId: "gw_test", sessionId: value.sessionId,
+        threadId: "thread-tools", sourceViewId: "view-tools", sourceViewRevision: 17, itemId: "item-result", quickDestination: "sibling_session" });
+      menu!.actions.find(action => action.id === "forkItemChildSession")!.run();
+      expect(fork).toHaveBeenCalledWith({ workspaceId: "gw_test", sessionId: value.sessionId,
+        threadId: "thread-tools", sourceViewId: "view-tools", sourceViewRevision: 17, itemId: "item-result", quickDestination: "child_session" });
       const action = menu!.actions.find(action => action.id === "forkItem")!;
       expect(action.enabled).toBe(true);
       action.run();

@@ -26,18 +26,14 @@
   max-height: 80vh;
   overflow: auto;
   padding: 18px;
-  border: 1px solid var(--vscode-widget-border, var(--bt-panel-border));
+  border: 1px solid var(--bt-widget-border, var(--bt-panel-border));
   border-radius: var(--bt-radius-large);
-  background: var(--vscode-quickInput-background);
-  color: var(--vscode-quickInput-foreground);
-  box-shadow: 0 8px 28px var(--vscode-widget-shadow);
+  background: var(--boxteam-theme-dialog-tint, var(--bt-floating-surface));
+  color: var(--bt-menu-foreground);
+  box-shadow: var(--bt-surface-shadow);
 }
 
 .composer-tool-test-confirm[open] { display: grid; gap: 10px; }
-.composer-tool-test-confirm::backdrop {
-  background: color-mix(in srgb, var(--bt-text-primary) 24%, transparent);
-}
-
 .composer-tool-test-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .composer-tool-test-confirm label {
@@ -60,7 +56,8 @@
   font-size: var(--bt-font-size-small);
 }
 
-.composer-tool-menu button {
+.composer-tool-menu button,
+.composer-tool-test-actions button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -74,11 +71,11 @@
   cursor: pointer;
 }
 
-.composer-tool-menu button:hover:not(:disabled) {
+:is(.composer-tool-menu, .composer-tool-test-actions) button:hover:not(:disabled) {
   background: var(--bt-toolbar-hover-background);
 }
 
-.composer-tool-menu button:disabled {
+:is(.composer-tool-menu, .composer-tool-test-actions) button:disabled {
   opacity: 0.48;
   cursor: not-allowed;
 }

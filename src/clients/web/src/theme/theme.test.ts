@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_THEME_BACKGROUND_OVERLAY, loadAndApplyBackground, preloadThemeBackground,
+import { DEFAULT_THEME_BACKGROUND_OVERLAY, applyBackground, preloadThemeImage,
   DEFAULT_BACKGROUND, readAppearanceBackground, type AppearanceBackground } from "./theme";
 
 function rootStub() {
@@ -18,62 +18,46 @@ const background = (url: string | null): AppearanceBackground => ({
 describe("Workbench 宿主背景", () => {
   test("图片读取失败保留原始 URL", async () => {
     const image = {} as HTMLImageElement;
-    const pending = preloadThemeBackground("/missing", () => image);
+    const pending = preloadThemeImage("/missing", new AbortController().signal, () => image);
     image.onerror?.(new Event("error"));
     await expect(pending).rejects.toThrow("背景图片加载失败: /missing");
   });
 
-  test("背景应用不覆写 Workbench 配色或明暗模式，并可清除旧布局参数", async () => {
+  test("背景应用保留其它宿主与明暗模式，并可清除旧布局参数", () => {
     const { root, style, values } = rootStub();
-    const image = {} as HTMLImageElement;
-    const pending = loadAndApplyBackground(background("/image"), { root, createImage: () => image });
-    image.onload?.(new Event("load"));
-    expect((await pending).backgroundWarning).toBeNull();
+    const second = rootStub();
+    applyBackground(background("/second"), second.root);
+    applyBackground(background("/image"), root);
     expect(Object.fromEntries(values)).toEqual({
       "--bt-background-image": 'url("/image")', "--bt-background-position": "right center",
       "--bt-background-size": "contain", "--bt-background-repeat": "repeat-x",
       "--bt-background-overlay": DEFAULT_THEME_BACKGROUND_OVERLAY,
     });
     expect(style.colorScheme).toBe("dark");
-    await loadAndApplyBackground(background(null), { root });
+    applyBackground(background(null), root);
     expect(Object.fromEntries(values)).toEqual({ "--bt-background-image": "none" });
-  });
-
-  test("失败只清除所属宿主背景，并返回可见警告", async () => {
-    const first = rootStub(), second = rootStub();
-    second.values.set("--bt-background-image", 'url("/second")');
-    const image = {} as HTMLImageElement;
-    const pending = loadAndApplyBackground(background("/missing"), { root: first.root, createImage: () => image });
-    image.onerror?.(new Event("error"));
-    expect((await pending).backgroundWarning).toContain("背景图片加载失败: /missing");
-    expect(Object.fromEntries(first.values)).toEqual({ "--bt-background-image": "none" });
     expect(second.values.get("--bt-background-image")).toBe('url("/second")');
-    expect(first.style.colorScheme).toBe("dark");
   });
 
-  test.each(["load", "error"] as const)("取消后旧图片的 %s 回执不得改写当前背景", async outcome => {
-    const { root, values } = rootStub();
-    const image = {} as HTMLImageElement;
+  test("取消后不等待迟到解码结果", async () => {
+    let finishDecode!: () => void;
+    const image = { removeAttribute() {}, decode: () => new Promise<void>(resolve => { finishDecode = resolve; }),
+      naturalWidth: 64, naturalHeight: 27 } as unknown as HTMLImageElement;
     const controller = new AbortController();
-    const pending = loadAndApplyBackground(background("/old"), { root, createImage: () => image, signal: controller.signal });
+    const pending = preloadThemeImage("/old", controller.signal, () => image);
+    image.onload?.(new Event("load"));
     controller.abort(new Error("背景已切换"));
-    await loadAndApplyBackground(background(null), { root });
-    if (outcome === "load") image.onload?.(new Event("load"));
-    else image.onerror?.(new Event("error"));
     await expect(pending).rejects.toThrow("背景已切换");
-    expect(Object.fromEntries(values)).toEqual({ "--bt-background-image": "none" });
+    finishDecode();
   });
 
   test("释放后的宿主不发起图片读取", async () => {
-    const { root } = rootStub();
     const controller = new AbortController();
     controller.abort(new Error("宿主已释放"));
-    await expect(loadAndApplyBackground(background("/closed"), { root, signal: controller.signal,
-      createImage: () => { throw new Error("不应创建图片"); } },
-    )).rejects.toThrow("宿主已释放");
+    await expect(preloadThemeImage("/closed", controller.signal,
+      () => { throw new Error("不应创建图片"); })).rejects.toThrow("宿主已释放");
   });
 });
-
 
 test("原生配置支持局部对象，并要求图片有明确 HTTP 目标", () => {
   expect(readAppearanceBackground({ image: "https://example.com/bg.png" })).toEqual({ ...DEFAULT_BACKGROUND, image: "https://example.com/bg.png" });

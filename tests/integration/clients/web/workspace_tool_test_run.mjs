@@ -53,7 +53,7 @@ try {
   assert(agentId);
   result.phase = 'explicit-model-and-repetitions';
   await row.getByRole('button', { name: '测试', exact: true }).click();
-  const dialog = panel.getByRole('dialog');
+  const dialog = page.getByRole('dialog', { name: '测试', exact: true });
   await expect(dialog).toContainText('可能产生真实费用');
   const confirm = dialog.getByRole('button', { name: '开始测试', exact: true });
   await expect(confirm).toBeDisabled();
@@ -114,11 +114,12 @@ try {
   await expect(panel).toHaveAttribute('open', '');
   await expect(panel.locator(':scope > summary')).toBeFocused();
   await expect(row).toBeVisible();
-  await row.getByRole('button', { name: '测试', exact: true }).click();
+  const trigger = row.getByRole('button', { name: '测试', exact: true });
+  await trigger.click();
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(panel).toBeVisible();
+  await expect(trigger).toBeFocused();
   assert.deepEqual(result.pageErrors, []);
   assert.equal(result.starts.length, 1);
   result.phase = 'completed';

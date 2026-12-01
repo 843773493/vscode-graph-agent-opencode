@@ -29,7 +29,13 @@ from configs.maintenance.runtime_logging_commit import (
 from configs.maintenance.runtime_logging_migration import (
     preview_runtime_logging_migration,
 )
-from configs.maintenance.session_history import require_current_session_catalog
+from configs.maintenance.session_history import (
+    FORK_INDEX_JOURNAL,
+    SESSION_ARCHIVE_JOURNAL,
+    migrate_session_history,
+    preview_fork_indexes,
+    preview_session_archive,
+)
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
 )
@@ -112,6 +118,10 @@ def prepare_startup_migrations(
         roots.extend(Path(item["root_path"]) for item in cast(list[dict[str, str]], targets)
                      if item.get("connection_kind") == "local")
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
+    session_upgrades: list[Path] = []
+    session_recoveries: list[Path] = []
+    fork_upgrades: list[Path] = []
+    fork_recoveries: list[Path] = []
     for root in roots:
         for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
                      ".session-queue-dispatch-migration.json",
@@ -119,7 +129,40 @@ def prepare_startup_migrations(
             journal = root / ".boxteam" / name
             if _journal_state(journal) not in {None, "completed"}:
                 require_settled_migration_journal(journal)
-        require_current_session_catalog(root)
+        state = _journal_state(root / ".boxteam" / SESSION_ARCHIVE_JOURNAL)
+        if state not in {None, "completed"}:
+            session_recoveries.append(root)
+        elif preview_session_archive(root) is not None:
+            if state == "completed":
+                raise ValueError(f"已完成归档升级的会话目录又变回旧版，须核对原备份: {root}")
+            session_upgrades.append(root)
+        fork_state = _journal_state(root / ".boxteam" / FORK_INDEX_JOURNAL)
+        if fork_state not in {None, "completed"}:
+            fork_recoveries.append(root)
+        elif fork_state is None and (
+            root in session_upgrades or root in session_recoveries or preview_fork_indexes(root) is not None
+        ):
+            fork_upgrades.append(root)
+    if preview and (session_recoveries or fork_recoveries):
+        # 部分发布的工作区配置由同一个 journal 保护，先恢复原计划。
+        return {"session_history": {
+            "state": "migration_required",
+            "workspaces": [str(root) for root in dict.fromkeys((*session_recoveries, *fork_recoveries))],
+        }}
+    session_reports = []
+    for root in session_recoveries:
+        report = migrate_session_history(root, archive=True)
+        if report is not None:
+            if report["state"] == "restored":
+                raise RuntimeError("会话升级已完成原回退，本次不启动新版本")
+            session_reports.append(report)
+    fork_reports = []
+    for root in fork_recoveries:
+        report = migrate_session_history(root, fork_indexes=True)
+        if report is not None:
+            if report["state"] == "restored":
+                raise RuntimeError("Fork 索引维护已完成原回退，本次不启动新版本")
+            fork_reports.append(report)
     empty_resource_roots = [root for root in roots if retire_empty_legacy_ledger(root, preview=True)]
     databases = (
         (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS),
@@ -198,5 +241,27 @@ def prepare_startup_migrations(
         reports["empty_resource_ledgers"] = {
             "state": "migration_required" if preview else "completed",
             "workspaces": [str(root) for root in empty_resource_roots],
+        }
+    if not preview:
+        for root in session_upgrades:
+            report = migrate_session_history(root, archive=True)
+            if report is not None:
+                session_reports.append(report)
+    if session_upgrades or session_reports:
+        reports["session_history"] = {
+            "state": "migration_required" if preview else "completed",
+            "workspaces": [str(root) for root in (*session_recoveries, *session_upgrades)],
+            "migrations": session_reports,
+        }
+    if not preview:
+        for root in fork_upgrades:
+            report = migrate_session_history(root, fork_indexes=True)
+            if report is not None:
+                fork_reports.append(report)
+    if (preview and fork_upgrades) or fork_reports:
+        reports["fork_indexes"] = {
+            "state": "migration_required" if preview else "completed",
+            "workspaces": [str(root) for root in (*fork_recoveries, *fork_upgrades)],
+            "migrations": fork_reports,
         }
     return reports

@@ -7,6 +7,7 @@
 - `sse.js`、`sseRuntime.js` 及对应声明：SSE 字节流解析、帧边界、取消语义和运行时消息校验。
 - `sseRuntimeValidators.js` 及对应声明：由唯一协议生成流程维护的运行时校验器。
 - `realtime.js` 及对应声明：Workbench 与独立终端页面共用的事件连接 owner。
+- `resourceAppearance.js`、`resourceAppearance.css`：终端和 Browser 附着文档共用的外观握手与平台默认配色；业务会话和传输由各客户端负责。
 
 # 不可修改内容
 

@@ -1,5 +1,8 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import type { GatewayWorkspace } from "../../types/backend";
+import { remoteGatewayName, workspaceHoverTitle } from "./agentSessionsUtils";
 import {
   extractSessionIdFromClipboardText,
   isSessionId,
@@ -71,7 +74,13 @@ interface SessionResourceOverlaysProps {
   resourceDialog: SessionResourceDialog | null;
   setResourceDialog: Dispatch<SetStateAction<SessionResourceDialog | null>>;
   explorer: SessionResourceExplorerController;
-  onCreateSessionInFolder: (workspaceId: string, folderId: string) => Promise<void>;
+  workspaceFolderPicker?: {
+    anchor: RefObject<HTMLButtonElement | null>;
+    targets: GatewayWorkspace[];
+    onClose: () => void;
+  };
+  canCreateInSessionFolder: boolean;
+  onCreateCatalogSession: (workspaceId: string, locationName: string, parentNodeId?: string) => void;
   onSessionFolderDeleted: (
     workspaceId: string,
     deletedCurrentSession: boolean,
@@ -90,7 +99,9 @@ export default function SessionResourceOverlays({
   resourceDialog,
   setResourceDialog,
   explorer,
-  onCreateSessionInFolder,
+  workspaceFolderPicker,
+  canCreateInSessionFolder,
+  onCreateCatalogSession,
   onSessionFolderDeleted,
   onStatusChange,
   onClearError,
@@ -101,6 +112,25 @@ export default function SessionResourceOverlays({
     : null;
   return (
     <>
+    {workspaceFolderPicker ? (
+      <AnchoredOverlay open anchorRef={workspaceFolderPicker.anchor} placement="bottom-end" offset={2}
+        manageFocus onClose={workspaceFolderPicker.onClose}>
+        <div className="agent-sessions-session-menu" role="menu" aria-label={t('quickAccess.chooseWorkspace')}>
+          {workspaceFolderPicker.targets.map(workspace => {
+            const key = gatewayWorkspaceKey(workspace);
+            return <button key={key} type="button" role="menuitem" title={workspaceHoverTitle(workspace)} onClick={() => {
+              workspaceFolderPicker.onClose();
+              onCreateCatalogSession(key, workspace.name);
+            }}>
+              <span className="codicon codicon-root-folder agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">
+                {workspace.connection_kind === "remote_gateway" ? `${workspace.name} · ${remoteGatewayName(workspace)}` : workspace.name}
+              </span>
+            </button>;
+          })}
+        </div>
+      </AnchoredOverlay>
+    ) : null}
     {workspaceFolderMenu ? (
       <AnchoredOverlay
         open
@@ -204,15 +234,12 @@ export default function SessionResourceOverlays({
           role="menu"
           onPointerDown={(event) => event.stopPropagation()}
         >
-          {canonicalFolderMenu ? <button type="button" role="menuitem" onClick={() => {
+          {canonicalFolderMenu ? <button type="button" role="menuitem" disabled={!canCreateInSessionFolder} onClick={() => {
             const target = canonicalFolderMenu;
             setFolderMenu(null);
-            void onCreateSessionInFolder(target.workspaceId, target.folderId)
-              .then(() => explorer.loadBranch(target.workspaceId, target.folderId))
-              .then(() => onStatusChange(t('navigation.sessions.createdInFolder', target.name)))
-              .catch((error) => handleError(t('navigation.sessions.createFailed'), error));
+            onCreateCatalogSession(target.workspaceId, target.name, target.nodeId);
           }}>
-            <span className="codicon codicon-comment-add agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="codicon codicon-new-session agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.sessions.new')}</span>
           </button> : null}
           <button type="button" role="menuitem" onClick={() => {

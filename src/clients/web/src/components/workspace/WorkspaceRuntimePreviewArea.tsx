@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { WorkspacePreviewTab } from "./WorkspaceFilePreviewArea";
 import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
+import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
 
 export type WorkspaceRuntimePreviewTab = Extract<
   WorkspacePreviewTab,
@@ -24,6 +25,7 @@ export default function WorkspaceRuntimePreviewArea({
   const [expanded, setExpanded] = useState(true);
   const frame = useRef<HTMLIFrameElement>(null);
   useTerminalFrameObservation(frame, expanded && tab?.previewType === "terminal" ? tab.attachUrl : null);
+  useResourceAppearance(frame, expanded ? tab?.attachUrl ?? null : null, tab?.previewType ?? "terminal");
 
   useEffect(() => {
     setExpanded(true);

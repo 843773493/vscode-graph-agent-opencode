@@ -34,6 +34,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/platform/files/common/fileService.ts',
   'src/vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler.ts',
   'src/vs/workbench/services/themes/browser/workbenchThemeService.ts',
+  'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts',
   'src/vs/workbench/services/themes/common/colorThemeData.ts',
   'src/vs/workbench/contrib/themes/browser/themes.contribution.ts',
   'src/vs/workbench/browser/web.main.ts',
@@ -150,6 +151,15 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
     // 严格文本锚点使用统一行尾，不改写固定上游的检出原件。
     let contents = source.replace(/\r\n/g, '\n');
     for (const [marker, value] of Object.entries(replacements)) contents = contents.replace(marker, () => value);
+    if (path === join(upstream, 'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts')) {
+      // React DOM 从容器所属文档创建节点。沿用主窗口的构造域，插入时由浏览器将节点收归目标文档。
+      contents = replaceOnce(contents, `auxiliaryWindow.document.createElement = function () {
+			// Disallow \`createElement\` because it would create
+			// HTML Elements in the "wrong" context and break
+			// code that does "instanceof HTMLElement" etc.
+			throw new Error('Not allowed to create elements in child window JavaScript context. Always use the main window so that "xyz instanceof HTMLElement" continues to work.');
+		};`, 'auxiliaryWindow.document.createElement = mainWindow.document.createElement.bind(mainWindow.document);');
+    }
     if (path === join(upstream, 'src/vs/platform/actionWidget/browser/actionList.ts')) {
       // 已位于列表正上方的搜索框无需搬动。重复插入会让浏览器丢失输入焦点。
       contents = replaceOnce(contents, 'if (listParent && this._filterContainer?.parentElement === listParent) {',

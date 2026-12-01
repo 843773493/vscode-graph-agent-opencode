@@ -46,7 +46,8 @@ interface AgentSessionsContextMenusProps {
     sourceSessionId: string,
   ) => Promise<void>;
   onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
-  onCreateWorkspaceSession: (workspaceId: string, workspaceName: string) => Promise<void>;
+  onCreateCatalogSession: (workspaceId: string, locationName: string, parentNodeId?: string) => void;
+  canCreateChildSession: boolean;
   onRequestCreateSessionFolder: (
     workspaceId: string,
     parentNodeId: string | null,
@@ -77,7 +78,8 @@ export default function AgentSessionsContextMenus({
   onBindClipboardSession,
   onForkSessionContext,
   onBindChannel,
-  onCreateWorkspaceSession,
+  onCreateCatalogSession,
+  canCreateChildSession,
   onRequestCreateSessionFolder,
   onCopySessionInformation,
   onRenameWorkspace,
@@ -197,6 +199,13 @@ export default function AgentSessionsContextMenus({
           role="menu"
           onPointerDown={(event) => event.stopPropagation()}
         >
+          <button type="button" role="menuitem" disabled={!canCreateChildSession} onClick={() => {
+            onCloseSessionMenu();
+            onCreateCatalogSession(sessionMenu.workspaceId, sessionMenu.title || sessionMenu.sessionId, sessionMenu.sessionId);
+          }}>
+            <span className="codicon codicon-new-session agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('navigation.sessions.newChild')}</span>
+          </button>
           <button
             type="button"
             role="menuitem"
@@ -346,14 +355,7 @@ export default function AgentSessionsContextMenus({
             onClick={() => {
               const target = workspaceMenu;
               onCloseWorkspaceMenu();
-              void onCreateWorkspaceSession(target.workspaceId, target.name).catch(
-                (error: unknown) => {
-                  if (isErrorReported(error)) return;
-                  onError(
-                    t('navigation.sessions.createInWorkspaceFailed', target.workspaceId, errorMessage(error)),
-                  );
-                },
-              );
+              onCreateCatalogSession(target.workspaceId, target.name);
             }}
           >
             <span className="codicon codicon-comment-add agent-sessions-menu-item-icon" aria-hidden="true" />

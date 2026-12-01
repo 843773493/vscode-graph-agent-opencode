@@ -13,6 +13,8 @@ import NodeDebugBreakpointGutter, {
 } from "../nodeDebug/NodeDebugBreakpointGutter";
 import WorkspaceMarkdownPreview from "./preview/WorkspaceMarkdownPreview";
 import WorkspaceCodePreview from "./preview/WorkspaceCodePreview";
+import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
+import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 
 export type WorkspacePreviewTab =
   | (WorkspaceFileContent & {
@@ -176,6 +178,11 @@ export default function WorkspaceFilePreviewArea({
     () => tabs.find((tab) => tab.path === activePath) ?? tabs[0] ?? null,
     [activePath, tabs],
   );
+  const runtimeFrame = useRef<HTMLIFrameElement>(null);
+  const runtimeKind = activeTab?.previewType === "browser" ? "browser" : "terminal";
+  const terminalUrl = visible && activeTab?.previewType === "terminal" ? activeTab.attachUrl : null;
+  useResourceAppearance(runtimeFrame, visible && activeTab?.previewType === "browser" ? activeTab.attachUrl : terminalUrl, runtimeKind);
+  useTerminalFrameObservation(runtimeFrame, terminalUrl);
   // 展开状态按标签路径记忆：切换标签或重开同一 diff 时重置为折叠，避免上次
   // 的展开状态在另一个大 diff 上意外生效。
   const [diffFullyExpanded, setDiffFullyExpanded] = useState(false);
@@ -381,12 +388,14 @@ export default function WorkspaceFilePreviewArea({
           </>
         ) : activeTab?.previewType === "terminal" ? (
           <iframe
+            ref={runtimeFrame}
             className="workspace-preview-terminal-frame"
             src={activeTab.attachUrl}
             title={t("workspace.runtime.frameTitle", t("workspace.runtime.terminal"), activeTab.terminalId)}
           />
         ) : activeTab?.previewType === "browser" ? (
           <iframe
+            ref={runtimeFrame}
             className="workspace-preview-terminal-frame workspace-preview-browser-frame"
             src={activeTab.attachUrl}
             title={t("workspace.runtime.frameTitle", t("workspace.runtime.browser"), activeTab.browserId)}

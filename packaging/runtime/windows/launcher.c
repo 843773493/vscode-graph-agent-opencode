@@ -1,11 +1,17 @@
 #define WIN32_LEAN_AND_MEAN
 #define _UNICODE
+#define COBJMACROS
 
 #include <conio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
 #include <windows.h>
+#include <exdisp.h>
+#include <shlobj.h>
+#include <shldisp.h>
+#include <shlguid.h>
+#include <servprov.h>
 
 static BOOL append_text(
     wchar_t *buffer,
@@ -112,11 +118,71 @@ static int fail_with_message(const wchar_t *message) {
     return 1;
 }
 
+/* 安装器通过交互桌面的 Shell 启动应用，不继承安装器的管理员令牌。 */
+static int launch_from_desktop_shell(const wchar_t *executable) {
+    IShellWindows *windows = NULL;
+    IDispatch *desktop = NULL, *background = NULL, *application = NULL;
+    IServiceProvider *provider = NULL;
+    IShellBrowser *browser = NULL;
+    IShellView *view = NULL;
+    IShellFolderViewDual *folder = NULL;
+    IShellDispatch2 *shell = NULL;
+    VARIANT location, empty;
+    VariantInit(&location);
+    VariantInit(&empty);
+    location.vt = VT_I4;
+    location.lVal = CSIDL_DESKTOP;
+    long window = 0;
+    BSTR file = NULL;
+    HRESULT status = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(status)) return fail_with_message(L"cannot initialize the desktop Shell");
+#define SHELL_CHECK(expression) do { status = (expression); if (FAILED(status)) goto done; } while (0)
+    SHELL_CHECK(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER,
+        &IID_IShellWindows, (void **)&windows));
+    SHELL_CHECK(IShellWindows_FindWindowSW(windows, &location, &empty, SWC_DESKTOP,
+        &window, SWFO_NEEDDISPATCH, &desktop));
+    if (desktop == NULL) { status = E_FAIL; goto done; }
+    SHELL_CHECK(IDispatch_QueryInterface(desktop, &IID_IServiceProvider, (void **)&provider));
+    SHELL_CHECK(IServiceProvider_QueryService(provider, &SID_STopLevelBrowser,
+        &IID_IShellBrowser, (void **)&browser));
+    SHELL_CHECK(IShellBrowser_QueryActiveShellView(browser, &view));
+    SHELL_CHECK(IShellView_GetItemObject(view, SVGIO_BACKGROUND, &IID_IDispatch, (void **)&background));
+    SHELL_CHECK(IDispatch_QueryInterface(background, &IID_IShellFolderViewDual, (void **)&folder));
+    SHELL_CHECK(IShellFolderViewDual_get_Application(folder, &application));
+    SHELL_CHECK(IDispatch_QueryInterface(application, &IID_IShellDispatch2, (void **)&shell));
+    file = SysAllocString(executable);
+    if (file == NULL) { status = E_OUTOFMEMORY; goto done; }
+    SHELL_CHECK(IShellDispatch2_ShellExecute(shell, file, empty, empty, empty, empty));
+done:
+    SysFreeString(file);
+    if (shell) IShellDispatch2_Release(shell);
+    if (application) IDispatch_Release(application);
+    if (folder) IShellFolderViewDual_Release(folder);
+    if (background) IDispatch_Release(background);
+    if (view) IShellView_Release(view);
+    if (browser) IShellBrowser_Release(browser);
+    if (provider) IServiceProvider_Release(provider);
+    if (desktop) IDispatch_Release(desktop);
+    if (windows) IShellWindows_Release(windows);
+    CoUninitialize();
+#undef SHELL_CHECK
+    if (FAILED(status)) {
+        wchar_t message[128];
+        _snwprintf_s(message, _countof(message), _TRUNCATE,
+            L"desktop Shell launch failed (HRESULT 0x%08lx)", (unsigned long)status);
+        return fail_with_message(message);
+    }
+    return 0;
+}
+
 int wmain(int argument_count, wchar_t **arguments) {
     wchar_t module_path[32768];
     DWORD module_length = GetModuleFileNameW(NULL, module_path, _countof(module_path));
     if (module_length == 0 || module_length >= _countof(module_path)) {
         return fail_with_message(L"cannot resolve the launcher path");
+    }
+    if (argument_count == 2 && wcscmp(arguments[1], L"--installer-launch") == 0) {
+        return launch_from_desktop_shell(module_path);
     }
     wchar_t *last_separator = wcsrchr(module_path, L'\\');
     if (last_separator == NULL) {

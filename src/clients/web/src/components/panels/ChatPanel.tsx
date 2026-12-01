@@ -1,4 +1,3 @@
-import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
 import { InternalExecutionActivity } from "../chat/turn/TurnActivitySummary";
 import { t } from "../../../../shared/core/i18n/index.js";
@@ -27,13 +26,14 @@ import ChatHistoryPageHeader from "../chat/ChatHistoryPageHeader";
 import ChatTurn from "../chat/turn/ChatTurn";
 import InternalExecutionTranscriptItem from "../chat/InternalExecutionTranscriptItem";
 import ContextNotice from "../chat/ContextNotice";
-import { ChatItemOwnerContext, copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
+import { ChatItemOwnerContext } from "../chat/itemContextMenu";
+import type { ThreadSystemNotice } from "../../state/threadStatus";
 import ChatTurnErrorBoundary from "../chat/turn/ChatTurnErrorBoundary";
 import { chatTranscriptItems, type ChatTranscriptItem } from "../chat/transcriptItems";
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from "../chat/useTranscriptNavigation";
 import { useTranscriptVirtualScroller, type TranscriptViewportController } from "../chat/useTranscriptVirtualScroller";
 import { useTurnBodyWindow } from "../chat/useTurnBodyWindow";
-import { errorDiagnostic, errorMessage } from "../../utils/errorMessage";
+import { errorDiagnostic } from "../../utils/errorMessage";
 import type { ChatTurnHandlers, LoadTurnDetails } from "../chat/turn/types";
 import { MessageSearchLocationContext } from "../chat/messageSearchLocation";
 
@@ -54,9 +54,6 @@ interface ChatPanelRenderState extends ChatTurnHandlers {
   onLoadTurnDetails: LoadTurnDetails;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
   loadingOlderMessages: boolean;
-  historyError: string | null;
-  onRetryHistory: () => void;
-  turnBodyError: string | null;
   bodyHeights: Map<string, number>;
 }
 
@@ -79,30 +76,11 @@ function ChatPanelHistoryHeader({
 }: {
   context: ChatPanelVirtuosoContext;
 }): React.ReactNode {
-  const state = currentChatPanelRenderState(context);
-  const retryHistory = React.useCallback(() => {
-    currentChatPanelRenderState(context).onRetryHistory();
-  }, [context]);
-  return (
-    <ChatHistoryPageHeader
-      loadingOlderMessages={state.loadingOlderMessages}
-      error={state.historyError}
-      onRetry={retryHistory}
-    />
-  );
+  return <ChatHistoryPageHeader loadingOlderMessages={currentChatPanelRenderState(context).loadingOlderMessages} />;
 }
 
-function ChatPanelFooter({
-  context,
-}: {
-  context: ChatPanelVirtuosoContext;
-}): React.ReactNode {
-  const { turnBodyError } = currentChatPanelRenderState(context);
-  return <div className="chat-history-page-footer">{turnBodyError ? (
-    <div className="chat-turn-action-error failure-summary" role="alert">
-      {failureSummary(turnBodyError)}
-    </div>
-  ) : null}</div>;
+function ChatPanelFooter(): React.ReactNode {
+  return <div className="chat-history-page-footer" />;
 }
 
 const CHAT_PANEL_VIRTUOSO_COMPONENTS: VirtuosoComponents<
@@ -216,7 +194,6 @@ export default function ChatPanel({
   onLoadTurnDetails,
   onRetainTurnBodies,
   onLoadAgentStateMessageRawContent,
-  onRetryHistory,
   sessionChangeSummary,
   sessionChangesLoading,
   onOpenChanges,
@@ -229,6 +206,7 @@ export default function ChatPanel({
   onViewStateRestoreStatus,
   messageNavigation,
   onCloseMessageNavigation,
+  onNavigationNoticeChange,
   onViewportReady,
 }: {
   apiPort: number;
@@ -251,12 +229,11 @@ export default function ChatPanel({
   onLoadLatestMessages: () => Promise<void>;
   onLoadOlderMessages: () => Promise<void>;
   onLoadTurnDetails: LoadTurnDetails;
-  onRetainTurnBodies?: (turnIds: string[], executionItems?: ExecutionItemReference[]) => Promise<void>;
+  onRetainTurnBodies?: (turnIds: string[], executionItems?: ExecutionItemReference[]) => void;
   onLoadAgentStateMessageRawContent: (
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
-  onRetryHistory: () => void;
   sessionChangeSummary?: SessionChangesSummary | null;
   sessionChangesLoading?: boolean;
   onOpenChanges?: () => void;
@@ -267,6 +244,7 @@ export default function ChatPanel({
   onViewStateRestoreStatus?: (message: string) => void;
   messageNavigation?: TurnNavigationTarget;
   onCloseMessageNavigation?: () => void;
+  onNavigationNoticeChange?: (notice: ThreadSystemNotice | undefined) => void;
   onViewportReady?: (controller: TranscriptViewportController | undefined) => void;
 } & ChatTurnHandlers): React.ReactNode {
   const ownerScope = JSON.stringify([workspaceId, sessionId, threadId]);
@@ -276,7 +254,6 @@ export default function ChatPanel({
   const connectViewport = React.useCallback((controller: TranscriptViewportController | undefined) => {
     viewportRef.current = controller; onViewportReady?.(controller);
   }, [onViewportReady]);
-  const [turnBodyError, setTurnBodyError] = React.useState<string | null>(null);
   const transcriptConversations = React.useMemo(
     () => transcriptConversationsForDisplay(conversations),
     [conversations],
@@ -330,16 +307,24 @@ export default function ChatPanel({
     messageNavigation,
     onViewportReady: connectViewport,
   });
-  const navigationMenu = useChatItemMenu(() => navigation
-    ? [copyItemAction(navigation.cause === undefined ? navigation.message : errorDiagnostic(navigation.cause))] : [],
-    navigation?.phase === "error" || navigation?.phase === "unavailable");
+  const closeNavigation = React.useCallback(() => {
+    cancelMessageNavigation();
+    onCloseMessageNavigation?.();
+  }, [cancelMessageNavigation, onCloseMessageNavigation]);
+  const failedNavigation = navigation?.phase === "error" || navigation?.phase === "unavailable" ? navigation : undefined;
+  React.useEffect(() => {
+    if (!onNavigationNoticeChange || !failedNavigation) return;
+    onNavigationNoticeChange({ id: "transcript-navigation", kind: "navigation", message: failedNavigation.message,
+      diagnostic: failedNavigation.cause === undefined ? undefined : errorDiagnostic(failedNavigation.cause), onDismiss: closeNavigation });
+    return () => onNavigationNoticeChange(undefined);
+  }, [failedNavigation, onNavigationNoticeChange, closeNavigation]);
   const sessionBusy = conversations.some(
     (conversation) => isLiveConversationView(conversation)
       && (conversation.status === "running" || conversation.status === "queued"),
   );
   const { heights: bodyHeights, itemsRendered } = useTurnBodyWindow({
     items: transcriptItems, scopeKey, retain: onRetainTurnBodies,
-    onRendered: scheduleAnchorAlignment, onError: error => setTurnBodyError(errorMessage(error)),
+    onRendered: scheduleAnchorAlignment,
   });
   // 等待事件及其恢复快照是入口；普通会话不查询工具确认。
   const approvalWaits = conversations.flatMap((conversation) =>
@@ -351,9 +336,6 @@ export default function ChatPanel({
         .map((activity) => [conversation.jobId, activity.activity_id])
       : [],
   );
-  const retryHistory = React.useCallback(() => {
-    onRetryHistory();
-  }, [onRetryHistory]);
   const renderStateRef = React.useRef<ChatPanelRenderState | null>(null);
   const virtuosoContext = React.useMemo<ChatPanelVirtuosoContext>(
     () => ({ stateRef: renderStateRef }),
@@ -365,9 +347,6 @@ export default function ChatPanel({
       projectionState,
       hasOlderMessages,
       loadingOlderMessages,
-      historyError,
-      turnBodyError,
-      navigation,
     ],
   );
   renderStateRef.current = {
@@ -386,22 +365,13 @@ export default function ChatPanel({
     onOpenAttachment,
     onForkConversation,
     loadingOlderMessages,
-    historyError,
-    onRetryHistory: retryHistory,
-    turnBodyError,
     bodyHeights,
   };
 
   return (
     <TranscriptViewContext.Provider value={transcriptView}><MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, item: locatedItem,
-      close: () => { cancelMessageNavigation(); onCloseMessageNavigation?.(); }, onMount: scheduleAnchorAlignment }}><section className="chat-stream-shell panel-feedback-host" aria-busy={loadingOlderMessages || historyLoading}>
-      {navigation ? <p className={navigation.phase === "located" ? "visually-hidden" : "panel-feedback"}
-        role={navigation.phase === "error" ? "alert" : "status"} {...navigationMenu}>
-        {navigation.message}
-        {navigation.phase === "error" || navigation.phase === "unavailable" ? <button type="button" onClick={() => {
-          cancelMessageNavigation(); onCloseMessageNavigation?.();
-        }}>{t("chat.location.close")}</button> : null}
-      </p> : null}
+      close: closeNavigation, onMount: scheduleAnchorAlignment }}><section className="chat-stream-shell" aria-busy={loadingOlderMessages || historyLoading}>
+      {navigation && !failedNavigation ? <p className="visually-hidden" role="status">{navigation.message}</p> : null}
       {hasActiveSession && sessionId && threadId && approvalWaits.length > 0 ? <ToolApprovalPanel key={JSON.stringify([apiPort, workspaceId, sessionId, threadId, approvalWaits])}
         apiPort={apiPort} workspaceId={workspaceId} sessionId={sessionId} threadId={threadId} /> : null}
       <section
@@ -416,12 +386,10 @@ export default function ChatPanel({
         onClickCapture={handleTranscriptClickCapture}
       >
       {transcriptItems.length === 0 ? (
-        hasActiveSession ? (
+        hasActiveSession ? !historyError && (
           <ChatHistoryEmptyState
-            historyError={historyError}
             historyLoading={historyLoading}
             projectionState={projectionState}
-            onRetryHistory={retryHistory}
             sessionChangeSummary={sessionChangeSummary}
             sessionChangesLoading={sessionChangesLoading}
             onOpenChanges={onOpenChanges}

@@ -1,9 +1,7 @@
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from '../../../../shared/core/i18n/index.js';
-import { useContext } from "react";
-import { OverlayRootContext } from "./OverlayRootContext";
 import React, { useEffect, useId, useState } from "react";
-import { createPortal } from "react-dom";
+import ModalDialog from "./ModalDialog";
 import type { Agent, GatewayWorkspace, SessionForkCreationKind, SessionForkMode, SessionForkRequest, SessionForkResourceChoice } from "../../types/backend";
 import type { SessionForkDialogSelection, SessionForkDialogState } from "../../hooks/shell/useSessionForkDialog";
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
@@ -22,7 +20,6 @@ export default function SessionContextForkDialog({
   onSubmit: (request: SessionForkRequest) => Promise<void>;
   onSelectionChange: (change: Partial<SessionForkDialogSelection>) => Promise<void>;
 }): React.ReactNode {
-  const overlayRoot = useContext(OverlayRootContext);
   const labelId = useId();
   const [creationKind, setCreationKind] = useState<SessionForkCreationKind>("new_child_thread");
   const [title, setTitle] = useState("");
@@ -97,12 +94,6 @@ export default function SessionContextForkDialog({
       return current;
     });
   }, [state?.sourcePoint, state?.loading]);
-  useEffect(() => {
-    if (!state) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape" && !state.submitting) onCancel(); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onCancel, state]);
   if (!state) return null;
   const sourcePoint = state.sourcePoint;
   const { mode, anchorMode, targetContainerUri } = state;
@@ -153,9 +144,9 @@ export default function SessionContextForkDialog({
       persistent_task_ids: selection.map(task => task.taskId),
     });
   };
-  return createPortal(
-    <div className="session-name-overlay" role="dialog" aria-modal="true" aria-labelledby={labelId}>
-      <form className="session-name-dialog session-context-fork-dialog" aria-busy={state.loading || state.submitting} onSubmit={submit}>
+  return (
+    <ModalDialog className="session-name-dialog session-context-fork-dialog" labelledBy={labelId} busy={state.submitting} onClose={onCancel}>
+      <form aria-busy={state.loading || state.submitting} onSubmit={submit}>
         <div className="session-name-header">
           <h2 id={labelId}>{t('navigation.fork.title')}</h2>
           <button type="button" className="session-name-close" aria-label={t('navigation.close')} disabled={state.submitting} onClick={onCancel}>×</button>
@@ -348,6 +339,6 @@ export default function SessionContextForkDialog({
           </button>
         </div>
       </form>
-    </div>, overlayRoot ?? document.body,
+    </ModalDialog>
   );
 }

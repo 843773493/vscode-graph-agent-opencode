@@ -73,7 +73,7 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
         : props.page === 'channels' ? <Channels key={JSON.stringify([props.target.gateway_id, props.target.gateway_connection_id])}
           target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
           workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />
-        : props.page === 'theme' ? <Theme key={props.revision} apiPort={0} background={props.background} onUpdateBackground={props.onUpdateBackground} />
+        : props.page === 'theme' ? <Theme key={props.revision} apiPort={0} gatewayId={props.entryGatewayId} background={props.background} onUpdateBackground={props.onUpdateBackground} />
         : <Diagnostics key={props.revision} apiPort={0} target={props.target} onOpenRetention={props.onOpenConfiguration} onOpenLog={props.onOpenLog} />}
       {props.dialog === 'external-device' ? <ConnectionDialog open apiPort={0} onClose={props.onCloseDialog}
         onDeviceConnectionsChanged={props.onChanged} /> : null}

@@ -9,7 +9,7 @@ import { historicalBoundaryStatus } from "../../../state/timeline/chatResponseGr
 import { activityRendererRegistry } from "./activityRenderers";
 import MarkdownContent from "../MarkdownContent";
 import ContextNotice from "../ContextNotice";
-import { copyItemAction, responseItemMenuActions, responseItemTarget, useChatItemMenu } from "../itemContextMenu";
+import { copyItemAction, responseItemMenuActions, responseItemTarget, useChatItemMenu, type ForkItem } from "../itemContextMenu";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
 import { errorMessage } from "../../../utils/errorMessage";
@@ -214,7 +214,7 @@ export function ResponsePart({
   parentNode?: TranscriptNodeKey;
   item: TimelineItem;
   load?: (item: Extract<TimelineItem, {kind: "aggregated_text" | "aggregated_tool"}>) => Promise<void>;
-  onForkItem?: (itemId: string) => void;
+  onForkItem?: ForkItem;
 }): React.ReactNode {
   const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
   if (item.kind === "context_event") return <ContextNotice notices={item.notices} parentNode={parentNode} />;

@@ -5,7 +5,7 @@ import React from "react";
 import type { AttachmentRef } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { fileToSelectedAttachment } from "../../../utils/media/mediaAttachments";
-import { copyItemAction, useChatItemMenu } from "../itemContextMenu";
+import { copyItemAction, forkItemActions, useChatItemMenu } from "../itemContextMenu";
 import MessageAttachments from "./MessageAttachments";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
 import type { ChatTurnActions } from "./useChatTurnActions";
@@ -92,11 +92,8 @@ export function ChatTurnUserSection({
   const itemMenu = useChatItemMenu(() => {
     if (!userMessage) return [];
     const canFork = conversation.displayMode === "history" && Boolean(conversation.turnId && onForkConversation);
-    const menu = [copyItemAction(rawMessageContent ?? userMessage.content), {
-      id: "forkItem", label: t("chat.itemMenu.fork"),
-      tooltip: t(canFork ? "chat.itemMenu.forkHint" : "chat.itemMenu.forkUnavailableHint"),
-      enabled: canFork,
-      run: () => {
+    const menu = [copyItemAction(rawMessageContent ?? userMessage.content), ...forkItemActions(canFork
+      ? quickDestination => {
         if (!workspaceId || !conversation.threadId || !conversation.sourceViewId || conversation.sourceViewRevision === undefined) {
           throw new Error("历史消息缺少实际读取的来源快照");
         }
@@ -104,9 +101,9 @@ export function ChatTurnUserSection({
           workspaceId, sessionId: conversation.sessionId, threadId: conversation.threadId,
           sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision,
           turnId: conversation.turnId,
+          ...(quickDestination ? { quickDestination } : {}),
         });
-      },
-    }];
+      } : undefined)];
     if (canEditUserMessage) menu.push({
       id: "editAndContinue", label: t("chat.turn.continue"),
       tooltip: t(sessionBusy ? "chat.itemMenu.editBusyHint" : "chat.itemMenu.editHint"),

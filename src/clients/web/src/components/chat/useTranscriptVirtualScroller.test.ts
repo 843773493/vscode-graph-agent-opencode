@@ -277,14 +277,17 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.scroller.scrollTop).toBe(sameProducer ? 70 : 30);
     act(() => h.viewport().cancel());
   });
-  test("Workbench 首次取得控制器时恢复的位置不被挂载初始化取消", () => {
+  test("Workbench 首次取得控制器时恢复的位置不被挂载初始化或定位超时取消", async () => {
     const h = navigationHarness([turn("one",1),turn("two",2),turn("three",3)], undefined, true, undefined,
       {restoredPosition:position("two",35)});
     h.settle();
     expect(h.scroller.scrollTop).toBe(185);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5100)); });
+    expect(h.state().navigation).toBeNull();
+    expect(h.state().viewportAnchored).toBe(true);
     expect(h.state().followOutput(true)).toBe(false);
     expect(h.positions).toEqual([]);
-  });
+  }, 10000);
   test("只有跟随意图及实际到底同时成立时自动跟随", () => {
     expect(turnFollowOutput(true,true)).toBe("auto");
     expect(turnFollowOutput(true,false)).toBe(false);

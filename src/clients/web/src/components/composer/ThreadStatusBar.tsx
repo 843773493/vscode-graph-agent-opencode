@@ -3,6 +3,7 @@ import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { queuedThreadMessages, threadStatusSyncError, type ThreadStatusInput } from "../../state/threadStatus";
 import QueueDetails from "../chat/pending/PendingQueueBar";
+import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import ComposerQuestions from "./ComposerQuestions";
 import { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
@@ -18,7 +19,7 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   tasks?: ComposerTasks;
   teams?: { items: Pick<ChildThreadList["teams"][number], "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   questionOwner?: UserQuestionOwner;
-  historySync?: { error: string | null; onRetry: () => void };
+  historySync?: { error: string | null; onRetry: () => void; cached?: boolean };
   systemNotices?: Omit<React.ComponentProps<typeof ThreadSystemNotices>, "notices" | "onDismiss" | "onClear"> & {
     notices?: readonly ThreadSystemNotice[]; selected?: ThreadSystemNotice;
   };
@@ -35,6 +36,8 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
   }>({ ids: [], open: [], dismissed: new Set() });
   const questions = useUserQuestions(questionOwner, presentation.open.includes("questions"), report);
   const syncError = historySync?.error ?? threadStatusSyncError(input);
+  const historyError = historySync?.error;
+  const historyErrorMenu = useChatItemMenu(() => [copyItemAction(historyError ?? "")], Boolean(historyError));
   useEffect(() => { if (syncError) report(`${t("thread.status.syncFailed")}: ${syncError}`); }, [report, syncError]);
   useEffect(() => { if (tasks?.error) report(`${t("composer.tasks.title")}: ${tasks.error}`); }, [report, tasks?.error]);
   useEffect(() => { if (teams?.error) report(`${t("child.teams")}: ${teams.error}`); }, [report, teams?.error]);
@@ -47,16 +50,20 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
   const reveal = selected && selected !== presentation.selected;
   const dismissed = [...presentation.dismissed].filter(id => sources.some(notice => notice.id === id));
   const notices = sources.filter(notice => !presentation.dismissed.has(notice.id) || reveal && notice.id === selected.id);
-  const dismiss = (ids: readonly string[]) => setPresentation(current => ({
-    ...current, dismissed: new Set(sources.filter(notice => ids.includes(notice.id) || current.dismissed.has(notice.id))
-      .map(notice => notice.id)),
-  }));
+  const dismiss = (ids: readonly string[]) => {
+    for (const notice of notices) if (ids.includes(notice.id)) notice.onDismiss?.();
+    setPresentation(current => ({
+      ...current, dismissed: new Set(sources.filter(notice => !notice.onDismiss
+        && (ids.includes(notice.id) || current.dismissed.has(notice.id))).map(notice => notice.id)),
+    }));
+  };
   const attention = notices.some(notice => notice.kind !== "feedback");
   const onlyNotice = notices.length === 1 ? notices[0] : undefined;
   if (notices.length) items.push({ id: "system", title: t("thread.status.system"),
     label: notices.some(notice => notice.kind === "submission") ? t("thread.status.sendBlocked")
       : onlyNotice?.kind === "feedback" ? onlyNotice.message
-        : onlyNotice?.kind === "execution-control" ? t("thread.status.executionControlFailed") : t("thread.status.systemCount", notices.length),
+        : onlyNotice?.kind === "execution-control" ? t("thread.status.executionControlFailed")
+          : onlyNotice?.kind === "navigation" ? t("thread.status.navigationFailed") : t("thread.status.systemCount", notices.length),
     icon: attention ? "codicon-warning" : "codicon-info", attention,
     content: <ThreadSystemNotices notices={notices} onLocate={systemNotices?.onLocate}
       onPickModel={systemNotices?.onPickModel} onInspectContext={systemNotices?.onInspectContext}
@@ -67,11 +74,14 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
     icon: historySync.error ? "codicon-warning" : "codicon-sync codicon-modifier-spin",
     attention: Boolean(historySync.error),
     content: <>
-      <p>{t("thread.status.cached")}</p>
-      {historySync.error ? <>
-        <p title={historySync.error}>{failureSummary(historySync.error)}</p>
-        <button type="button" onClick={historySync.onRetry}>{t("thread.status.refresh")}</button>
-      </> : null}
+      {historySync.cached ? <p>{t("thread.status.cached")}</p> : null}
+      {historyError ? <div className="thread-system-notice-heading">
+        <p title={historyError} {...historyErrorMenu}>{failureSummary(historyError)}</p>
+        <button type="button" className="composer-status-icon" aria-label={t("thread.status.refresh")}
+          title={t("thread.status.refresh")} onClick={() => historySync.onRetry()}>
+          <span className="codicon codicon-refresh" aria-hidden="true" />
+        </button>
+      </div> : null}
     </>,
   });
   if (tasks && tasks.items.length > 0) items.push({ id: "tasks", title: t("composer.tasks.title"), icon: "codicon-checklist",

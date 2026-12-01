@@ -63,37 +63,45 @@ class CheckpointForkCopy:
         storage = self._storage.storage
         point = capture_record.captured_point
         selection = json.loads(capture_record.request_json)
-        with storage.fork_paths.fork_source_snapshot_scope(
-            session_id=source_session_id, thread_id=source_owner.thread_id,
-            captured_root=source_snapshot.captured_root,
-        ), session_thread_owner_scope(source_owner, langgraph_thread_id=source_owner.thread_id):
-            resolved = self._source._resolve_fork_source(
-                source_session_id=source_session_id, source_thread_id=source_owner.thread_id,
-                mode=mode,
-                source_view_id=selection["source_view_id"] if mode == "view_prefix_fork" else point.source_view_id,
-                source_view_revision=point.source_view_revision,
-                anchor_item_id=selection["anchor_item_id"] if mode == "view_prefix_fork" else point.anchor_item_id,
-                anchor_mode=anchor_mode, checkpoint_ns=checkpoint_ns,
-            )
-            if resolved.source_view_id is None or resolved.source_view_revision is None:
-                raise RuntimeError("source-mismatch: captured source 缺少真实 view/revision")
-            if ForkCapturedPoint(
-                source_view_id=resolved.source_view_id, source_view_revision=resolved.source_view_revision,
-                anchor_item_id=resolved.anchor_item_id,
-            ) != point:
-                raise RuntimeError("source-mismatch: captured source point 与冻结 journal 不一致")
-            if source_preflight is not None and (
-                resolved.source_checkpoint_id, resolved.source_view_id,
-                resolved.source_view_revision, resolved.anchor_item_id,
-            ) != (
-                source_preflight.source_checkpoint_id, source_preflight.source_view_id,
-                source_preflight.source_view_revision, source_preflight.anchor_item_id,
-            ):
-                raise RuntimeError("source-mismatch: captured source 与 preflight 不一致")
-            source_checkpoint_id = resolved.source_checkpoint_id
-            source_view_id = resolved.source_view_id
-            source_view_revision = resolved.source_view_revision
-            anchor_item_id = resolved.anchor_item_id
+        if source_snapshot.rollout.selected_prefix:
+            if mode == "full_rollout_copy" or point != source_snapshot.source_point:
+                raise RuntimeError("source-mismatch: captured prefix 与冻结 journal 不一致")
+            source_checkpoint_id = source_snapshot.rollout.seed_checkpoint_id
+            source_view_id = point.source_view_id
+            source_view_revision = point.source_view_revision
+            anchor_item_id = point.anchor_item_id
+        else:
+            with storage.fork_paths.fork_source_snapshot_scope(
+                session_id=source_session_id, thread_id=source_owner.thread_id,
+                captured_root=source_snapshot.captured_root,
+            ), session_thread_owner_scope(source_owner, langgraph_thread_id=source_owner.thread_id):
+                resolved = self._source._resolve_fork_source(
+                    source_session_id=source_session_id, source_thread_id=source_owner.thread_id,
+                    mode=mode,
+                    source_view_id=selection["source_view_id"] if mode == "view_prefix_fork" else point.source_view_id,
+                    source_view_revision=point.source_view_revision,
+                    anchor_item_id=selection["anchor_item_id"] if mode == "view_prefix_fork" else point.anchor_item_id,
+                    anchor_mode=anchor_mode, checkpoint_ns=checkpoint_ns,
+                )
+                if resolved.source_view_id is None or resolved.source_view_revision is None:
+                    raise RuntimeError("source-mismatch: captured source 缺少真实 view/revision")
+                if ForkCapturedPoint(
+                    source_view_id=resolved.source_view_id, source_view_revision=resolved.source_view_revision,
+                    anchor_item_id=resolved.anchor_item_id,
+                ) != point:
+                    raise RuntimeError("source-mismatch: captured source point 与冻结 journal 不一致")
+                if source_preflight is not None and (
+                    resolved.source_checkpoint_id, resolved.source_view_id,
+                    resolved.source_view_revision, resolved.anchor_item_id,
+                ) != (
+                    source_preflight.source_checkpoint_id, source_preflight.source_view_id,
+                    source_preflight.source_view_revision, source_preflight.anchor_item_id,
+                ):
+                    raise RuntimeError("source-mismatch: captured source 与 preflight 不一致")
+                source_checkpoint_id = resolved.source_checkpoint_id
+                source_view_id = resolved.source_view_id
+                source_view_revision = resolved.source_view_revision
+                anchor_item_id = resolved.anchor_item_id
         if source_view_id is None:
             raise RuntimeError("source-mismatch: fork 没有冻结 source view")
         recover_target_snapshot_publication(

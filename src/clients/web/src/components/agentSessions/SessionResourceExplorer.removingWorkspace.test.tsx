@@ -67,6 +67,7 @@ async function mountExplorer(options: {
   workspaceId: string;
   removingWorkspaceIds: ReadonlySet<string>;
   onOpenWorkspaceMenu: (workspace: GatewayWorkspace, x: number, y: number) => void;
+  onCreateCatalogSession: (workspaceId: string, workspaceName: string) => void;
 }): Promise<ReactTestRenderer> {
   installGatewayTestWindow(8014);
   installGatewayFetch((request) => {
@@ -106,7 +107,7 @@ async function mountExplorer(options: {
         onActivateWorkspace={async () => undefined}
         onSetWorkspaceParent={async () => undefined}
         onRefreshWorkspaceSessions={async () => undefined}
-        onCreateSessionInFolder={async () => undefined}
+        onCreateCatalogSession={options.onCreateCatalogSession}
         onSessionFolderDeleted={async () => undefined}
         catalogRefreshVersions={new Map()}
         onSelectSession={() => undefined}
@@ -139,6 +140,7 @@ describe("删除中的工作区在资源树里必须可见且不可交互", () =
     const tree = await mountExplorer({
       workspaceId: WORKSPACE_ID,
       removingWorkspaceIds: new Set([WORKSPACE_KEY]),
+      onCreateCatalogSession: () => { throw new Error("正在移除的工作区不能新建会话"); },
       onOpenWorkspaceMenu: () => {
         menuCalls += 1;
       },
@@ -162,11 +164,13 @@ describe("删除中的工作区在资源树里必须可见且不可交互", () =
     expect(menuCalls).toBe(0);
   });
 
-  test("未删除：仍可展开与拖拽，右键仍打开工作区菜单", async () => {
+  test("就绪：仍可展开、拖拽和打开菜单，并可在当前行所属的工作区创建会话", async () => {
     let menuCalls = 0;
+    const createdIn: Array<[string, string]> = [];
     const tree = await mountExplorer({
       workspaceId: OTHER_WORKSPACE_ID,
       removingWorkspaceIds: new Set<string>(),
+      onCreateCatalogSession: (workspaceId, name) => createdIn.push([workspaceId, name]),
       onOpenWorkspaceMenu: () => {
         menuCalls += 1;
       },
@@ -177,7 +181,11 @@ describe("删除中的工作区在资源树里必须可见且不可交互", () =
     expect(row.props.className).not.toContain("removing");
     expect(row.props.draggable).toBe(true);
     expect(row.findByProps({ "aria-label": "展开工作区 目标工作区" }).props.disabled).toBe(false);
-    expect(row.findAllByType("button")).toHaveLength(1);
+    expect(row.findAllByProps({ className: "session-resource-workspace-meta" })).toHaveLength(0);
+    const createSession = row.findByProps({ "aria-label": "新建会话" });
+    act(() => createSession.props.onClick());
+    expect(createdIn).toEqual([[gatewayWorkspaceKey(gatewayWorkspace(OTHER_WORKSPACE_ID)), "目标工作区"]]);
+    expect(row.findByProps({ "aria-label": "展开工作区 目标工作区" }).props["aria-expanded"]).toBe(false);
 
     await act(async () => {
       row.props.onContextMenu({

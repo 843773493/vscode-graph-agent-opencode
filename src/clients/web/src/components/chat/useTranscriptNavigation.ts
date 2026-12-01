@@ -87,7 +87,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
       && cause.context.target?.model_call_id === context.model_call_id && cause.context.target?.anchor === context.anchor;
     cancelAnchor();
     // 普通恢复确认不可用时保留当前有界初始窗口与原记录；不拉取最新、不扫描邻页。
-    // 错误随本次导航释放；保留原异常供诊断，不再复制到 Composer 的通用状态。
+    // 错误归本次导航，保留原异常供会话状态栏展示和复制。
     setNavigation({scopeKey: task.scopeKey, turnId: source.id, phase: task.restoring && (unavailable || contextUnavailable) ? "unavailable" : "error", message, cause});
   }, [cancelAnchor]);
   const scrollToLatest = React.useCallback((behavior: "auto" | "smooth" = "auto", rememberIntent = true, restoring = false) => {
@@ -186,7 +186,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
       setNavigation({scopeKey:task.scopeKey, turnId:source.id,phase:"located",
         message:t(task.messageTarget ? "chat.turnNavigation.locatedMessage" : "chat.turnNavigation.locatedTurn")});
       if (!task.messageTarget) {
-        node.element.animate?.([{backgroundColor:"var(--vscode-editor-findMatchBackground)"},{backgroundColor:"transparent"}],{duration:1200});
+        node.element.animate?.([{backgroundColor:"var(--bt-match-background)"},{backgroundColor:"transparent"}],{duration:1200});
         current.current.onViewStateChange?.({reading_anchor:task.anchor,follow_latest:false},"navigation");
       }
     }
@@ -200,11 +200,19 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     const task:AnchorTask={scopeKey,anchor:{...anchor},controller:new AbortController(),restoring,loading:false,located:false};
     anchorRef.current=task; setViewportAnchored(true);
     const source=anchor.node_key.source_ref;
-    const loaded=current.current.items.some(item=>itemContains(item,anchor) && !(item.kind === "turn" && item.conversation.bodyEvicted)
-      && !(item.kind === "execution_response" && item.bodyEvicted && source.kind !== "execution"));
+    const loaded=current.current.items.some(item => {
+      if (!itemContains(item, anchor) || item.kind === "turn" && item.conversation.bodyEvicted
+        || item.kind === "internal_execution" && item.displayPart.bodyEvicted
+        || item.kind === "execution_response" && item.bodyEvicted && source.kind !== "execution") return false;
+      if (source.kind !== "item" || scrollerRef.current && findTranscriptNode(scrollerRef.current, anchor.node_key)) return true;
+      if (item.kind === "internal_execution") return anchor.node_key.slot === "notice";
+      const parts = item.kind === "turn" ? item.conversation.responseItems : item.kind === "execution_response" ? item.parts : undefined;
+      return parts?.some(part => part.source.item_id === source.id
+        && responseNode(part).slot === anchor.node_key.slot);
+    });
     task.itemTarget = !restoring ? selection?.item?.item_id ?? selection?.tool?.item_id : undefined;
     task.messageTarget = selection?.message?.item_id;
-    if (loaded && !selection && (source.kind !== "item" || scrollerRef.current && findTranscriptNode(scrollerRef.current,anchor.node_key))) {
+    if (loaded && !selection) {
       setNavigation({scopeKey,turnId:source.id,phase:"positioning",message:t("chat.turnNavigation.positioning")});
       scheduleAnchorAlignment(); return;
     }
@@ -274,7 +282,9 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     const task=anchorRef.current;
     // 隐藏的原生编辑器没有可定位的布局；重新显示后再等待真实 DOM，不消耗定位期限。
     if(!visible||!task||task.located||task.loading)return;
-    const timer=setTimeout(()=>fail(task,new Error(t("chat.turnNavigation.positioningFailed"))),5000);
+    const timer=setTimeout(()=>{
+      if(!task.located)fail(task,new Error(t("chat.turnNavigation.positioningFailed")));
+    },5000);
     return()=>clearTimeout(timer);
   },[navigation,visible,fail]);
   React.useEffect(()=>{

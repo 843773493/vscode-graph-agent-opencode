@@ -29,14 +29,15 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
       if (typeof text !== "string") { if (!abort.signal.aborted) setState("ready"); return; }
       const runtime = await loadTerminalRuntime();
       if (abort.signal.aborted) return;
-      const stylesheet = document.createElement("style");
+      const owner = container.ownerDocument;
+      const stylesheet = owner.createElement("style");
       stylesheet.textContent = runtime.stylesheet;
       container.append(stylesheet);
       terminal = new runtime.Terminal({
         cols: typeof resource.metadata?.cols === "number" ? resource.metadata.cols : undefined,
         rows: typeof resource.metadata?.rows === "number" ? resource.metadata.rows : undefined,
-        disableStdin: true, cursorInactiveStyle: "none", convertEol: true, allowProposedApi: true,
-        fontFamily: getComputedStyle(container).fontFamily, fontSize: 14,
+        disableStdin: true, cursorInactiveStyle: "none", convertEol: true, allowProposedApi: true, allowTransparency: true,
+        fontFamily: owner.defaultView!.getComputedStyle(container).fontFamily, fontSize: 14,
         theme: themeRef.current,
       });
       terminalRef.current = terminal;

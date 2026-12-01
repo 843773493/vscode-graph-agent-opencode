@@ -495,13 +495,12 @@ class CheckpointForkOwner:
                         "source_gateway_id": creation_intent["source_gateway_id"] if creation_intent is not None else get_current_gateway_id(),
                     })
                     root.mkdir(parents=True, exist_ok=False, mode=0o700)
-                    source_snapshot = await self.source._capture_fork_source_snapshot(
+                    source_snapshot, marker_hash = await self.source._capture_fork_source_snapshot(
                         source_session_id=source_session_id, source_owner=source_owner, mode=mode,
                         checkpoint_ns=checkpoint_ns, snapshot_root=root, capture_record=capture,
                         same_storage_owner=True,
                         source_gateway_id=creation_intent["source_gateway_id"] if creation_intent is not None else get_current_gateway_id(),
                     )
-                    source_snapshot, marker_hash = read_captured_snapshot(self._storage.storage.sessions_dir, capture)
             if source_external and source_snapshot.attachments:
                 if self.source.attachment_store is None:
                     raise RuntimeError("fork import 附件缺少目标 AttachmentBlobStore owner")
@@ -587,7 +586,7 @@ class CheckpointForkOwner:
                 raise RuntimeError("fork export captured artifact 丢失，禁止回源补齐")
             root.mkdir(parents=True, exist_ok=False, mode=0o700)
             try:
-                await self.source._capture_fork_source_snapshot(
+                snapshot, marker_hash = await self.source._capture_fork_source_snapshot(
                     source_session_id=capture.source_session_id,
                     source_owner=MutationIntentOwner(session_id=capture.source_session_id, thread_id=capture.source_thread_id),
                     mode=request["mode"], checkpoint_ns=request["checkpoint_ns"], snapshot_root=root, capture_record=capture,
@@ -600,7 +599,8 @@ class CheckpointForkOwner:
                     await self.source.attachment_store.release_fork_export(capture)
                 remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
                 raise
-        snapshot, marker_hash = read_captured_snapshot(self._storage.storage.sessions_dir, capture)
+        else:
+            snapshot, marker_hash = read_captured_snapshot(self._storage.storage.sessions_dir, capture)
         return catalog.mark_fork_source_captured(
             capture, snapshot_sha256=snapshot.snapshot_sha256, marker_sha256=marker_hash,
             source_point=snapshot.source_point,

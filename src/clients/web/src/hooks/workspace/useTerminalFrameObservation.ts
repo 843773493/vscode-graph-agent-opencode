@@ -7,7 +7,10 @@ import { errorMessage } from "../../utils/errorMessage";
 export function useTerminalFrameObservation(frame: RefObject<HTMLIFrameElement>, source: string | null): void {
   useEffect(() => {
     if (!source) return;
-    const url = new URL(source, window.location.origin);
+    const node = frame.current;
+    const host = node?.ownerDocument.defaultView;
+    if (!node || !host) return;
+    const url = new URL(source, node.ownerDocument.baseURI);
     const terminalId = url.searchParams.get("terminalId");
     const workspaceId = url.searchParams.get("workspaceId");
     const gatewayId = url.searchParams.get("target_gateway_id");
@@ -21,7 +24,7 @@ export function useTerminalFrameObservation(frame: RefObject<HTMLIFrameElement>,
       controller = observing;
       const post = (error?: string) => target.postMessage({
         type: "boxteam.terminal.resources", terminalId, subscriptionId: id, error,
-      }, window.location.origin);
+      }, url.origin);
       void observeWorkspaceResources(0, workspaceKey, ids => {
         if (!observing.signal.aborted && (ids === null || ids.includes(terminalId))) post();
       }, observing.signal).then(() => {
@@ -32,19 +35,19 @@ export function useTerminalFrameObservation(frame: RefObject<HTMLIFrameElement>,
       });
     };
     const receive = (event: MessageEvent<unknown>) => {
-      if (event.origin !== window.location.origin || event.source !== frame.current?.contentWindow
+      if (event.origin !== url.origin || node !== frame.current || event.source !== node.contentWindow
         || !event.data || typeof event.data !== "object") return;
       const message = event.data as { type?: string; terminalId?: string; subscriptionId?: string };
       if (message.terminalId !== terminalId || !message.subscriptionId) return;
       if (message.type === "boxteam.terminal.observe") {
         if (subscriptionId === message.subscriptionId && controller) return;
         stop(); subscriptionId = message.subscriptionId;
-        start(subscriptionId, frame.current!.contentWindow!);
+        start(subscriptionId, node.contentWindow!);
       } else if (message.type === "boxteam.terminal.unobserve" && message.subscriptionId === subscriptionId) {
         stop(); subscriptionId = undefined;
       }
     };
-    window.addEventListener("message", receive);
-    return () => { window.removeEventListener("message", receive); stop(); };
+    host.addEventListener("message", receive);
+    return () => { host.removeEventListener("message", receive); stop(); };
   }, [frame, source]);
 }

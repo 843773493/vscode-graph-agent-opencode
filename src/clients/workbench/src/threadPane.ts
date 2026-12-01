@@ -90,7 +90,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
   protected override computeEditorViewState(resource: URI): ThreadPaneViewState | undefined {
     return this.current?.resource.toString() === resource.toString()
-      ? { ...this.current.getViewState(), threadLocation: this.conversation?.getLocation() } : undefined;
+      ? { ...this.current.getViewState(), threadLocation: this.conversation?.captureLocation() } : undefined;
   }
   protected override tracksEditorViewState(input: EditorInput): boolean { return input instanceof ThreadInput && input.restorable; }
   protected override toEditorViewStateResource(input: EditorInput): URI | undefined { return input.resource; }
@@ -130,8 +130,9 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
       id: 'boxteam.thread.removeUnavailableRecord', label: t('thread.restore.removeRecord'), run: () => this.group.closeEditor(input),
     })], { forceMessage: true });
     if (!(input instanceof ThreadInput)) throw new Error(t('thread.restore.invalidInput'));
+    const presentation = options?.forceReload || context.newInGroup ? undefined : input.getPresentation();
     let workspaces: GatewayWorkspace[];
-    try { workspaces = (await input.resolveOwner()).workspaces; }
+    try { workspaces = presentation?.workspaces ?? (await input.resolveOwner()).workspaces; }
     catch (error) { throw createEditorOpenError(error instanceof Error ? error : String(error), [], { forceMessage: true }); }
     if (token.isCancellationRequested || this.input !== input) return;
     this.current = input;
@@ -142,7 +143,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     this.root.dataset.workspaceId = input.owner.workspaceId;
     this.conversation = new ChatSurface(this.root, input, this.editorService, this.isVisible(), (path, anchor) => showFileOpenMenu(path, anchor, input.owner,
       this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
-      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession);
+      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession, presentation);
     this.applyLocation({ ...options, viewState });
   }
   openThreadQuickPick(): void {

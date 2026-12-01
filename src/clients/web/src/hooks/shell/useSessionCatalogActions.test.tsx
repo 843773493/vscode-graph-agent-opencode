@@ -186,16 +186,16 @@ describe("会话目录编排链路", () => {
     ]);
   });
 
-  test("指定其它工作区时先激活再创建，失败文案写入状态", async () => {
+  test("指定其它工作区和目录父节点时，先激活再在指定节点下创建", async () => {
     const mounted = mountHook({ activeGatewayWorkspaceId: workspaceKey("ws-active") });
     await mounted.mount();
 
     await act(async () => {
-      await mounted.hook().createSessionInCatalog(workspaceKey("ws-remote"));
+      await mounted.hook().createSessionInCatalog(workspaceKey("ws-remote"), "ses-parent");
     });
 
     expect(mounted.activated).toEqual([workspaceKey("ws-remote")]);
-    expect(mounted.created).toEqual([["新会话", workspaceKey("ws-remote"), undefined]]);
+    expect(mounted.created).toEqual([["新会话", workspaceKey("ws-remote"), "ses-parent"]]);
   });
 
   test("重命名对话框：失败时错误留在对话框且不关闭", async () => {
@@ -442,7 +442,7 @@ describe("上下文分支候选与冻结重试", () => {
     source_view_id: "view-source", source_view_revision: 9, anchor_item_id: "item-source",
     child_container_uri: "boxteam://workspace/ws-source/resources/session/ses-source",
     main_container_uri: "boxteam://workspace/ws-source/resources/session",
-    title: "目标预填名称", goal_available: false, resources: [], live_resources: [],
+    title: "目标预填名称", source_agent_id: "default", goal_available: false, resources: [], live_resources: [],
     resource_mode: "view_prefix_fork", resource_anchor_mode: "inclusive", ...overrides,
   });
 
@@ -772,7 +772,7 @@ describe("上下文分支候选与冻结重试", () => {
     const opened: SessionForkResult[] = [];
     const result: SessionForkResult = {
       session: { session_id: "ses-source", workspace_id: "ws-source", resource_identity: "session:ws-source:ses-source",
-        uri: sourcePointFixture().child_container_uri, scope: "workspace", title: "来源", created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z", title_source: "default", kind: "normal" },
+        uri: sourcePointFixture().child_container_uri, scope: "workspace", title: "来源", created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z", archived_at: null, title_source: "default", kind: "normal" },
       thread_id: "tid-published", thread_uri: "boxteam://workspace/ws-source/resources/session/ses-source/threads/tid-published",
       target_gateway_id: "gateway_test",
       creation_kind: "new_child_thread", source_uri: sourcePointFixture().source_uri, source_view_id: "view-source", source_view_revision: 9,

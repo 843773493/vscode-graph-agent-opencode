@@ -19,21 +19,14 @@
   outline-offset: -1px;
 }
 
-:is(.composer-agent-label, .composer-model-label) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .composer-picker-button-icon,
 .composer-picker-chevron {
   flex-shrink: 0;
   color: var(--bt-icon-foreground);
 }
 
-.codicon.composer-picker-button-icon { font-size: 14px; }
-.codicon.composer-picker-chevron { font-size: 11px; }
+.button-with-icon > .composer-picker-button-icon { font-size: 14px; }
+.button-with-icon > .composer-picker-chevron { font-size: 11px; }
 .composer-picker-button-icon.composer-picker-warning { color: var(--bt-status-warning); }
 
 /* 外观沿用模型方案的 Workbench action widget，列表单独滚动。 */
@@ -44,11 +37,11 @@
   max-height: min(70vh, 280px, var(--anchored-overlay-available-height, 280px));
   padding: 4px;
   box-sizing: border-box;
-  border: 1px solid var(--vscode-editorHoverWidget-border, var(--bt-menu-border));
-  border-radius: var(--vscode-cornerRadius-large, var(--bt-radius-small));
+  border: 1px solid var(--bt-popover-border, var(--bt-menu-border));
+  border-radius: var(--bt-control-radius-large, var(--bt-radius-small));
   background: var(--bt-menu-background);
   color: var(--bt-menu-foreground);
-  box-shadow: var(--vscode-shadow-lg, var(--bt-surface-shadow));
+  box-shadow: var(--bt-overlay-shadow, var(--bt-surface-shadow));
   font-size: var(--bt-font-size);
   pointer-events: auto;
 }
@@ -65,10 +58,10 @@
   min-width: 0;
   box-sizing: border-box;
   padding: 4px 8px;
-  border: 1px solid var(--vscode-input-border, transparent);
+  border: 1px solid var(--bt-input-border, transparent);
   border-radius: 3px;
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground);
+  background: var(--bt-input-background);
+  color: var(--bt-input-foreground);
   font: inherit;
 }
 
@@ -77,7 +70,7 @@
   outline: none;
 }
 
-.composer-agent-menu-filter input::placeholder { color: var(--vscode-input-placeholderForeground); }
+.composer-agent-menu-filter input::placeholder { color: var(--bt-input-placeholder); }
 .composer-agent-menu-list { min-height: 0; overflow: auto; }
 
 .composer-agent-menu .composer-agent-menu-manage {
@@ -87,7 +80,7 @@
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: var(--vscode-cornerRadius-medium, var(--bt-radius-small));
+  border-radius: var(--bt-control-radius-medium, var(--bt-radius-small));
   background: transparent;
   color: var(--bt-icon-foreground);
   cursor: pointer;
@@ -102,7 +95,7 @@
   height: 24px;
   padding: 0 10px 0 6px;
   border: 0;
-  border-radius: var(--vscode-cornerRadius-medium, var(--bt-radius-small));
+  border-radius: var(--bt-control-radius-medium, var(--bt-radius-small));
   background: transparent;
   color: inherit;
   font: inherit;
@@ -111,8 +104,8 @@
 }
 
 .composer-agent-menu :is(.composer-agent-menu-item, .composer-agent-menu-manage):is(:hover, :focus-visible) {
-  background: var(--vscode-list-hoverBackground);
-  color: var(--vscode-list-hoverForeground);
+  background: var(--bt-hover-background);
+  color: var(--bt-hover-foreground);
 }
 
 .composer-agent-menu button:focus-visible {
@@ -121,7 +114,7 @@
 }
 
 .composer-agent-menu-footer {
-  border-top: 1px solid var(--vscode-menu-separatorBackground);
+  border-top: 1px solid var(--bt-menu-separator-background);
   padding: 4px;
 }
 
@@ -140,7 +133,7 @@
 
 .composer-agent-menu-empty {
   padding: 6px;
-  color: var(--vscode-descriptionForeground);
+  color: var(--bt-text-muted);
   font-size: 11px;
 }
 
@@ -152,7 +145,7 @@
     padding: 0;
   }
 
-  :is(.composer-agent-label, .composer-model-label, .composer-picker-chevron) { display: none; }
+  .sessions-chat-config-toolbar .button-with-icon > :is(.button-label, .composer-picker-chevron) { display: none; }
 }
 
 /* 依实际输入区宽度紧凑化；发送和停止不参与压缩。 */

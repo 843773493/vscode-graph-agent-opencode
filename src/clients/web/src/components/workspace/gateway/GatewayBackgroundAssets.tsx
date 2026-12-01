@@ -5,10 +5,11 @@ import type { GatewayUiAsset } from '../../../types/backend';
 import type { AppearanceBackground } from '../../../theme/theme';
 import { errorMessage, errorSummary } from '../../../utils/errorMessage';
 import { copyTextToClipboard } from '../../../utils/clipboard';
+import { notifyAppearanceAssetChanged } from '../../../theme/buttonTextures';
 
 /** Gateway 只持有背景图片资产；应用到窗口仍写原生用户设置。 */
-export default function GatewayBackgroundAssets({ apiPort, background, onUpdateBackground }: {
-  apiPort: number; background: AppearanceBackground; onUpdateBackground: (value: AppearanceBackground) => Promise<void>;
+export default function GatewayBackgroundAssets({ apiPort, gatewayId, background, onUpdateBackground }: {
+  apiPort: number; gatewayId: string; background: AppearanceBackground; onUpdateBackground: (value: AppearanceBackground) => Promise<void>;
 }) {
   const [assets, setAssets] = useState<GatewayUiAsset[]>();
   const [error, setError] = useState<unknown>();
@@ -29,10 +30,18 @@ export default function GatewayBackgroundAssets({ apiPort, background, onUpdateB
   const reload = async () => { setAssets(await listGatewayUiAssets(apiPort)); };
   const upload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]; event.target.value = '';
-    if (file) void run(async () => { await uploadGatewayUiAsset(apiPort, file); await reload(); setNotice(t('gateway.theme.assetImported')); });
+    if (file) void run(async () => {
+      const asset = await uploadGatewayUiAsset(apiPort, file);
+      notifyAppearanceAssetChanged({ gatewayId, assetId: asset.asset_id, available: true });
+      await reload();
+      setNotice(t('gateway.theme.assetImported'));
+    });
   };
   const remove = async (asset: GatewayUiAsset) => {
-    try { setAssets(await deleteGatewayUiAsset(apiPort, asset.asset_id)); }
+    try {
+      setAssets(await deleteGatewayUiAsset(apiPort, asset.asset_id));
+      notifyAppearanceAssetChanged({ gatewayId, assetId: asset.asset_id, available: false });
+    }
     catch (cause) {
       // 写入失败后重读权威列表；不能只从本地列表移除来假装删除成功。
       try { await reload(); }
@@ -57,6 +66,10 @@ export default function GatewayBackgroundAssets({ apiPort, background, onUpdateB
           <div><strong>{asset.original_filename}</strong><small>{formatNumber(asset.size / 1024, { maximumFractionDigits: 1 })} KiB{inUse ? ` · ${t('gateway.theme.inUse')}` : ''}</small></div>
           <button type="button" disabled={busy} onClick={() => void run(() => onUpdateBackground({ ...background, image: url }))}>{t('gateway.theme.use')}</button>
           <button type="button" disabled={busy} onClick={() => void run(async () => { await copyTextToClipboard(url); setNotice(t('gateway.theme.exampleCopied')); })}>{t('gateway.diagnostics.copy')}</button>
+          {['image/png', 'image/webp'].includes(asset.content_type) ? <button type="button" disabled={busy} onClick={() => void run(async () => {
+            await copyTextToClipboard(JSON.stringify({ mode: 'image', gateway_id: gatewayId, asset_id: asset.asset_id, slice: 1 }));
+            setNotice(t('gateway.theme.exampleCopied'));
+          })}>{t('gateway.theme.copyTexture')}</button> : null}
           <button type="button" disabled={busy || inUse} onClick={() => void run(() => remove(asset))}>{t('gateway.theme.delete')}</button>
         </article>;
       })}

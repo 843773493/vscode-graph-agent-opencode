@@ -7,22 +7,34 @@ import os
 import shutil
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from app.core.config_sources import config_revision
+from app.core.session_catalog_store import SessionCatalogStore
+from app.core.session_control_store import SessionControlStore
 from app.core.sqlite_state import SQLiteProcessOwnership
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.control.gateway_state import (
     _GATEWAY_MIGRATIONS,
     GatewayStateStore,
 )
+from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
+from configs.maintenance.session_history import (
+    FORK_INDEX_JOURNAL,
+    SESSION_ARCHIVE_JOURNAL,
+)
 from configs.maintenance.startup import prepare_startup_migrations
 from configs.runtime import read_jsonc_object
+from tests.support.canonical_id_at import session_id_at, thread_id_at
+from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 from tests.unit.configs.conftest import LegacyGateway
 
 
@@ -33,6 +45,175 @@ def startup_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
     monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
     return home
+
+
+@pytest.fixture
+def pre_archive_session(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
+    workspace = tmp_path / "workspace"
+    workspace_id = load_or_create_workspace_id(workspace)
+    box = workspace / ".boxteam"
+    moment = datetime(2026, 11, 29, tzinfo=UTC)
+    session_id, thread_id = session_id_at(moment), thread_id_at(moment)
+    locator = f"sessions/{moment:%Y/%m/%d}/{session_id}"
+    control = box / locator / "session-control.sqlite"
+    control.parent.mkdir(parents=True)
+    catalog = box / "navigation/session-catalog.sqlite"
+    with closing(SessionCatalogStore(catalog, box / "sessions")) as store:
+        store.create_session_node(session_id, workspace_id, None, "旧会话", moment, locator, thread_id)
+    with closing(SessionControlStore(control)) as store:
+        store.initialize_main_thread(thread_id, moment, TEST_THREAD_GRAPH_BINDING, agent_id="test", model_plan_id="test")
+    with closing(sqlite3.connect(catalog)) as source, source:
+        source.execute("DROP INDEX idx_nodes_archived")
+        source.execute("DROP INDEX idx_navigation_archive_target")
+        source.execute("ALTER TABLE nodes DROP COLUMN archived_at")
+        source.execute("PRAGMA user_version=14")
+    with closing(sqlite3.connect(control)) as source, source:
+        source.execute("DROP TRIGGER thread_catalog_revision_archive")
+        source.execute("DROP TRIGGER thread_catalog_revision_insert")
+        source.execute("DROP INDEX idx_thread_catalog_archived")
+        source.execute("DROP TABLE thread_archive_operations")
+        source.execute("DROP TABLE thread_catalog_metadata")
+        source.execute("ALTER TABLE thread_catalog DROP COLUMN archived_at")
+        ddl = source.execute("SELECT sql FROM sqlite_schema WHERE name='thread_execution_intents'").fetchone()[0]
+        source.execute("DROP TABLE thread_execution_intents")
+        source.execute(ddl.replace(", 'cancelled'", ""))
+        source.execute("""INSERT INTO thread_execution_intents
+            VALUES (?, ?, ?, 'creation', 'running', 'bound', 'binding', 'job', 'hash', NULL, NULL, NULL, ?, ?)""",
+            ("admission", session_id, thread_id, moment.isoformat(), moment.isoformat()))
+        source.execute("PRAGMA user_version=24")
+    return workspace, catalog, control, session_id, thread_id
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_initialize_upgrades_session_archive_and_resumes_publication(
+    startup_home: Path, pre_archive_session: tuple[Path, Path, Path, str, str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], interrupt: bool,
+) -> None:
+    workspace, catalog, control, session_id, thread_id = pre_archive_session
+    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    originals = {path: path.read_bytes() for path in (catalog, control)}
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_history"]["state"] == "migration_required"
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert not startup_home.exists()
+
+    monkeypatch.setattr("sys.argv", arguments)
+    journal = workspace / ".boxteam" / SESSION_ARCHIVE_JOURNAL
+    if interrupt:
+        with monkeypatch.context() as patch:
+            atomic_write = publisher.atomic_write
+
+            def fail_on_catalog(path: Path, data: bytes, mode: int) -> None:
+                if path == catalog:
+                    raise OSError("模拟会话目录发布中断")
+                atomic_write(path, data, mode)
+
+            patch.setattr(publisher, "atomic_write", fail_on_catalog)
+            with pytest.raises(OSError, match="发布中断"):
+                main()
+        assert json.loads(journal.read_text())["state"] == "applying"
+        assert catalog.read_bytes() == originals[catalog] and control.read_bytes() != originals[control]
+        monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+        main()
+        assert json.loads(capsys.readouterr().out)["upgrades"]["session_history"]["state"] == "migration_required"
+        monkeypatch.setattr("sys.argv", arguments)
+
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_history"]["state"] == "completed"
+    record = json.loads(journal.read_text())
+    assert {Path(asset["path"]): Path(asset["before"]).read_bytes() for asset in record["assets"]} == originals
+    with closing(SessionCatalogStore(catalog, workspace / ".boxteam/sessions", read_only=True)) as store:
+        node = store.get_node(session_id)
+        assert (node.display_name, node.main_thread_id, node.archived_at) == ("旧会话", thread_id, None)
+    with closing(SessionControlStore(control)) as store:
+        assert store.get_main_thread()["thread_id"] == thread_id
+        assert store.get_thread_catalog_revision() == 0
+        assert tuple(store.connection.execute("SELECT state, job_id FROM thread_execution_intents").fetchone()) == ("bound", "job")
+        store.connection.execute("UPDATE thread_execution_intents SET state='cancelled'")
+
+    files = (*originals, journal)
+    upgraded = {path: path.read_bytes() for path in files}
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert {path: path.read_bytes() for path in files} == upgraded
+
+
+def test_initialize_rejects_unrecognized_session_control_before_writing(
+    startup_home: Path, pre_archive_session: tuple[Path, Path, Path, str, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, catalog, control, _, _ = pre_archive_session
+    with closing(sqlite3.connect(control)) as source, source:
+        source.execute("PRAGMA user_version=999")
+    originals = {path: path.read_bytes() for path in (catalog, control)}
+    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--workspace", str(workspace)])
+    with pytest.raises(ValueError, match="要求会话控制库 v24，实际 v999"):
+        main()
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert not (workspace / ".boxteam" / SESSION_ARCHIVE_JOURNAL).exists()
+    assert not startup_home.exists()
+
+
+def test_initialize_recovers_v37_fork_index_publication(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".boxteam/sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    bundle = seed_catalog_session_bundle(sessions, session_id)
+    thread_id = bundle.main_thread_id
+    storage = RolloutContextStore(sessions).storage
+    storage.initialize(session_id, thread_id=thread_id)
+    index = storage.index_path(session_id, thread_id=thread_id)
+    jsonl = index.with_name("rollout.jsonl")
+    with closing(sqlite3.connect(index)) as connection, connection:
+        for action in ("insert", "update", "delete"):
+            connection.execute(f"DROP TRIGGER view_block_bounds_{action}")
+        connection.execute("DROP TABLE context_view_block_bounds")
+        connection.execute("DROP INDEX checkpoint_view_namespace_commit")
+    sqlite_before, jsonl_before = index.read_bytes(), jsonl.read_bytes()
+    jsonl_time = jsonl.stat().st_mtime_ns
+    journal = workspace / ".boxteam" / FORK_INDEX_JOURNAL
+    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["fork_indexes"]["state"] == "migration_required"
+    assert not journal.exists() and not startup_home.exists()
+    assert index.read_bytes() == sqlite_before
+
+    monkeypatch.setattr("sys.argv", arguments)
+    with monkeypatch.context() as patch:
+        atomic_write = publisher.atomic_write
+
+        def fail_on_index(path: Path, data: bytes, mode: int) -> None:
+            if path == index:
+                raise OSError("模拟 Fork 索引发布中断")
+            atomic_write(path, data, mode)
+
+        patch.setattr(publisher, "atomic_write", fail_on_index)
+        with pytest.raises(OSError, match="发布中断"):
+            main()
+    frozen = json.loads(journal.read_bytes())
+    assert frozen["state"] == "applying" and index.read_bytes() == sqlite_before
+
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["fork_indexes"]["state"] == "completed"
+    finished = json.loads(journal.read_bytes())
+    assert finished["backup_root"] == frozen["backup_root"]
+    original, = finished["assets"]
+    assert Path(original["before"]).read_bytes() == sqlite_before
+    with storage.open_read_snapshot(session_id, thread_id) as snapshot:
+        assert snapshot.connection.execute("SELECT * FROM context_view_block_bounds").fetchall() == []
+        assert snapshot.connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='checkpoint_view_namespace_commit'"
+        ).fetchone() == (1,)
+    assert jsonl.read_bytes() == jsonl_before and jsonl.stat().st_mtime_ns == jsonl_time
+
+    upgraded = index.read_bytes()
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert index.read_bytes() == upgraded
 
 
 @pytest.mark.parametrize(

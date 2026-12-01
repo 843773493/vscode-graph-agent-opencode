@@ -12,12 +12,15 @@ const currentThread: ResourceThreadRef = { session_id: "ses_current", thread_id:
 const renderers: ReactTestRenderer[] = [];
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+const elementGlobals = ["HTMLElement", "HTMLInputElement", "HTMLTextAreaElement"] as const;
+const originalElements = elementGlobals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
 
 afterEach(() => {
   for (const renderer of renderers.splice(0)) act(() => renderer.unmount());
   if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
   restoreGlobalDescriptor("document", originalDocument);
+  elementGlobals.forEach((key, index) => restoreGlobalDescriptor(key, originalElements[index]));
 });
 
 function resource(overrides: Partial<WorkspaceResourceDTO> = {}): WorkspaceResourceDTO {
@@ -53,12 +56,15 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
 /** 仅替换浏览器能力；复制仍经过真实资源行和共享剪贴板实现。 */
 function fallbackClipboard(succeeds: boolean) {
   const copied: string[] = [];
+  for (const key of elementGlobals) {
+    Object.defineProperty(globalThis, key, { configurable: true, value: class {} });
+  }
   const textarea = {
     value: "", style: { position: "", left: "", top: "" },
     setAttribute() {}, focus() {}, select() {}, remove() {},
   };
   Object.defineProperty(globalThis, "document", { configurable: true, value: {
-    createElement: () => textarea, body: { appendChild() {} },
+    createElement: () => textarea, activeElement: null, body: { appendChild() {} },
     execCommand(command: string) {
       expect(command).toBe("copy");
       copied.push(textarea.value);

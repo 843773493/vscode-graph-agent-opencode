@@ -1,6 +1,7 @@
 import React from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
+import type { QuickForkDestination } from "../../types/frontend";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import type { ContextContentReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 
@@ -60,6 +61,18 @@ export function copyItemAction(text: string, tooltip = t("chat.itemMenu.copyHint
     run: () => copyTextToClipboard(text) };
 }
 
+export function forkItemActions(run?: (quickDestination?: QuickForkDestination) => void, pending = false): ChatItemMenuAction[] {
+  const unavailable = pending ? "chat.itemMenu.forkPendingHint" : "chat.itemMenu.forkUnavailableHint";
+  return [
+    { id: "forkItemQuick", label: t("chat.itemMenu.fork"), enabled: Boolean(run),
+      tooltip: t(run ? "chat.itemMenu.forkHint" : unavailable), run: () => run?.("sibling_session") },
+    { id: "forkItemChildSession", label: t("chat.itemMenu.forkChildSession"), enabled: Boolean(run),
+      tooltip: t(run ? "chat.itemMenu.forkChildSessionHint" : unavailable), run: () => run?.("child_session") },
+    { id: "forkItem", label: t("chat.itemMenu.customFork"), enabled: Boolean(run),
+      tooltip: t(run ? "chat.itemMenu.customForkHint" : unavailable), run: () => run?.() },
+  ];
+}
+
 /** 在现有根节点接线；动作及选区只在打开菜单时读取，不为每项挂载浮层。 */
 export function useChatItemMenu(
   getActions: () => ChatItemMenuAction[], enabled = true, getTarget?: () => ChatItemTarget | undefined,
@@ -103,7 +116,9 @@ export function useChatItemMenu(
   };
 }
 
-export function responseItemMenuActions(item: TimelineItem, onForkItem?: (itemId: string) => void): ChatItemMenuAction[] {
+export type ForkItem = (itemId: string, quickDestination?: QuickForkDestination) => void;
+
+export function responseItemMenuActions(item: TimelineItem, onForkItem?: ForkItem): ChatItemMenuAction[] {
   if (item.kind !== "aggregated_text" && item.kind !== "aggregated_tool") return [];
   const actions: ChatItemMenuAction[] = [];
   if (item.kind === "aggregated_text") {
@@ -124,11 +139,7 @@ export function responseItemMenuActions(item: TimelineItem, onForkItem?: (itemId
   const anchor = lastSource?.source.item_id;
   const pending = item.active || item.kind === "aggregated_tool"
     && (item.incomplete || item.outcomeUnknown || lastSource?.kind !== "tool_result");
-  actions.push({ id: "forkItem", label: t("chat.itemMenu.fork"),
-    tooltip: t(pending ? "chat.itemMenu.forkPendingHint" : !anchor || !onForkItem
-      ? "chat.itemMenu.forkUnavailableHint" : "chat.itemMenu.forkHint"),
-    enabled: Boolean(anchor && onForkItem && !pending),
-    run: () => { if (anchor && onForkItem) onForkItem(anchor); },
-  });
+  actions.push(...forkItemActions(anchor && onForkItem && !pending
+    ? quickDestination => onForkItem(anchor, quickDestination) : undefined, pending));
   return actions;
 }

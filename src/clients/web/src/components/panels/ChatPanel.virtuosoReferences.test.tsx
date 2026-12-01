@@ -135,7 +135,6 @@ function panelProps(
     onLoadOlderMessages: async () => {},
     onLoadTurnDetails: async () => {},
     onLoadAgentStateMessageRawContent: async () => "",
-    onRetryHistory: () => {},
     onReplayTurn: async () => {},
     ...overrides,
   };
@@ -236,7 +235,7 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
     act(() => renderer!.unmount());
   });
 
-  test("流式更新和取消后重试保持回调引用，同时读取最新历史状态", () => {
+  test("流式更新和分页保持回调引用，同时读取最新的加载状态", () => {
     installVirtuosoEnvironment();
     const first = panelProps([conversation("第一段")]);
     let renderer: ReactTestRenderer;
@@ -263,38 +262,25 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
     expect(streamingProps.computeItemKey).toBe(initialProps.computeItemKey);
     expect(streamingProps.context).toBe(initialProps.context);
 
-    let retryCount = 0;
-    const retry = () => {
-      retryCount += 1;
-    };
     act(() => {
       renderer!.update(
         withVirtuosoMock(
           <ChatPanel
             {...first}
-            conversations={[conversation("取消后重试的流式正文")]}
+            conversations={[conversation("分页期间的流式正文")]}
             hasOlderMessages
             loadingOlderMessages
-            historyError="历史加载仍在进行"
-            onRetryHistory={retry}
           />,
         ),
       );
     });
-    const retryProps = virtuosoProps(renderer!);
+    const pagingProps = virtuosoProps(renderer!);
 
-    expect(retryProps.components).toBe(initialProps.components);
-    expect(retryProps.itemContent).toBe(initialProps.itemContent);
-    expect(retryProps.computeItemKey).toBe(initialProps.computeItemKey);
-    expect(retryProps.context).not.toBe(streamingProps.context);
-
-    expect(renderer!.root.findAllByProps({ role: "alert" })).toHaveLength(1);
-    expect(renderer!.root.findAll(
-      (node) => node.children.includes("正在加载更早消息…"),
-    )).toHaveLength(0);
-    const retryButton = renderer!.root.findByProps({ children: "重试" });
-    retryButton.props.onClick();
-    expect(retryCount).toBe(1);
+    expect(pagingProps.components).toBe(initialProps.components);
+    expect(pagingProps.itemContent).toBe(initialProps.itemContent);
+    expect(pagingProps.computeItemKey).toBe(initialProps.computeItemKey);
+    expect(pagingProps.context).not.toBe(streamingProps.context);
+    expect(renderer!.root.findByProps({ "aria-label": "正在加载更早消息…" })).toBeDefined();
 
     act(() => renderer!.unmount());
   });

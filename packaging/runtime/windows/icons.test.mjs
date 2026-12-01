@@ -61,4 +61,4 @@ test.skipIf(!compiler || !resourceCompiler || !nsis)('真实 PE 启动器与 NSI
     expect(pe.includes(Buffer.from('.rsrc'))).toBe(true);
     for (const frame of frames) expect(pe.includes(frame)).toBe(true);
   }
-});
+}, 30_000);

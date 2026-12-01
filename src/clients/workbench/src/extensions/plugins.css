@@ -24,7 +24,13 @@
 .service-plugin-package-list .publisher-name { font-size: 12px; color: var(--vscode-descriptionForeground); }
 .service-plugin-package-list [data-plugin-runtime-error]:not([hidden]) { color: var(--vscode-errorForeground); }
 [data-plugin-runtime-error], .service-plugin-feedback > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.service-plugin-editor { container-type: inline-size; font-family: var(--boxteam-ui-font-family); }
+.service-plugin-editor {
+  container-type: inline-size;
+  font-family: var(--bt-font-family);
+  background: var(--bt-reading-background);
+  color: var(--bt-reading-foreground);
+}
+.service-plugin-editor > .body > .navbar .action-label:not(.checked, :hover) { color: var(--bt-reading-muted); }
 .service-plugin-editor > .header > .details { min-width: 0; }
 .service-plugin-editor > .header > .details > .title > .version { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
 .service-plugin-editor .service-plugin-detail-actions .actions-container { flex-wrap: wrap; }
@@ -38,7 +44,7 @@
 .service-plugin-document { box-sizing: border-box; height: 100%; overflow: auto; padding: 10px 20px 20px; line-height: 1.5; }
 .service-plugin-document h2 { font-weight: 600; font-size: 20px; }
 .service-plugin-document pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--vscode-textCodeBlock-background); padding: 12px; }
-.service-plugin-owner { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.service-plugin-owner { color: var(--bt-reading-muted); overflow-wrap: anywhere; }
 .service-plugin-document .monaco-button { width: fit-content; }
 .service-plugin-document [role=alert] { color: var(--vscode-errorForeground); }
 

@@ -115,14 +115,14 @@ export function useSessionCatalogActions({
   });
 
   const creationAttempt = useRef<{ identity: string; operationId: string }>();
-  const createInWorkspace = async (workspaceId: string, folderId?: string) => {
+  const createInWorkspace = async (workspaceId: string, parentNodeId?: string) => {
     if (workspaceId !== activeGatewayWorkspaceId) await activateGatewayWorkspace(workspaceId);
-    const identity = JSON.stringify([workspaceId, folderId]);
+    const identity = JSON.stringify([workspaceId, parentNodeId]);
     const attempt = creationAttempt.current?.identity === identity ? creationAttempt.current
       : { identity, operationId: crypto.randomUUID() };
     creationAttempt.current = attempt;
     try {
-      await createSession(DEFAULT_SESSION_TITLE, workspaceId, folderId, { operation_id: attempt.operationId });
+      await createSession(DEFAULT_SESSION_TITLE, workspaceId, parentNodeId, { operation_id: attempt.operationId });
     } catch (error) {
       if (creationAttempt.current === attempt && error instanceof HttpRequestError && [400, 404, 422].includes(error.status)) {
         creationAttempt.current = undefined;
@@ -132,11 +132,13 @@ export function useSessionCatalogActions({
     if (creationAttempt.current === attempt) creationAttempt.current = undefined;
     invalidateSessionCatalog(workspaceId);
   };
-  const createSessionInCatalog = async (workspaceId?: string | null) => {
-    nameDialogAction.current?.complete();
-    nameDialogAction.current = undefined;
-    setNameDialog(null);
-    setNameDialogError(null);
+  const createSessionInCatalog = async (workspaceId?: string | null, parentNodeId?: string) => {
+    if (!parentNodeId) {
+      nameDialogAction.current?.complete();
+      nameDialogAction.current = undefined;
+      setNameDialog(null);
+      setNameDialogError(null);
+    }
     // 顶部“新建会话”属于当前 Gateway 工作区；只有尚未激活工作区时
     // 才回退到系统默认 home，避免从测试/远程工作区误建到 home。
     const targetWorkspaceId = workspaceId
@@ -148,17 +150,11 @@ export function useSessionCatalogActions({
       throw error;
     }
     try {
-      await createInWorkspace(targetWorkspaceId);
+      await createInWorkspace(targetWorkspaceId, parentNodeId);
     } catch (error) {
       setStatus(t('navigation.sessions.createError', errorMessage(error)));
       throw error;
     }
-  };
-  const createSessionInFolder = async (
-    workspaceId: string,
-    folderId: string,
-  ) => {
-    await createInWorkspace(workspaceId, folderId);
   };
   const createSessionFolder = async (
     workspaceId: string,
@@ -396,7 +392,6 @@ export function useSessionCatalogActions({
     sessionCatalogRefreshVersions,
     invalidateSessionCatalog,
     createSessionInCatalog,
-    createSessionInFolder,
     createSessionFolder,
     handleSessionFolderDeleted,
     selectAgentSession,

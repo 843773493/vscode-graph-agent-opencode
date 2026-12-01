@@ -85,7 +85,8 @@ export async function automationContract(mode) {
     }
     throw new Error(`非预期任务请求：${method} ${path}`);
   });
-  const quick = { quickAccess: { show: (value, options) => shows.push({ value, options }) }, async pick(items, options) {
+  const quick = { onShow: Event.None, quickAccess: { show: (value, options) => shows.push({ value, options }) }, async pick(items, options) {
+    if (mode.startsWith('scope-')) picker.hide();
     choices.push({ items: items.map(item => ({ label: item.label, action: item.action })), title: options.title });
     if (mode === 'owner-cancel' || mode === 'action-cancel') return undefined;
     if (mode.startsWith('scope-')) return new Promise(resolve => { releaseChoice = () => resolve(mode.endsWith('cancel') ? undefined : [items[0]]); });

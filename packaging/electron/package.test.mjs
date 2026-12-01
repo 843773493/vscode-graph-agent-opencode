@@ -32,6 +32,8 @@ function fixture(scenario, platform = process.platform, installerFailure = false
   writeFileSync(icon, readFileSync(new URL(`../../resources/branding/${iconName}`, import.meta.url)));
 
   mkdirSync(path.join(workspace, 'packaging/installers'), { recursive: true });
+  writeFileSync(path.join(workspace, 'packaging/installers/windows-lifecycle.mjs'), readFileSync(new URL('../installers/windows-lifecycle.mjs', import.meta.url)));
+  writeFileSync(path.join(workspace, 'packaging/installers/windows-processes.nsh'), readFileSync(new URL('../installers/windows-processes.nsh', import.meta.url)));
   writeFileSync(path.join(workspace, 'packaging/installers/windows.nsi'), installerFailure
     ? '!error "installer build failure probe"\n' : readFileSync(new URL('../installers/windows.nsi', import.meta.url)));
   const driver = path.join(artifacts, 'packager-driver.mjs');

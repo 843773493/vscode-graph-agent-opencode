@@ -13,14 +13,14 @@ import { PickerQuickAccessProvider, type IPickerQuickAccessItem } from '../../up
 import { Extensions, type IQuickAccessRegistry } from '../../upstream/src/vs/platform/quickinput/common/quickAccess.js';
 import { IQuickInputService, type IQuickPick } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
-import { HttpRequestError, onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { HttpRequestError } from '../../../web/src/api/http.js';
 import { listPersistentTasks, type PersistentTaskDTO } from '../../../web/src/api/persistentTasks.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { taskActionLabels } from '../../../web/src/hooks/persistentTasks/taskActions.js';
 import { taskLabel, taskName, taskType } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
 import { gateway } from '../agentApi.js';
-import { workspaceContext } from '../workspaceContext.js';
 import { chooseSearchOwners } from '../search/quickAccessScope.js';
+import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccessInvocation.js';
 import type { SearchInvocationOptions } from '../search/target.js';
 import { automationActions, taskActionCommand } from './actions.js';
 
@@ -29,7 +29,7 @@ interface TaskRun {
   picker: IQuickPick<TaskPick, { useSeparators: true }>;
   owners: readonly WorkspaceOwner[];
   options: SearchInvocationOptions;
-  gatewayId: string | null;
+  invocation: SearchInvocation;
   invalidated: boolean;
 }
 
@@ -45,7 +45,7 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
   override provide(picker: TaskRun['picker'], token: CancellationToken, options: SearchInvocationOptions = {}) {
     const lifetime = new DisposableStore(), access = new CancellationTokenSource(token);
     const run: TaskRun = { picker, options, owners: (options.searchOwners ?? (options.searchOwner ? [options.searchOwner] : [])).map(owner => ({ ...owner })),
-      gatewayId: workspaceContext.getSnapshot().gatewayId, invalidated: false };
+      invocation: options.searchInvocation ??= new SearchInvocation(), invalidated: false };
     this.run = run;
     const invalidate = () => {
       run.invalidated = true;
@@ -53,29 +53,16 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
       picker.activeItems = picker.selectedItems = [];
       picker.items = [{ id: 'task-access-invalidated', label: t('quickAccess.automation.identityChanged') }];
     };
-    lifetime.add(toDisposable(onGatewayTokenInvalidated(0, invalidate)));
-    lifetime.add(toDisposable(workspaceContext.subscribe(() => { if (workspaceContext.getSnapshot().gatewayId !== run.gatewayId) invalidate(); })));
+    bindSearchInvocation(options, lifetime, invalidate);
     const scope = { iconClass: ThemeIcon.asClassName(Codicon.filter), tooltip: t('quickAccess.automation.chooseWorkspace') };
     picker.buttons = [...picker.buttons, scope];
     picker.placeholder = t('quickAccess.automation.placeholder');
     lifetime.add(picker.onDidTriggerButton(button => {
       if (button !== scope) return;
       const value = picker.value;
-      this.report((async () => {
-        let invalidated = false;
-        const release = onGatewayTokenInvalidated(0, () => { invalidated = true; });
-        const releaseGateway = workspaceContext.subscribe(() => {
-          if (workspaceContext.getSnapshot().gatewayId !== run.gatewayId) run.invalidated = true;
-        });
-        try {
-          picker.hide();
-          const owners = await chooseSearchOwners(this.quick, run.owners);
-          if (invalidated) throw new Error(t('quickAccess.automation.workspaceCredentialsChanged'));
-          this.assertAccess(run);
-          const providerOptions: SearchInvocationOptions = { ...options, searchOwners: owners ?? run.owners };
-          this.quick.quickAccess.show(value, { providerOptions });
-        } finally { release(); releaseGateway(); }
-      })());
+      this.report(handoffSearchInput(run.invocation, this.quick, token => chooseSearchOwners(this.quick, run.owners, token), owners => {
+        this.restore(run, value, owners ?? run.owners);
+      }));
     }));
     // 先取消父 token，再释放原 Provider；倒序会让子查询先解绑，迟到读取仍可发布。
     lifetime.add(toDisposable(() => access.dispose(true)));
@@ -92,7 +79,7 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
     if (!run.owners.length) return [{ id: 'task-owner-required', label: run.options.searchOwnerError ?? t('quickAccess.automation.workspaceRequired'),
       detail: t('quickAccess.automation.workspaceHint') }];
     try {
-      this.assertAccess(run);
+      run.invocation.assert();
       const routes = await gateway.workspaces(false, controller.signal);
       const results = await Promise.allSettled(run.owners.map(async owner => {
         const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
@@ -112,7 +99,7 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
         });
       }));
       if (!alive()) return [];
-      this.assertAccess(run);
+      run.invocation.assert();
       return results.flatMap((result, index): TaskPick[] => result.status === 'fulfilled' ? result.value : [{
         id: `task-read-failed-${index}`, label: t('quickAccess.automation.failed', String(result.reason instanceof Error ? result.reason.message : result.reason)),
         detail: result.reason instanceof HttpRequestError && result.reason.requestId ? `request_id: ${result.reason.requestId}` : gatewayWorkspaceKey(run.owners[index]),
@@ -122,30 +109,20 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
       return [{ id: 'task-read-failed', label: t('quickAccess.automation.failed', cause instanceof Error ? cause.message : String(cause)) }];
     }
   }
-  private assertAccess(run: TaskRun): void {
-    if (run.invalidated || workspaceContext.getSnapshot().gatewayId !== run.gatewayId) throw new Error(t('quickAccess.automation.identityChanged'));
+  private restore(run: TaskRun, value: string, owners = run.owners): void {
+    const providerOptions = { ...run.options, searchOwners: owners };
+    this.quick.quickAccess.show(value, { preserveValue: true, providerOptions });
   }
   private async chooseAction(run: TaskRun, owner: WorkspaceOwner, task: PersistentTaskDTO, name: string): Promise<void> {
     const value = run.picker.value;
-    let invalidated = false;
-    const release = onGatewayTokenInvalidated(0, () => { invalidated = true; });
-    const releaseGateway = workspaceContext.subscribe(() => {
-      if (workspaceContext.getSnapshot().gatewayId !== run.gatewayId) run.invalidated = true;
-    });
-    try {
-      this.assertAccess(run);
-      const selected = await this.quick.pick(automationActions(task).map(action => ({ action, label: taskActionLabels[action],
+    await handoffSearchInput(run.invocation, this.quick,
+      token => this.quick.pick(automationActions(task).map(action => ({ action, label: taskActionLabels[action],
         description: action === 'checkOnly' ? t('quickAccess.automation.checkOnlyHint') : undefined })),
-        { title: t('quickAccess.automation.actionsTitle', name), placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${task.revision}` });
-      if (invalidated) throw new Error(t('quickAccess.automation.credentialsChanged'));
-      this.assertAccess(run);
-      if (!selected) {
-        const providerOptions: SearchInvocationOptions = { ...run.options, searchOwners: run.owners };
-        this.quick.quickAccess.show(value, { providerOptions });
-        return;
-      }
-      await this.commands.executeCommand(taskActionCommand(selected.action), { owner, task });
-    } finally { release(); releaseGateway(); }
+        { title: t('quickAccess.automation.actionsTitle', name), placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${task.revision}` }, token),
+      async selected => {
+        if (selected) await this.commands.executeCommand(taskActionCommand(selected.action), { owner, task });
+        else this.restore(run, value);
+      });
   }
   private report(operation: Promise<unknown>): void { void operation.catch(cause => this.notifications.error(cause)); }
 }

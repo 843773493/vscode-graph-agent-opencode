@@ -79,10 +79,10 @@ test('任务已写入但回执丢失时只向原owner对账，不重放或伪报
 for (const mode of ['owner-cancel', 'action-cancel', 'terminate-cancel', 'identity', 'gateway-returned', 'gateway-returned-cancel']) test(`${mode}在未接受步骤零写入`, async () => {
   const result = await exercise(mode); expect(writes(result)).toEqual([]);
   if (mode === 'owner-cancel') expect(result.requests).toEqual([]);
-  if (mode === 'identity') expect(result.errors).toEqual(['Error: 访问凭据已改变，请重新查找任务']);
+  if (mode === 'identity') expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
   if (mode.startsWith('gateway-returned')) {
     expect(result.providerDisposedOnHide).toBe(true);
-    expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新查找任务']);
+    expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
     expect(result.shows).toEqual([]);
   }
 });
@@ -90,7 +90,7 @@ for (const mode of ['scope-gateway-returned', 'scope-gateway-returned-cancel']) 
   const result = await exercise(mode);
   expect(result.providerDisposedOnHide).toBe(true);
   expect(result.requests).toEqual([]); expect(writes(result)).toEqual([]); expect(result.shows).toEqual([]);
-  expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新查找任务']);
+  expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
 });
 for (const mode of ['scope-select', 'scope-cancel']) test(`${mode}正常隐藏后仍可返回原列表且不写入`, async () => {
   const result = await exercise(mode);

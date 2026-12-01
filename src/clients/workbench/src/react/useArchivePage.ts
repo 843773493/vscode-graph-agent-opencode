@@ -9,18 +9,14 @@ export function useArchiveFilter() {
     const timer = setTimeout(() => setQuery(filter.trim()), 150);
     return () => clearTimeout(timer);
   }, [filter]);
-  const reset = useCallback(() => {
-    setFilter('');
-    setQuery('');
-  }, []);
-  return { filter, setFilter, query, reset };
+  return { filter, setFilter, query };
 }
 
 /** 归档范围变化后取消旧页，过期续点回到权威首页。 */
 export function useArchivePage<T>(enabled: boolean, revision: string | number | undefined,
   fetchPage: (cursor: string | undefined, signal: AbortSignal) => Promise<{ items: T[]; cursor?: string }>) {
   const [page, setPage] = useState<{ items: T[]; cursor?: string }>({ items: [] });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string>();
   const active = useRef<AbortController>();
   const read = useCallback(async (cursor?: string) => {

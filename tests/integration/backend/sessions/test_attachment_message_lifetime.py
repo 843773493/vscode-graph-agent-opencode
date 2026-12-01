@@ -251,13 +251,8 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
                 result["messages"][-1].content, target_format=target_format, image_input=False,
             )
             assert [diagnostic["status"] for diagnostic in without_vision["diagnostics"]] == ["not_sent"]
-        point = await cold.forks.source.freeze_display_point(
+        _, resources, _, _ = await cold.forks.source.read_display_point(
             source_session_id=owner.session_id, source_owner=owner, mode="full_rollout_copy",
-        )
-        resources = await cold.forks.source.project_display_resources(
-            source_session_id=owner.session_id, source_owner=owner, mode="full_rollout_copy", anchor_mode="inclusive",
-            source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
-            anchor_item_id=point.anchor_item_id,
             source_uri=f"boxteam://workspace/{read_workspace_id(Path(integration_workspace_root_path))}/resources/session/{owner.session_id}/threads/{owner.thread_id}",
         )
         assert [(resource.resource_uri, resource.availability) for resource in resources] == [

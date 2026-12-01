@@ -1,6 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import { CancellationTokenSource, type CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
-import { parse, type ParseError } from '../../upstream/src/vs/base/common/json.js';
+import { findNodeAtLocation, parseTree, type ParseError } from '../../upstream/src/vs/base/common/json.js';
 import { applyEdits, setProperty } from '../../upstream/src/vs/base/common/jsonEdit.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import type { IInputOptions, IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
@@ -34,6 +34,7 @@ interface WorkspaceChoice {
 }
 type ManualDefinition = { transport: 'plugin'; service: Record<string, string> } |
   { transport: 'streamable_http'; url: string; headers: Record<string, string | McpPrivateHeaderRefDTO>; oauth?: { redirect_uri: string } };
+const mcpServersSourcePath = ['settings', 'workspace', 'mcp', 'servers'];
 
 function hasServer(value: unknown, serverId: string): boolean {
   if (!value || typeof value !== 'object' || !('mcp' in value)) return false;
@@ -44,9 +45,11 @@ function hasServer(value: unknown, serverId: string): boolean {
 
 function assertNewServer(document: ConfigSourceDocumentDTO, serverId: string): void {
   const errors: ParseError[] = [];
-  const source: unknown = parse(document.jsonc || '{}', errors);
+  const source = parseTree(document.jsonc || '{}', errors);
   if (errors.length) throw new Error(t('workbench.mcp.sourceInvalid'));
-  if ([source, document.source_effective, document.effective].some(value => hasServer(value, serverId))) {
+  if (source?.type !== 'object') throw new Error(t('workbench.mcp.sourceObjectRequired'));
+  if (findNodeAtLocation(source, [...mcpServersSourcePath, serverId])
+    || hasServer(document.source_effective, serverId) || hasServer(document.effective, serverId)) {
     throw new Error(t('workbench.mcp.duplicateServer', serverId));
   }
 }
@@ -278,11 +281,8 @@ export async function addMcpConfiguration(target: ManagementTarget, label: strin
     } catch (cause) {
       throw new Error(t('workbench.mcp.privateHeaderUnconfirmed', context.owner, serverId, errorMessage(cause)), { cause });
     }
-    const errors: ParseError[] = [];
-    const source: unknown = parse(document.jsonc || '{}', errors);
-    if (errors.length || !source || typeof source !== 'object' || Array.isArray(source)) throw new Error(t('workbench.mcp.sourceObjectRequired'));
     const server = { enabled: enabled.enabled, ...definition };
-    const jsonc = applyEdits(document.jsonc || '{}', setProperty(document.jsonc || '{}', ['mcp', 'servers', serverId], server,
+    const jsonc = applyEdits(document.jsonc || '{}', setProperty(document.jsonc || '{}', [...mcpServersSourcePath, serverId], server,
       { insertSpaces: true, tabSize: 2, eol: document.jsonc.includes('\r\n') ? '\r\n' : '\n' }));
     await saveMcpWorkspaceConfiguration(route, document, jsonc, quickInput, notifications, signal, checkWorkspace,
       `${serverId} · ${definition.transport === 'plugin' ? t('workbench.mcp.pluginService') : t('workbench.mcp.externalHttp')}`);

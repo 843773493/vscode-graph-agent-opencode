@@ -4,6 +4,7 @@ import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import type { QueueDispatchPolicy } from "../../types/backend";
 import { QUEUE_DISPATCH_POLICY_LABELS } from "../queueDispatchPolicyPresentation";
 import type { ExecutionControlAction } from "../../api/jobs";
+import { buttonThemeSlots } from "../../theme/buttonTextures";
 
 type StopAction = Exclude<ExecutionControlAction, "resume">;
 const STOP_ACTIONS = ["pause", "interrupt", "stop"] as const;
@@ -133,6 +134,7 @@ export default function ComposerActionButtons({
       <button
         id="sendButton"
         data-testid="composer-send"
+        data-bt-button-slot={buttonThemeSlots.composerPrimaryAction}
         type="button"
         className="send-button"
         disabled={hasContent && sendBlocked}

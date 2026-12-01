@@ -19,7 +19,7 @@ import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import type { LoadTurnDetails } from "./types";
 import { ResponsePart } from "./responseStatusParts";
 import { MessageSearchLocation, MessageSearchLocationContext } from "../messageSearchLocation";
-import { copyItemAction, responseItemMenuActions, responseItemTarget, useChatItemMenu, useChatHover } from "../itemContextMenu";
+import { copyItemAction, forkItemActions, responseItemMenuActions, responseItemTarget, useChatItemMenu, useChatHover, type ForkItem } from "../itemContextMenu";
 import ResponseUsage, { responseUsageDetails, type ResponseUsageProps } from "./ResponseUsage";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
 import MessageAttachments from "./MessageAttachments";
@@ -35,16 +35,13 @@ type SupplementalMedia = {
 
 function SupplementalUserMessage({ input, parent, sessionId, media, waitingForTools, onForkItem }: {
   input: SupplementalInput; parent: TranscriptNodeKey; sessionId: string; media?: SupplementalMedia;
-  waitingForTools: boolean; onForkItem?: (itemId: string) => void;
+  waitingForTools: boolean; onForkItem?: ForkItem;
 }) {
   const { item_id, status } = input.steer;
   const text = "content" in input ? input.content : input.preview ?? "";
-  const canFork = status === "applied" && Boolean(onForkItem);
-  const menu = useChatItemMenu(() => [copyItemAction(text), {
-    id: "forkItem", label: t("chat.itemMenu.fork"),
-    tooltip: t(canFork ? "chat.itemMenu.forkHint" : "chat.itemMenu.forkUnavailableHint"), enabled: canFork,
-    run: () => onForkItem?.(item_id),
-  }], true, () => ({ itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id }));
+  const menu = useChatItemMenu(() => [copyItemAction(text), ...forkItemActions(status === "applied" && onForkItem
+    ? quickDestination => onForkItem(item_id, quickDestination) : undefined)],
+  true, () => ({ itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id }));
   return <div className="chat-user-row"><div className="chat-user-bubble"
     data-chat-item-id={item_id} {...nodeAttributes(nodeKey({ kind: "item", id: item_id }), parent)} {...menu}>
     <div className="composer-hint" role="status">{t(`composer.steer.${status === "pending" && waitingForTools ? "waiting_tools" : status}`)}</div>
@@ -84,7 +81,7 @@ function itemNode(item: WorkItem, slot?: string): TranscriptNodeKey {
 
 function ActivityItem({ item, load, onForkItem, parent }: {
   item: Extract<WorkItem,{kind:"aggregated_text"}>; load?: (item: WorkItem) => Promise<void>;
-  onForkItem?: (itemId: string) => void; parent: TranscriptNodeKey;
+  onForkItem?: ForkItem; parent: TranscriptNodeKey;
 }): React.ReactNode {
   const key = itemNode(item);
   const [open, setOpen] = useTranscriptDisclosure(itemNode(item, "header"));
@@ -124,7 +121,7 @@ function ActivityItem({ item, load, onForkItem, parent }: {
 
 function ToolActivityItem({item, showRawDetails, onForkItem, parent, load}: {
   item: Extract<WorkItem, {kind:"aggregated_tool"}>; showRawDetails:boolean;
-  onForkItem?: (itemId:string) => void; parent:TranscriptNodeKey; load?: (item:WorkItem) => Promise<void>;
+  onForkItem?: ForkItem; parent:TranscriptNodeKey; load?: (item:WorkItem) => Promise<void>;
 }) {
   const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
   const loadDetails = React.useCallback(async () => { if (load) await load(item); }, [load,item]);
@@ -134,7 +131,7 @@ function ToolActivityItem({item, showRawDetails, onForkItem, parent, load}: {
 
 function ActivityDetails({ items, showRawDetails, onForkItem, parent, load }: {
   items: WorkItem[]; showRawDetails: boolean;
-  onForkItem?: (itemId: string) => void; parent: TranscriptNodeKey; load?: (item: WorkItem) => Promise<void>;
+  onForkItem?: ForkItem; parent: TranscriptNodeKey; load?: (item: WorkItem) => Promise<void>;
 }): React.ReactNode {
   return <>{items.map(item => item.kind === "aggregated_tool"
     ? <ToolActivityItem key={item.id} item={item} showRawDetails={showRawDetails}
@@ -153,7 +150,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
   group: Extract<RenderGroup, {kind: "work"}>; parent: TranscriptNodeKey; showRawDetails: boolean;
   activeItem?: LiveActivityItem; itemRunning: boolean; itemStatus?: string;
   baseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>;
-  load?: (item: WorkItem) => Promise<void>; onForkItem?: (id: string) => void;
+  load?: (item: WorkItem) => Promise<void>; onForkItem?: ForkItem;
 }) {
   const key = activityGroupNode(group);
   const [open, setOpen] = useTranscriptDisclosure(key);
@@ -182,7 +179,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
   systemNotice?: ThreadSystemNotice | null;
   binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
-  onForkItem?: (id: string) => void; segment?: string;
+  onForkItem?: ForkItem; segment?: string;
   outline?: {beforeCursor: string | null};
   activityItems?: LiveActivityItem[]; itemRunning?: boolean; itemStatus?: string;
   truncated?: boolean;
@@ -347,7 +344,7 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
 
 export function TurnActivitySummary({ conversation, groups, usage, showRawDetails, onLoadTurnDetails, onForkItem, supplementalMedia }: {
   conversation: ConversationView; groups: RenderGroup[]; usage?: ResponseUsageProps;
-  showRawDetails: boolean; onLoadTurnDetails?: LoadTurnDetails; onForkItem?: (id: string) => void;
+  showRawDetails: boolean; onLoadTurnDetails?: LoadTurnDetails; onForkItem?: ForkItem;
   supplementalMedia?: SupplementalMedia;
 }): React.ReactNode {
   const systemNotice = threadExecutionNotice(conversation);

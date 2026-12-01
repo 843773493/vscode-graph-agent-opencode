@@ -97,6 +97,20 @@ def ensure_query_indexes(connection: sqlite3.Connection) -> None:
         _execute_migration_sql(connection, script)
 
 
+def has_fork_indexes(connection: sqlite3.Connection) -> bool:
+    # 成员块表及同批定位索引在同一事务发布。
+    return connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='context_view_block_bounds'",
+    ).fetchone() is not None
+
+
+def ensure_fork_indexes(connection: sqlite3.Connection) -> None:
+    """新建库、停写维护和冻结制品物化共用派生索引。"""
+    _execute_migration_sql(connection, load_sql(__package__, "migrations/views/fork_locator_indexes.sql"))
+    if not has_fork_indexes(connection):
+        _execute_migration_sql(connection, load_sql(__package__, "migrations/views/fork_member_bounds.sql"))
+
+
 def initialize_rollout_schema(
     connection: sqlite3.Connection,
     *,
@@ -129,6 +143,7 @@ def initialize_rollout_schema(
     )
 
     ensure_query_indexes(connection)
+    ensure_fork_indexes(connection)
     initialize_activation(connection)
 
 

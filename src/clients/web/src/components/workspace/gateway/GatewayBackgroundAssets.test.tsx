@@ -76,6 +76,7 @@ test("背景资源首读失败必须显示可见错误与重试入口", async ()
     renderer = create(
       <GatewayBackgroundAssets
         apiPort={PORT}
+        gatewayId="test-gateway"
         background={DEFAULT_BACKGROUND}
         onUpdateBackground={async () => undefined}
       />,

@@ -68,7 +68,8 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
               bindCalls.push(args);
             }}
             onForkSessionContext={async () => undefined}
-            onCreateWorkspaceSession={async () => undefined}
+            canCreateChildSession
+            onCreateCatalogSession={() => undefined}
             onRequestCreateSessionFolder={() => undefined}
             onCopySessionInformation={async () => undefined}
             onRenameWorkspace={() => undefined}
@@ -99,7 +100,6 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
     ["从上下文创建分支", "session", "ready"],
     ["复制工作区信息", "workspace", "ready"],
     ["管理后端", "workspace", "offline"],
-    ["新建会话", "workspace", "ready"],
   ] as const)("%s 失败交给显式错误出口并保留发起身份", async (label, kind, status) => {
     installClipboard();
     setClipboardText(SESSION_ID);
@@ -115,7 +115,7 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
           removable: true, canManageBackend: true, status, x: 10, y: 10 } : null}
         onCloseSessionMenu={() => undefined} onCloseWorkspaceMenu={() => undefined}
         onRenameSession={() => undefined} onDeleteSession={() => undefined} onUnbindSession={() => undefined}
-        onBindClipboardSession={reject} onForkSessionContext={reject} onCreateWorkspaceSession={reject}
+        onBindClipboardSession={reject} onForkSessionContext={reject} canCreateChildSession onCreateCatalogSession={() => undefined}
         onRequestCreateSessionFolder={() => undefined} onCopySessionInformation={reject}
         onRenameWorkspace={() => undefined} onOpenWorkspaceDetails={async () => undefined} onCopyWorkspaceInformation={reject} onRemoveWorkspace={() => undefined}
         onManageBackend={reject}

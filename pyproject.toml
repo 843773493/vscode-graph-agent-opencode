@@ -69,6 +69,9 @@ where = ["."]
 include = ["app", "app.*", "configs", "configs.*"]
 namespaces = false
 
+[tool.setuptools.package-data]
+"app.schemas.gateway" = ["button_theme_slots.json"]
+
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"

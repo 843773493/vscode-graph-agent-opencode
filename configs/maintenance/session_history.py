@@ -29,7 +29,15 @@ from app.core.session_catalog_store.migrations.v13_sqlite_to_v14_sqlite import (
     # boxteam.plan:session-thread-selection
     upgrade_catalog_v13,
 )
+from app.core.session_catalog_store.migrations.v14_sqlite_to_v15_sqlite import (
+    # boxteam.migrations:session.catalog.sqlite:14:15
+    # boxteam.plan:session-archive
+    # boxteam.source:_SESSION_ARCHIVE_SOURCE
+    upgrade_catalog_v14,
+)
+from app.core.session_catalog_store.schema_validation import require_catalog_schema
 from app.core.session_catalog_store.validators import validate_session_storage_identity
+from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
     # boxteam.migrations:session.control.sqlite:18:20
     # boxteam.plan:session-history
@@ -55,8 +63,18 @@ from app.core.session_control_store.migrations.v23_sqlite_to_v24_sqlite import (
     # boxteam.source:_TASK_TURNS_SOURCE
     upgrade_control_v23,
 )
+from app.core.session_control_store.migrations.v24_sqlite_to_v25_sqlite import (
+    # boxteam.migrations:session.control.sqlite:24:25
+    # boxteam.plan:session-archive
+    # boxteam.source:_SESSION_ARCHIVE_SOURCE
+    upgrade_control_v24,
+)
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.rollout_context.storage.migrations.fork_indexes import (
+    needs_fork_indexes,
+    upgrade_fork_indexes,
+)
 from app.services.infrastructure.rollout_context.storage.migrations.v3_jsonl_to_v4_jsonl import (
     # boxteam.migrations:rollout.canonical-jsonl:3:4
     # boxteam.plan:session-task-turns
@@ -106,6 +124,10 @@ from configs.maintenance.runtime_logging_commit import (
 _SESSION_HISTORY_SOURCE = "bf0f2e1d9d037efcb0210c458fa157fb4d54a27a"
 _QUEUE_DISPATCH_SOURCE = "cecd06d38778a28d7ec0de4eef66a3446fa2eb17"
 _TASK_TURNS_SOURCE = "7e9a1c3efbb8fdee7c0da238e353a52a42f303cf"
+_SESSION_ARCHIVE_SOURCE = "e63b4f1d6ff02400c286112d99353bcab1dc9ccb"
+SESSION_ARCHIVE_JOURNAL = ".session-archive-migration.json"
+_FORK_INDEX_SOURCE = "9e6aad330dda223fed2fc3e678ea9b1b0deb234f"
+FORK_INDEX_JOURNAL = ".session-fork-index-migration.json"
 
 
 @dataclass(frozen=True)
@@ -137,27 +159,89 @@ def _checkpoint(path: Path) -> None:
             raise RuntimeError(f"历史 SQLite 仍有活跃使用者，保留原件: {path}")
 
 
-def require_current_session_catalog(workspace: Path) -> None:
-    """启动只核对目录版本；固定历史转换是独立的离线操作。"""
-    catalog = workspace / ".boxteam/navigation/session-catalog.sqlite"
+def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
+    """按会话目录登记定位归档功能上线前的存储组合。"""
+    box = workspace / ".boxteam"
+    catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
-        return
+        return None
     with closing(_readonly(catalog)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version == SessionCatalogStore.SCHEMA_VERSION:
-        return
-    if version == 12:
-        raise ValueError(
-            f"会话目录 catalog v12 无通用升级链，保留原件: {catalog}。"
-            "已授权的 dev 模型方案来源请用 configs.maintenance.model_plans --preview 核对。"
-        )
-    if version == 11:
-        raise ValueError(
-            f"旧会话历史转换只到 catalog v12，缺少可用于当前版本的升级链，保留原件: {workspace}"
-        )
-    raise ValueError(
-        f"会话目录 catalog v{version} 缺少可用于当前 v{SessionCatalogStore.SCHEMA_VERSION} 的升级链，保留原件: {catalog}"
-    )
+        if version == SessionCatalogStore.SCHEMA_VERSION:
+            return None
+        if (version, SessionCatalogStore.SCHEMA_VERSION, SessionControlStore.SCHEMA_VERSION) != (14, 15, 25):
+            raise ValueError(
+                f"会话目录 catalog v{version} 缺少到当前 catalog v{SessionCatalogStore.SCHEMA_VERSION}、"
+                f"control v{SessionControlStore.SCHEMA_VERSION} 的完整升级链，保留原件: {catalog}"
+            )
+        require_catalog_schema(connection, database_path=catalog, current=14, database_label="迁移来源")
+        sessions = connection.execute(
+            "SELECT node_id, created_at, storage_relative_locator, workspace_id, main_thread_id "
+            "FROM nodes WHERE kind='session' ORDER BY node_id"
+        ).fetchall()
+    if catalog.resolve() != catalog:
+        raise ValueError(f"会话目录路径已被替换，保留原件: {catalog}")
+    workspace_id = read_workspace_id(workspace) if sessions else None
+    databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
+    for session_id, created_at, locator, owner, main_thread_id in sessions:
+        validate_session_storage_identity(session_id, datetime.fromisoformat(created_at), locator)
+        control = box / locator / "session-control.sqlite"
+        if owner != workspace_id or not control.is_file() or control.resolve() != control:
+            raise ValueError(f"会话控制库与登记来源不符，保留原件: {control}")
+        with closing(_readonly(control)) as source:
+            control_version = source.execute("PRAGMA user_version").fetchone()[0]
+            if control_version != 24:
+                raise ValueError(f"归档升级要求会话控制库 v24，实际 v{control_version}，保留原件: {control}")
+            main = source.execute("SELECT thread_id FROM thread_catalog WHERE kind='main'").fetchall()
+            if [row[0] for row in main] != [main_thread_id]:
+                raise ValueError(f"控制库与 catalog 主 Thread 不一致，保留原件: {session_id}")
+        databases.append((control, upgrade_control_v24))
+    # 目录最后发布，当前目录版本代表该工作区的整批控制库已完成转换。
+    databases.append((catalog, partial(upgrade_catalog_v14, path=catalog)))
+    return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_ARCHIVE_SOURCE)
+
+
+def preview_fork_indexes(workspace: Path) -> SessionHistoryPlan | None:
+    """只处理 catalog 登记的已发布 Thread，含已归档会话和 Thread。"""
+    box = workspace / ".boxteam"
+    catalog = box / "navigation/session-catalog.sqlite"
+    if not catalog.exists():
+        return None
+    with closing(_readonly(catalog)) as source:
+        if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
+            raise ValueError(f"Fork 索引维护要求当前会话目录: {catalog}")
+        sessions = source.execute(
+            "SELECT node_id,created_at,storage_relative_locator,workspace_id,main_thread_id "
+            "FROM nodes WHERE kind='session' AND state='active' ORDER BY node_id"
+        ).fetchall()
+    workspace_id = read_workspace_id(workspace) if sessions else None
+    databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
+    for session_id, created_at, locator, owner, main in sessions:
+        validate_session_storage_identity(session_id, datetime.fromisoformat(created_at), locator)
+        validate_thread_id(main)
+        node = box / locator
+        control = node / "session-control.sqlite"
+        if owner != workspace_id or not control.is_file() or control.resolve() != control:
+            raise ValueError(f"会话控制库与登记来源不符，保留原件: {control}")
+        with closing(SessionControlStore(control, read_only=True)) as threads:
+            threads.verify_matches_catalog_main_thread(main)
+            locators = {main: f"threads/{main}"}
+            for child in threads.list_child_thread_rows():
+                locators[child.thread_id] = threads.get_published_child_thread_locator(child.thread_id)
+        for thread_id, thread_locator in locators.items():
+            path = node / thread_locator / "rollout/index.sqlite"
+            jsonl = path.with_name("rollout.jsonl")
+            if not path.exists() and not jsonl.exists():
+                continue  # 从未执行过的 Thread 尚未初始化 rollout。
+            if (not path.is_file() or not jsonl.is_file()
+                    or path.resolve() != path or jsonl.resolve() != jsonl):
+                raise ValueError(f"rollout 与登记来源不符，保留原件: {path}")
+            with closing(_readonly(path)) as source:
+                if needs_fork_indexes(source, jsonl, session_id=session_id, thread_id=thread_id):
+                    databases.append((path, partial(
+                        upgrade_fork_indexes, jsonl=jsonl, session_id=session_id, thread_id=thread_id,
+                    )))
+    return SessionHistoryPlan(workspace, tuple(databases), (), _FORK_INDEX_SOURCE) if databases else None
 
 
 def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
@@ -288,17 +372,17 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
             asset(directory / name, before / name, backup_root / "absent")
     fsync_directory(backup_root)
     fsync_directory(backup_root.parent)
-    task_turns = plan.source_commit == _TASK_TURNS_SOURCE
+    format_notice = {
+        _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
+        _SESSION_ARCHIVE_SOURCE: "原会话目录和控制库保存在 backup_root；消息正文与 Trace 不重写。",
+        _FORK_INDEX_SOURCE: "只补建 v37 rollout 定位索引，保留原始 SQLite，消息正文与提交偏移不变。",
+    }.get(plan.source_commit, "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。")
     return {"format_version": 1, "action": "session-history",
             "state": "prepared", "workspaces": [str(plan.workspace)],
             "source_commit": plan.source_commit, "discarded_trace_events": discarded,
             "assets": assets, "backup_root": str(backup_root), "settings": None,
             "guards": [str(root / "state/workspace.sqlite"), str(root / "workspace.jsonc")],
-            "databases": [], "format_notice": (
-                "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。"
-                if task_turns else
-                "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。"
-            )}
+            "databases": [], "format_notice": format_notice}
 
 
 def preview_thread_selection(workspace: Path) -> SessionHistoryPlan:
@@ -379,7 +463,7 @@ def preview_task_turns(workspace: Path) -> SessionHistoryPlan:
 
 def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
-    task_turns: bool = False,
+    task_turns: bool = False, archive: bool = False, fork_indexes: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -393,6 +477,12 @@ def migrate_session_history(
     if task_turns:
         journal_name = ".session-task-turns-migration.json"
         plan_builder = preview_task_turns
+    if archive:
+        journal_name = SESSION_ARCHIVE_JOURNAL
+        plan_builder = preview_session_archive
+    if fork_indexes:
+        journal_name = FORK_INDEX_JOURNAL
+        plan_builder = preview_fork_indexes
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -435,10 +525,16 @@ if __name__ == "__main__":
     source.add_argument("--queue-dispatch", action="store_true", help="显式转换已授权的 dev 控制库 v20／历史索引 v34")
     source.add_argument("--thread-selection", action="store_true", help="显式转换已授权的 dev catalog v13／控制库 v22")
     source.add_argument("--task-turns", action="store_true", help="显式转换已授权的 dev control v23／rollout v36 与 JSONL v3")
+    source.add_argument("--archive", action="store_true", help="预检或维护启动使用的 catalog v14／control v24 归档升级")
+    source.add_argument("--fork-indexes", action="store_true", help="核对或恢复启动使用的 v37 Fork 索引维护")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.task_turns:
+        if args.fork_indexes:
+            plan = preview_fork_indexes(workspace)
+        elif args.archive:
+            plan = preview_session_archive(workspace)
+        elif args.task_turns:
             plan = preview_task_turns(workspace)
         elif args.thread_selection:
             plan = preview_thread_selection(workspace)
@@ -454,5 +550,6 @@ if __name__ == "__main__":
             result["rollouts"] = [str(path) for path, _, _ in plan.rollouts]
     else:
         result = migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch,
-                                         thread_selection=args.thread_selection, task_turns=args.task_turns)
+                                         thread_selection=args.thread_selection, task_turns=args.task_turns,
+                                         archive=args.archive, fork_indexes=args.fork_indexes)
     print(json.dumps(result, ensure_ascii=False))

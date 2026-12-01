@@ -173,7 +173,8 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     assert result["fullRolloutCopy"] is True
     assert result["persistentTaskCopy"] is True
     assert result["childThreadF1UsesExactSource"] is True
-    assert len(result["forkWrites"]) == 2
+    assert len(result["forkWrites"]) == 3
+    assert result["quickChildSessionId"] != result["betaSessionId"]
     assert result["forkWrites"][0]["body"] == result["forkWrites"][1]["body"]
     assert result["forkWrites"][0]["body"]["mode"] == "full_rollout_copy"
     assert result["forkWrites"][0]["body"]["anchor_item_id"] is None

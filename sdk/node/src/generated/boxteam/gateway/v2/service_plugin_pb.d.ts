@@ -559,6 +559,85 @@ export declare type PluginThemeSurface = Message<"boxteam.gateway.v2.PluginTheme
 export declare const PluginThemeSurfaceSchema: GenMessage<PluginThemeSurface>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PluginThemeButtonTexture
+ */
+export declare type PluginThemeButtonTexture = Message<"boxteam.gateway.v2.PluginThemeButtonTexture"> & {
+  /**
+   * @generated from field: string mode = 1;
+   */
+  mode: string;
+
+  /**
+   * @generated from field: optional string path = 2;
+   */
+  path?: string | undefined;
+
+  /**
+   * @generated from field: optional int32 slice = 3;
+   */
+  slice?: number | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeButtonTexture.
+ * Use `create(PluginThemeButtonTextureSchema)` to create a new message.
+ */
+export declare const PluginThemeButtonTextureSchema: GenMessage<PluginThemeButtonTexture>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeButtonStyle
+ */
+export declare type PluginThemeButtonStyle = Message<"boxteam.gateway.v2.PluginThemeButtonStyle"> & {
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeButtonTexture border_texture = 1;
+   */
+  borderTexture?: PluginThemeButtonTexture | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeButtonStyle.
+ * Use `create(PluginThemeButtonStyleSchema)` to create a new message.
+ */
+export declare const PluginThemeButtonStyleSchema: GenMessage<PluginThemeButtonStyle>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeButton
+ */
+export declare type PluginThemeButton = Message<"boxteam.gateway.v2.PluginThemeButton"> & {
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeButtonStyle default = 1;
+   */
+  default?: PluginThemeButtonStyle | undefined;
+
+  /**
+   * @generated from field: map<string, boxteam.gateway.v2.PluginThemeButtonStyle> slots = 2;
+   */
+  slots: { [key: string]: PluginThemeButtonStyle };
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeButton.
+ * Use `create(PluginThemeButtonSchema)` to create a new message.
+ */
+export declare const PluginThemeButtonSchema: GenMessage<PluginThemeButton>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeControls
+ */
+export declare type PluginThemeControls = Message<"boxteam.gateway.v2.PluginThemeControls"> & {
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeButton button = 1;
+   */
+  button?: PluginThemeButton | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeControls.
+ * Use `create(PluginThemeControlsSchema)` to create a new message.
+ */
+export declare const PluginThemeControlsSchema: GenMessage<PluginThemeControls>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginThemeContribution
  */
 export declare type PluginThemeContribution = Message<"boxteam.gateway.v2.PluginThemeContribution"> & {
@@ -586,6 +665,11 @@ export declare type PluginThemeContribution = Message<"boxteam.gateway.v2.Plugin
    * @generated from field: map<string, boxteam.gateway.v2.PluginThemeSurface> surfaces = 5;
    */
   surfaces: { [key: string]: PluginThemeSurface };
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeControls controls = 6;
+   */
+  controls?: PluginThemeControls | undefined;
 };
 
 /**

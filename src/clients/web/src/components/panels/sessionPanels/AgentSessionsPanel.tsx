@@ -109,11 +109,7 @@ interface AgentSessionsPanelProps {
   sessionAttachmentSummaries: Map<string, SessionAttachmentSummary>;
   activeJobIdsBySession: ReadonlyMap<string, string>;
   unreadSessionKeys: ReadonlySet<string>;
-  onCreateSession: (workspaceId?: string | null) => Promise<void>;
-  onCreateSessionInFolder: (
-    workspaceId: string,
-    folderId: string,
-  ) => Promise<void>;
+  onCreateSession: (workspaceId?: string | null, parentNodeId?: string) => Promise<void>;
   onCreateSessionFolder: (
     workspaceId: string,
     parentNodeId: string | null,
@@ -182,7 +178,6 @@ export default function AgentSessionsPanel({
   activeJobIdsBySession,
   unreadSessionKeys,
   onCreateSession,
-  onCreateSessionInFolder,
   onCreateSessionFolder,
   onSessionFolderDeleted,
   catalogRefreshVersions,
@@ -331,6 +326,13 @@ export default function AgentSessionsPanel({
       y,
     });
   };
+  const createCatalogSession = (workspaceId: string, locationName: string, parentNodeId?: string) => {
+    void onCreateSession(workspaceId, parentNodeId).then(() => {
+      onStatusChange(t(parentNodeId ? 'navigation.sessions.createdInFolder' : 'navigation.sessions.createdInWorkspace', locationName));
+    }).catch((error: unknown) => {
+      if (!isErrorReported(error)) onError(t('navigation.sessions.createInWorkspaceFailed', workspaceId, errorMessage(error)));
+    });
+  };
   const toggleWorkspaceGroupCapping = (capped: boolean) => {
     onPreferencesChange(() => ({ workspace_group_capped: capped }));
   };
@@ -391,7 +393,7 @@ export default function AgentSessionsPanel({
                 onActivateWorkspace={onActivateWorkspace}
                 onSetWorkspaceParent={onSetWorkspaceParent}
                 onRefreshWorkspaceSessions={onRefreshWorkspaceSessions}
-                onCreateSessionInFolder={onCreateSessionInFolder}
+                onCreateCatalogSession={createCatalogSession}
                 onSessionFolderDeleted={onSessionFolderDeleted}
                 catalogRefreshVersions={catalogRefreshVersions}
                 sessionCatalogOutboxRuntime={sessionCatalogOutboxRuntime}
@@ -516,13 +518,9 @@ export default function AgentSessionsPanel({
           onForkSessionContext={onForkSessionContext}
           onBindChannel={onBindChannel}
           onArchiveSession={onArchiveSession} onOpenArchivedSessions={onOpenArchivedSessions}
-          onCreateWorkspaceSession={async (workspaceId, targetWorkspaceName) => {
-            if (workspaceId !== activeGatewayWorkspaceId) {
-              await onActivateWorkspace(workspaceId);
-            }
-            await onCreateSession(workspaceId);
-            onStatusChange(t('navigation.sessions.createdInWorkspace', targetWorkspaceName));
-          }}
+          onCreateCatalogSession={createCatalogSession}
+          canCreateChildSession={!!contextMenu && !workspaceSwitching && !removingGatewayWorkspaceIds.has(contextMenu.workspaceId)
+            && gatewayWorkspaces.some(workspace => gatewayWorkspaceKey(workspace) === contextMenu.workspaceId && workspace.status === "ready")}
           onRequestCreateSessionFolder={(workspaceId, parentNodeId, locationName) => {
             setSessionFolderDialog({ workspaceId, parentNodeId, locationName });
           }}

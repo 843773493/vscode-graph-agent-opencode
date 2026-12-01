@@ -14,7 +14,12 @@ function acceptsGzip(header = '') {
   return encodings.get('gzip') ?? encodings.get('*') ?? false;
 }
 
-/** Gateway 未返回响应时只标记本机传输边界，沿用已有请求 ID，不创建另一个。 */
+/**
+ * Gateway 未返回响应时只标记本机传输边界，沿用已有请求 ID。
+ * @param {NodeJS.ErrnoException} cause
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string} component
+ */
 export function gatewayProxyFailureHeaders(cause, request, component) {
   const context = { source: { component }, stage: 'gateway_connect',
     target: { component: 'gateway' }, error_type: cause.code ?? cause.name };
@@ -80,7 +85,7 @@ export function createWorkbenchServer({ root: directory, gateway }) {
         ? 'public, max-age=31536000, immutable' : 'no-cache',
       ...(callback ? { 'Referrer-Policy': 'no-referrer' } : { ETag: etag }),
     };
-    if (!callback && ['GET', 'HEAD'].includes(request.method) && request.headers['if-none-match']?.split(',')
+    if (!callback && (request.method === 'GET' || request.method === 'HEAD') && request.headers['if-none-match']?.split(',')
       .some(value => value.trim() === '*' || value.trim().replace(/^W\//, '') === etag.slice(2))) {
       response.writeHead(304, headers); response.end(); return;
     }

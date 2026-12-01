@@ -9,6 +9,7 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
   const threads = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]`);
   const result = { layouts: [], devicePixelRatio: await page.evaluate(() => devicePixelRatio) };
   const errors = [];
+  const pickers = thread => thread.locator('.composer-agent-button, .composer-model-pill');
   const inspect = async (name, thread) => {
     result.phase = name;
     const composer = thread.locator('.new-chat-input-area');
@@ -50,6 +51,9 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await page.setViewportSize({ width: 1480, height: 900 });
     await threads.first().getByTestId('composer-input').fill('枝叶映着湖面，让输入框融入这片风景。');
     await inspect('desktop', threads.first());
+    const desktopPickers = pickers(threads.first());
+    await expect(desktopPickers).toHaveCount(2);
+    for (const button of await desktopPickers.all()) await expect(button.locator('.button-label')).toBeVisible();
     await testControl({ action: 'plan_chat', session_id: sessionId,
       thread_id: await threads.first().getAttribute('data-thread-id'), model: 'theme-preview', url: modelUrl,
       responses: [{ response_id: 'composer-frame-preview', deltas: [{ role: 'assistant', content: '装饰边框下的输入与发送正常。' }], finish_reason: 'stop' }] });
@@ -65,6 +69,17 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await page.setViewportSize({ width: 620, height: 760 });
     await inspect('narrow', threads.first());
     assert(result.layouts.at(-1).composer.width < 400, '窄屏必须实际触发 Composer 容器规则');
+    const narrowPickers = pickers(threads.first());
+    for (const button of await narrowPickers.all()) {
+      await expect(button).toHaveAccessibleName(/\S/);
+      await expect(button.locator('.button-label')).toBeHidden();
+    }
+    const agent = narrowPickers.first();
+    await agent.click();
+    await expect(page.getByRole('searchbox', { name: '搜索 Agent' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(agent).toBeFocused();
+    result.compactSelectors = true;
     await page.setViewportSize({ width: 1480, height: 900 });
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.splitEditorRight'));
     await expect(threads).toHaveCount(2);

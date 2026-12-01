@@ -289,7 +289,7 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
     directory = startup_container.session_service.path_resolver.resolve_session_node(session_id)
     original_error = (SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError)(f"发布冲突 {locator}")
     member_error = RuntimeError(f"成员读取失败 {locator}")
-    get_member = service.control_store.get_collaboration_member
+    get_member = SessionControlStore.get_collaboration_member
     publishing = False
 
     def refuse_publish(*args, **kwargs):
@@ -297,10 +297,10 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
         publishing = True
         raise original_error
 
-    def refuse_member(delegation_id):
+    def refuse_member(control, delegation_id):
         if publishing and failure_kind == "membership":
             raise member_error
-        return get_member(delegation_id)
+        return get_member(control, delegation_id)
 
     async def delegate():
         # 创建、冻结身份和成员登记都由正式委派入口完成；故障先于 Job binding。
@@ -317,8 +317,9 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
 
     error_type = SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError
     with monkeypatch.context() as failure, caplog.at_level(logging.ERROR):
-        failure.setattr(service.control_store, "publish_thread_creation_record", refuse_publish)
-        failure.setattr(service.control_store, "get_collaboration_member", refuse_member)
+        # 正式委派会打开自己的控制库连接。
+        failure.setattr(SessionControlStore, "publish_thread_creation_record", refuse_publish)
+        failure.setattr(SessionControlStore, "get_collaboration_member", refuse_member)
         with pytest.raises(error_type) as caught:
             await delegate()
     record, = [service.control_store.get_thread_creation_record(row[0]) for row in

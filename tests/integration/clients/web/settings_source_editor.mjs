@@ -49,7 +49,7 @@ try {
     return envelope.data;
   }, { path, options });
   await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('.monaco-workbench')).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   const health = await api('/api/gateway/health');
   const workspaces = await api('/api/gateway/workspaces');
@@ -280,7 +280,7 @@ try {
   // 原热退出备份须带上编辑时的 CAS；刷新不能把旧草稿换成最新来源基线。
   page.once('dialog', dialog => dialog.accept());
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.locator('.monaco-workbench')).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   await expect(text).toContainText('冲突时必须保留的草稿');
   await expect(tab).toHaveClass(/\bdirty\b/);

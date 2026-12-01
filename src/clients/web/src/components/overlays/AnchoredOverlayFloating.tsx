@@ -100,7 +100,7 @@ export default function AnchoredOverlayFloating({
 
   useEffect(() => {
     const floating = refs.floating.current;
-    if (!open || !dismissible || !manageFocus || !floating) return;
+    if (!open || !isPositioned || !dismissible || !manageFocus || !floating) return;
     // 原生模态编辑器在捕获阶段处理 Esc；先关闭拥有焦点的浮层，不能连带关闭编辑器。
     const onKeyDown = (event: KeyboardEvent) => {
       const path = event.composedPath();
@@ -114,19 +114,13 @@ export default function AnchoredOverlayFloating({
     const owner = floating.ownerDocument;
     owner.addEventListener('keydown', onKeyDown, true);
     return () => owner.removeEventListener('keydown', onKeyDown, true);
-  }, [open, dismissible, manageFocus, onClose, refs]);
+  }, [open, isPositioned, dismissible, manageFocus, onClose, refs]);
 
   useIsomorphicLayoutEffect(() => {
-    if (virtualReference) {
-      refs.setPositionReference(virtualReference);
-      if (open) {
-        void update();
-      }
-      return;
-    }
     const reference = anchorRef?.current ?? null;
+    refs.setPositionReference(virtualReference);
     refs.setReference(reference);
-    if (open && reference) {
+    if (open && (virtualReference || reference)) {
       void update();
     }
   }, [anchorRef, open, refs, update, virtualReference]);

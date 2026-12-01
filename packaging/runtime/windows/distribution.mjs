@@ -125,6 +125,7 @@ function buildWindowsLauncher({ projectRoot, stageRoot, run }) {
     iconResource,
     "-o",
     launcherOutput,
+    "-lole32", "-loleaut32", "-luuid",
   ], { env: compilerEnvironment });
   if (!existsSync(launcherOutput)) {
     throw new Error(`Windows 原生启动器未生成: ${launcherOutput}`);

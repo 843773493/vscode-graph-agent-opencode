@@ -1,0 +1,148 @@
+.monaco-workbench .part.editor > .content .gettingStartedContainer:has(.showCategories .boxteam-welcome) {
+  background: transparent;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .boxteam-welcome {
+  box-sizing: border-box;
+  max-width: 680px;
+  margin: clamp(16px, 7vh, 80px) auto 20px;
+  padding: clamp(16px, 4%, 36px);
+  border: 1px solid var(--bt-widget-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--vscode-cornerRadius-xLarge, 14px);
+  color: var(--bt-reading-foreground, var(--vscode-editorWidget-foreground));
+  background: var(--bt-reading-background, var(--vscode-editorWidget-background));
+  line-height: 1.45;
+
+  & .boxteam-welcome-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 32px;
+    padding: 5px 10px;
+    border: 1px solid var(--bt-button-secondary-border, var(--vscode-contrastBorder, transparent));
+    border-radius: var(--vscode-cornerRadius-medium, 6px);
+    background: var(--bt-button-secondary-background, var(--vscode-button-secondaryBackground));
+    color: var(--bt-button-secondary-foreground, var(--vscode-button-secondaryForeground));
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  & .boxteam-welcome-button:hover {
+    background: var(--bt-button-secondary-hover-background, var(--vscode-button-secondaryHoverBackground));
+  }
+
+  & .boxteam-welcome-button.primary {
+    border-color: var(--bt-button-border, var(--vscode-contrastBorder, transparent));
+    background: var(--bt-button-background, var(--vscode-button-background));
+    color: var(--bt-button-foreground, var(--vscode-button-foreground));
+  }
+
+  & .boxteam-welcome-button.primary:hover {
+    background: var(--bt-button-primary-hover-background, var(--vscode-button-hoverBackground));
+  }
+
+  & .boxteam-welcome-button > .codicon {
+    color: inherit;
+  }
+
+  & .boxteam-welcome-button[aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.65;
+  }
+
+  & .boxteam-welcome-button.quiet {
+    border-color: transparent;
+    background: transparent;
+    color: inherit;
+  }
+
+  & .boxteam-welcome-button.quiet:hover {
+    background: var(--bt-hover-background, var(--vscode-list-hoverBackground));
+    color: var(--vscode-list-hoverForeground, inherit);
+  }
+
+  & .boxteam-welcome-button:focus-visible {
+    outline: 1px solid var(--bt-focus-border, var(--vscode-focusBorder));
+    outline-offset: 2px;
+  }
+
+  & [hidden] {
+    display: none;
+  }
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .boxteam-welcome h1 {
+  padding: 0;
+  margin: 0 0 24px;
+  font-size: 36px;
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .boxteam-welcome h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.boxteam-welcome-workspace {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--bt-widget-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--vscode-cornerRadius-medium, 6px);
+}
+
+.boxteam-welcome-workspace-name {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.boxteam-welcome-status {
+  display: block;
+  color: var(--bt-reading-muted, var(--vscode-descriptionForeground));
+}
+
+.boxteam-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.boxteam-welcome > .boxteam-welcome-actions {
+  margin-block: 20px;
+}
+
+.boxteam-welcome-recent,
+.boxteam-welcome-footer {
+  padding-block-start: 16px;
+  border-top: 1px solid var(--bt-settings-divider, var(--vscode-widget-border, var(--vscode-contrastBorder, transparent)));
+}
+
+.boxteam-welcome-recent ul {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+}
+
+.boxteam-welcome-recent button {
+  width: 100%;
+}
+
+.boxteam-welcome-footer .boxteam-welcome-actions {
+  gap: 2px 5px;
+}
+
+.boxteam-welcome-footer .showOnStartup {
+  margin-block: 12px 0;
+}

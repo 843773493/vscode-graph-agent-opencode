@@ -77,7 +77,7 @@ try {
   const workspaceSelector = sidebar.getByRole('combobox', { name: '插件管理工作区', exact: true });
   await expect(workspaceSelector).toHaveValue(result.initialization[1].body.data.items.find(item => item.workspace_id === fixture.workspaceId).name);
   const selectors = sidebar.locator('.service-plugin-scope .monaco-action-bar .action-item.select-container select');
-  await expect(selectors).toHaveCount(2);
+  await expect(selectors).toHaveCount(3);
   result.targetToolbar = await selectors.evaluateAll(elements => elements.map(element => {
     const style = getComputedStyle(element);
     return { height: element.getBoundingClientRect().height, paddingLeft: style.paddingLeft, paddingRight: style.paddingRight,
@@ -95,6 +95,7 @@ try {
   await expect(page.locator('.monaco-select-box-dropdown-container.visible .select-box-details-pane')).not.toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('.monaco-select-box-dropdown-container.visible')).not.toBeVisible();
+  const rowHeight = (await row.boundingBox()).height;
   const detailStarted = performance.now();
   await row.locator('.name').click();
   const details = page.locator('.service-plugin-editor[data-plugin-id="workspace-probe"]');
@@ -116,7 +117,7 @@ try {
   assert.equal(nativeLayout.headingSize, '26px');
   assert(nativeLayout.buttons.length >= 2 && nativeLayout.buttons[0] !== nativeLayout.buttons[1], JSON.stringify(nativeLayout));
   await expect(row).toHaveClass('extension-list-item');
-  assert.equal((await row.boundingBox()).height, 72);
+  assert.equal((await row.boundingBox()).height, rowHeight, '打开详情后插件列表行不应跳变');
   await expect(details.getByLabel('参数 schema')).not.toBeVisible();
   await details.locator('.navbar').getByRole('button', { name: '功能贡献', exact: true }).click();
   await expect(details.getByLabel('参数 schema')).toBeVisible();
@@ -135,13 +136,21 @@ try {
     await row.getByRole('button', { name: '管理 工作区探针', exact: true }).click();
     await page.getByRole('menuitem', { name: label, exact: true }).click({ delay: 150 });
     await expect(quick).toBeVisible();
-    await quick.locator('.monaco-list-row').filter({ hasText: 'workspace_root_mutable_override' }).first().click();
-    await quick.locator('.monaco-list-row').filter({ hasText: '确认保存工作区插件绑定' }).first().click();
+    const confirmation = quick.locator('.monaco-list-row').filter({ hasText: '确认保存工作区插件绑定' })
+      .filter({ hasText: 'proof.management/workspace-probe' });
+    await expect(confirmation).toContainText('/plugins/runtime/entries');
+    const [saved] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname === '/api/v1/config/sources/workspace_root_mutable_override'),
+      confirmation.click(),
+    ]);
+    assert.equal(saved.status(), 200);
+    assert.equal((await saved.json()).request_id, saved.headers()['x-request-id']);
   };
   await toggle('启用此范围');
-  await expect(row.locator('[data-plugin-runtime-value]')).toContainText('启用');
+  await expect(row.locator('[data-plugin-runtime-value]')).toHaveText('已启用');
   await toggle('停用此范围');
-  await expect(row.locator('[data-plugin-runtime-value]')).toContainText('停用');
+  await expect(row.locator('[data-plugin-runtime-value]')).toHaveText('已停用');
   await checkpoint('gateway-scope-fixed-editor');
   await selectPluginScope(page, 'gateway');
   await expect(workspaceSelector).toBeDisabled();
@@ -163,6 +172,8 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('.service-plugin-editor[data-plugin-id="workspace-probe"]')).toBeVisible({ timeout: 30000 });
   await expect(page.locator('.service-plugin-editor')).toHaveAttribute('data-workspace-id', fixture.workspaceId);
+  await command('workbench.action.closeActiveEditor');
+  await expect(details).toHaveCount(0);
   await checkpoint('native-manage-search-settings');
   await page.getByRole('button', { name: '管理', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: /设置/ }).first()).toBeVisible();
@@ -177,7 +188,7 @@ try {
   await expect(page.locator('.search-view')).toBeVisible();
   await command('workbench.action.openSettings');
   await checkpoint('settings-editor-open');
-  await page.getByRole('combobox', { name: '设置分类', exact: true }).selectOption({ label: '模型与 Provider' });
+  await page.locator('.settings-toc-container:visible').getByText('模型与 Provider', { exact: true }).click();
   await page.getByRole('combobox', { name: '配置范围', exact: true }).selectOption({ label: '工作区' });
   await expect(quick).not.toBeVisible();
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"]')).toBeVisible();
@@ -246,26 +257,37 @@ try {
   const readSessionIds = async () => (await api('/api/v1/sessions?limit=200')).data.items.map(session => session.session_id);
   assert.deepEqual(await readSessionIds(), [], 'Welcome入口场景开始时必须没有Session');
   const activeBeforeWelcome = await getActiveWorkspace();
-  const welcomeEntries = page.locator('.gettingStarted .start-container');
+  const welcomeEntries = page.locator('.boxteam-welcome:visible');
   const openWelcome = async () => {
     await command('_workbench.open', 'walkThrough://vscode_getting_started_page', [undefined, { pinned: true, showWelcome: true }]);
     await expect(welcomeEntries).toBeVisible();
   };
   const managementInventoryStart = result.pluginTargets.length, approvalStart = result.approvalRequests.length;
   await openWelcome();
-  await welcomeEntries.locator('[x-dispatch="selectStartEntry:boxteam.manageProviders"]').click();
+  await expect(welcomeEntries.getByRole('heading', { name: 'BoxTeam', exact: true })).toBeVisible();
+  await expect(welcomeEntries.getByText(/本地 \/ /)).toBeVisible();
+  await expect(welcomeEntries.getByRole('heading', { name: '最近会话', exact: true })).toBeHidden();
+  await expect(welcomeEntries.getByRole('button', { name: '新建会话', exact: true })).toBeEnabled();
+  for (const name of ['切换工作区', '搜索会话', '打开文件…', '使用指南']) {
+    await welcomeEntries.getByRole('button', { name, exact: true }).click();
+    await expect(quick).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(quick).toBeHidden();
+  }
+  await page.screenshot({ path: path.join(artifacts, 'welcome.png') });
+  await welcomeEntries.getByRole('button', { name: '模型与 Provider', exact: true }).click();
   await expect(quick).not.toBeVisible();
   const chineseProviders = page.locator('.configuration-entities[data-definition-kind="providers"]');
   await expect(chineseProviders).toBeVisible();
   await expect(chineseProviders.getByRole('button', { name: '添加模型服务', exact: true })).toBeVisible();
   await command('workbench.action.closeActiveEditor');
   await openWelcome();
-  await welcomeEntries.locator('[x-dispatch="selectStartEntry:boxteam.manageAgents"]').click();
+  await welcomeEntries.getByRole('button', { name: 'Agent', exact: true }).click();
   await expect(quick).not.toBeVisible();
   await expect(page.locator('.configuration-entities[data-definition-kind="agents"]')).toBeVisible();
   await command('workbench.action.closeActiveEditor');
   await openWelcome();
-  await welcomeEntries.locator('[x-dispatch="selectStartEntry:boxteam.manageGateway"]').click();
+  await welcomeEntries.getByRole('button', { name: 'Gateway', exact: true }).click();
   await expect(page.locator('.settings-editor:visible .settings-management-view')).toBeVisible();
   await expect(page.locator('.gateway-settings-content')).toBeVisible();
   await expect(page.locator('.native-navigation-dialog')).toHaveCount(0);
@@ -279,7 +301,7 @@ try {
     (read.url.includes('/api/gateway/config/sources/') ? read.workspaceId === undefined : read.workspaceId === fixture.workspaceId)), JSON.stringify(result.configurationReads));
   assert.equal(result.pluginTargets.length, managementInventoryStart, 'Welcome管理入口不能触发全目标插件清点');
   assert.equal(result.approvalRequests.length, approvalStart, 'Welcome管理入口不能新增工具审批轮询');
-  result.welcomeManagement = { entries: ['boxteam.manageProviders', 'boxteam.manageAgents', 'boxteam.manageGateway'],
+  result.welcomeManagement = { entries: ['模型与 Provider', 'Agent', 'Gateway'],
     noSession: true, activeWorkspacePreserved: true, owner: { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId } };
   await page.evaluate(() => localStorage.setItem('vscode.nls.locale', 'en'));
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -293,7 +315,7 @@ try {
   await expect(quick).not.toBeVisible();
   await expect(page.locator('.editor-instance:visible .monaco-editor')).toBeVisible();
   const englishProviders = page.locator('.configuration-entities[data-definition-kind="providers"]');
-  await expect(englishProviders.getByRole('button', { name: 'Add Provider', exact: true })).toBeVisible();
+  await expect(englishProviders.getByRole('button', { name: 'Add Model Service', exact: true })).toBeVisible();
   result.providerManagementEnglish = true;
   await command('workbench.action.closeActiveEditor');
   await command('boxteam.appearance.open');
@@ -336,11 +358,10 @@ try {
   const preservedComposer = page.locator(`section.boxteam-thread[data-session-id="${threads[5].sessionId}"][data-thread-id="${threads[5].threadId}"]`).getByTestId('composer-input');
   const unsentDraft = '管理详情打开和关闭期间保留的未发送草稿。';
   await preservedComposer.fill(unsentDraft);
-  const editorTabLabels = () => page.locator('.tabs-container .tab').evaluateAll(tabs => tabs
-    .map(tab => `${tab.textContent ?? ''} ${tab.getAttribute('title') ?? ''} ${tab.getAttribute('aria-label') ?? ''}`));
-  const originalThreadTabLabels = await editorTabLabels();
-  assert.equal(threads.filter(thread => originalThreadTabLabels.some(label => label.includes(thread.threadId))).length, 6,
-    JSON.stringify(originalThreadTabLabels));
+  const expectThreadTabs = async () => {
+    for (const thread of threads) await expect(page.locator(`.tabs-container .tab[data-resource-name="${thread.threadId}"]`).first()).toBeAttached();
+  };
+  await expectThreadTabs();
   const providerReadStart = result.configurationReads.length;
   await command('boxteam.settings.modelsProviders');
   await expect(quick).not.toBeVisible();
@@ -352,9 +373,7 @@ try {
   assert(providerReads.every(read => read.gatewayId === fixture.gatewayId && read.workspaceId === fixture.workspaceId), JSON.stringify(providerReads));
   await expect(threadPanes).toHaveCount(5);
   await expect(editorGroups).toHaveCount(6);
-  const threadTabLabelsDuringManagement = await editorTabLabels();
-  assert.equal(threads.filter(thread => threadTabLabelsDuringManagement.some(label => label.includes(thread.threadId))).length, 6,
-    JSON.stringify(threadTabLabelsDuringManagement));
+  await expectThreadTabs();
   await command('workbench.action.closeActiveEditor');
   await expect(providerEditor).toHaveCount(0);
   await expect(threadPanes).toHaveCount(6);
@@ -391,7 +410,8 @@ try {
   await checkpoint('six-thread-composer-replied');
   const cacheRecord = owner => page.evaluate(async ({ gatewayId, workspaceId, sessionId, threadId }) => {
     const database = await new Promise((resolve, reject) => {
-      const request = indexedDB.open('boxteam-browser-views', 1);
+      const request = indexedDB.open('boxteam-browser-views');
+      request.onupgradeneeded = () => request.transaction.abort();
       request.onerror = () => reject(request.error);
       request.onsuccess = () => resolve(request.result);
     });
@@ -444,7 +464,8 @@ try {
   const preservedCache = await cacheRecord(cacheOwner(preservedThread));
   assert.equal(afterClear.indexed, null, '清理确认必须只删除发起时 Thread 的历史缓存索引');
   assert.equal(afterClear.snapshot, null, '清理确认必须删除发起时 Thread 的展示快照');
-  assert.equal(preservedCache.indexed?.bytes, preservedCache.snapshot?.bytes, '焦点切换不能清理其它 Thread 缓存');
+  assert(preservedCache.indexed && preservedCache.snapshot, '焦点切换不能清理其它 Thread 缓存');
+  assert.equal(preservedCache.indexed.bytes, preservedCache.snapshot.bytes);
   const originalHistory = await api(`/api/v1/sessions/${inspectedThread.sessionId}/threads/${inspectedThread.threadId}/history`, 'POST', {
     direction: 'tail', turns: 8, include: ['user', 'text', 'reasoning_detail', 'tool_call', 'tool_result', 'final_response', 'internal'],
   });
@@ -472,15 +493,35 @@ try {
     assert(Object.keys(target).every(key => ['gateway_id', 'gateway_connection_id'].includes(key)), JSON.stringify(target));
   }
   assert.equal(result.writes.length, 2);
-  assert.equal(result.pageErrors.length, 0);
-  result.expectedHiddenSettingsWarnings = result.consoleWarnings.filter(isHiddenSettingsListWarning).length;
-  assert.deepEqual(result.consoleWarnings.filter(warning => !isHiddenSettingsListWarning(warning)), []);
-  assert.deepEqual(result.consoleErrors, []);
   result.performanceBudgetFailures = result.warmApiSamples.flatMap(sample => [
     ...(!sample.rows.every(row => row.bytes <= 512 * 1024) ? [`${sample.endpoint}: 单条响应超过512KiB`] : []),
     ...(sample.p95 > 500 || sample.max > 1500 ? [`${sample.endpoint}: p95=${sample.p95}ms max=${sample.max}ms`] : []),
   ]);
   assert.deepEqual(result.performanceBudgetFailures, [], '暖 API 样本未满足 D8 预算');
+  await openWelcome();
+  const recent = welcomeEntries.locator('.boxteam-welcome-recent');
+  await expect(recent.getByRole('button')).toHaveCount(3);
+  const group = await page.locator('.editor-group-container.active').boundingBox();
+  assert(group, '欢迎页必须在当前编辑器组中打开');
+  const sashes = await page.locator('.part.editor .monaco-sash.vertical:visible').evaluateAll(nodes =>
+    nodes.map(node => node.getBoundingClientRect().toJSON()));
+  const sash = sashes.find(box => box.height > 200 && Math.abs(box.x + box.width / 2 - group.x - group.width) < 8);
+  assert(sash, '未找到欢迎页右侧的编辑器分隔线');
+  const sashX = sash.x + sash.width / 2, sashY = sash.y + sash.height / 2;
+  await page.mouse.move(sashX, sashY);
+  await page.mouse.down();
+  await page.mouse.move(group.x + 300, sashY, { steps: 12 });
+  await page.mouse.up();
+  const narrow = await welcomeEntries.evaluate(node => ({ width: node.clientWidth, content: node.scrollWidth }));
+  assert(narrow.width < 400 && narrow.content <= narrow.width + 1, JSON.stringify(narrow));
+  result.welcomeSplit = { groupWidthBefore: group.width, ...narrow };
+  await page.screenshot({ path: path.join(artifacts, 'welcome-split.png') });
+  await recent.getByRole('button', { name: '并行管理Thread 1', exact: true }).click();
+  await expect(firstThread.getByTestId('composer-input')).toHaveValue('缓存清理后其他 Thread Composer 仍能输入。');
+  assert.equal(result.pageErrors.length, 0);
+  result.expectedHiddenSettingsWarnings = result.consoleWarnings.filter(isHiddenSettingsListWarning).length;
+  assert.deepEqual(result.consoleWarnings.filter(warning => !isHiddenSettingsListWarning(warning)), []);
+  assert.deepEqual(result.consoleErrors, []);
   result.phase = 'completed';
 } catch (error) {
   result.error = String(error?.stack ?? error);

@@ -72,6 +72,7 @@ try {
   const sourceUrl = '/api/v1/config/sources/' + location.source_key;
   const original = (await api(sourceUrl, fixture)).data;
   const quick = page.locator('.quick-input-widget');
+  const options = page.locator('.action-widget:visible');
   const modal = page.locator('.monaco-dialog-box[role="dialog"]');
   const form = kind => page.locator(`.configuration-entities[data-definition-kind="${kind}"]`);
   const input = async value => {
@@ -95,6 +96,13 @@ try {
     const receipt = await saved.json(); assert(receipt.data.edit.source_saved); assert.equal(receipt.request_id, saved.headers()['x-request-id']);
     result.saves.push({ kind, edit: receipt.data.edit, status: receipt.data.status, requestId: receipt.request_id });
     await expect(page.locator('.tabs-container .tab.active')).not.toHaveClass(/\bdirty\b/);
+  };
+  const removeDefinition = async (kind, name, id, action) => {
+    await form(kind).getByRole('button', { name: `配置操作 · ${name}`, exact: true }).click();
+    await page.getByRole('menuitem', { name: action, exact: true }).click({ delay: 150 });
+    await expect(modal).toContainText(id);
+    await modal.getByRole('button', { name: action, exact: true }).click();
+    await save(kind);
   };
   result.phase = 'settings-menu-after-source-restore';
   const openProvidersFromMenu = async () => {
@@ -129,10 +137,11 @@ try {
   const restoredSourceTab = page.locator('.tabs-container .tab[data-resource-name="workspace_mutable_override.jsonc"]');
   await expect(restoredSourceTab).toHaveClass(/\bdirty\b/);
   await page.screenshot({ path: path.join(artifacts, 'restored-source-settings-menu.png') });
-  // 设置与 JSONC 共用同一脏模型；本场景主动还原自己的草稿后再关闭设置，避免误保存来源。
+  // 回到原 JSONC 后执行还原，避免把原生文件命令发送到设置浮层。
+  await command('workbench.action.closeModalEditor');
+  await expect(restoredSourceTab).toHaveAttribute('aria-selected', 'true');
   await command('workbench.action.files.revert');
   await expect(restoredSourceTab).not.toHaveClass(/\bdirty\b/);
-  await command('workbench.action.closeModalEditor');
   assert.equal(result.writes.length, 0, '恢复和切换设置不能保存草稿');
   result.settingsMenuAfterSourceRestore = true;
 
@@ -219,7 +228,7 @@ try {
   assert(!JSON.stringify(createdKey).includes(secret));
   const chooseSavedKey = async () => {
     await expect(quick).toBeVisible();
-    await quick.locator('.monaco-list-row').filter({ hasText: secretRef }).click();
+    await quick.getByText(createdKey.data.item.name, { exact: true }).click();
   };
   assert.equal(result.writes.length, writeCount, '新建密钥只编辑引用，不保存来源');
   await form('providers').getByRole('button', { name: '保存来源', exact: true }).click();
@@ -299,12 +308,13 @@ try {
   assert.equal(envelope.data.edit.idempotency_key, savedSecret.idempotency_key);
   assert.equal(envelope.data.edit.source_saved, true);
   assert.equal(envelope.data.edit.file_digest, envelope.data.file_digest);
-  await expect(form('providers').getByRole('button', { name: '设置 API 密钥', exact: true }).first()).toBeEnabled();
+  await expect(originalQuery).toBeHidden();
   assert.equal(result.writes.length, writeCount + 1, '重开只查询，不重放密码PUT');
   assert(!(await page.locator('body').innerText()).includes(secret));
   await page.unroute('**/api/v1/config/sources/**', sourceRoute);
   // 打开同一来源正文，再撤销；密码不能被放入原文本模型或撤销历史。
   await more('providers', '打开来源 JSONC');
+  await expect(page.locator('.tabs-container .tab.active:visible').last()).toContainText('workspace_root_mutable_override.jsonc');
   const sourceText = page.locator('.editor-instance:visible .monaco-editor .view-lines').last();
   await expect(sourceText).toContainText(providerId);
   assert(!(await sourceText.innerText()).includes(secret));
@@ -314,6 +324,7 @@ try {
   // 查询只确认原提交；继续编辑前，由用户显式重读来源取得新的 CAS 基线。
   await command('workbench.action.files.revert');
   await command('boxteam.settings.modelsProviders', location, providerId);
+  await expect(form('providers').getByRole('button', { name: '设置 API 密钥', exact: true }).first()).toBeEnabled();
   // 原Workbench存储与热退出备份只允许非秘密查询身份，不存密码正文。
   await command('boxteam.flushViewState');
   const leaked = await page.evaluate(async needle => {
@@ -457,35 +468,39 @@ try {
   result.phase = 'agent-create';
   await page.locator('.settings-toc-container').getByText('Agent 管理', { exact: true }).click();
   await expect(form('agents')).toBeVisible();
+  const agent = form('agents');
   await form('agents').getByRole('button', { name: '新增 Agent', exact: true }).click();
-  await input('entities-agent'); await input('定义管理 Agent'); await input('此提示词来自真实管理表单');
-  await expect(quick).toBeVisible(); await quick.locator('.monaco-list-row').filter({ hasText: '默认方案' }).click();
-  await expect(form('agents').locator('[data-definition-id="entities-agent"]')).toBeVisible();
-  await form('agents').getByRole('textbox', { name: /^显示名/ }).fill('修改后的显示名');
+  await input('定义管理 Agent');
+  await quick.getByText('默认方案', { exact: true }).click();
+  await input('此提示词来自真实管理表单');
+  const agentName = agent.getByRole('textbox', { name: '显示名', exact: true });
+  await expect(agentName).toHaveValue('定义管理 Agent');
+  const advancedAgent = agent.locator('details').filter({ has: page.getByText('高级设置与来源', { exact: true }) });
+  await openDetails(advancedAgent);
+  const agentId = await advancedAgent.locator('code').innerText();
+  assert.match(agentId, /^agent-[0-9a-f-]+$/);
+  await agentName.fill('修改后的显示名');
   await save('agents');
   const created = (await api(sourceUrl, fixture)).data;
-  assert.equal(parse(created.jsonc).settings.workspace.agents['entities-agent'].name, '修改后的显示名');
-  assert.equal(created.source_effective.agents['entities-agent'].instructions.system_prompt, '此提示词来自真实管理表单');
-  assert.equal(created.source_effective.agents['entities-agent'].model_plan_id, 'default');
+  assert.equal(parse(created.jsonc).settings.workspace.agents[agentId].name, '修改后的显示名');
+  assert.equal(created.source_effective.agents[agentId].instructions.system_prompt, '此提示词来自真实管理表单');
+  assert.equal(created.source_effective.agents[agentId].model_plan_id, 'default');
   // 来源保存与运行应用分开断言，不能把待重启的候选冒充当前生效值。
   if (created.status.restart_required) {
-    assert.equal(created.effective.agents['entities-agent'], undefined);
-    await expect(form('agents')).toContainText('当前生效配置中不存在');
+    assert.equal(created.effective.agents[agentId], undefined);
+    await expect(agent).toContainText('该 Agent 生效后即可管理工具');
     await expect(page.locator('.settings-context-label')).toContainText('需要重启');
   } else {
-    assert.equal(created.effective.agents['entities-agent'].model_plan_id, 'default');
+    assert.equal(created.effective.agents[agentId].model_plan_id, 'default');
   }
   result.phase = 'agent-reload-remove';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
-  await command('boxteam.settings.agents', location, 'entities-agent');
-  await expect(form('agents').getByRole('textbox', { name: /^显示名/ })).toHaveValue('修改后的显示名');
-  await form('agents').getByRole('button', { name: '移除本层定义', exact: true }).click();
-  await expect(modal).toContainText('entities-agent');
-  await modal.getByRole('button', { name: '移除本层定义', exact: true }).click();
-  await save('agents');
+  await command('boxteam.settings.agents', location, agentId);
+  await expect(agentName).toHaveValue('修改后的显示名');
+  await removeDefinition('agents', '修改后的显示名', agentId, '移除 Agent…');
   const removed = (await api(sourceUrl, fixture)).data;
-  assert.equal(removed.source_effective.agents['entities-agent'], undefined);
+  assert.equal(removed.source_effective.agents[agentId], undefined);
   result.phase = 'session-selection-links';
   const session = (await api('/api/v1/sessions', fixture, { method: 'POST', body: JSON.stringify({ title: '定义管理返回会话', agent_id: 'default' }) })).data;
   const mainThread = (await api(`/api/v1/sessions/${session.session_id}/main-thread`, fixture)).data;
@@ -494,16 +509,16 @@ try {
   const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${mainThread.thread_id}"]`);
   await expect(thread.locator('.composer-model-pill')).toBeVisible({ timeout: 30000 });
   await thread.locator('.composer-model-pill').click();
-  const manage = page.locator('.action-widget').getByText('模型与 Provider', { exact: true });
-  const providerSourceRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === sourceUrl);
-  await manage.click();
-  // 会话入口现在直接打开所属工作区来源；核对实际回执，不再要求重复选择来源。
-  const providerSourceResponse = await providerSourceRead, providerSourceDocument = await providerSourceResponse.json();
-  assert.equal(providerSourceResponse.status(), 200);
-  assert.equal(providerSourceDocument.data.gateway_id, fixture.gatewayId);
-  assert.equal(providerSourceDocument.data.workspace_id, fixture.workspaceId);
-  assert.equal(providerSourceDocument.data.source_key, location.source_key);
-  assert.equal(providerSourceDocument.request_id, providerSourceResponse.headers()['x-request-id']);
+  const planSourceRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === sourceUrl);
+  await options.getByRole('button', { name: '管理模型方案', exact: true }).click();
+  const planSourceResponse = await planSourceRead, planSourceDocument = await planSourceResponse.json();
+  assert.equal(planSourceResponse.status(), 200);
+  assert.equal(planSourceDocument.data.gateway_id, fixture.gatewayId);
+  assert.equal(planSourceDocument.data.workspace_id, fixture.workspaceId);
+  assert.equal(planSourceDocument.data.source_key, location.source_key);
+  assert.equal(planSourceDocument.request_id, planSourceResponse.headers()['x-request-id']);
+  await expect(form('modelPlans')).toBeVisible();
+  await page.locator('.settings-toc-container').getByText('模型与 Provider', { exact: true }).click();
   await expect(form('providers')).toBeVisible();
   await more('providers', '前往会话选择 Agent／模型');
   await expect(quick).toBeVisible();
@@ -512,7 +527,7 @@ try {
   await thread.locator('.composer-model-pill').press('Escape');
   await thread.locator('.composer-agent-button').click();
   const agentSourceRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === sourceUrl);
-  await thread.getByRole('menuitem', { name: '管理 Agent 定义', exact: true }).click();
+  await thread.getByRole('button', { name: '管理 Agent 定义', exact: true }).click();
   const agentSourceResponse = await agentSourceRead, agentSourceDocument = await agentSourceResponse.json();
   assert.equal(agentSourceResponse.status(), 200);
   assert.equal(agentSourceDocument.data.gateway_id, fixture.gatewayId);
@@ -536,7 +551,8 @@ try {
   assert(coder && !coder.workspace_default, 'fixture必须提供与原默认值不同的 coder');
   const planId = coder.default_model_plan_id;
   // 来源 default_agent 保留为未保存草稿；会话默认值仍使用当前 active 定义和独立 owner。
-  await form('agents').getByRole('button', { name: '设为本来源的配置默认 Agent', exact: true }).click();
+  await agent.getByRole('button', { name: '配置来源默认 Agent', exact: true }).click();
+  await options.getByText(coder.name, { exact: true }).click();
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
   const sourceWritesBeforeDefaults = result.writes.length;
   const defaultsWrites = [];
@@ -549,17 +565,16 @@ try {
       } });
     }
   });
-  const openDefaults = async () => {
-    await more('agents', '工作区新会话默认值');
-    await expect(quick).toBeVisible();
-  };
+  const openDefaults = () => agent.getByRole('button', { name: '工作区当前默认 Agent', exact: true }).click();
   await openDefaults();
+  await expect(options).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(options).toBeHidden();
   assert.equal(defaultsWrites.length, 0, '取消默认值选择必须零 PUT');
   await openDefaults();
   const agentDefaultResponse = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname === '/api/v1/agents/workspace-default');
-  await quick.locator('.monaco-list-row').filter({ hasText: coder.name }).click();
+  await options.getByText(coder.name, { exact: true }).click();
   const changedAgent = await agentDefaultResponse, changedAgentEnvelope = await changedAgent.json();
   assert.equal(changedAgent.status(), 200);
   assert.equal(changedAgentEnvelope.request_id, changedAgent.headers()['x-request-id']);
@@ -567,7 +582,11 @@ try {
   assert.equal(changedAgentEnvelope.data.find(agent => agent.workspace_default).agent_id, 'coder');
   const planDefaultResponse = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname === '/api/v1/agents/coder/workspace-default-model-plan');
-  await form('agents').getByRole('combobox', { name: /^工作区默认方案/ }).selectOption(planId);
+  const plans = (await api(`/api/v1/workspaces/${fixture.workspaceId}/model-plans`, fixture)).data.plans;
+  const plan = plans.find(item => item.model_plan_id === planId);
+  assert(plan);
+  await agent.getByRole('button', { name: '工作区有效默认方案', exact: true }).click();
+  await options.getByText(plan.name, { exact: true }).click();
   const changedPlan = await planDefaultResponse, changedPlanEnvelope = await changedPlan.json();
   assert.equal(changedPlan.status(), 200);
   assert.equal(changedPlanEnvelope.request_id, changedPlan.headers()['x-request-id']);
@@ -604,6 +623,14 @@ try {
   assert(result.defaultsMeasurements.max <= 1500, 'Agent列表暖最大值超过1500ms');
 
   result.phase = 'seed-lower-layer';
+  // 上一场景故意保留的默认 Agent 草稿已验证。清掉该草稿，再让下一场景读取更新后的父层。
+  await more('agents', '打开来源 JSONC');
+  const rootSourceTab = page.locator('.tabs-container .tab.active:visible').last();
+  await expect(rootSourceTab).toContainText('workspace_root_mutable_override.jsonc');
+  await expect(rootSourceTab).toHaveClass(/\bdirty\b/);
+  await command('workbench.action.files.revert');
+  await expect(rootSourceTab).not.toHaveClass(/\bdirty\b/);
+  assert.equal(result.writes.length, sourceWritesBeforeDefaults);
   const lowerKey = 'workspace_mutable_override';
   const lowerUrl = '/api/v1/config/sources/' + lowerKey;
   const lowerBefore = (await api(lowerUrl, fixture)).data;
@@ -636,24 +663,15 @@ try {
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   await command('boxteam.settings.agents', location, 'inherited-agent');
-  await expect(form('agents').getByRole('textbox', { name: /^显示名/ })).toHaveValue('下层 Agent');
-  await form('agents').getByRole('button', { name: '新增 Agent', exact: true }).click();
-  await input('inherited-agent');
-  await input('本层覆盖 Agent');
-  await input('提示词来自本层覆盖');
-  await expect(quick).toBeVisible();
-  await quick.locator('.monaco-list-row').filter({ hasText: '默认方案' }).click();
-  await expect(modal).toContainText('覆盖继承的 Agent inherited-agent');
-  await modal.getByRole('button', { name: '新增 Agent', exact: true }).click();
-  await expect(form('agents').locator('[data-definition-id="inherited-agent"]')).toBeVisible();
+  await expect(agentName).toHaveValue('下层 Agent');
+  await agentName.fill('本层覆盖 Agent');
+  await openDetails(agent.locator('details').filter({ has: page.getByText('指令', { exact: true }) }));
+  await agent.getByRole('textbox', { name: '系统提示词', exact: true }).fill('提示词来自本层覆盖');
   await save('agents');
   const agentOverride = (await api(sourceUrl, fixture)).data;
   assert.equal(parse(agentOverride.jsonc).settings.workspace.agents['inherited-agent'].name, '本层覆盖 Agent');
   assert.equal(agentOverride.source_effective.agents['inherited-agent'].instructions.system_prompt, '提示词来自本层覆盖');
-  await form('agents').getByRole('button', { name: '移除本层定义', exact: true }).click();
-  await expect(modal).toContainText('inherited-agent');
-  await modal.getByRole('button', { name: '移除本层定义', exact: true }).click();
-  await save('agents');
+  await removeDefinition('agents', '本层覆盖 Agent', 'inherited-agent', '移除 Agent…');
   const agentRestored = (await api(sourceUrl, fixture)).data;
   assert.equal(parse(agentRestored.jsonc).settings.workspace.agents?.['inherited-agent'], undefined);
   assert.equal(agentRestored.source_effective.agents['inherited-agent'].name, '下层 Agent');
@@ -662,10 +680,7 @@ try {
   result.phase = 'provider-remove-and-restore-inheritance';
   await page.locator('.settings-toc-container').getByText('模型与 Provider', { exact: true }).click();
   await form('providers').locator('nav').getByText('entities-provider', { exact: true }).click();
-  await form('providers').locator('article').getByRole('button', { name: '移除本层定义', exact: true }).last().click();
-  await expect(modal).toContainText(providerId);
-  await modal.getByRole('button', { name: '移除本层定义', exact: true }).click();
-  await save('providers');
+  await removeDefinition('providers', 'entities-provider', providerId, '移除 Provider…');
   const providerRemoved = (await api(sourceUrl, fixture)).data;
   assert.equal(providerRemoved.source_effective.llm.providers[providerId], undefined);
   await more('providers', '恢复整组 Provider 继承');

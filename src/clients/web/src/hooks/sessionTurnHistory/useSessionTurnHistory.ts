@@ -18,9 +18,11 @@ import {
   type SessionTurnTimeline,
 } from "../../state/session/turnTimeline";
 import type { ExecutionItemReference } from "../../state/session/internalExecutionHistory";
+import { errorMessage } from "../../utils/errorMessage";
 import { useTurnBootstrap } from "./bootstrap";
 import { useTurnDetailLoader } from "./details";
 import { useContextNoticeLoader } from "./contextNotices";
+import { writeTurnLoadFailure } from "./turnLoadSupport";
 import {
   useAroundTurnLoader,
   useInitialTurnLoader,
@@ -30,6 +32,7 @@ import {
 
 export function useSessionTurnHistory({
   initialBootstrap,
+  resumeLoadedWindow,
   apiPort,
   sessionId,
   threadId,
@@ -40,6 +43,7 @@ export function useSessionTurnHistory({
   setState,
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
+  resumeLoadedWindow?: boolean;
   apiPort: number | null;
   sessionId: string | null;
   threadId?: string;
@@ -163,28 +167,35 @@ export function useSessionTurnHistory({
       return { ...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession,
         sessionCacheKey, { ...current, bodyWindowTurnIds: turnIds, bodyWindowExecutionItemIds: itemIds }) };
     });
-    // 沿唯一详情 reader 分批补读，不生成分页游标，也不重载整个时间线。
-    for (let index = 0; index < missing.length; index += 4) {
-      if (requestScopeController.signal.aborted) return;
-      await loadTurnDetails(missing.slice(index, index + 4));
-    }
-    const byExecution = new Map<string, string[]>();
-    for (const reference of executionItems) {
-      const execution = timeline?.internalExecutions.find(item => item.execution_id === reference.executionId);
-      if (!execution?.display_items.some(part => part.item_id === reference.itemId && part.bodyEvicted)) continue;
-      const ids = byExecution.get(reference.executionId) ?? [];
-      if (!ids.includes(reference.itemId)) ids.push(reference.itemId);
-      byExecution.set(reference.executionId, ids);
-    }
-    for (const [executionId, ids] of byExecution) for (let index = 0; index < ids.length; index += 4) {
-      if (requestScopeController.signal.aborted) return;
-      const execution = timeline?.internalExecutions.find(entry => entry.execution_id === executionId);
-      if (!execution?.sourceViewId || execution.sourceViewRevision === undefined) continue;
-      const selected = ids.slice(index, index + 4).filter(id => executionBodyWindow.current.includes(id));
-      if (!selected.length) continue;
-      await loadTurnDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
-        undefined, {executionId, itemIds: selected,
-          sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision});
+    const generation = generationRef.current;
+    try {
+      // 沿唯一详情 reader 分批补读，不生成分页游标，也不重载整个时间线。
+      for (let index = 0; index < missing.length; index += 4) {
+        if (requestScopeController.signal.aborted) return;
+        await loadTurnDetails(missing.slice(index, index + 4));
+      }
+      const byExecution = new Map<string, string[]>();
+      for (const reference of executionItems) {
+        const execution = timeline?.internalExecutions.find(item => item.execution_id === reference.executionId);
+        if (!execution?.display_items.some(part => part.item_id === reference.itemId && part.bodyEvicted)) continue;
+        const ids = byExecution.get(reference.executionId) ?? [];
+        if (!ids.includes(reference.itemId)) ids.push(reference.itemId);
+        byExecution.set(reference.executionId, ids);
+      }
+      for (const [executionId, ids] of byExecution) for (let index = 0; index < ids.length; index += 4) {
+        if (requestScopeController.signal.aborted) return;
+        const execution = timeline?.internalExecutions.find(entry => entry.execution_id === executionId);
+        if (!execution?.sourceViewId || execution.sourceViewRevision === undefined) continue;
+        const selected = ids.slice(index, index + 4).filter(id => executionBodyWindow.current.includes(id));
+        if (!selected.length) continue;
+        await loadTurnDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
+          undefined, {executionId, itemIds: selected,
+            sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision});
+      }
+    } catch (error) {
+      if (!requestScopeController.signal.aborted) {
+        writeTurnLoadFailure(setState, sessionCacheKey, generation, errorMessage(error));
+      }
     }
   }, [getCurrentTimeline, loadTurnDetails, requestScopeController, sessionCacheKey, setState]);
   const loadInitialTurns = useInitialTurnLoader({
@@ -200,6 +211,7 @@ export function useSessionTurnHistory({
   });
   useTurnBootstrap({
     initialBootstrap,
+    resumeLoadedWindow,
     apiPort,
     sessionId,
     threadId,

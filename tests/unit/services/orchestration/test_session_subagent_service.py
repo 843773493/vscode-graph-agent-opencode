@@ -4,7 +4,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from boxteam_plugin_sdk.request_context import (
@@ -168,14 +168,24 @@ async def _bind_initial_execution_for_test(
 
 
 @pytest.fixture
+def jobs() -> Mock:
+    async def prepare(_session_id, operation, **_options):
+        return await operation()
+
+    return Mock(run_session_preparation=AsyncMock(side_effect=prepare))
+
+
+@pytest.fixture
 def session_subagent_service(
     agent_plans: dict[str, str],
     owner_thread_creation_factory: OwnerThreadCreationFactory,
+    jobs: Mock,
 ) -> SessionSubagentService:
     return SessionSubagentService(
         context_forks=Mock(),
         resolve_default_model_plan=lambda agent_id: _resolve_plan(agent_plans, agent_id),
         thread_creation_factory=owner_thread_creation_factory,
+        jobs=jobs,
         initial_execution_binder=_RecordingBinder(),
         bind_owner=lambda session_id: _bind_initial_execution_for_test(
             owner_thread_creation_factory, session_id
@@ -426,6 +436,7 @@ async def test_delegate_binding_failure_preserves_published_pending_intent(
     agent_plans: dict[str, str],
     parent_session: SessionDTO,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
+    jobs: Mock,
 ) -> None:
     async def fail_binding(_session_id: str) -> None:
         raise RuntimeError("真实绑定失败")
@@ -434,6 +445,7 @@ async def test_delegate_binding_failure_preserves_published_pending_intent(
         context_forks=Mock(),
         resolve_default_model_plan=lambda agent_id: _resolve_plan(agent_plans, agent_id),
         thread_creation_factory=owner_thread_creation_factory,
+        jobs=jobs,
         initial_execution_binder=_RecordingBinder(),
         bind_owner=fail_binding,
     )
@@ -504,6 +516,7 @@ async def test_delegate_without_real_binder_fails_closed_before_side_effects(
     parent_session: SessionDTO,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     session_catalog_store: SessionCatalogStore,
+    jobs: Mock,
 ) -> None:
     """生产未装配真实 binder 时必须在任何持久化副作用前 fail closed。
 
@@ -516,6 +529,7 @@ async def test_delegate_without_real_binder_fails_closed_before_side_effects(
         context_forks=Mock(),
         resolve_default_model_plan=lambda agent_id: _resolve_plan(agent_plans, agent_id),
         thread_creation_factory=owner_thread_creation_factory,
+        jobs=jobs,
         initial_execution_binder=None,
         bind_owner=lambda session_id: _bind_initial_execution_for_test(
             owner_thread_creation_factory, session_id

@@ -22,10 +22,9 @@ export function CachedThreadHistory({ owner, timeline, error, onRetry }: {
         hasActiveSession={false} hasNewerMessages={false} hasOlderMessages={timeline.hasBefore} loadingNewerMessages={false}
         loadingOlderMessages={false} historyLoading projectionState="ready" historyError={null}
         onLoadAroundTurn={cachedOnly} onLoadNewerMessages={cachedOnly} onLoadLatestMessages={cachedOnly} onLoadOlderMessages={cachedOnly}
-        onLoadTurnDetails={cachedOnly} onLoadAgentStateMessageRawContent={unavailable}
-        onRetryHistory={onRetry} />
+        onLoadTurnDetails={cachedOnly} onLoadAgentStateMessageRawContent={unavailable} />
     </fieldset>
     <ThreadStatusBar conversations={conversations} timeline={timeline} activeJobId={null} active
-      historySync={{ error, onRetry }} />
+      historySync={{ error, onRetry, cached: true }} />
   </div>;
 }

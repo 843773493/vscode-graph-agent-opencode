@@ -19,7 +19,6 @@ import { IQuickInputService, type IQuickPick } from '../../upstream/src/vs/platf
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
-import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
@@ -34,8 +33,8 @@ import { gateway } from '../agentApi.js';
 import { ThreadPane, type ThreadEditorOptions } from '../threadPane.js';
 import type { ResourceOpenOptions } from '../resourceOpener.js';
 import { chooseSearchOwners } from '../search/quickAccessScope.js';
+import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccessInvocation.js';
 import type { SearchInvocationOptions } from '../search/target.js';
-import { workspaceContext } from '../workspaceContext.js';
 import { ThreadInput } from '../threadInput.js';
 import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI, type ResourceReferenceOwner } from '../resourceActions.js';
 import type { ComposerResourceTarget } from '../composerActions.js';
@@ -50,7 +49,8 @@ export interface ResourceAccessOptions extends SearchInvocationOptions { resourc
 interface SourceRun {
   picker: IQuickPick<SourcePick, { useSeparators: true }>;
   owners: readonly WorkspaceOwner[];
-  gatewayId: string | null;
+  invocation: SearchInvocation;
+  options: ResourceAccessOptions;
   group: number;
   ownerError?: string;
   invalidated: boolean;
@@ -82,7 +82,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
   override provide(picker: SourceRun['picker'], token: CancellationToken, options: ResourceAccessOptions = {}) {
     const lifetime = new DisposableStore(), access = new CancellationTokenSource(token), controller = new AbortController();
     const run: SourceRun = { picker, owners: (options.searchOwners ?? (options.searchOwner ? [options.searchOwner] : [])).map(owner => ({ ...owner })),
-      gatewayId: workspaceContext.getSnapshot().gatewayId, group: options.searchGroup ?? this.groups.activeGroup.id,
+      invocation: options.searchInvocation ??= new SearchInvocation(), options, group: options.searchGroup ?? this.groups.activeGroup.id,
       ownerError: options.searchOwnerError, invalidated: false, signal: controller.signal, referencesOnly: options.resourceReferencesOnly === true,
       picks: [], loading: true, hasFocusedPick: false };
     this.run = run;
@@ -99,36 +99,23 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
       picker.items = [{ id: 'source-access-invalidated', label: t('quickAccess.sources.identityChanged') }];
       picker.busy = false;
     };
-    lifetime.add(toDisposable(onGatewayTokenInvalidated(0, invalidate)));
-    lifetime.add(toDisposable(workspaceContext.subscribe(() => { if (workspaceContext.getSnapshot().gatewayId !== run.gatewayId) invalidate(); })));
+    bindSearchInvocation(options, lifetime, invalidate);
     const scope = { iconClass: ThemeIcon.asClassName(Codicon.filter), tooltip: t('quickAccess.sources.chooseWorkspace') };
     const back = run.referencesOnly && options.resourceReferenceBack ? this.quick.backButton : undefined;
     picker.buttons = [...picker.buttons, ...(back ? [back] : run.referencesOnly ? [] : [scope])];
     picker.placeholder = run.referencesOnly ? t('quickAccess.sources.referencesPlaceholder') : t('quickAccess.sources.placeholder');
     lifetime.add(picker.onDidTriggerButton(button => {
       if (back && button === back) {
-        this.assertAccess(run);
+        run.invocation.assert();
         options.resourceReferenceBack!();
         picker.hide();
         return;
       }
       if (button !== scope) return;
       const value = picker.value;
-      this.report((async () => {
-        let invalidated = false;
-        const releaseToken = onGatewayTokenInvalidated(0, () => { invalidated = true; });
-        const releaseGateway = workspaceContext.subscribe(() => {
-          if (workspaceContext.getSnapshot().gatewayId !== run.gatewayId) invalidated = true;
-        });
-        try {
-          picker.hide();
-          const owners = await chooseSearchOwners(this.quick, run.owners);
-          if (invalidated) throw new Error(t('quickAccess.sources.workspaceCredentialsChanged'));
-          this.assertAccess(run);
-          const providerOptions: ResourceAccessOptions = { ...options, searchOwners: owners ?? run.owners, searchGroup: run.group, resourceThread: run.thread, resourceRecipient: run.recipient };
-          this.quick.quickAccess.show(value, { providerOptions });
-        } finally { releaseToken(); releaseGateway(); }
-      })());
+      this.report(handoffSearchInput(run.invocation, this.quick, token => chooseSearchOwners(this.quick, run.owners, token), owners => {
+        this.restore(run, value, owners ?? run.owners);
+      }));
     }));
     lifetime.add(access.token.onCancellationRequested(() => controller.abort()));
     // 发现只属于本次 provide；逐键取消只阻止旧筛选发布，结束时才取消实际读取。
@@ -220,12 +207,12 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
         item.buttons = [{ iconClass: ThemeIcon.asClassName(Codicon.copy), tooltip: t('quickAccess.copyUri') },
           { iconClass: ThemeIcon.asClassName(Codicon.attach), tooltip: t('quickAccess.sources.attachUri') }];
         item.trigger = index => {
-          this.assertAccess(run);
+          run.invocation.assert();
           this.report(this.commands.executeCommand(index === 0 ? COPY_RESOURCE_URI : ATTACH_RESOURCE_URI, item.resource, { ...owner }, run.recipient));
           return TriggerAction.NO_ACTION;
         };
         item.accept = (mods, event) => {
-          this.assertAccess(run);
+          run.invocation.assert();
           const pinned = this.configuration.getValue<boolean>('workbench.editor.enablePreviewFromQuickOpen') === false
             || this.configuration.getValue<boolean>('workbench.editor.enablePreview') === false;
           const openOptions: ResourceOpenOptions = { fromUserGesture: true, allowContributedOpeners: true,
@@ -242,10 +229,10 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
         buttons: [{ iconClass: ThemeIcon.asClassName(Codicon.more), tooltip: label }],
         trigger: () => nextPage ??= (async () => {
           try {
-            this.assertAccess(run);
+            run.invocation.assert();
             const next = await read();
             run.signal.throwIfAborted();
-            this.assertAccess(run);
+            run.invocation.assert();
             run.picks = run.picks.map(picks => picks.flatMap(item => item.id === id ? next : [item]));
             return TriggerAction.REFRESH_PICKER;
           } catch (cause) {
@@ -258,7 +245,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
     };
     const threadResourceAccept = (owner: WorkspaceOwner, viewState: Partial<ReturnType<ThreadInput['getViewState']>>, navigation?: ThreadEditorOptions['boxteamMessage']): SourcePick['accept'] => (mods, event) => {
       this.report((async () => {
-        this.assertAccess(run);
+        run.invocation.assert();
         const thread = run.thread!;
         if (!this.groups.getGroup(run.group)) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
         const pinned = this.configuration.getValue<boolean>('workbench.editor.enablePreviewFromQuickOpen') === false
@@ -286,7 +273,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
             buttons: [{ iconClass: ThemeIcon.asClassName(Codicon.copy), tooltip: t('quickAccess.copyUri') },
               { iconClass: ThemeIcon.asClassName(Codicon.attach), tooltip: t('quickAccess.sources.attachUri') }],
             trigger: (index: number) => {
-              this.assertAccess(run);
+              run.invocation.assert();
               this.report(this.commands.executeCommand(index === 0 ? COPY_RESOURCE_URI : ATTACH_RESOURCE_URI, URI.parse(source.uri!), {
                 gatewayId: target.gateway_id, workspaceId: target.workspace_id,
               }, run.recipient));
@@ -294,7 +281,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
             },
           } : {}),
           accept: (mods, event) => {
-            this.assertAccess(run);
+            run.invocation.assert();
             const pinned = this.configuration.getValue<boolean>('workbench.editor.enablePreviewFromQuickOpen') === false
               || this.configuration.getValue<boolean>('workbench.editor.enablePreview') === false;
             const request: ConfigurationSourceOpenRequest = {
@@ -308,7 +295,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
       });
     };
     try {
-      this.assertAccess(run);
+      run.invocation.assert();
       const routes = await gateway.workspaces(false, run.signal);
       const registeredOwners = run.owners.filter(owner => routes.items.some(target => target.gateway_id === owner.gatewayId && target.workspace_id === owner.workspaceId));
       const ownerTargets: [WorkspaceOwner, (typeof routes.items)[number] | undefined, unknown?][] = [];
@@ -331,12 +318,12 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
               description: `MCP · ${target.name} · ${server.status}`,
               detail: `${owner.gatewayId} · ${owner.workspaceId}${server.unavailable_reason ? ` · ${server.unavailable_reason}` : ''}`,
               accept: () => {
-                this.assertAccess(run);
+                run.invocation.assert();
                 this.report(this.commands.executeCommand(openWorkspaceMcpServerCommand, commandTarget));
               },
               buttons: [{ iconClass: ThemeIcon.asClassName(Codicon.gear), tooltip: t('quickAccess.sources.moreMcpActions') }],
               trigger: () => {
-                this.assertAccess(run);
+                run.invocation.assert();
                 this.report(this.commands.executeCommand(openWorkspaceMcpServerCommand, { ...commandTarget, showOptions: true }));
                 return TriggerAction.NO_ACTION;
               },
@@ -373,7 +360,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
                   : [{ iconClass: ThemeIcon.asClassName(Codicon.copy), tooltip: t('quickAccess.copyUri') },
                     { iconClass: ThemeIcon.asClassName(Codicon.attach), tooltip: t('quickAccess.sources.attachUri') }],
                 trigger: index => {
-                  this.assertAccess(run);
+                  run.invocation.assert();
                   this.report(this.commands.executeCommand(index === 0 ? COPY_RESOURCE_URI : ATTACH_RESOURCE_URI,
                     URI.parse(frozen.file_id), { ...owner }, run.recipient));
                   return TriggerAction.NO_ACTION;
@@ -476,7 +463,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
                 description: `${kind === 'terminal' ? t('resources.kind.terminal') : t('resources.kind.browser')} · ${resource.status} · ${target.name}`,
                 detail: `${owner.gatewayId} · ${owner.workspaceId} · ${resource.resource_id} · revision ${resource.owner_revision}`,
                 accept: () => {
-                  this.assertAccess(run);
+                  run.invocation.assert();
                   this.report(this.commands.executeCommand(resourceFocusCommand, { owner: { ...owner }, resource: frozen }));
                 },
                 buttons: [{ iconClass: ThemeIcon.asClassName(Codicon.gear), tooltip: t('quickAccess.sources.moreActions') }],
@@ -493,33 +480,27 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
       run.picks.push([{ id: 'source-read-failed', label: t('quickAccess.sources.failed', cause instanceof Error ? cause.message : String(cause)) }]);
     } finally { limiter.dispose(); }
   }
-  private assertAccess(run: SourceRun): void {
-    if (run.invalidated || workspaceContext.getSnapshot().gatewayId !== run.gatewayId) throw new Error(t('quickAccess.sources.identityChanged'));
+  private restore(run: SourceRun, value: string, owners = run.owners): void {
+    const providerOptions: ResourceAccessOptions = { ...run.options, searchOwners: owners, searchGroup: run.group,
+      resourceThread: run.thread, resourceRecipient: run.recipient };
+    this.quick.quickAccess.show(value, { preserveValue: true, providerOptions });
   }
   private async chooseRuntimeAction(run: SourceRun, owner: WorkspaceOwner, resource: WorkspaceResourceDTO): Promise<void> {
     const value = run.picker.value;
-    let invalidated = false;
-    const releaseToken = onGatewayTokenInvalidated(0, () => { invalidated = true; });
-    const releaseGateway = workspaceContext.subscribe(() => {
-      if (workspaceContext.getSnapshot().gatewayId !== run.gatewayId) invalidated = true;
-    });
-    try {
-      this.assertAccess(run);
-      const actions = (Object.keys(resourceActionLabels) as ResourceAction[]).filter(action => resource.available_actions.includes(action));
-      if (!actions.length) throw new Error(t('quickAccess.sources.noActions'));
-      const selected = await this.quick.pick(actions.map(action => ({ action, label: resourceActionLabels[action] })),
-        { title: t('quickAccess.sources.actionsTitle', workspaceResourceName(resource)), placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${resource.owner_revision}` });
-      if (invalidated) throw new Error(t('quickAccess.sources.credentialsChanged'));
-      this.assertAccess(run);
-      if (!selected) {
-        const providerOptions: ResourceAccessOptions = { searchOwners: run.owners, searchGroup: run.group, resourceThread: run.thread };
-        this.quick.quickAccess.show(value, { providerOptions });
-        return;
-      }
-      const thread = selected.action === 'attach' && run.thread?.owner.gatewayId === owner.gatewayId && run.thread.owner.workspaceId === owner.workspaceId
-        ? { session_id: run.thread.session_id, thread_id: run.thread.thread_id } : undefined;
-      await this.commands.executeCommand(resourceActionCommand(selected.action), { owner, resource, thread });
-    } finally { releaseToken(); releaseGateway(); }
+    const actions = (Object.keys(resourceActionLabels) as ResourceAction[]).filter(action => resource.available_actions.includes(action));
+    if (!actions.length) throw new Error(t('quickAccess.sources.noActions'));
+    await handoffSearchInput(run.invocation, this.quick,
+      token => this.quick.pick(actions.map(action => ({ action, label: resourceActionLabels[action] })),
+        { title: t('quickAccess.sources.actionsTitle', workspaceResourceName(resource)), placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${resource.owner_revision}` }, token),
+      async selected => {
+        if (!selected) {
+          this.restore(run, value);
+          return;
+        }
+        const thread = selected.action === 'attach' && run.thread?.owner.gatewayId === owner.gatewayId && run.thread.owner.workspaceId === owner.workspaceId
+          ? { session_id: run.thread.session_id, thread_id: run.thread.thread_id } : undefined;
+        await this.commands.executeCommand(resourceActionCommand(selected.action), { owner, resource, thread });
+      });
   }
   private report(operation: Promise<unknown>): void { void operation.catch(cause => this.notifications.error(cause)); }
 }

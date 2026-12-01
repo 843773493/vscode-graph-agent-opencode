@@ -20,8 +20,10 @@ export function selectPluginTheme(configuration: IConfigurationService, selectio
   }, ConfigurationTarget.USER);
 }
 
-export function pluginThemeBackgroundUrl(selection: PluginThemeSelection, version: string, ornament?: string): string {
-  return new URL('/api/gateway/theme-packages/' + [selection.gateway_id, selection.package_id, version, selection.plugin_id, selection.theme_id].map(encodeURIComponent).join('/') + (ornament ? '/ornament/' + encodeURIComponent(ornament) : '/background'), location.href).href;
+export function pluginThemeAssetUrl(selection: PluginThemeSelection, version: string, kind: 'background' | 'ornament' | 'texture', path = ''): string {
+  const base = [selection.gateway_id, selection.package_id, version, selection.plugin_id, selection.theme_id].map(encodeURIComponent).join('/');
+  const suffix = path ? '/' + path.split('/').map(encodeURIComponent).join('/') : '';
+  return new URL(`/api/gateway/theme-packages/${base}/${kind}${suffix}`, location.href).href;
 }
 
 /** 每次应用解析原安装库存，不复制主题正文到 profile 或另建主题目录。 */

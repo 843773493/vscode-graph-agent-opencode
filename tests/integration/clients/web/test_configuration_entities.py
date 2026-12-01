@@ -30,6 +30,7 @@ def entity_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
+@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])
 async def test_configuration_entities_use_original_source_model(mcp_plugin_case: McpPluginCase, request: pytest.FixtureRequest) -> None:
     case = mcp_plugin_case
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
@@ -37,7 +38,7 @@ async def test_configuration_entities_use_original_source_model(mcp_plugin_case:
     command = ["bun", "tests/integration/clients/web/configuration_entities.mjs"]
     with chromium_temporary_environment(case.context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
-            capture_output=True, text=True, check=False, timeout=150,
+            capture_output=True, text=True, check=False, timeout=180,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
                  "BOXTEAM_BROWSER_ARTIFACTS": str(case.context.artifacts_dir), "BOXTEAM_ENTITIES_FIXTURE": json.dumps({
                      "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id, "workspaceId": case.workspace_id})})

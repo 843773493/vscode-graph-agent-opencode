@@ -130,12 +130,32 @@ message PluginThemeSurface {
   map<string, string> ornament = 9;
 }
 
+message PluginThemeButtonTexture {
+  string mode = 1;
+  optional string path = 2;
+  optional int32 slice = 3;
+}
+
+message PluginThemeButtonStyle {
+  optional PluginThemeButtonTexture border_texture = 1;
+}
+
+message PluginThemeButton {
+  optional PluginThemeButtonStyle default = 1;
+  map<string, PluginThemeButtonStyle> slots = 2;
+}
+
+message PluginThemeControls {
+  optional PluginThemeButton button = 1;
+}
+
 message PluginThemeContribution {
   string id = 1;
   string name = 2;
   map<string, string> colors = 3;
   optional PluginThemeBackground background = 4;
   map<string, PluginThemeSurface> surfaces = 5;
+  optional PluginThemeControls controls = 6;
 }
 
 message PluginContributions {

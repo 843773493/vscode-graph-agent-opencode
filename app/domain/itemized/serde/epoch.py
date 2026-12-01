@@ -164,16 +164,54 @@ def context_seal_binding_to_dict(binding: ContextSealBinding) -> dict[str, objec
     return stored
 
 
-def context_seal_binding_from_dict(payload: object) -> ContextSealBinding:
-    """恢复同一 sealed frame；字段/摘要/owner 绑定漂移都直接失败。"""
-    if not isinstance(payload, Mapping):
-        raise ItemSchemaError("ContextSealBinding 必须是 object")
+def consumed_transition_from_dict(value: object) -> PendingPrefixEpochTransition | None:
+    if value is None:
+        return None
+    raw = _object(
+        value, {"transition_id", "reason", "turn_id", "consumed", "notice_acceptance"},
+        "PendingPrefixEpochTransition",
+    )
+    return PendingPrefixEpochTransition(
+        transition_id=raw["transition_id"], reason=EpochReason(raw["reason"]),
+        turn_id=raw["turn_id"], consumed=raw["consumed"],
+        notice_acceptance=_notice_acceptance(raw["notice_acceptance"]),
+    )
+
+
+def seal_binding_format_version(payload: Mapping[str, object]) -> Literal[1, 2, 3, 4]:
     # TODO：无版本标签唯一对应已封存的 v1；不按局部字段猜测或兼容混合格式。
     version: Literal[1, 2, 3, 4] = 1
     if "format_version" in payload:
         if type(payload["format_version"]) is not int or payload["format_version"] not in {2, 3, 4}:
             raise ItemSchemaError("未知 ContextSealBinding.format_version")
         version = cast(Literal[2, 3, 4], payload["format_version"])
+    return version
+
+
+def provider_frame_from_dict(value: object, version: Literal[1, 2, 3, 4]) -> ProviderProfileItemFrame:
+    frame = _object(
+        value,
+        {"ordinal", "provider_profile", "role", "payload_kind", "content"}
+        | {"item_refs" if version >= 4 else "item_ref"}
+        | ({"source_protocol"} if version >= 3 and isinstance(value, Mapping) and "source_protocol" in value else set()),
+        "ProviderProfileItemFrame",
+    )
+    return ProviderProfileItemFrame(
+        ordinal=frame["ordinal"], provider_profile=frame["provider_profile"],
+        role=frame["role"], payload_kind=frame["payload_kind"],
+        content=frame["content"], item_refs=(
+            tuple(_item_ref(ref, version) for ref in _array(frame["item_refs"], "frame.item_refs"))
+            if version >= 4 else (_item_ref(frame["item_ref"], version),)
+        ),
+        source_protocol=_source_protocol(frame),
+    )
+
+
+def context_seal_binding_from_dict(payload: object) -> ContextSealBinding:
+    """恢复同一 sealed frame；字段/摘要/owner 绑定漂移都直接失败。"""
+    if not isinstance(payload, Mapping):
+        raise ItemSchemaError("ContextSealBinding 必须是 object")
+    version = seal_binding_format_version(payload)
     raw = _object(
         payload,
         {
@@ -198,37 +236,7 @@ def context_seal_binding_from_dict(payload: object) -> ContextSealBinding:
         },
         "PrefixEpochState",
     )
-    frames = []
-    for value in _array(state["frames"], "PrefixEpochState.frames"):
-        frame = _object(
-            value,
-            {"ordinal", "provider_profile", "role", "payload_kind", "content"}
-            | {"item_refs" if version >= 4 else "item_ref"}
-            | ({"source_protocol"} if version >= 3 and isinstance(value, Mapping) and "source_protocol" in value else set()),
-            "ProviderProfileItemFrame",
-        )
-        frames.append(ProviderProfileItemFrame(
-            ordinal=frame["ordinal"], provider_profile=frame["provider_profile"],
-            role=frame["role"], payload_kind=frame["payload_kind"],
-            content=frame["content"], item_refs=(
-                tuple(_item_ref(ref, version) for ref in _array(frame["item_refs"], "frame.item_refs"))
-                if version >= 4 else (_item_ref(frame["item_ref"], version),)
-            ),
-            source_protocol=_source_protocol(frame),
-        ))
-    transition = prefix["consumed_transition"]
-    if transition is not None:
-        transition = _object(
-            transition, {"transition_id", "reason", "turn_id", "consumed", "notice_acceptance"},
-            "PendingPrefixEpochTransition",
-        )
-        transition = PendingPrefixEpochTransition(
-            transition_id=transition["transition_id"],
-            reason=EpochReason(transition["reason"]),
-            turn_id=transition["turn_id"],
-            consumed=transition["consumed"],
-            notice_acceptance=_notice_acceptance(transition["notice_acceptance"]),
-        )
+    transition = consumed_transition_from_dict(prefix["consumed_transition"])
     sealed_prefix = SealedPrefixAssembly(
         assembly_id=prefix["assembly_id"],
         state=PrefixEpochState(
@@ -236,7 +244,8 @@ def context_seal_binding_from_dict(payload: object) -> ContextSealBinding:
             provider_profile=state["provider_profile"],
             tool_compatibility_key=state["tool_compatibility_key"],
             epoch_applied=state["epoch_applied"],
-            frames=tuple(frames),
+            frames=tuple(provider_frame_from_dict(value, version)
+                         for value in _array(state["frames"], "PrefixEpochState.frames")),
             appended_refs=tuple(
                 _item_ref(value, version) for value in _array(state["appended_refs"], "appended_refs")
             ),

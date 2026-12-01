@@ -30,6 +30,7 @@ import {
   restoreToolSelectionAfterSaveFailure,
 } from "./toolSelectionState";
 import { errorMessage } from "../../utils/errorMessage";
+import ModalDialog from "../overlays/ModalDialog";
 
 const TOOL_GROUP_KIND_ORDER: Record<ToolKind, number> = {
   default: 0,
@@ -71,7 +72,6 @@ export default function AgentToolSettings({
   const [error, setError] = useState<string | null>(null);
   const [testDialog, setTestDialog] = useState<ToolCatalogItem | null>(null);
   const [availableModels, setAvailableModels] = useState<ConfiguredModel[]>();
-  const testDialogElement = useRef<HTMLDialogElement>(null);
   const summaryElement = useRef<HTMLElement>(null);
   const [selectedModels, setSelectedModels] = useState<ModelReference[]>([]);
   const [repetitions, setRepetitions] = useState(0);
@@ -322,8 +322,6 @@ export default function AgentToolSettings({
     void saveChanges(changes, t("composer.tools.groupSaved", group.name));
   };
 
-  useEffect(() => { testDialogElement.current?.showModal(); }, [testDialog]);
-
   useEffect(() => {
     if (!testDialog) return;
     const controller = new AbortController();
@@ -421,8 +419,7 @@ export default function AgentToolSettings({
             onToggleToolModelVisibility={toggleToolModelVisibility}
             onRunTest={runTest}
           />
-          {testDialog ? <dialog ref={testDialogElement} className="composer-tool-test-confirm" aria-label={t("composer.tools.test")}
-            onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
+          {testDialog ? <ModalDialog className="composer-tool-test-confirm" aria-label={t("composer.tools.test")}
             onClose={() => setTestDialog(null)}>
               <strong>{t("composer.tools.testNamed", testDialog.name)}</strong>
               <p>{t("composer.tools.testCostNotice")}</p>
@@ -443,7 +440,7 @@ export default function AgentToolSettings({
                 <button type="button" onClick={() => setTestDialog(null)}>{t("dialogs.cancel")}</button>
                 <button type="button" disabled={selectedModels.length === 0 || repetitions < 1 || !testCostAcknowledged} onClick={confirmTest}>{t("composer.tools.testConfirm")}</button>
               </div>
-          </dialog> : null}
+          </ModalDialog> : null}
       </section>}
     </details>
   );

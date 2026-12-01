@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing
 from threading import Event
+from unittest.mock import patch
 
 import pytest
 
@@ -15,7 +16,9 @@ from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.trace_middleware import (
     reset_current_gateway_id,
     reset_current_navigation_actor,
@@ -32,6 +35,7 @@ from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBindingWorker,
     InitialExecutionBindOutcome,
 )
+from app.services.orchestration.session_subagent_service import _derive_delegation_id
 from tests.integration.backend.sessions.test_catalog_startup_identity import (
     startup_container as startup_container,  # noqa: PLC0414
 )
@@ -188,6 +192,73 @@ async def test_binding_error_preserves_diagnostics_and_recovers_same_execution(
     assert seed is not None and seed.semantic_kind == "task_input"
     assert seed.payload["trigger"] == "seed"
     assert seed.payload["reference"]["creation_idempotency_key"] == original.creation_idempotency_key
+
+
+@pytest.mark.parametrize("scope", ["session", "thread"])
+async def test_temporary_stop_defers_child_binding_until_recovery(
+    startup_container: AppContainer,
+    published_intent: tuple[SessionControlStore, ThreadExecutionIntent],
+    scope: str,
+) -> None:
+    store, intent = published_intent
+    jobs = startup_container.job_service
+    initial = startup_container.thread_initial_execution_service
+    saver = startup_container.checkpointer
+    session_id, thread_id = intent.session_id, intent.thread_id
+    await jobs.control_thread_advancement(session_id, thread_id, action="pause", expected_execution_id=None)
+
+    async def while_closed() -> None:
+        await initial.start()
+        assert store.get_initial_execution_intent(intent.admission_idempotency_key) == intent
+        with pytest.raises(KeyError):
+            saver.execution_admission(session_id, thread_id=thread_id, execution_id=intent.execution_binding_id)
+
+    await jobs.run_session_control_operation(
+        session_id, while_closed, deadline=None, thread_id=thread_id if scope == "thread" else None,
+    )
+    await initial.start()
+    await initial.start()
+    recovered = store.get_initial_execution_intent(intent.admission_idempotency_key)
+    assert (recovered.state, recovered.execution_binding_id, recovered.job_id) == (
+        "bound", intent.execution_binding_id, intent.job_id,
+    )
+    pending = await jobs.list_pending(session_id, thread_id=thread_id)
+    assert [request.job_id for request in pending.requests] == [intent.job_id]
+
+
+@pytest.mark.parametrize("scope", ["session", "thread"])
+async def test_temporary_stop_rejects_first_delegation_publication(
+    startup_container: AppContainer,
+    published_intent: tuple[SessionControlStore, ThreadExecutionIntent],
+    scope: str,
+) -> None:
+    store, intent = published_intent
+    container = startup_container
+    session_id, parent_id = intent.session_id, intent.thread_id
+    selection = await container.session_service.thread_selection(session_id, parent_id)
+    request = {"parent_session_id": session_id, "parent_job_id": "job-parent",
+               "parent_tool_call_id": "call-delegate", "subagent_type": "general-purpose"}
+    key = _derive_delegation_id(**request)
+
+    async def while_closed() -> None:
+        token = set_current_model_plan({"model_plan_id": selection.model_plan_id})
+        try:
+            # 如果委派越过准入，阻止它继续绑定或触发模型，以便只观察首次发布。
+            with patch.object(container.session_subagent_service, "_bind_owner", side_effect=RuntimeError("published")):
+                with pytest.raises(SessionDeletionPendingError):
+                    await container.session_subagent_service.delegate(
+                        **request, parent_thread_id=parent_id, parent_agent_id=selection.agent_id,
+                        description="验证停止期间的委派发布",
+                    )
+        finally:
+            reset_current_model_plan(token)
+        with pytest.raises(KeyError):
+            store.get_thread_creation_record(key)
+        assert store.list_initial_execution_intents() == (intent,)
+
+    await container.job_service.run_session_control_operation(
+        session_id, while_closed, deadline=None, thread_id=parent_id if scope == "thread" else None,
+    )
 
 
 async def test_archival_settles_unbound_initial_execution_without_replaying_it(

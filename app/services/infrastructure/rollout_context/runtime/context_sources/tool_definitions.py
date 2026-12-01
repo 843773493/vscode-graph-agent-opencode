@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.tool_identity import TOOL_DISCOVERY_NAME
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.epoch.prefix_epoch import ProviderProfileItemFrame
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.records import CanonicalItemRecord
@@ -127,9 +128,15 @@ def definition_source_values(
     assembly: ContextAssemblySnapshot | None,
     retained: frozenset[tuple[str, str]] | None = None,
 ) -> Iterator[tuple[DefinitionSourceValue, str]]:
-    if assembly is None or assembly.seal_binding is None:
-        return
-    for frame in assembly.seal_binding.prefix.state.frames:
+    if assembly is not None and assembly.seal_binding is not None:
+        yield from definition_source_values_from_frames(assembly.seal_binding.prefix.state.frames, retained)
+
+
+def definition_source_values_from_frames(
+    frames: Iterable[ProviderProfileItemFrame],
+    retained: frozenset[tuple[str, str]] | None = None,
+) -> Iterator[tuple[DefinitionSourceValue, str]]:
+    for frame in frames:
         if not any(is_tool_definition_source(ref.source_identity) for ref in frame.item_refs):
             continue
         blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)

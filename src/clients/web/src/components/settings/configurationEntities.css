@@ -1,33 +1,33 @@
 .configuration-entity-content { position: relative;
   height: 100%; overflow: auto; padding: 8px 24px 24px; box-sizing: border-box;
-  color: var(--vscode-foreground); container-type: inline-size;
+  color: var(--bt-text-body); container-type: inline-size;
 }
 .configuration-entity-content button {
-  color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
-  border: 1px solid var(--vscode-button-secondaryBorder, transparent); border-radius: 2px;
+  color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background);
+  border: 1px solid var(--bt-button-secondary-border, transparent); border-radius: 2px;
   padding: 4px 10px; min-height: 26px; cursor: pointer;
 }
-.configuration-entity-content button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.configuration-entity-content button:hover { background: var(--bt-button-secondary-hover-background); }
 .configuration-entity-content button:disabled { opacity: .5; cursor: default; }
-.configuration-entity-content :is(button,input,textarea,select):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.configuration-entity-content :is(button,input,textarea,select):focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
 .configuration-entity-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .configuration-definition-selector { display: flex; align-items: start; gap: 8px; flex-wrap: wrap; }
 .configuration-definition-selector > nav { flex: 1 1 240px; }
 .configuration-definition-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .configuration-definition-heading > h2 { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .configuration-entity-content .configuration-actions-button { display: inline-flex; align-items: center; justify-content: center;
-  flex-shrink: 0; padding: 4px; color: var(--vscode-icon-foreground); background: transparent; border: 0; }
-.configuration-entity-content .configuration-actions-button:hover { background: var(--vscode-toolbar-hoverBackground); }
+  flex-shrink: 0; padding: 4px; color: var(--bt-icon-foreground); background: transparent; border: 0; }
+.configuration-entity-content .configuration-actions-button:hover { background: var(--bt-toolbar-hover-background); }
 .configuration-entity-columns nav { display: flex; flex-wrap: wrap; min-width: 0; max-height: 120px; overflow: auto; align-self: start; }
 .configuration-entity-columns nav button {
   display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; max-width: min(220px, 100%); text-align: left;
-  color: var(--vscode-foreground); background: transparent; border: 0; border-radius: 0; padding: 6px 8px;
+  color: var(--bt-text-body); background: transparent; border: 0; border-radius: 0; padding: 6px 8px;
 }
 .configuration-entity-columns nav button strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
-.configuration-entity-columns nav button:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-list-hoverForeground); }
-.configuration-entity-columns nav button[aria-pressed=true] { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground); }
-.configuration-entity-columns nav:focus-within button[aria-pressed=true] { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
-.configuration-entity-columns small { margin-top: 3px; font-size: var(--bt-font-size-small); color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.configuration-entity-columns nav button:hover { background: var(--bt-hover-background); color: var(--bt-hover-foreground); }
+.configuration-entity-columns nav button[aria-pressed=true] { background: var(--bt-inactive-selection-background); color: var(--bt-inactive-selection-foreground); }
+.configuration-entity-columns nav:focus-within button[aria-pressed=true] { background: var(--bt-active-selection-background); color: var(--bt-active-selection-foreground); }
+.configuration-entity-columns small { margin-top: 3px; font-size: var(--bt-font-size-small); color: var(--bt-text-muted); overflow-wrap: anywhere; }
 .configuration-entity-columns article { min-width: 0; max-width: 640px; }
 .configuration-entity-columns article h2 { margin: 4px 0 8px; font-size: 18px; font-weight: 600; }
 .configuration-entity-columns article :is(h3,h4) { margin: 12px 0 6px; font-size: var(--bt-font-size); font-weight: 600; }
@@ -38,7 +38,7 @@
 }
 .configuration-entity-content[data-definition-kind=providers] .configuration-definition-selector {
   position: sticky; top: 0; align-self: start; min-width: 0; display: grid; gap: 8px;
-  padding-inline-end: 12px; border-inline-end: 1px solid var(--vscode-settings-headerBorder, var(--vscode-widget-border));
+  padding-inline-end: 12px; border-inline-end: 1px solid var(--bt-settings-divider, var(--bt-widget-border));
 }
 .configuration-entity-content[data-definition-kind=providers] .configuration-definition-selector > nav {
   flex-direction: column; flex-wrap: nowrap; max-height: max(100px, min(420px, 58vh));
@@ -54,7 +54,7 @@
 .configuration-entity-content[data-definition-kind=providers] .configuration-definition-heading { flex-wrap: nowrap; }
 .configuration-entity-content[data-definition-kind=providers] .configuration-definition-heading h2 { flex: 1; margin-block: 4px; }
 .configuration-entity-content[data-definition-kind=providers] .configuration-definition-heading h2:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px;
+  outline: 1px solid var(--bt-focus-border); outline-offset: 2px;
 }
 .configuration-entity-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 8px 0 12px; font-weight: 600; }
 .configuration-entity-field > label { display: flex; flex-direction: column; gap: 4px; }
@@ -66,9 +66,9 @@
 .configuration-field-control:has(> textarea) { max-width: 640px; }
 .configuration-entity-field :is(input,textarea,select) {
   box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 26px; padding: 4px 6px;
-  color: var(--vscode-settings-textInputForeground, var(--vscode-input-foreground));
-  background: var(--vscode-settings-textInputBackground, var(--vscode-input-background));
-  border: 1px solid var(--vscode-settings-textInputBorder, var(--vscode-input-border, transparent));
+  color: var(--bt-settings-input-foreground, var(--bt-input-foreground));
+  background: var(--bt-settings-input-background, var(--bt-input-background));
+  border: 1px solid var(--bt-settings-input-border, var(--bt-input-border, transparent));
   border-radius: 2px; font: inherit; font-weight: 400;
 }
 .configuration-entity-field textarea { max-width: 640px; resize: vertical; }
@@ -83,27 +83,27 @@
 .configuration-catalog-input { display: flex; align-items: stretch; min-width: 0; }
 .configuration-catalog-input > input { flex: 1; min-width: 0; width: 100%; padding-right: 26px; }
 .configuration-entity-content .configuration-catalog-trigger { display: flex; align-items: center; justify-content: center;
-  flex: 0 0 26px; margin-left: -26px; min-width: 0; padding: 0; color: var(--vscode-input-foreground); background: transparent; border: 0; }
-.configuration-entity-content .configuration-catalog-trigger:hover { background: var(--vscode-toolbar-hoverBackground); }
+  flex: 0 0 26px; margin-left: -26px; min-width: 0; padding: 0; color: var(--bt-input-foreground); background: transparent; border: 0; }
+.configuration-entity-content .configuration-catalog-trigger:hover { background: var(--bt-toolbar-hover-background); }
 .configuration-catalog-popup { box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; padding: 6px; width: 360px;
   max-width: var(--anchored-overlay-available-width); max-height: min(360px, var(--anchored-overlay-available-height));
-  color: var(--vscode-quickInput-foreground); background: var(--vscode-quickInput-background); border: 1px solid var(--vscode-widget-border);
-  box-shadow: 0 2px 8px var(--vscode-widget-shadow); font-size: var(--bt-font-size); }
-.configuration-catalog-popup :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+  color: var(--bt-picker-foreground); background: var(--bt-picker-background); border: 1px solid var(--bt-widget-border);
+  box-shadow: var(--bt-surface-shadow); font-size: var(--bt-font-size); }
+.configuration-catalog-popup :focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
 .configuration-catalog-results { overflow: auto; min-height: 0; }
-.configuration-catalog-group { padding: 6px; color: var(--vscode-descriptionForeground); font-size: var(--bt-font-size-small); }
+.configuration-catalog-group { padding: 6px; color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
 .configuration-catalog-results button { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; width: 100%; padding: 5px 6px;
   color: inherit; background: transparent; border: 0; text-align: start; cursor: pointer; overflow-wrap: anywhere; font: inherit; }
-.configuration-catalog-results button[aria-selected=true] { color: var(--vscode-list-activeSelectionForeground); background: var(--vscode-list-activeSelectionBackground); }
+.configuration-catalog-results button[aria-selected=true] { color: var(--bt-active-selection-foreground); background: var(--bt-active-selection-background); }
 .configuration-catalog-results small { font-size: var(--bt-font-size-small); opacity: .8; }
 .configuration-add-model { display: grid; grid-template-columns: minmax(0, 260px) max-content;
   gap: 8px; align-items: end; margin-block: 8px 12px; }
 .configuration-add-model .configuration-entity-field { min-width: 0; margin: 0; }
 .configuration-entity-content .configuration-field-reset {
-  color: var(--vscode-textLink-foreground); background: transparent; border: 0; padding: 3px 0; min-height: 26px;
+  color: var(--bt-link-foreground); background: transparent; border: 0; padding: 3px 0; min-height: 26px;
 }
-.configuration-entity-content .configuration-field-reset:hover { color: var(--vscode-textLink-activeForeground); background: transparent; text-decoration: underline; }
-.configuration-definition-details { margin: 0 0 8px; color: var(--vscode-descriptionForeground); }
+.configuration-entity-content .configuration-field-reset:hover { color: var(--bt-link-active-foreground); background: transparent; text-decoration: underline; }
+.configuration-definition-details { margin: 0 0 8px; color: var(--bt-text-muted); }
 .configuration-entity-content summary { cursor: pointer; line-height: 26px; }
 .configuration-model-overrides { margin: 12px 0 18px; }
 .configuration-provider-connection { margin-block: 8px 4px; }
@@ -125,28 +125,28 @@
 .configuration-connection-section > .configuration-credential h4 { margin-block: 4px; }
 .configuration-field-wide { grid-column: 1 / -1; }
 .configuration-connection-section, .configuration-models-section {
-  padding-block: 8px 12px; border-top: 1px solid var(--vscode-settings-headerBorder, var(--vscode-widget-border));
+  padding-block: 8px 12px; border-top: 1px solid var(--bt-settings-divider, var(--bt-widget-border));
 }
 .configuration-connection-section > h3 { margin-top: 4px; }
 .configuration-section-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .configuration-section-heading > h4 { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .configuration-section-heading > input { box-sizing: border-box; width: 180px; max-width: 100%; min-width: 0; padding: 4px 6px;
-  color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); }
+  color: var(--bt-input-foreground); background: var(--bt-input-background); border: 1px solid var(--bt-input-border, transparent); }
 .configuration-entity-columns .configuration-provider-search { margin: 0; }
 .configuration-entity-columns .configuration-model-list { display: flex; flex-direction: column; flex-wrap: nowrap;
   width: 100%; max-height: 190px;
-  border-block: 1px solid var(--vscode-settings-headerBorder, var(--vscode-widget-border)); margin-block: 6px; }
+  border-block: 1px solid var(--bt-settings-divider, var(--bt-widget-border)); margin-block: 6px; }
 .configuration-entity-columns .configuration-model-list button { display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; max-width: 100%; }
 .configuration-model-list button strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .configuration-model-list button > small { margin: 0; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .configuration-model-detail { padding: 4px 0; }
 .configuration-model-detail > .configuration-section-heading { justify-content: space-between; }
 .configuration-model-actions { display: flex; gap: 4px; align-items: center; }
-.configuration-option-section { border-top: 1px solid var(--vscode-widget-border); padding: 4px 8px; margin-top: 4px; }
+.configuration-option-section { border-top: 1px solid var(--bt-widget-border); padding: 4px 8px; margin-top: 4px; }
 .configuration-option-section > summary { font-weight: 600; }
 .configuration-parameter-add { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 180px) max-content; gap: 8px; align-items: end; }
 .configuration-parameter-add .configuration-entity-field { margin: 0; }
-.configuration-probe-more { margin-block: 8px; padding-block: 4px; border-top: 1px solid var(--vscode-widget-border); }
+.configuration-probe-more { margin-block: 8px; padding-block: 4px; border-top: 1px solid var(--bt-widget-border); }
 @container (max-width: 520px) {
   .configuration-definition-selector { flex-direction: column; align-items: stretch; }
   .configuration-definition-selector > nav { flex-basis: auto; }
@@ -161,7 +161,7 @@
   [data-definition-kind=providers][data-provider-detail=true] > .configuration-entity-columns > .configuration-definition-selector { display: none; }
   .configuration-entity-content .configuration-provider-back {
     display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px;
-    background: transparent; border-color: transparent; color: var(--vscode-textLink-foreground);
+    background: transparent; border-color: transparent; color: var(--bt-link-foreground);
   }
 }
 @container (max-width: 400px) {
@@ -169,28 +169,28 @@
   .configuration-parameter-add { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .configuration-parameter-add > button { grid-column: 1 / -1; justify-self: start; }
 }
-.configuration-entity-content [role=alert] { color: var(--vscode-errorForeground); }
+.configuration-entity-content [role=alert] { color: var(--bt-status-danger); }
 
-.configuration-entity-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 120px; overflow: auto; padding: 4px 8px; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-editorWidget-border); }
+.configuration-entity-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 120px; overflow: auto; padding: 4px 8px; background: var(--bt-surface-raised); border: 1px solid var(--bt-overlay-border); }
 .configuration-entity-feedback p { margin: 0; }
 
 .configuration-model-reference { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .configuration-model-reference .configuration-entity-field { flex: 1; min-width: 120px; }
 
-.configuration-model-probe { margin-top: 24px; border-top: 1px solid var(--vscode-widget-border); }
+.configuration-model-probe { margin-top: 24px; border-top: 1px solid var(--bt-widget-border); }
 .configuration-probe-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .configuration-probe-models { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow: auto; margin: 12px 0; }
 .configuration-probe-models label { overflow-wrap: anywhere; }
 .configuration-upstream-metadata { white-space: pre-line; }
-.configuration-probe-result { padding: 8px 0; border-bottom: 1px solid var(--vscode-widget-border); }
+.configuration-probe-result { padding: 8px 0; border-bottom: 1px solid var(--bt-widget-border); }
 .configuration-probe-result pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 
 .configuration-model-options { margin: 8px 0; }
 .configuration-model-options summary { cursor: pointer; }
 .configuration-model-options small { margin-block: 4px; }
 .configuration-option-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 6px; }
-.configuration-option-json textarea { font-family: var(--monaco-monospace-font); font-weight: 400; }
-.configuration-request-parameter { border-top: 1px solid var(--vscode-widget-border); padding-block: 12px; }
+.configuration-option-json textarea { font-family: var(--bt-font-family-mono); font-weight: 400; }
+.configuration-request-parameter { border-top: 1px solid var(--bt-widget-border); padding-block: 12px; }
 .configuration-request-parameter .configuration-entity-field { margin-block: 8px; }
 .configuration-option-json small { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .configuration-model-inspection { margin-block: 16px; min-width: 0; }
@@ -199,16 +199,16 @@
 .configuration-model-inspection table { width: 100%; border-collapse: collapse; }
 .configuration-model-inspection th, .configuration-model-inspection td { text-align: start; vertical-align: top; padding: 4px; overflow-wrap: anywhere; }
 
-.configuration-draft-status { color: var(--vscode-descriptionForeground); font-size: var(--bt-font-size-small); }
-.configuration-search-status { position: sticky; top: 0; z-index: 2; background: var(--vscode-editor-background); padding-block: 6px; }
-.configuration-search-match { scroll-margin-top: 40px; outline: 1px solid var(--vscode-editor-findMatchHighlightBorder, var(--vscode-focusBorder)); background: var(--vscode-editor-findMatchHighlightBackground); }
+.configuration-draft-status { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
+.configuration-search-status { position: sticky; top: 0; z-index: 2; background: var(--bt-surface-background); padding-block: 6px; }
+.configuration-search-match { scroll-margin-top: 40px; outline: 1px solid var(--bt-match-preview-border, var(--bt-focus-border)); background: var(--bt-match-preview-background); }
 .configuration-models-section .configuration-model-probe { margin-top: 0; border-top: 0; }
 .configuration-model-probe > .configuration-section-heading { justify-content: space-between; }
 .configuration-model-probe > .configuration-section-heading > h3 { margin-block: 4px; }
 .configuration-model-probe .configuration-probe-actions { margin-block: 4px; }
-.configuration-upstream-candidates { margin-block: 8px; padding: 4px 8px; border: 1px solid var(--vscode-widget-border); }
+.configuration-upstream-candidates { margin-block: 8px; padding: 4px 8px; border: 1px solid var(--bt-widget-border); }
 .configuration-probe-models > label { display: flex; align-items: center; gap: 8px; padding: 4px; }
-.configuration-probe-models > label:hover { background: var(--vscode-list-hoverBackground); }
+.configuration-probe-models > label:hover { background: var(--bt-hover-background); }
 .configuration-upstream-name { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .configuration-upstream-name small { display: block; }
 .configuration-probe-models > label > small { max-width: 45%; text-align: end; }
@@ -240,7 +240,7 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
   padding-block-end: 10px;
   margin-block-end: 12px;
-  border-bottom: 1px solid var(--vscode-settings-headerBorder);
+  border-bottom: 1px solid var(--bt-settings-divider);
 }
 .configuration-agent-plans { grid-template-columns: repeat(auto-fit, minmax(min(100%, 164px), 1fr)); }
 .configuration-agent-option, .configuration-agent-field-heading {
@@ -266,11 +266,11 @@
 .configuration-entity-content .configuration-setting-dropdown {
   display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
   min-width: 0; max-width: 100%; vertical-align: middle; text-align: start; font-weight: 400;
-  color: var(--vscode-settings-dropdownForeground, var(--vscode-dropdown-foreground));
-  background: var(--vscode-settings-dropdownBackground, var(--vscode-dropdown-background));
-  border-color: var(--vscode-settings-dropdownBorder, var(--vscode-dropdown-border, transparent));
+  color: var(--bt-settings-select-foreground, var(--bt-dropdown-foreground));
+  background: var(--bt-settings-select-background, var(--bt-dropdown-background));
+  border-color: var(--bt-settings-select-border, var(--bt-dropdown-border, transparent));
 }
-.configuration-entity-content .configuration-setting-dropdown:hover { background: var(--vscode-toolbar-hoverBackground); }
+.configuration-entity-content .configuration-setting-dropdown:hover { background: var(--bt-toolbar-hover-background); }
 .configuration-setting-dropdown > .codicon { flex: none; }
 .configuration-field-control > .configuration-setting-dropdown { flex: 1 1 0; }
 @media (hover: hover) and (pointer: fine) {
@@ -281,12 +281,12 @@
 .configuration-agent-sidebar nav button {
   flex-direction: row; align-items: center; justify-content: space-between; gap: 6px; min-height: 28px;
 }
-.configuration-agent-sidebar nav button .codicon { color: var(--vscode-icon-foreground); }
+.configuration-agent-sidebar nav button .codicon { color: var(--bt-icon-foreground); }
 .configuration-agents .configuration-definition-heading { justify-content: space-between; flex-wrap: nowrap; min-height: 28px; }
 .configuration-agents .configuration-definition-heading h2 { margin-block: 0; }
 .configuration-agents textarea, .configuration-agent-tools { overflow-wrap: anywhere; }
-.configuration-agents article > .configuration-definition-details { margin: 0; border-top: 1px solid var(--vscode-settings-headerBorder); }
-.configuration-agent-shared { margin-block-start: 8px; border-top: 1px solid var(--vscode-settings-headerBorder); }
+.configuration-agents article > .configuration-definition-details { margin: 0; border-top: 1px solid var(--bt-settings-divider); }
+.configuration-agent-shared { margin-block-start: 8px; border-top: 1px solid var(--bt-settings-divider); }
 .configuration-agent-shared-links { display: grid; justify-items: start; padding-inline-start: 10px; }
 .configuration-agent-shared-links button { background: transparent; text-align: start; max-width: 100%; }
 .configuration-plans ol { padding-inline-start: 2em; }

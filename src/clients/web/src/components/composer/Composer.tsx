@@ -831,6 +831,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
               conversations={conversations} timeline={status?.timeline ?? null}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
               syncError={state.sessionExecutionSyncError} submission={submission}
+              historySync={status?.historySync}
               systemNotices={{ ...status?.systemNotices, notices,
                 onRefreshExecution: readOnly ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId ? status?.systemNotices?.onInspectContext : undefined,

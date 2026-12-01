@@ -60,13 +60,15 @@ export function useNavigationRuntime(
       listGatewayWorkspaces(0), getBrowserUiSettings(0), browserGatewayId(0),
     ]));
     const workspaceKey = nullableGatewayWorkspaceKey(workspaces.active_workspace);
-    const sessions = workspaceKey ? await gateway.sessions(workspaceKey) : [];
+    const workspace = workspaces.items.find(item => gatewayWorkspaceKey(item) === workspaceKey);
+    // 已离线的目标仍需进入工作区镜像，欢迎页和导航才能打开连接管理。
+    const sessions = workspaceKey && workspace?.status !== 'offline' ? await gateway.sessions(workspaceKey) : [];
     if (request !== gatewayListRequestRef.current) return null;
     setState(previous => {
       const next = cloneMaps(withFreshGatewayWorkspaceList(previous, workspaces.items));
       if (workspaceKey) next.sessionsByWorkspace.set(workspaceKey, sessions);
       return { ...next, activeGatewayWorkspaceId: workspaceKey, sessions,
-        workspaceName: workspaces.items.find(item => gatewayWorkspaceKey(item) === workspaceKey)?.name ?? '', browserViewScope, uiSettings: settings, uiSettingsLoaded: true, isBootstrapping: false };
+        workspaceName: workspace?.name ?? '', browserViewScope, uiSettings: settings, uiSettingsLoaded: true, isBootstrapping: false };
     });
     return workspaceKey;
   }, [queue]);
@@ -114,8 +116,9 @@ export function useNavigationRuntime(
     return session;
   }, []);
   useUnreadSessionTracking({ unreadSessionKeys: state.unreadSessionKeys, currentSessionCacheKey, setState });
-  useWorkspaceSessionActivity({ apiPort: 0, workspaceTarget: state.activeGatewayWorkspaceId
-    ? requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, state.activeGatewayWorkspaceId) : null,
+  const activityWorkspace = state.activeGatewayWorkspaceId
+    ? requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, state.activeGatewayWorkspaceId) : null;
+  useWorkspaceSessionActivity({ apiPort: 0, workspaceTarget: activityWorkspace?.status === 'ready' ? activityWorkspace : null,
     currentSessionCacheKey, setState });
   return { state, setState, setStatus, reportError, setActiveSession, clearActiveSession, catalog, catalogSnapshot, selectionIntentRef,
     updateUiSettings, setWorkspaceParent, ...activation, ...orchestration, ...lifecycle, ...mutations, ...creation, ...sessionActions };

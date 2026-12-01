@@ -98,7 +98,12 @@ async def test_workspace_task_form_controls_trial_delivery_and_conflict_readback
         assert result["preview"]["physical_location"] == "unallocated"
         after_preview = await client.get("/api/v1/session-catalog/export")
         assert after_preview.status_code == 200, after_preview.text
-        assert after_preview.json()["data"] == before_preview.json()["data"]
+        before_catalog = before_preview.json()["data"]
+        after_catalog = after_preview.json()["data"]
+        # 导出会刷新权威确认时间，任务预览不得改变目录数据或同步归属。
+        before_catalog["sync"].pop("authoritative_confirmed_at")
+        after_catalog["sync"].pop("authoritative_confirmed_at")
+        assert after_catalog == before_catalog
         task_id = result["taskId"]
         response = await client.get(f"/api/v1/persistent-tasks/{task_id}")
         assert response.status_code == 200, response.text

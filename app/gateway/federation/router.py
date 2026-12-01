@@ -31,6 +31,10 @@ from app.schemas.internal_v2.communication import (
     CommunicationGatewayRequest,
     CommunicationObservationRequest,
 )
+from app.schemas.internal_v2.session_fork_transfer import (
+    FORK_OWNER_RESPONSE_TIMEOUT_SECONDS,
+    SessionForkTransferRequest,
+)
 
 router = APIRouter(prefix="/api/gateway/federation", tags=["gateway-federation"])
 
@@ -90,10 +94,15 @@ async def discover_communication_target(payload: CommunicationDiscoveryRequest, 
 async def relay_communication(payload: CommunicationGatewayRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)]):
     service = request.app.state.federation_rpc_service
     try:
+        timeout = FEDERATION_DEADLINE_SECONDS
         if payload.fork_target is not None:
-            if payload.body.get("source_gateway_id") != service.gateway_id:
+            transfer = SessionForkTransferRequest.model_validate(payload.body)
+            if transfer.source_gateway_id != service.gateway_id:
                 raise ValueError("fork relay origin 不是当前 Gateway")
             target = payload.fork_target
+            if transfer.waits_for_owner:
+                # capture/create 等待冻结或目标发布，分块及其他 RPC 沿用普通联邦期限。
+                timeout = FORK_OWNER_RESPONSE_TIMEOUT_SECONDS
         elif payload.mutation_target is not None:
             from app.schemas.internal_v2.communication import TextMutationRelayRequest
 
@@ -102,6 +111,7 @@ async def relay_communication(payload: CommunicationGatewayRequest, request: Req
                 "gateway_id": mutation.source_gateway_id, "workspace_id": mutation.source_workspace_id,
             })
             target = payload.mutation_target
+            timeout = min(timeout, mutation.mutation.timeout_ms / 1000)
         elif payload.navigation_target is not None:
             if payload.body.get("source_gateway_id") != service.gateway_id:
                 raise ValueError("资源导航 origin 不是当前 Gateway")
@@ -116,9 +126,6 @@ async def relay_communication(payload: CommunicationGatewayRequest, request: Req
                 raise TypeError("通信 relay 缺少 source")
             service.session_main.require_local_source(service.gateway_id, source)
             target = GrantTarget(payload.target.gateway_id, payload.target.workspace_id, payload.target.session_id)
-        timeout = FEDERATION_DEADLINE_SECONDS
-        if payload.mutation_target is not None:
-            timeout = min(timeout, mutation.mutation.timeout_ms / 1000)
         if payload.operation == "wait":
             observation = CommunicationObservationRequest.model_validate(payload.body)
             deadline = observation.query["deadline"]["deadline_at_utc"]

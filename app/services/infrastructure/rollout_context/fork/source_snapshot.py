@@ -43,6 +43,8 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
+PREFIX_CONTROL_NAME = "prefix-control.json"
+
 _PRIVATE_SOURCE_FILES = frozenset(
     {
         "index.sqlite-shm",
@@ -68,6 +70,8 @@ class ForkRolloutSourceSnapshot:
     manifest_sha256: str
     control_sha256: str
     source_lifecycle_generation: int
+    selected_prefix: bool = False
+    seed_checkpoint_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +256,20 @@ def capture_fork_rollout_snapshot(
         if lock is not None:
             lock.release()
 
+    return write_rollout_snapshot_manifest(
+        captured_root=captured_root, snapshot_id=snapshot_id,
+        source_session_id=source_session_id, source_thread_id=source_thread_id,
+        source_files=source_files, control_sha256=control_sha256,
+        source_lifecycle_generation=source_lifecycle_generation, committed_offset=committed_offset,
+    )
+
+
+def write_rollout_snapshot_manifest(
+    *, captured_root: Path, snapshot_id: str, source_session_id: str, source_thread_id: str,
+    source_files: tuple[ForkSnapshotFile, ...], control_sha256: str,
+    source_lifecycle_generation: int, committed_offset: int | None,
+    selected_prefix: bool = False, seed_checkpoint_id: str | None = None,
+) -> ForkRolloutSourceSnapshot:
     manifest_payload = {
         "schema": "fork-rollout-source-snapshot:v1",
         "snapshot_id": snapshot_id,
@@ -268,6 +286,8 @@ def capture_fork_rollout_snapshot(
             for file in source_files
         ],
     }
+    if selected_prefix:
+        manifest_payload["prefix_selection"] = {"seed_checkpoint_id": seed_checkpoint_id}
     manifest_bytes = (
         json.dumps(
             manifest_payload,
@@ -298,6 +318,7 @@ def capture_fork_rollout_snapshot(
         manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
         control_sha256=control_sha256,
         source_lifecycle_generation=source_lifecycle_generation,
+        selected_prefix=selected_prefix, seed_checkpoint_id=seed_checkpoint_id,
     )
 
 

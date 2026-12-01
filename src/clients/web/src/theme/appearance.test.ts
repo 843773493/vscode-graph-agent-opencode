@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeAppearanceSurfaces, readAppearanceSettings, resolveSurfaceMaterial, loadComposerOrnament, ornamentRoles } from './appearance';
+import { mergeAppearanceSurfaces, readAppearanceSettings, resolveSurfaceMaterial, resolveComposerOrnament, ornamentRoles } from './appearance';
 
 const selection = { gateway_id: 'gateway', package_id: 'theme', plugin_id: 'lake', theme_id: 'lake' };
 describe('单一外观设置', () => {
@@ -58,35 +58,12 @@ describe('Composer 五组装饰', () => {
     const surface = mergeAppearanceSurfaces({ composer: { radius: 25, ornament: images } }, overrides.overrides.surfaces).composer;
     expect(surface).toEqual({ radius: 25, ornament: {} });
   });
-  test('尺寸从真实预载结果计算，取消后不能发布旧装饰', async () => {
-    const pending: HTMLImageElement[] = [];
-    const controller = new AbortController();
-    const load = loadComposerOrnament(images, controller.signal, () => {
-      const image = { naturalWidth: 180, naturalHeight: 81 } as HTMLImageElement;
-      pending.push(image); return image;
-    });
-    controller.abort(new Error('主题已切换'));
-    for (const image of pending) image.onload?.(new Event('load'));
-    await expect(load).rejects.toThrow('主题已切换');
-    const loaded: HTMLImageElement[] = [];
-    const current = loadComposerOrnament(images, new AbortController().signal, () => {
-      const image = { naturalWidth: 180, naturalHeight: 81 } as HTMLImageElement;
-      loaded.push(image); return image;
-    });
-    for (const image of loaded) image.onload?.(new Event('load'));
-    const material = await current;
+  test('装饰尺寸来自各图片的实际尺寸', () => {
+    const dimensions = Object.fromEntries(ornamentRoles.map(role => [role, { width: 180, height: 81 }]));
+    const material = resolveComposerOrnament(images, dimensions);
     expect(Number(material['band-ratio'])).toBeCloseTo(540 / 81);
     expect(parseFloat(material['cap-width'])).toBeCloseTo(100 / 3);
     expect(material.center).toBe('url("https://example.com/center.png")');
-  });
-  test('没有装饰时不请求资源；坏图显式失败', async () => {
-    expect(await loadComposerOrnament({}, new AbortController().signal, () => { throw new Error('不应创建图片'); })).toEqual({});
-    const pending: HTMLImageElement[] = [];
-    const load = loadComposerOrnament(images, new AbortController().signal, () => {
-      const image = {} as HTMLImageElement; pending.push(image); return image;
-    });
-    for (const image of pending) image.onerror?.(new Event('error'));
-    await expect(load).rejects.toThrow('https://example.com/');
   });
   test.each([
     { composer: { ornament: { center: 'https://example.com/image.png' } } },

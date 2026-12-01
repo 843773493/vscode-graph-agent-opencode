@@ -59,11 +59,16 @@ export class ThreadInput extends EditorInput {
   private readonly sessionUpdates = this._register(new Emitter<Session>());
   readonly onDidRefreshSession = this.sessionUpdates.event;
   private refreshedSession?: Session;
+  private presentationGateway?: string;
   constructor(readonly owner: ThreadOwner) {
     super();
     this.resource = URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
-    this._register({ dispose: workspaceContext.subscribe(() => this._onDidChangeLabel.fire()) });
+    this._register({ dispose: onGatewayTokenInvalidated(0, () => { this.presentationGateway = undefined; }) });
+    this._register({ dispose: workspaceContext.subscribe(() => {
+      if (this.presentationGateway !== workspaceContext.getSnapshot().gatewayId) this.presentationGateway = undefined;
+      this._onDidChangeLabel.fire();
+    }) });
   }
   static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title'> {
     const [workspaceId, sessionId, threadId, extra] = resource.path.slice(1).split('/');
@@ -102,6 +107,16 @@ export class ThreadInput extends EditorInput {
   override getName(): string { return this.owner.title; }
   setTitle(title: string): void { if (this.owner.title !== title) { this.owner.title = title; this._onDidChangeLabel.fire(); } }
   get latestSession(): Session | undefined { return this.refreshedSession; }
+  rememberPresentation(session: Session, gatewayId: string): void {
+    this.refreshSession(session);
+    this.presentationGateway = gatewayId;
+  }
+  getPresentation() {
+    const { gatewayId, workspaces, settings, error } = workspaceContext.getSnapshot();
+    if (!this.restorable || !this.latestSession || !settings || error || !gatewayId || this.presentationGateway !== gatewayId
+      || !workspaces.some(workspace => gatewayWorkspaceKey(workspace) === this.owner.workspaceKey)) return undefined;
+    return { session: this.latestSession, workspaces, settings, browserViewScope: gatewayId };
+  }
   refreshSession(session: Session): void {
     if (this.refreshedSession && this.refreshedSession.updated_at >= session.updated_at) return;
     this.refreshedSession = session;

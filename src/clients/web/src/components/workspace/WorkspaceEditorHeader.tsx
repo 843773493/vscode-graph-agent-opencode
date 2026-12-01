@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 
 import type { WorkspaceAuxiliaryTab } from "./WorkspaceAuxiliaryPanel";
+import TooltipButton from "../overlays/TooltipButton";
 
 interface WorkspaceEditorHeaderProps {
   auxiliaryTab: WorkspaceAuxiliaryTab;
@@ -61,12 +62,12 @@ export default function WorkspaceEditorHeader({
   onSelectAuxiliaryTab,
   onReorderAuxiliaryTabs,
 }: WorkspaceEditorHeaderProps) {
-  const activeTabRef = useRef<HTMLButtonElement>(null);
+  const tabsRef = useRef<HTMLElement>(null);
   const draggedTabRef = useRef<WorkspaceAuxiliaryTab | null>(null);
   const [dropTargetTab, setDropTargetTab] = useState<WorkspaceAuxiliaryTab | null>(null);
 
   useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [auxiliaryTab]);
 
   const handleDragStart = (
@@ -120,16 +121,16 @@ export default function WorkspaceEditorHeader({
 
   return (
     <header className="workspace-editor-header" aria-label={t("workspace.editor.auxiliaryComponents")}>
-      <nav className="workspace-component-tabs" role="tablist" aria-label={t("workspace.editor.auxiliaryComponentTabs")}>
+      <nav ref={tabsRef} className="workspace-component-tabs" role="tablist" aria-label={t("workspace.editor.auxiliaryComponentTabs")}>
         {orderedOptions.map((option) => (
-          <button
+          <TooltipButton
             type="button"
             role="tab"
             draggable
             className={`workspace-component-tab button-with-icon${auxiliaryTab === option.tab ? " active" : ""}${dropTargetTab === option.tab ? " drop-target" : ""}`}
             aria-selected={auxiliaryTab === option.tab}
-            title={option.description}
-            ref={auxiliaryTab === option.tab ? activeTabRef : undefined}
+            aria-label={option.label}
+            tooltip={option.description}
             key={option.tab}
             onClick={() => onSelectAuxiliaryTab(option.tab)}
             onDragStart={(event) => handleDragStart(event, option.tab)}
@@ -139,7 +140,7 @@ export default function WorkspaceEditorHeader({
           >
             <span className={`codicon ${option.icon}`} aria-hidden="true" />
             <span className="button-label">{option.label}</span>
-          </button>
+          </TooltipButton>
         ))}
       </nav>
     </header>

@@ -98,7 +98,9 @@ try {
   expect(writes(result.phase)).toEqual([]); expect(await current(a, tasks[0].task_id)).toMatchObject({ lifecycle: 'active', revision: tasks[0].revision });
   result.browseOnly = true;
   await phase('cancel'); await show(); await page.keyboard.press('Enter');
-  await expect(quick).toContainText('任务动作 · Needle 自动化'); await page.keyboard.press('Escape');
+  await expect(input).toHaveAccessibleName(/任务动作 · Needle 自动化/);
+  await expect(input).toBeFocused();
+  await input.press('Escape');
   await expect(input).toHaveValue('automation Needle'); await page.keyboard.press('Escape');
   expect(writes(result.phase)).toEqual([]); result.cancelOnly = true;
 

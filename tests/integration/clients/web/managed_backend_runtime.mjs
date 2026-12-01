@@ -58,7 +58,7 @@ try {
     return output.payload.data;
   }
   const panel = page.getByRole("region", { name: "托管 Backend 运行时", exact: true });
-  const dialog = page.locator('form.workspace-dialog[role="dialog"]');
+  const dialog = page.getByRole("dialog").filter({ has: page.locator(".workspace-dialog-actions") });
   async function openRuntime() {
     await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
     await page.getByRole("button", { name: "添加工作区", exact: true }).click();

@@ -56,8 +56,7 @@ try {
     return response.data;
   };
   await page.goto(base, { waitUntil: 'domcontentloaded' });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), targets = await api('/api/gateway/workspaces');
   const owner = targets.active_workspace;
   expect(owner).toEqual({ gateway_id: health.gateway_id, workspace_id: expect.any(String) });
@@ -75,7 +74,7 @@ try {
   await command('_workbench.open', resourceUri(empty.session_id, emptyThread));
   await expect(page.locator(threadSelector(empty.session_id, emptyThread)).locator('textarea')).toBeEnabled({ timeout: 30_000 });
   await command('workbench.action.quickOpen', '@');
-  await expect(quick).toContainText('No matching entries');
+  await expect(quick).toContainText(/无匹配项|No matching entries/);
   await page.keyboard.press('Escape');
   result.emptyThreadOutline = true;
   const session = await api('/api/v1/sessions', owner, { title: '大纲分页验收' });
@@ -195,7 +194,7 @@ try {
   expect(outlineReads()[3].body.cursor).toBeTruthy();
   result.coverageAndExplicitPage = true;
   await page.keyboard.press('ArrowDown');
-  await expect(secondPane.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
+  await expect(secondPane.locator('article.chat-turn[data-turn-id]').filter({ hasText: '共同起点😀 $(warning)' })).toBeInViewport();
   const preview = await position(secondPane);
   expect(preview.anchor).not.toBe(originalSecond.anchor);
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
@@ -216,7 +215,7 @@ try {
   await expect(match).toHaveCount(1);
   await page.keyboard.press('Enter');
   await expect(quick).not.toBeVisible();
-  await expect(secondPane.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
+  await expect(secondPane.getByRole('status').filter({ hasText: '已定位指定轮次' })).toHaveText('已定位指定轮次');
   await expect.poll(async () => viewport(secondPane).evaluate(element => [...element.querySelectorAll('[data-turn-id]')].some(item => {
     const bounds = item.getBoundingClientRect(), view = element.getBoundingClientRect();
     return item.textContent.includes('child 大纲消息 05') && bounds.bottom > view.top && bounds.top < view.bottom;

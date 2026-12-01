@@ -16,7 +16,7 @@ export const actionTitleKeys = [
   'quickAccess.mode.sessions', 'quickAccess.mode.threads', 'quickAccess.mode.content',
   'quickAccess.workspace.actionTitle', 'quickAccess.sources.actionTitle', 'quickAccess.automation.actionTitle',
   'plugins.attachWorkspaceTitle', 'plugins.manageSources',
-  'workbench.view.sessions', 'workbench.view.automation', 'workbench.view.openAutomation',
+  'workbench.view.sessions', 'thread.archive.sessions', 'workbench.view.automation', 'workbench.view.openAutomation',
   'workbench.view.workspaceTerminal', 'workbench.view.openWorkspaceTerminal',
   'workbench.view.workspaceOutput', 'workbench.view.openWorkspaceOutput', 'workbench.view.ports',
   'workbench.view.openPorts', 'workbench.view.mcp', 'workbench.view.openMcp',

@@ -1,8 +1,7 @@
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import { useContext, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { OverlayRootContext } from "../overlays/OverlayRootContext";
+import ModalDialog from "../overlays/ModalDialog";
 import type { GatewayWorkspace } from "../../types/backend";
 import { errorSummary } from "../../utils/errorMessage";
 
@@ -17,7 +16,6 @@ export default function WorkspaceRenameDialog({
   onClose,
   onSubmit,
 }: WorkspaceRenameDialogProps) {
-  const overlayRoot = useContext(OverlayRootContext);
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -58,13 +56,9 @@ export default function WorkspaceRenameDialog({
     }
   };
 
-  return createPortal(
-    <div className="workspace-dialog-backdrop" role="presentation">
+  return (
+    <ModalDialog className="workspace-dialog" labelledBy="workspace-rename-dialog-title" initialFocus="input" busy={submitting} onClose={onClose}>
       <form
-        className="workspace-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="workspace-rename-dialog-title"
         onSubmit={(event) => {
           event.preventDefault();
           void handleSubmit();
@@ -89,7 +83,6 @@ export default function WorkspaceRenameDialog({
           <label className="workspace-dialog-wide">
             <span>{t("gateway.workspaceRename.workspaceName")}</span>
             <input
-              autoFocus
               value={name}
               onChange={(event) => setName(event.target.value)}
               disabled={submitting}
@@ -114,7 +107,6 @@ export default function WorkspaceRenameDialog({
           </button>
         </footer>
       </form>
-    </div>,
-    overlayRoot ?? document.body,
+    </ModalDialog>
   );
 }

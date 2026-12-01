@@ -42,7 +42,7 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     assert store.inventory() == []
 
 
-@pytest.mark.parametrize("case", ["escape", "missing", "fake-image", "wrong-extension", "color", "overlay", "tint", "saturation", "fade-role", "ornament-escape", "ornament-missing", "ornament-partial", "ornament-role", "workspace"])
+@pytest.mark.parametrize("case", ["escape", "missing", "fake-image", "wrong-extension", "color", "overlay", "tint", "saturation", "fade-role", "ornament-escape", "ornament-missing", "ornament-partial", "ornament-role", "texture-slice", "texture-slot", "workspace"])
 def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None:
     store, manifest, image, archive_path = theme_package
     plugin = manifest["plugins"][0]
@@ -73,6 +73,10 @@ def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None
         del theme["surfaces"]["composer"]["ornament"]["body"]
     elif case == "ornament-role":
         theme["surfaces"]["sidebar"]["ornament"] = theme["surfaces"]["composer"]["ornament"]
+    elif case in {"texture-slice", "texture-slot"}:
+        texture = {"border_texture": {"mode": "image", "path": "foliage-corner.png", "slice": 10_000}}
+        button = {"default": texture} if case == "texture-slice" else {"slots": {"unknown": texture}}
+        theme["controls"] = {"button": button}
     else:
         plugin["instance_scope"] = "workspace"
     with ZipFile(archive_path, "w") as archive:
@@ -80,6 +84,8 @@ def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None
         archive.writestr("alpine-lake.png" if case == "wrong-extension" else "alpine-lake.webp", image)
         for asset in (Path.cwd() / "resources/plugins/alpine-lake").glob("*.png"):
             archive.write(asset, asset.name)
-    with pytest.raises((ValueError, OSError)):
+    with pytest.raises((ValueError, OSError)) as failure:
         store.install_zip(archive_path)
+    if case == "texture-slice":
+        assert "controls.button.default.border_texture.slice" in str(failure.value)
     assert store.inventory() == []

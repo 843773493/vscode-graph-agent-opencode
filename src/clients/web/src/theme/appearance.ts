@@ -1,6 +1,7 @@
 import type { PluginThemeSurface } from '../types/protocol_generated/boxteam/gateway/v2/service_plugin';
 import { t } from '../../../shared/core/i18n/index.js';
-import { APPEARANCE_SETTING, readAppearanceBackground, type AppearanceBackground, preloadThemeBackground } from './theme';
+import { APPEARANCE_SETTING, readAppearanceBackground, type AppearanceBackground, type ImageDimensions } from './theme';
+import { readButtonControls, type UserButtonControls } from './buttonTextures';
 
 export interface PluginThemeSelection {
   gateway_id: string;
@@ -16,6 +17,7 @@ export interface AppearanceOverrides {
   colors?: Record<string, string>;
   background?: Partial<AppearanceBackground>;
   surfaces?: AppearanceSurfaces;
+  controls?: UserButtonControls;
 }
 export interface AppearanceSettings { theme: PluginThemeSelection | null; overrides: AppearanceOverrides }
 export const DEFAULT_APPEARANCE: AppearanceSettings = { theme: null, overrides: {} };
@@ -24,7 +26,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = { theme: null, overrides: 
 function object(value: unknown, path: string, allowed?: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${path}: 需要对象`);
   const fields = value as Record<string, unknown>;
-  if (allowed && Object.keys(fields).some(key => !allowed.includes(key))) throw new Error(`${path}: 含未知字段`);
+  const unknown = allowed && Object.keys(fields).find(key => !allowed.includes(key));
+  if (unknown) throw new Error(`${path}.${unknown}: 未知字段`);
   return fields;
 }
 const hexColor = /^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$/;
@@ -38,7 +41,8 @@ export function readAppearanceSettings(value: unknown): AppearanceSettings {
     if (themeSelectionKeys.some(key => typeof selection[key] !== 'string' || !selection[key])) throw new Error(t('appearance.invalidPluginTheme'));
     theme = selection as unknown as PluginThemeSelection;
   }
-  const overrides = object(fields.overrides ?? {}, `${APPEARANCE_SETTING}.overrides`, ['colors', 'background', 'surfaces']);
+  const overrides = object(fields.overrides ?? {}, `${APPEARANCE_SETTING}.overrides`, ['colors', 'background', 'surfaces', 'controls']);
+  if (overrides.controls !== undefined) readButtonControls(overrides.controls, object);
   if (overrides.colors !== undefined) {
     for (const [id, color] of Object.entries(object(overrides.colors, 'overrides.colors'))) {
       if (!/^[A-Za-z][A-Za-z0-9.]*$/.test(id) || typeof color !== 'string' || !hexColor.test(color)) throw new Error(`颜色 ${id} 必须为十六进制色值`);
@@ -112,26 +116,17 @@ export function resolveSurfaceMaterial(surface: Partial<PluginThemeSurface>): Re
 
 
 /** 装饰跟随同一次外观发布；图片尺寸来自真实资源，不维护另一份布局元数据。 */
-export async function loadComposerOrnament(
-  images: Record<string, string>, signal: AbortSignal, createImage: () => HTMLImageElement = () => new Image(),
-): Promise<Record<string, string>> {
-  signal.throwIfAborted();
-  if (!Object.keys(images).length) return {};
-  const loaded = await Promise.all(ornamentRoles.map(async role => {
-    const image = createImage();
-    await preloadThemeBackground(images[role], () => image);
-    if (!image.naturalWidth || !image.naturalHeight) throw new Error('主题装饰图片尺寸无效: ' + images[role]);
-    return [role, image] as const;
-  }));
-  signal.throwIfAborted();
-  const sizes = Object.fromEntries(loaded);
-  const capRatio = sizes.cap.naturalWidth / sizes.cap.naturalHeight;
-  const bandRatio = 2 * capRatio + sizes.body.naturalWidth / sizes.body.naturalHeight;
+export function resolveComposerOrnament(
+  images: Readonly<Record<string, string>>, sizes: Readonly<Record<string, ImageDimensions>>,
+): Record<string, string> {
+  const ratio = (role: typeof ornamentRoles[number]) => sizes[role].width / sizes[role].height;
+  const capRatio = ratio('cap');
+  const bandRatio = 2 * capRatio + ratio('body');
   return {
     ...Object.fromEntries(ornamentRoles.map(role => [role, `url(${JSON.stringify(images[role])})`])),
     display: 'block', clearance: '44px', 'input-padding': '36px 18px 0', 'toolbar-padding': '8px 15px 14px',
     'band-ratio': String(bandRatio), 'cap-width': `${100 * capRatio / bandRatio}%`,
-    'center-ratio': `${sizes.center.naturalWidth} / ${sizes.center.naturalHeight}`,
-    'corner-ratio': `${sizes.corner.naturalWidth} / ${sizes.corner.naturalHeight}`,
+    'center-ratio': String(ratio('center')),
+    'corner-ratio': String(ratio('corner')),
   };
 }

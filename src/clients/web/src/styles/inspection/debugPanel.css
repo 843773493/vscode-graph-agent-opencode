@@ -690,12 +690,6 @@
   padding: 0 7px;
 }
 
-.node-debug-controls button.primary,
-.node-debug-start-button {
-  border-color: color-mix(in srgb, var(--bt-accent) 55%, var(--bt-panel-border));
-  background: color-mix(in srgb, var(--bt-accent) 16%, var(--bt-surface-raised));
-}
-
 .node-debug-view {
   display: grid;
   gap: 9px;
@@ -1336,9 +1330,9 @@
 
 .node-debug-controls button.primary,
 .node-debug-start-button {
-  color: var(--bt-button-primary-foreground, #fff);
-  border-color: color-mix(in srgb, var(--bt-accent) 68%, var(--bt-panel-border));
-  background: color-mix(in srgb, var(--bt-accent) 78%, #171b26);
+  color: var(--bt-button-foreground);
+  border-color: var(--bt-button-border);
+  background: var(--bt-button-background);
 }
 
 .node-debug-view-tabs {
@@ -1874,17 +1868,18 @@
 }
 
 .node-debug-breakpoint-menu {
-  position: fixed;
-  z-index: 1600;
   display: grid;
   width: 242px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--bt-panel-border) 82%, var(--bt-text-muted));
+  box-sizing: border-box;
+  max-width: var(--anchored-overlay-available-width);
+  max-height: var(--anchored-overlay-available-height);
+  overflow: auto;
+  border: 1px solid var(--bt-menu-border);
   border-radius: 7px;
   padding: 5px;
-  color: var(--bt-text-primary);
-  background: color-mix(in srgb, var(--bt-surface-raised) 97%, black 3%);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 32%);
+  color: var(--bt-menu-foreground);
+  background: var(--bt-menu-background);
+  box-shadow: var(--bt-surface-shadow);
   font: inherit;
   font-size: var(--bt-font-size-small);
   line-height: var(--bt-line-height-small);
@@ -1929,7 +1924,7 @@
   border: 0;
   border-radius: 4px;
   padding: 4px 7px;
-  color: var(--bt-text-primary);
+  color: inherit;
   background: transparent;
   cursor: pointer;
   font: inherit;
@@ -1939,8 +1934,13 @@
 .node-debug-breakpoint-menu > button:hover,
 .node-debug-breakpoint-menu > button:focus-visible,
 .node-debug-breakpoint-menu > button.active {
-  outline: none;
-  background: color-mix(in srgb, var(--bt-accent) 16%, transparent);
+  color: var(--bt-menu-selection-foreground);
+  background: var(--bt-menu-selection-background);
+}
+
+.node-debug-breakpoint-menu > button:focus-visible {
+  outline: 1px solid var(--bt-focus-border);
+  outline-offset: -1px;
 }
 
 .node-debug-breakpoint-menu > button .codicon {
@@ -1966,6 +1966,11 @@
 .node-debug-breakpoint-menu > button.danger,
 .node-debug-breakpoint-menu > button.danger .codicon {
   color: var(--bt-status-danger);
+}
+
+.node-debug-breakpoint-menu > button:is(:hover, :focus-visible, .active) .codicon,
+.node-debug-breakpoint-menu > button.danger:is(:hover, :focus-visible) {
+  color: var(--bt-menu-selection-foreground);
 }
 
 .node-debug-breakpoint-menu form {
@@ -2001,11 +2006,11 @@
   min-width: 0;
   width: 100%;
   min-height: 30px;
-  border: 1px solid var(--bt-panel-border);
+  border: 1px solid var(--bt-input-border);
   border-radius: 4px;
   padding: 4px 7px;
-  color: var(--bt-text-primary);
-  background: var(--bt-input-background, var(--bt-surface-base));
+  color: var(--bt-input-foreground);
+  background: var(--bt-input-background);
   font: var(--bt-font-size)/1.4 var(--bt-font-family-mono);
 }
 
@@ -2040,7 +2045,7 @@
 }
 
 .node-debug-breakpoint-menu form footer button.primary {
-  border-color: var(--bt-accent);
-  color: var(--bt-button-primary-foreground, white);
-  background: var(--bt-accent);
+  border-color: var(--bt-button-border);
+  color: var(--bt-button-foreground);
+  background: var(--bt-button-background);
 }

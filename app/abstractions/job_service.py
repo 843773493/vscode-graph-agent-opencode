@@ -86,6 +86,7 @@ class JobServiceProtocol(Protocol):
         session_id: str,
         operation: Callable[[], Awaitable[T]],
         *,
+        thread_id: str | None = None,
         require_open_admission: bool = True,
     ) -> T: ...
 
@@ -98,7 +99,7 @@ class JobServiceProtocol(Protocol):
         thread_id: str | None = None,
     ) -> T: ...
 
-    def assert_session_control_open(self, session_id: str) -> None: ...
+    def assert_session_control_open(self, session_id: str, thread_id: str | None = None) -> None: ...
 
     async def run_sessions_control_operation(
         self,

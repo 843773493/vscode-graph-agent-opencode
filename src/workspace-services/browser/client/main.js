@@ -1,4 +1,5 @@
 import { bindBrowserInputEvents } from "./browserInputEvents.js";
+import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
 import { encodeBrowserClientMessage } from "./protocol/messages.js";
 import { bindBrowserToolbarEvents } from "./browserToolbarEvents.js";
 import { createBrowserModalUi } from "./browserModalUi.js";
@@ -17,6 +18,7 @@ import {
 
 const params = new URLSearchParams(window.location.search);
 const browserId = params.get("browserId");
+const announceAppearance = receiveResourceAppearance("browser", browserId);
 const workspaceId = params.get("workspaceId");
 const targetGatewayId = params.get("target_gateway_id");
 const gatewayMode = Boolean(workspaceId);
@@ -1826,8 +1828,9 @@ document.addEventListener("visibilitychange", () => updateVisibility(intersects)
 
 setAttachButtonMode("attaching");
 setAgentAccessLocked(false);
+announceAppearance();
 void initializeGatewayAuth()
-  .then(() => resumeVisibleBrowser())
+  .then(resumeVisibleBrowser)
   .catch((error) => {
     setStatus(error instanceof Error ? error.message : String(error), true);
     updateControls();

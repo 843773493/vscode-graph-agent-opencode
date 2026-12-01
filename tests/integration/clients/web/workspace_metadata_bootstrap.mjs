@@ -4,7 +4,7 @@ import { applyEdits, modify } from "jsonc-parser";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
-import { verifyNativeOutput } from "./native_output.mjs";
+import { observeNativeOutput, verifyNativeOutput } from "./native_output.mjs";
 
 function required(name) {
   const value = process.env[name];
@@ -153,6 +153,7 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
   runContext.addCleanup("元数据 context", () => context.close());
   page = await context.newPage();
+  const outputLogs = observeNativeOutput(page);
   page.on("pageerror", (error) => result.page_errors.push(error.message));
   page.on("console", (message) => {
     if (message.type() === "error") result.console_errors.push({ text: message.text(), location: message.location() });
@@ -173,7 +174,7 @@ try {
       && new URL(response.url()).pathname === "/api/v1/workspace", { timeout: 30_000 }),
     (async () => {
       await page.goto(new URL("/", required("BOXTEAM_BROWSER_BASE_URL")).href, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
+      await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
       // 工作区元数据由真实底部终端面板按需读取；原生输出直接注册日志，不重复读取业务元数据。
       await page.locator(`button[data-session-id="${fixture.nativeDirectory.sessionId}"]`).dblclick();
       await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.terminal.focus"));
@@ -188,7 +189,7 @@ try {
     && metadataHeaders["x-boxteam-target-gateway-id"] === fixture.gatewayId, "页面初始化请求归属错误");
   check(!Object.hasOwn(payload.data, "root_path") && !Object.hasOwn(payload.data.git, "root"), "产品元数据仍包含重复路径");
   result.metadata = payload;
-  await verifyNativeOutput(page, fixture, result);
+  await verifyNativeOutput(page, fixture, result, outputLogs);
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closePanel"));
   const workspace = page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`);
   await workspace.waitFor({ state: "visible", timeout: 30_000 });

@@ -44,9 +44,13 @@ describe('独立于 Tab 的会话历史镜像', () => {
     const target = owner('history-reopen');
     const cache = new ThreadHistoryCache();
     cache.remember(target, history(), failure);
-    expect((await cache.read(target, 'new-scope'))?.scopeKey).toBe('new-scope');
+    const loaded = cache.readLoadedWindow(target, 'new-scope');
+    expect(loaded?.turnsById.job_latest).toEqual(turnDetail(1));
+    expect(loaded?.phase).toBe('ready');
     await cache.flush(target);
-    const restored = await new ThreadHistoryCache().read(target, 'reloaded-scope');
+    const reloaded = new ThreadHistoryCache();
+    const restored = await reloaded.read(target, 'reloaded-scope');
+    expect(reloaded.readLoadedWindow(target, 'reloaded-scope')).toBeUndefined();
     expect(restored?.turnsById.job_latest).toEqual(turnDetail(1));
     expect(restored?.beforeCursor).toBe('real-before-cursor');
     expect(restored?.restoredFromCache).toBe(true);

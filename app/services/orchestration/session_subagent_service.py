@@ -11,9 +11,11 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from functools import partial
 
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
+from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_subagent import (
     GENERAL_PURPOSE_SUBAGENT,
     OwnerThreadCreationFactoryProtocol,
@@ -90,12 +92,14 @@ class SessionSubagentService:
         self,
         *,
         thread_creation_factory: OwnerThreadCreationFactoryProtocol,
+        jobs: JobServiceProtocol,
         initial_execution_binder: InitialExecutionBinder | None,
         bind_owner: Callable[[str], Awaitable[None]],
         context_forks: TaskContextForkProtocol,
         resolve_default_model_plan: Callable[[str], str],
     ) -> None:
         self._thread_creation_factory = thread_creation_factory
+        self._jobs = jobs
         # 真实 thread binder 是生产必须显式声明的依赖（OpenSpec 主 spec
         # 第 244 行义务）。binder 缺省为 None 时本服务 fail closed，绝不向
         # 模型返回虚假 accepted+绑定承诺；intent 不会永久滞留。
@@ -205,11 +209,18 @@ class SessionSubagentService:
                         else self._resolve_default_model_plan(agent_id),
                     }
                 session_metadata["task_seed"] = task_seed
-                result = await self._publish_child(
+                publish = partial(
+                    self._publish_child,
                     thread_owner, delegation_id=delegation_id, parent_session_id=parent_session_id,
                     parent_thread_id=parent_thread_id, context=context, session_metadata=session_metadata,
                     subagent_type=subagent_type, title=normalized_title, collaboration_member=collaboration_member,
                 )
+                if original is None or original.state == "preparing":
+                    result = await self._jobs.run_session_preparation(
+                        parent_session_id, publish, thread_id=parent_thread_id, require_open_admission=False,
+                    )
+                else:
+                    result = await publish()
         await self._bind_owner(parent_session_id)
         with self._thread_creation_factory.for_owner_session(parent_session_id) as thread_owner:
             bound_intent = thread_owner.control_store.get_initial_execution_intent(delegation_id)

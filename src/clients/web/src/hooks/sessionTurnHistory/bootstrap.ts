@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
-import { isTransientNetworkError } from "../../api/http";
+import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import { getSessionTurnBootstrap } from "../../api/session/sessionTurnHistory";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
@@ -38,6 +38,7 @@ export function partialBootstrapPollDelay(attempt: number): number {
 
 export function useTurnBootstrap({
   initialBootstrap,
+  resumeLoadedWindow,
   apiPort,
   sessionId,
   threadId,
@@ -52,6 +53,7 @@ export function useTurnBootstrap({
   loadInitialTurns,
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
+  resumeLoadedWindow?: boolean;
   apiPort: number | null;
   sessionId: string | null;
   threadId?: string;
@@ -99,6 +101,7 @@ export function useTurnBootstrap({
       && previousManualReloadNonce !== manualReloadNonce
     );
     const shouldLoadInitialHistory = !hasReadyCachedTimeline || reloadRequested;
+    const reconcilingWindow = isInitialScope && resumeLoadedWindow && hasReadyCachedTimeline;
     const canReuseCachedTimeline = isNewScope
       && !isInitialScope
       && hasReadyCachedTimeline
@@ -151,7 +154,7 @@ export function useTurnBootstrap({
         // 清空历史窗口时保留已确认的 owner 与 epoch，供 bootstrap 识别真实回退。
         ? { ...createSessionTurnTimeline(sessionCacheKey),
             threadId: previousTimeline.threadId, projectionEpoch: previousTimeline.projectionEpoch }
-        : isNewScope && !hasVisitedScope && !cachedTimeline?.restoredFromCache
+        : isNewScope && !hasVisitedScope && !reconcilingWindow && !cachedTimeline?.restoredFromCache
           ? createSessionTurnTimeline(sessionCacheKey)
           : previousTimeline;
       return {
@@ -177,8 +180,15 @@ export function useTurnBootstrap({
           threadId,
         ));
         if (controller.signal.aborted || generationRef.current !== targetGeneration) return;
-        if (threadId !== undefined && bootstrap.thread_id !== threadId) throw new Error("Turn bootstrap 的 thread owner 与请求不一致");
+        if (bootstrap.session.session_id !== sessionId || (threadId !== undefined && bootstrap.thread_id !== threadId)) {
+          throw new Error("Turn bootstrap 的 Session／Thread 归属与请求不一致");
+        }
         const projectionState = bootstrap.projection_state ?? "ready";
+        const reuseWindow = reconcilingWindow
+          && cachedTimeline.projectionEpoch === bootstrap.projection_epoch
+          && (bootstrap.latest_turn
+            ? cachedTimeline.historyViewRevision === bootstrap.latest_turn.source_view_revision
+            : cachedTimeline.historyViewRevision === null && cachedTimeline.eventCursor === (bootstrap.event_cursor ?? null));
         if (
           lastProjectionEpochRef.current !== null
           && lastProjectionEpochRef.current !== bootstrap.projection_epoch
@@ -216,7 +226,10 @@ export function useTurnBootstrap({
           next.turnTimelinesBySession = writeTurnTimelineCache(
             next.turnTimelinesBySession,
             sessionCacheKey,
-            applyTurnBootstrap(timeline, targetGeneration, bootstrap),
+            // 版本相同的历史窗口可能停在较早的位置，不把最新摘要插入窗口中间。
+            applyTurnBootstrap(timeline, targetGeneration, reuseWindow
+              ? { ...bootstrap, latest_turn: null, older_cursor: timeline.beforeCursor }
+              : bootstrap),
           );
           if (activeJobId) {
             next.activeJobIdsBySession.set(sessionCacheKey, activeJobId);
@@ -302,7 +315,7 @@ export function useTurnBootstrap({
           });
         }
         if (
-          shouldLoadInitialHistory
+          (shouldLoadInitialHistory || reconcilingWindow && !reuseWindow)
           && (
             !bootstrap.latest_turn
             || !invalidatedTurnIdsRef.current.has(bootstrap.latest_turn.turn_id)
@@ -355,8 +368,9 @@ export function useTurnBootstrap({
         setState((previous) => {
           const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
-          const hasVisibleContent = timeline.orderedTurnIds.length > 0
-            || timeline.internalExecutions.length > 0;
+          const unavailable = reconcilingWindow && error instanceof HttpRequestError && (error.status === 404 || error.status === 410);
+          const hasVisibleContent = !unavailable && (timeline.orderedTurnIds.length > 0
+            || timeline.internalExecutions.length > 0);
           return {
             ...previous,
             turnTimelinesBySession: writeTurnTimelineCache(
@@ -367,10 +381,10 @@ export function useTurnBootstrap({
                     ...timeline,
                     loadingBefore: false,
                     loadingAfter: false,
-                    error: timeline.restoredFromCache ? message : null,
+                    error: timeline.restoredFromCache || reconcilingWindow ? message : null,
                   }
                 : failTurnTimeline(
-                    timeline,
+                    unavailable ? createSessionTurnTimeline(sessionCacheKey, targetGeneration) : timeline,
                     targetGeneration,
                     isTransientNetworkError(error)
                       ? "会话服务暂时不可用，请稍后重试"
@@ -404,6 +418,7 @@ export function useTurnBootstrap({
     invalidatedTurnIdsRef,
     loadInitialTurns,
     manualReloadNonce,
+    resumeLoadedWindow,
     getCurrentTimeline,
     reloadNonce,
     sessionCacheKey,

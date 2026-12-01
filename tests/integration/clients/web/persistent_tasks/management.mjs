@@ -201,8 +201,11 @@ try {
   linked = await sessionTasks(page, fixture.otherOwner, 0);
   await linked.getByText("当前会话没有关联任务。", { exact: true }).waitFor();
   assert.equal(await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).count(), 0);
-  await page.route("**/persistent-tasks/events?session_id=*", (route) => route.abort("failed"), { times: 1 });
   linked = await sessionTasks(page, fixture.owner, 0);
+  await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).waitFor();
+  await page.route(url => url.pathname === "/api/v1/persistent-tasks" && url.searchParams.get("session_id") === fixture.owner.sessionId,
+    route => route.abort("failed"), { times: 1 });
+  await linked.getByRole("button", { name: "刷新任务", exact: true }).click();
   await linked.getByRole("alert").waitFor();
   assert.equal(await linked.getByText("当前会话没有关联任务。", { exact: true }).count(), 0);
   await linked.getByRole("button", { name: "刷新任务", exact: true }).click();

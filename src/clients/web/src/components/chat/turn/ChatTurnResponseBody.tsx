@@ -3,7 +3,7 @@ import React from "react";
 import { conversationModelUsage, conversationTokenUsage } from "../../../state/tokenUsage";
 import { isLiveConversationView } from "../../../state/trace/traceAggregation";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
-import type { ConversationView } from "../../../types/frontend";
+import type { ConversationView, QuickForkDestination } from "../../../types/frontend";
 import type { AttachmentRef } from "../../../types/backend";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { LoadTurnDetails } from "./types";
@@ -61,13 +61,14 @@ export default function ChatTurnResponseBody({
     && group.items.some((item) => item.kind === "aggregated_tool" && item.toolName === "connections.manage"));
   const historyTurn = conversation.displayMode === "history" && Boolean(conversation.turnId);
   const onForkItem = conversation.displayMode === "history" && onForkConversation
-    ? (itemId: string) => {
+    ? (itemId: string, quickDestination?: QuickForkDestination) => {
       if (!workspaceId || !conversation.threadId || !conversation.sourceViewId || conversation.sourceViewRevision === undefined) {
         throw new Error("历史消息缺少实际读取的来源快照");
       }
       onForkConversation({
         workspaceId, sessionId: conversation.sessionId, threadId: conversation.threadId,
         sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision, itemId,
+        ...(quickDestination ? { quickDestination } : {}),
       });
     } : undefined;
   const showUsage = !running && !conversation.pending;

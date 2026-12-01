@@ -478,15 +478,17 @@ class RolloutCheckpointPersistenceMixin:
             if current_messages is not None and messages_state != "view" and locator_view is not None and not stale_parent:
                 # messages view 用末尾 anchor 定位完整消息。移除消息时必须
                 # 同时移除其 typed group，不能留下多工具声明的前半组。
-                # 先排除本次仍选中的 anchor，只展开被移除的组；追加消息不应
-                # 反复展开全部旧组。纯继承已验证完整 selection，无需计算删除项。
+                # 只比较 messages channel 实际能读取的 anchor。Fork 的
+                # messages view 也含独立上下文项，它们缺席于 channel 不表示被删除。
                 removed_items = {row[0] for row in connection.execute(
                     "SELECT member.item_id FROM context_view_items previous "
                     "JOIN item_catalog anchor ON anchor.item_id=previous.item_id "
+                    "JOIN messages carried ON carried.jsonl_offset=anchor.jsonl_offset "
+                    "AND carried.jsonl_length=anchor.jsonl_length "
                     "JOIN item_catalog member ON member.item_id=anchor.item_id OR ("
                     "anchor.message_group_id IS NOT NULL AND member.message_group_id=anchor.message_group_id "
                     "AND member.execution_id=anchor.execution_id AND member.turn_id IS anchor.turn_id) "
-                    "WHERE previous.view_id=? AND previous.visible=1 "
+                    "WHERE previous.view_id=? AND previous.visible=1 AND previous.context_selected=1 "
                     "AND previous.item_id NOT IN (SELECT value FROM json_each(?))",
                     (locator_view[0], _json(batch.item_ids)),
                 )} - set(batch.item_ids)

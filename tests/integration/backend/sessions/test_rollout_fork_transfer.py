@@ -663,7 +663,8 @@ def _read_goal_ledger(node: CommunicationNode, session_id: str):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transfer_triad", [{"distinct_fork_agents": True}], indirect=True)
-async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline(transfer_triad):
+@pytest.mark.parametrize("fork_mode", ["full_rollout_copy", "last_completed_turn_fork"])
+async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline(transfer_triad, fork_mode):
     nodes, model, artifacts, control, fork_deadlines = transfer_triad
     source, target = nodes["b"], nodes["c"]
     original = "来源 B 冻结正文：跨 Gateway 原字节历史必须独立保留。"
@@ -674,6 +675,9 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     source_session_id = created.json()["data"]["session_id"]
     attachment_body = b"b" * FORK_TRANSFER_CHUNK_BYTES + b"c"
     await _send(source, source_session_id, original, attachments=_inline_attachment(attachment_body), model=model, reply=reply_text)
+    paged_prefix_message = "来源 B 的第二轮：让冻结制品跨过第一页。"
+    if fork_mode == "last_completed_turn_fork":
+        await _send(source, source_session_id, paged_prefix_message, model=model, reply=reply_text)
     source_objective = "跨端来源 Goal：验证实际用量清零后由用户决定继续。"
 
     await _plan_replies(source, model, source_session_id, [
@@ -704,9 +708,11 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert source_goal["tokens_used"] > 0 and source_state.accounted_jobs
     assert source_goal["status"] == "paused"
     (artifacts / "source-goal.json").write_text(goal_response.text)
+    started = asyncio.get_running_loop().time()
     point_response = await source.client.get(
-        f"/api/v1/sessions/{source_session_id}/fork-source-point", params={"mode": "full_rollout_copy"},
+        f"/api/v1/sessions/{source_session_id}/fork-source-point", params={"mode": fork_mode},
     )
+    preflight_seconds = asyncio.get_running_loop().time() - started
     (artifacts / "source-point.json").write_text(point_response.text)
     assert point_response.status_code == 200, point_response.text
     point = point_response.json()["data"]
@@ -724,10 +730,10 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         "target_container_uri": workspace_session_inventory_uri(
             target.workspace_id, gateway_authority=target.gateway_id,
         ),
-        "creation_kind": "new_session_main", "mode": "full_rollout_copy",
+        "creation_kind": "new_session_main", "mode": fork_mode,
         "source_view_id": point["source_view_id"],
         "source_view_revision": point["source_view_revision"],
-        "idempotency_key": "real-triad-attachment-and-goal-full-copy", "title": "真实目标 C",
+        "idempotency_key": f"real-triad-attachment-and-goal-{fork_mode}", "title": "真实目标 C",
         "resources": [{"resource_uri": attachment_source["resource_uri"], "action": "copy_snapshot"}],
         "goal": {"token_budget": 123},
     }
@@ -779,6 +785,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     phase = "copy.source.marker_published"
     control.arm(key, phase)
     deadline = _fork_deadline(target, request, fork_deadlines)
+    started = asyncio.get_running_loop().time()
     fork_call = asyncio.create_task(_post_fork(
         source, source_session_id, request, deadline, stage="fork_http_response",
     ))
@@ -793,13 +800,14 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
             early = await fork_call
             pytest.fail(f"fork 未到冻结文件验证窗口即返回: {early.status_code}: {early.text}")
         await deadline.wait(reached, "source_attachment_frozen")
+        capture_seconds = asyncio.get_running_loop().time() - started
         source_capture = _capture_record(source, key)
         capture_root = source.workspace / ".boxteam/navigation" / source_capture["snapshot_relative_locator"]
         marker = json.loads((capture_root / "captured.json").read_bytes())
         assert marker["schema"] == "source-copy-snapshot:v5"
         assert marker["source_point"] == {
             "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
-            "anchor_item_id": None,
+            "anchor_item_id": point["anchor_item_id"] if fork_mode == "last_completed_turn_fork" else None,
         }
         (snapshot,) = marker["attachments"]
         frozen_file = resolve_captured_directory(capture_root / source_session_id, snapshot["source_attachment_id"]) / "original/content"
@@ -813,6 +821,10 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         hidden = live.with_name(live.name + ".fault-hidden")
         live.parent.chmod(0o700)
         live.rename(hidden)
+        if fork_mode == "last_completed_turn_fork":
+            # 复现旧中继在 8 秒放弃等待的边界，目标仍必须在原 Fork 期限内确认发布。
+            await deadline.wait(asyncio.sleep(max(0, 9 - (asyncio.get_running_loop().time() - started))),
+                                "cross_old_federation_deadline")
         control.release(key, phase)
         response = await deadline.wait(fork_call, "fork_from_frozen_attachment")
     finally:
@@ -841,6 +853,25 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert target_uri.scope_id == target.workspace_id
     assert target_uri.tail_segments == (target_session_id, "threads", published["thread_id"])
     assert published["export_release"] == {"state": "confirmed", "error": None}
+    publish_seconds = asyncio.get_running_loop().time() - started
+    if fork_mode == "last_completed_turn_fork":
+        assert 8 < publish_seconds <= 60
+    transfer, = (event["details"] for event in control.events
+                 if event.get("operation_id") == key and event["phase"] == "copy.target.transfer_verified")
+    assert transfer["pages"] >= 1 and transfer["chunk_requests"] >= 2
+    if fork_mode == "last_completed_turn_fork":
+        assert transfer["pages"] > 1, transfer
+    assert transfer["content_bytes"] > len(attachment_body)
+    (artifacts / "fork-timing.json").write_text(json.dumps({
+        "mode": fork_mode,
+        "preflight_request_id": point_response.headers["X-Request-ID"],
+        "request_id": response.headers["X-Request-ID"],
+        "preflight_seconds": preflight_seconds,
+        "capture_seconds": capture_seconds,
+        "published_seconds": publish_seconds,
+        "target_capture_state": _capture_record(target, key)["state"],
+        "transfer": transfer,
+    }, indent=2) + "\n")
     for node in (source, target):
         frozen_capture = _capture_record(node, key)
         frozen_point = ForkCapturedPoint.from_frozen_json(
@@ -913,6 +944,8 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     (artifacts / "cold-messages.json").write_text(messages.text)
     assert messages.status_code == 200, messages.text
     assert original in messages.text
+    if fork_mode == "last_completed_turn_fork":
+        assert paged_prefix_message in messages.text
     attachment_response = await target.client.get(f"/api/v1/sessions/{target_session_id}/attachments/content", params={
         "file_id": target_file_id, "variant": "original",
     })
@@ -943,6 +976,8 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     successor_wire = json.dumps(_provider_requests(model)[provider_requests_before_fork:], ensure_ascii=False)
     assert original in successor_wire
     assert successor in successor_wire
+    if fork_mode == "last_completed_turn_fork":
+        assert paged_prefix_message in successor_wire
     target_session_node = await target.session_node(target_session_id)
     deletion = await submit_navigation_operation(
         target.client,

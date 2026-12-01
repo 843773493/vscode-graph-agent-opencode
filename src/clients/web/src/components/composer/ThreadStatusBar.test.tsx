@@ -73,7 +73,7 @@ test("只读缓存的同步状态和重试复用状态栏", () => {
   let retried = 0;
   let renderer!: ReactTestRenderer;
   const view = (error: string | null) => <ThreadStatusBar {...props()}
-    historySync={{ error, onRetry: () => retried++ }} />;
+    historySync={{ error, onRetry: () => retried++, cached: true }} />;
   act(() => { renderer = create(view(null)); });
   const trigger = () => renderer.root.findByProps({ "data-status-section": "history-sync" });
   expect(trigger().props["aria-label"]).toBe("同步中");

@@ -1,5 +1,6 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useState, type ReactNode } from "react";
+import TooltipButton from "../overlays/TooltipButton";
 
 export default function ComposerModelControl({ name, isAgentDefault, invalid, pending, unconfirmed, onOpen }: {
   name?: string;
@@ -14,9 +15,9 @@ export default function ComposerModelControl({ name, isAgentDefault, invalid, pe
     : isAgentDefault ? t("composer.plan.default") : name;
   const hint = unconfirmed ? label : invalid ? t("composer.plan.missing", name ?? "")
     : t("composer.plan.select", isAgentDefault && name && name !== label ? `${label} · ${name}` : label);
-  return <div className="composer-model-control"><button type="button"
-    className={`composer-model-pill${invalid ? " configuration-error" : ""}`}
-    title={hint} aria-label={hint} aria-busy={pending} aria-disabled={pending}
+  return <div className="composer-model-control"><TooltipButton type="button"
+    className={`composer-model-pill button-with-icon${invalid ? " configuration-error" : ""}`}
+    tooltip={open ? undefined : hint} aria-label={hint} aria-busy={pending} aria-disabled={pending}
     aria-haspopup={unconfirmed ? undefined : "listbox"} aria-expanded={unconfirmed ? undefined : open} onClick={async event => {
       if (pending) return;
       setOpen(true);
@@ -24,7 +25,7 @@ export default function ComposerModelControl({ name, isAgentDefault, invalid, pe
       finally { setOpen(false); }
     }}>
     <span className={`codicon codicon-${pending ? "loading codicon-modifier-spin" : unconfirmed ? "refresh" : invalid ? "warning composer-picker-warning" : "layers"} composer-picker-button-icon`} aria-hidden="true" />
-    <span className="composer-model-label">{label}</span>
+    <span className="composer-model-label button-label">{label}</span>
     {!unconfirmed && <span className="codicon codicon-chevron-down composer-picker-chevron" aria-hidden="true" />}
-  </button></div>;
+  </TooltipButton></div>;
 }

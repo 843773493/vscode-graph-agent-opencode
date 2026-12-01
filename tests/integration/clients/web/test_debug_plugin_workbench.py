@@ -17,6 +17,7 @@ import psutil
 import pytest
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
+from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
@@ -130,6 +131,12 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         encoding="utf-8",
     )
     gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    install_user_configuration(config_root=gateway_home / "config", profile="default", project_root=context.project_root)
+    gateway_config_path = gateway_home / "config/gateway.jsonc"
+    gateway_config = commentjson.loads(gateway_config_path.read_text(encoding="utf-8"))
+    # 调试器由测试显式绑定和升级，工作区创建不导入开发工具默认绑定。
+    gateway_config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
+    gateway_config_path.write_text(json.dumps(gateway_config), encoding="utf-8")
     copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
     # 复用已准备原件构造确切新版，不重新下载／编译；安装与换绑仍走产品入口。
     upgraded_manifest = commentjson.loads((prepared_developer_tools_package / "plugin.jsonc").read_text(encoding="utf-8"))

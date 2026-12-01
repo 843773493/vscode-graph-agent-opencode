@@ -88,6 +88,8 @@ async def mcp_plugin_case(
     gateway_url = f"http://127.0.0.1:{gateway_port}"
     config_path = Path(integration_workspace_config_path)
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+    if hasattr(request, "param"):
+        config["extends"] = request.param
     workspace_settings = config["settings"]["workspace"]
     workspace_settings["llm"]["providers"] = {"mcp-plugin-replay": {
         "models": {"default": {"model": "mcp-plugin-model", "config_ref": "context:provider/mcp-plugin-replay"}},

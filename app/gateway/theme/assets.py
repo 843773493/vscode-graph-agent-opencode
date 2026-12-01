@@ -112,17 +112,18 @@ def _write_manifest(gateway_root: Path, manifest: dict[str, _AssetRecord]) -> No
         raise _asset_io_error("manifest-write", error) from error
 
 
-def validate_ui_image(content: bytes) -> tuple[str, str, str]:
+def validate_ui_image(content: bytes) -> tuple[str, str, str, tuple[int, int]]:
     if not content:
         raise ValueError("背景图片内容为空")
     _validate_image_size(len(content))
     with Image.open(io.BytesIO(content)) as image:
         image.verify()
         image_format = image.format
+        dimensions = image.size
     if image_format not in SUPPORTED_FORMATS:
         raise ValueError("背景图片仅支持 PNG、JPEG、WebP 和 GIF")
     content_type, extension = SUPPORTED_FORMATS[image_format]
-    return image_format, content_type, extension
+    return image_format, content_type, extension, dimensions
 
 
 def _validate_image_size(size: int) -> None:
@@ -137,7 +138,7 @@ def import_ui_asset(
     gateway_root: Path,
     declared_content_type: str | None = None,
 ) -> GatewayUIAssetDTO:
-    image_format, content_type, extension = validate_ui_image(content)
+    image_format, content_type, extension, _ = validate_ui_image(content)
     if declared_content_type is not None and declared_content_type != content_type:
         raise ValueError(
             "背景图片声明的 MIME type 与实际内容不匹配: "

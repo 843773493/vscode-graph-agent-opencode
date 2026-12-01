@@ -191,6 +191,7 @@ async def test_full_source_point_route_serializes_absent_anchor(fork_service: _F
     assert fork_service.source_calls == [{
         "session_id": SOURCE_SESSION_ID, "thread_id": SOURCE_THREAD_ID, "turn_id": None, "item_id": None,
         "source_view_id": "view-source", "source_view_revision": 4, "mode": "full_rollout_copy", "anchor_mode": "inclusive",
+        "quick": False,
     }]
     wire = response.model_dump(mode="json")
     assert wire["request_id"] == "req_source_point"

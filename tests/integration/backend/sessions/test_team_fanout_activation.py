@@ -759,7 +759,8 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
             job_status="queued", queued_jobs_ahead=0, queued_job_count=1, pending_job_count=1)
 
     dispatcher = RuntimeSourceDispatcher(saver=case.saver, session_service=case.sessions,
-        job_service=SimpleNamespace(start_job=start_job, thread_input_admission=lambda *args, **kwargs: nullcontext()))
+        job_service=SimpleNamespace(start_job=start_job, thread_input_admission=lambda *args, **kwargs: nullcontext(),
+                                    assert_session_control_open=lambda _session_id, _thread_id: None))
     case.fanout._dispatcher = dispatcher
     await case.fanout.start()
     await case.fanout.stop()

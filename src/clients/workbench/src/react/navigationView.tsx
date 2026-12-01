@@ -3,9 +3,11 @@ import { useArchiveFilter, useArchivePage } from './useArchivePage.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../../web/src/api/workspaceIdentity.js";
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import AgentSessionsPanel, { type SessionNavigationActions } from '../../../web/src/components/panels/sessionPanels/AgentSessionsPanel.js';
 import WarmConfirmProvider, { useWarmConfirm } from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import SessionNameDialog from '../../../web/src/components/overlays/SessionNameDialog.js';
+import ModalDialog from '../../../web/src/components/overlays/ModalDialog.js';
 import SessionContextForkDialog from '../../../web/src/components/overlays/SessionContextForkDialog.js';
 import ChannelBindingDialog from '../../../web/src/components/workspace/gateway/channels/ChannelBindingDialog.js';
 import type { WorkspaceDetailsTarget } from '../../../web/src/components/workspace/WorkspaceDetailsDialog.js';
@@ -39,8 +41,9 @@ import type { CatalogRevealRequest } from '../../../web/src/hooks/sessionResourc
 import { workspaceActionCommands, type WorkspaceActionHandlers } from '../search/workspaceActions.js';
 import { sessionActionCommands, type SessionAction, type SessionActionHandlers } from '../search/sessionActions.js';
 import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/useSessionForkDialog.js';
+import { formatDateTime } from '../../../web/src/utils/format.js';
 
-function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal }: {
+function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal, archiveMount }: {
   editors: IEditorService; groups: IEditorGroupsService; notifications: INotificationService;
   storage: IStorageService;
   commands: ICommandService;
@@ -49,14 +52,10 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   bindGatewayActions: (actions?: GatewayNavigationActions) => void;
   bindNavigationActions: (actions?: SessionNavigationActions) => void;
   catalogReveal?: CatalogRevealRequest;
+  archiveMount?: HTMLElement;
 }) {
   const confirm = useWarmConfirm();
   const [archiveWorkspace, setArchiveWorkspace] = useState<string | null>(null);
-  const { filter: archiveFilter, setFilter: setArchiveFilter, query: archiveQuery, reset: resetArchiveFilter } = useArchiveFilter();
-  const openArchive = useCallback((workspaceKey: string) => {
-    resetArchiveFilter();
-    setArchiveWorkspace(workspaceKey);
-  }, [resetArchiveFilter]);
   const [archiveVersions, setArchiveVersions] = useState<ReadonlyMap<string, number>>(new Map());
   const invalidateArchive = useCallback((key: string) => setArchiveVersions(previous => {
     const next = new Map(previous);
@@ -120,12 +119,18 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   const runtime = useNavigationRuntime(created, notifyError, refreshEditors, activeSessionCacheKey);
   const selectionIntent = runtime.selectionIntentRef;
   const { state, setStatus, reportError, setActiveSession, clearActiveSession } = runtime;
-  const archivedTarget = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === archiveWorkspace);
-  const readArchive = useCallback((cursor: string | undefined, signal: AbortSignal) => {
-    if (!archivedTarget) throw new Error(t('navigation.catalog.editorOwnerMissing'));
-    return listArchivedSessions(0, archivedTarget, { query: archiveQuery, cursor, signal });
-  }, [archivedTarget, archiveQuery]);
-  const archive = useArchivePage(Boolean(archivedTarget), archiveVersions.get(archiveWorkspace ?? ''), readArchive);
+  const archivedTarget = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === archiveWorkspace)
+    ?? state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === state.activeGatewayWorkspaceId)
+    ?? (state.gatewayWorkspaces.length === 1 ? state.gatewayWorkspaces[0] : undefined);
+  const archiveKey = archivedTarget ? gatewayWorkspaceKey(archivedTarget) : null;
+  const observedArchive = archiveMount && archivedTarget?.status === 'ready' ? archivedTarget : undefined;
+  useEffect(() => {
+    if (observedArchive) void runtime.catalog.openWorkspace(observedArchive).catch(cause => reportError(String(cause)));
+  }, [observedArchive, runtime.catalog, reportError]);
+  const openArchive = useCallback((workspaceKey: string) => {
+    setArchiveWorkspace(workspaceKey);
+    void commands.executeCommand('boxteam.archivedSessions.focus').catch(cause => reportError(String(cause)));
+  }, [commands, reportError]);
   const showWorkspaceDetails = useCallback(async (workspaceKey: string) => {
     requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
     if (!state.browserViewScope) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
@@ -226,7 +231,8 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     createSession: runtime.createSession, openWorkspaceSession: openSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
     deleteSession: runtime.deleteSession, renameSession: runtime.renameSession, forkSessionContext: runtime.forkSessionContext,
     readSessionSelectionIntent: () => runtime.selectionIntentRef.current, setSessionParent: runtime.setSessionParent,
-    onForkCreated: async (_source, result, intent, title) => {
+    onForkCreated: async (_source, result, intent, title, notice) => {
+      if (notice) notifications.info(notice);
       if (selectionIntent.current !== intent) return;
       const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, { gatewayId: result.target_gateway_id, workspaceId: result.session.workspace_id });
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
@@ -277,7 +283,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       onPinSession={(workspaceKey, sessionId) => { void openSession(workspaceKey, sessionId, { pinned: true, sideBySide: gesture.current.sideBySide }).catch(cause => reportError(String(cause))); }}
       sessionAttachmentSummaries={state.sessionAttachmentSummaries}
       activeJobIdsBySession={state.activeJobIdsBySession} unreadSessionKeys={state.unreadSessionKeys}
-      onCreateSession={actions.createSessionInCatalog} onCreateSessionInFolder={actions.createSessionInFolder}
+      onCreateSession={actions.createSessionInCatalog}
       onCreateSessionFolder={actions.createSessionFolder} onSessionFolderDeleted={async workspaceKey => {
         await runtime.refreshGatewayWorkspaceSessions(workspaceKey); actions.invalidateSessionCatalog(workspaceKey);
       }}
@@ -286,45 +292,77 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       preferences={resolveAgentSessionsPreferences(state.uiSettings)} onPreferencesChange={updater => {
         void runtime.updateUiSettings(current => ({ session_sidebar: updater(current.session_sidebar) })).catch(cause => reportError(String(cause)));
       }} />
-    {archivedTarget && archiveWorkspace ? <section className="native-navigation-dialog archive-session-list" aria-label={t('thread.archive.sessions')} aria-busy={archive.loading}>
-      <header>{t('thread.archive.sessions')} · {archivedTarget.name}
-        <button type="button" className="sidebar-icon-button" aria-label={t('dialogs.close')} onClick={() => setArchiveWorkspace(null)}>
-          <span className="codicon codicon-close" aria-hidden="true" />
-        </button>
-      </header>
-      <input type="search" className="archive-filter" aria-label={t('thread.archive.searchSessions')}
-        placeholder={t('thread.archive.searchSessions')} value={archiveFilter} maxLength={512}
-        onChange={event => setArchiveFilter(event.currentTarget.value)} />
-      {archive.error ? <p role="alert">{archive.error} <button type="button" onClick={() => void archive.read()}>{t('thread.archive.retry')}</button></p> : null}
-      {!archive.loading && !archive.error && archive.items.length === 0 ? <p>{t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')}</p> : null}
-      {archive.items.map(item => <div className="archive-session-row" key={item.node_id}>
-        <button type="button" className="button-with-icon" title={item.archive_parent_path ? `${item.archive_parent_path} / ${item.name}` : item.node_id}
-          onClick={() => void openSession(archiveWorkspace, item.node_id, { pinned: true, sideBySide: false })
-            .then(() => setArchiveWorkspace(null), error => reportError(String(error)))}>
-          <span className="codicon codicon-archive" aria-hidden="true" /><span>{item.name}</span>
-          {item.archive_parent_path ? <small>{item.archive_parent_path}</small> : null}
-        </button>
-        <button type="button" className="sidebar-icon-button" title={t('thread.archive.restoreSession')} aria-label={t('thread.archive.restoreSession')}
-          onClick={() => void runtime.setSessionArchived(archiveWorkspace, item.node_id, false)
-            .catch(error => reportError(String(error)))}>
-          <span className="codicon codicon-discard" aria-hidden="true" />
-        </button>
-        <button type="button" className="sidebar-icon-button" title={t('navigation.sessions.delete')} aria-label={t('navigation.sessions.delete')}
-          onClick={() => runSessionAction('delete', item.node_id, item.name, archiveWorkspace)}>
-          <span className="codicon codicon-trash" aria-hidden="true" />
-        </button>
-      </div>)}
-      {archive.cursor ? <button type="button" disabled={archive.loading} onClick={() => void archive.read(archive.cursor)}>{t('thread.archive.more')}</button> : null}
-    </section> : null}
+    {archiveMount ? createPortal(<section className="archive-session-list" aria-label={t('thread.archive.sessions')}>
+      {state.gatewayWorkspaces.length > 1 ? <select aria-label={t('thread.archive.workspace')} value={archiveKey ?? ''}
+        onChange={event => setArchiveWorkspace(event.currentTarget.value)}>
+        {!archiveKey && <option value="" disabled>{t('thread.archive.workspace')}</option>}
+        {state.gatewayWorkspaces.map(workspace => {
+          const key = gatewayWorkspaceKey(workspace);
+          return <option key={key} value={key}>{workspace.name}</option>;
+        })}
+      </select> : null}
+      {archiveKey && archivedTarget?.status === 'ready' ? <ArchivedSessionList key={archiveKey} target={archivedTarget}
+        revision={archiveVersions.get(archiveKey)}
+        onOpen={sessionId => void openSession(archiveKey, sessionId, { pinned: true, sideBySide: false }).catch(cause => reportError(String(cause)))}
+        onRestore={sessionId => void runtime.setSessionArchived(archiveKey, sessionId, false).catch(cause => reportError(String(cause)))}
+        onDelete={(sessionId, title) => runSessionAction('delete', sessionId, title, archiveKey)}
+      /> : <p>{archivedTarget ? t('workbench.sessionAction.workspaceUnavailable', archivedTarget.status)
+        : t(state.isBootstrapping ? 'thread.archive.loadingSessions' : 'thread.archive.noWorkspace')}</p>}
+    </section>, archiveMount) : null}
     <SessionNameDialog open={actions.nameDialog !== null} title={t('navigation.sessions.rename')} label={t('navigation.sessions.name')} initialValue={actions.nameDialog?.initialTitle ?? ''}
       confirmText={t('navigation.save')} submitting={actions.nameDialogSubmitting} error={actions.nameDialogError} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
     <SessionContextForkDialog state={actions.forkDialog} workspaces={state.gatewayWorkspaces} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
     {channelTarget ? <ChannelBindingDialog key={JSON.stringify(channelTarget)} target={channelTarget} onClose={() => setChannelTarget(null)} /> : null}
-    {diagnostic ? <div className="native-navigation-dialog" role="dialog" aria-label={diagnostic.title}>
-      <button type="button" className="sidebar-icon-button" aria-label={t('navigation.diagnostic.close')} onClick={() => setDiagnostic(null)}><span className="codicon codicon-close" /></button>
-      <h3>{diagnostic.title}</h3><pre>{diagnostic.detail}</pre>
-    </div> : null}
+    {diagnostic ? <ModalDialog className="workspace-dialog" aria-label={diagnostic.title}
+      initialFocus="button" onClose={() => setDiagnostic(null)}>
+      <header className="workspace-dialog-header">
+        <h2>{diagnostic.title}</h2>
+        <button type="button" className="workspace-dialog-icon-button" aria-label={t('navigation.diagnostic.close')}
+          onClick={() => setDiagnostic(null)}><span className="codicon codicon-close" aria-hidden="true" /></button>
+      </header>
+      <pre className="native-navigation-diagnostic">{diagnostic.detail}</pre>
+    </ModalDialog> : null}
   </div>;
+}
+
+function ArchivedSessionList({ target, revision, onOpen, onRestore, onDelete }: {
+  target: GatewayWorkspaceRequestTarget;
+  revision?: number;
+  onOpen: (sessionId: string) => void;
+  onRestore: (sessionId: string) => void;
+  onDelete: (sessionId: string, title: string) => void;
+}) {
+  const { filter: archiveFilter, setFilter: setArchiveFilter, query: archiveQuery } = useArchiveFilter();
+  const readArchive = useCallback((cursor: string | undefined, signal: AbortSignal) =>
+    listArchivedSessions(0, target, { query: archiveQuery, cursor, signal }), [target, archiveQuery]);
+  const archive = useArchivePage(true, revision, readArchive);
+  return <>
+    <input type="search" className="archive-filter" aria-label={t('thread.archive.searchSessions')}
+      placeholder={t('thread.archive.searchSessions')} value={archiveFilter} maxLength={512}
+      onChange={event => setArchiveFilter(event.currentTarget.value)} />
+    {archive.loading && archive.items.length === 0 ? <p role="status">{t('thread.archive.loadingSessions')}</p> : null}
+    {archive.error ? <p role="alert">{archive.error} <button type="button" onClick={() => void archive.read()}>{t('thread.archive.retry')}</button></p> : null}
+    {!archive.loading && !archive.error && archive.items.length === 0 ? <p>{t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')}</p> : null}
+    {archive.items.map(item => <div className="archive-session-row row-with-actions" key={item.node_id}>
+      <button type="button" className="button-with-icon" title={[
+        item.archive_parent_path ? `${item.archive_parent_path} / ${item.name}` : item.name,
+        item.archived_at ? t('thread.archive.archivedAt', formatDateTime(item.archived_at)) : null,
+      ].filter(Boolean).join('\n')}
+        onClick={() => onOpen(item.node_id)}>
+        <span className="codicon codicon-archive" aria-hidden="true" /><span>{item.name}</span>
+        {item.archive_parent_path ? <small>{item.archive_parent_path}</small> : null}
+      </button>
+      <button type="button" className="row-end-action" title={t('thread.archive.restoreSession')} aria-label={t('thread.archive.restoreSession')}
+        onClick={() => onRestore(item.node_id)}>
+        <span className="codicon codicon-discard" aria-hidden="true" />
+      </button>
+      <button type="button" className="row-end-action" title={t('navigation.sessions.delete')} aria-label={t('navigation.sessions.delete')}
+        onClick={() => onDelete(item.node_id, item.name)}>
+        <span className="codicon codicon-trash" aria-hidden="true" />
+      </button>
+    </div>)}
+    {archive.cursor ? <button type="button" disabled={archive.loading} onClick={() => void archive.read(archive.cursor)}>{t('thread.archive.more')}</button> : null}
+  </>;
 }
 
 export interface GatewayNavigationActions {
@@ -335,6 +373,7 @@ export interface GatewayNavigationActions {
 export class NavigationSurface {
   private navigationActions?: SessionNavigationActions;
   private catalogReveal?: CatalogRevealRequest;
+  private archiveMount?: HTMLElement;
   private readonly surface: ReactSurface;
   private readonly render: (request?: CatalogRevealRequest) => void;
   private gatewayActions?: GatewayNavigationActions;
@@ -362,10 +401,17 @@ export class NavigationSurface {
     const bindNavigationActions = (actions?: SessionNavigationActions) => { this.navigationActions = actions; };
     this.render = (catalogReveal = this.catalogReveal) => { this.catalogReveal = catalogReveal; this.surface.render(<WarmConfirmProvider><NavigationView editors={editors} groups={groups}
       notifications={notifications} storage={storage} commands={commands} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
-      bindGatewayActions={bindGatewayActions} bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal} /></WarmConfirmProvider>); };
+      bindGatewayActions={bindGatewayActions} bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal}
+      archiveMount={this.archiveMount} /></WarmConfirmProvider>); };
     this.render();
   }
   focus(): void { this.surface.focus('.session-resource-main-action, button'); }
+  attach(container: HTMLElement): void { this.surface.attach(container); }
+  mountArchive(container: HTMLElement): HTMLElement { return this.surface.portalMount(container); }
+  showArchive(mount?: HTMLElement): void {
+    this.archiveMount = mount;
+    this.render();
+  }
   async runNavigationAction(action: keyof SessionNavigationActions): Promise<void> {
     if (!this.navigationActions) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
     await this.navigationActions[action]();

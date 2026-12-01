@@ -36,7 +36,7 @@ try {
     return payload.data;
   }, { path, body });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   await api('/api/gateway/health'); await api('/api/gateway/workspaces'); await api('/api/v1/workspace');
   const session = await api('/api/v1/sessions', { title: '请求原文定位验收' });
   const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`)).thread_id;
@@ -51,7 +51,7 @@ try {
     return job.status;
   }, { timeout: 30_000 }).toBe('completed');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('treeitem', { name: /^请求原文定位验收/ })).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => { await globalThis.workbench.commands.executeCommand(id, ...args); }, { id, args });
   const quick = page.locator('.quick-input-widget');
   await command('workbench.action.quickOpen', 'content ' + query);

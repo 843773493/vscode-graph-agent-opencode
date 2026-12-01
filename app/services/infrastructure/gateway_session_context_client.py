@@ -30,6 +30,7 @@ from app.schemas.internal_v2.session_context import (
     SessionContextSearchResultDTO,
 )
 from app.schemas.internal_v2.session_fork_transfer import (
+    FORK_OWNER_RESPONSE_TIMEOUT_SECONDS,
     ForkSourceCaptureDTO,
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
@@ -158,6 +159,7 @@ class GatewaySessionContextClient:
             "POST", path,
             json_body={"operation": "fork_" + request.fork_target.fork_role,
                        "fork_target": request.fork_target.to_payload(), "body": request.model_dump(mode="json")},
+            read_timeout=FORK_OWNER_RESPONSE_TIMEOUT_SECONDS if request.waits_for_owner else None,
         )
         if not response.is_success:
             self._raise_incomplete_capture(response, request=request, request_id=request_id)
@@ -237,6 +239,7 @@ class GatewaySessionContextClient:
     async def _send_request(
         self, method: str, path: str, *,
         json_body: dict[str, object] | None = None,
+        read_timeout: float | None = None,
     ) -> tuple[httpx.Response, str | None]:
         headers = {"X-Local-Token": self._local_token_supplier()}
         request_id = None
@@ -244,10 +247,11 @@ class GatewaySessionContextClient:
             request_id = require_current_request_id("上下文资源 relay")
             headers["X-Request-ID"] = request_id
         try:
+            timeout = self._connection.resolve_timeout_seconds()
             response = await self._http_client.request(
                 method, self._connection.resolve_gateway_url() + path,
                 json=json_body, headers=headers,
-                timeout=self._connection.resolve_timeout_seconds(),
+                timeout=timeout if read_timeout is None else httpx.Timeout(timeout, read=read_timeout),
             )
         except httpx.RequestError as error:
             detail = (

@@ -16,7 +16,7 @@ import MarkdownContent from "../../chat/MarkdownContent";
 import { InternalExecutionActivity, TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
 import { TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
 import type { LoadTurnDetails } from "../../chat/turn/types";
-import { ChatItemOwnerContext, copyItemAction, useChatItemMenu } from "../../chat/itemContextMenu";
+import { ChatItemOwnerContext, copyItemAction, forkItemActions, useChatItemMenu } from "../../chat/itemContextMenu";
 import MessageSubmissionRecovery from "../../composer/MessageSubmissionRecovery";
 import ContextNotice, { TurnLeadingContext } from "../../chat/ContextNotice";
 import { ForkOriginActions } from "../../chat/ForkOriginActions";
@@ -26,17 +26,16 @@ import { childExecutionStatusLabel } from "../../../state/childThreadDisplay";
 type Conversation = ReturnType<typeof useChildThreadConversation>;
 type ChatTurnForkPoint = Parameters<NonNullable<ChatTurnHandlers["onForkConversation"]>>[0];
 export type ChildThreadForkPoint = Partial<Pick<ChatTurnForkPoint,
-  "sourceViewId" | "sourceViewRevision" | "turnId" | "itemId">>;
+  "sourceViewId" | "sourceViewRevision" | "turnId" | "itemId" | "quickDestination">>;
 
 type ForkPoint = (point: ChildThreadForkPoint) => void;
 
 function ChildUserMessage({ message, turn, onFork }: {
   message: NonNullable<TurnDetail["user_messages"]>[number]; turn: TurnDetail; onFork?: ForkPoint;
 }) {
-  const menu = useChatItemMenu(() => [copyItemAction(message.content), {
-    id: "forkItem", label: t("chat.itemMenu.fork"), tooltip: t("chat.itemMenu.forkHint"), enabled: Boolean(onFork),
-    run: () => onFork?.({ sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision, turnId: turn.turn_id }),
-  }], true, () => ({ messageId: message.message_id }));
+  const menu = useChatItemMenu(() => [copyItemAction(message.content), ...forkItemActions(onFork
+    ? quickDestination => onFork({ sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision,
+      turnId: turn.turn_id, ...(quickDestination ? { quickDestination } : {}) }) : undefined)], true, () => ({ messageId: message.message_id }));
   return <div className="child-thread-user chat-user-text" {...menu}>
     <strong>{t("child.you")}</strong><MarkdownContent value={message.content} />
   </div>;
@@ -62,7 +61,9 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails,
           supplementalMedia={media}
           onLoadTurnDetails={loadDetails}
           usage={tokenUsage || modelUsage ? { tokenUsage, modelUsage } : undefined}
-          onForkItem={onFork ? (itemId) => onFork({ ...sourceSnapshot, itemId }) : undefined} />
+          onForkItem={onFork ? (itemId, quickDestination) => onFork({
+            ...sourceSnapshot, itemId, ...(quickDestination ? { quickDestination } : {}),
+          }) : undefined} />
       </div>
       {turn.detail_truncated ? <p>{t("child.historyBudget")}</p> : null}
     </article></ChatItemOwnerContext.Provider>
@@ -90,7 +91,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
   ), [page, threadId]);
   const rendered = useCallback(() => {}, []);
   const { heights, itemsRendered } = useTurnBodyWindow({ items, scopeKey,
-    retain: retainBodies, onError, onRendered: rendered });
+    retain: (turnIds, items) => { void retainBodies(turnIds, items).catch(onError); }, onRendered: rendered });
   if (items.length === 0) return <div className="child-thread-conversation-history">
     {page && !loading ? <p>{t("child.emptyHistory")}</p> : null}
   </div>;

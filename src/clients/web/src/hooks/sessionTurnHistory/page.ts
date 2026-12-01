@@ -546,7 +546,6 @@ export function useAroundTurnLoader({
             ...timeline,
             loadingBefore: true,
             loadingAfter: true,
-            error: null,
           },
         ),
       };
@@ -640,23 +639,8 @@ export function useAroundTurnLoader({
         return page.located_item ?? page.located_message ?? page.located_tool_result ?? undefined;
       }
     } catch (error) {
-      if (signal.aborted) {
-        releaseLoading();
-        throw error;
-      }
-      if (!isCurrentRequest()) throw error;
-      if (error instanceof StaleTurnReferenceHttpError || error instanceof StaleTurnCursorHttpError
-        || error instanceof HttpRequestError && error.status === 404) {
-        // 目标或快照失效只属于本次导航；保留可用历史与它的事件流。
-        releaseLoading();
-        throw error;
-      }
-      if (isTransientNetworkError(error)) {
-        writeTransientNetworkPreserved(setState, sessionCacheKey, targetGeneration);
-        throw error;
-      }
-      const message = errorMessage(error);
-      writeTurnLoadFailure(setState, sessionCacheKey, targetGeneration, message);
+      // 定位调用方负责展示失败，当前历史窗口及其错误状态仍归原历史加载流程。
+      releaseLoading();
       throw error;
     }
     releaseLoading();

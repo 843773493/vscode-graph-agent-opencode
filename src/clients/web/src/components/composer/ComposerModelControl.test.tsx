@@ -10,8 +10,8 @@ describe("ComposerModelControl", () => {
   test("Agent 默认方案只显示默认，实际名称留在悬停提示", () => {
     const renderer = create(<ComposerModelControl {...ready} isAgentDefault name="通用方案" onOpen={() => {}} />);
     try {
-      expect(renderer.root.findByProps({ className: "composer-model-label" }).children).toEqual(["默认"]);
-      expect(renderer.root.findByType("button").props.title).toContain("通用方案");
+      expect(renderer.root.findAllByType("span").at(1)?.children).toEqual(["默认"]);
+      expect(renderer.root.findByType("button").props["aria-label"]).toContain("通用方案");
     } finally { act(() => renderer.unmount()); }
   });
 
@@ -19,7 +19,7 @@ describe("ComposerModelControl", () => {
     let opened = 0;
     const renderer = create(<ComposerModelControl {...ready} name="备用方案" onOpen={() => { opened++; }} />);
     try {
-      expect(renderer.root.findByProps({ className: "composer-model-label" }).children).toEqual(["备用方案"]);
+      expect(renderer.root.findAllByType("span").at(1)?.children).toEqual(["备用方案"]);
       await act(async () => { await renderer.root.findByType("button").props.onClick({ currentTarget: {}, shiftKey: false }); });
       expect(opened).toBe(1);
       expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(0);
@@ -41,7 +41,7 @@ describe("ComposerModelControl", () => {
     const html = renderToStaticMarkup(<ComposerModelControl {...ready}
       invalid isAgentDefault name="removed-plan" onOpen={() => {}} />);
     expect(html).toContain("removed-plan");
-    expect(html).toContain("composer-model-pill configuration-error");
+    expect(html).toContain("configuration-error");
     expect(html).not.toContain('disabled=""');
   });
 

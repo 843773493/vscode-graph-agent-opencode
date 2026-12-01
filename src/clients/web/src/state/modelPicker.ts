@@ -39,6 +39,12 @@ const directories = new Map<string, ModelPlanDirectory>();
 
 /** 同一工作区的 Composer 和设置共用已生效目录。 */
 export class ModelPlanDirectory {
+  /** 只读取现有订阅已确认的结果，首页浏览不会创建目录或触发请求。 */
+  static peekLoaded(port: number, target: GatewayWorkspaceRequestTarget): ModelPlans | undefined {
+    const snapshot = directories.get(JSON.stringify([getApiBaseUrl(port), gatewayWorkspaceKey(target)]))?.getSnapshot();
+    return snapshot && !snapshot.loading && !snapshot.error ? snapshot.value : undefined;
+  }
+
   static forWorkspace(port: number, selection: string | GatewayWorkspaceRequestTarget): ModelPlanDirectory {
     const key = typeof selection === "string" ? selection : gatewayWorkspaceKey(selection);
     const id = JSON.stringify([getApiBaseUrl(port), key]);

@@ -65,7 +65,6 @@ def _record(case: RestartRuntimeSourceCase, session: str, key: str, child: bool)
         ).fetchone())
 
 
-@pytest.mark.parametrize("restart_source_case", [{"plugin_ids": ("terminal", "browser"), "managed_gateway": True}], indirect=True)
 @pytest.mark.parametrize("child,phase,anchor_mode", [
     (True, "copy.source.before_captured_cas", "inclusive"),
     (False, "copy.target.published", "before"),
@@ -75,7 +74,6 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
     child: bool, phase: str, anchor_mode: str,
 ) -> None:
     case = restart_source_case
-    case.client.headers[GATEWAY_ID_HEADER] = "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"
     session = await create_session(case.client, "公开前缀硬重启")
     await case.plan(session, [{"content": "restart-prefix-frozen-answer"}, {"content": "restart-prefix-later-answer"}])
     accepted = await _send(case, session, "restart-prefix-frozen-question")
@@ -119,9 +117,18 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         request["persistent_task_ids"] = [source_task["task_id"]]
     case.control.arm(creation_key, phase)
     deadline = fork_deadlines.for_operation(target=request["target_container_uri"], operation_key=key)
-    operation = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request))
+    fork_path = f"/api/v1/sessions/{session}/fork-context"
+    # 这里用真实 Backend HTTP 验证崩溃恢复。Fork 路由需要入口身份，聊天仍是直连。
+    fork_headers = {GATEWAY_ID_HEADER: "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"}
+    operation = asyncio.create_task(case.client.post(fork_path, json=request, headers=fork_headers))
+    reached = asyncio.create_task(asyncio.to_thread(case.control.acknowledged, creation_key, phase))
     try:
-        await deadline.wait(asyncio.to_thread(case.control.acknowledged, creation_key, phase), "公开前缀中断边界")
+        done, _ = await deadline.wait(asyncio.wait((operation, reached), return_when=asyncio.FIRST_COMPLETED),
+                                      "公开前缀中断边界")
+        if operation in done:
+            early = await operation
+            pytest.fail(f"Fork 到达中断边界前已返回 {early.status_code}: {early.text}")
+        await deadline.wait(reached, "确认公开前缀中断边界")
         original = _record(case, session, creation_key, child)
         assert original["state"] == ("preparing" if child else "published")
         assert json.loads(original["request_intent_json"])["source_point"] is None
@@ -169,7 +176,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
             copied, = listing.json()["data"]["items"]
             assert copied["task_id"] != source_task["task_id"] and copied["lifecycle"] == "paused"
             assert copied["configuration"]["action"]["target_uri"].endswith(f"/threads/{target_thread}")
-        response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request), "冷重试原请求")
+        response = await deadline.wait(case.client.post(fork_path, json=request, headers=fork_headers), "冷重试原请求")
         assert response.status_code == 200, response.text
         deadline.complete()
     except Exception:
@@ -180,7 +187,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         case.control.release(creation_key, phase)
         if not operation.done():
             operation.cancel()
-        await asyncio.gather(operation, return_exceptions=True)
+        await asyncio.gather(operation, reached, return_exceptions=True)
 
     result = response.json()["data"]
     assert result["session"]["session_id"] == target_session and result["thread_id"] == target_thread
@@ -227,7 +234,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
     # 第二次启动及重试仍复用同一个发布结果，不能恢复导入的历史执行。
     retry_deadline = fork_deadlines.for_operation(target=request["target_container_uri"], operation_key=key + "-second-restart")
     await retry_deadline.wait(case.restart(hard=False), "第二次后端重启")
-    repeated = await retry_deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request), "二次冷重试")
+    repeated = await retry_deadline.wait(case.client.post(fork_path, json=request, headers=fork_headers), "二次冷重试")
     assert repeated.status_code == 200 and repeated.json()["data"] == result, repeated.text
     retry_deadline.complete()
     assert _record(case, session, creation_key, child) == recovered

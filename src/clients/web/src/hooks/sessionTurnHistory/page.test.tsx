@@ -304,23 +304,21 @@ describe("指定 Turn 的真实 history reader", () => {
     ["过期投影", { projection_epoch: 1 }, "历史版本已变化"],
   ] satisfies Array<[string, Partial<TurnHistoryPage>, string]>)("%s明确拒绝，不能以tail回退伪装跳转成功", async (_name, overrides, message) => {
     const harness = aroundHarness(9143, () => aroundResponse(aroundPage("turn-anchor", overrides)));
+    const before = { ...harness.timeline(), error: "已有历史加载失败" };
+    harness.replaceTimeline(before);
     await expect(harness.load("turn-anchor")).rejects.toThrow(message);
     expect(harness.requests).toHaveLength(1);
-    expect(harness.timeline().orderedTurnIds).toEqual([]);
-    expect(harness.timeline().error).toContain(message);
-    expect(harness.timeline().loadingBefore).toBe(false);
-    expect(harness.timeline().loadingAfter).toBe(false);
+    expect(harness.timeline()).toEqual(before);
   });
 
   test("网络失败保留已有正文，并向调用方拒绝以显示跳转错误", async () => {
     const harness = aroundHarness(9144, () => { throw new TypeError("Failed to fetch"); });
-    harness.replaceTimeline(applyTurnHistoryPage(harness.timeline(), aroundPage("turn-existing"), "around"));
-    await expect(harness.load("turn-new")).rejects.toThrow();
-    expect(harness.timeline().orderedTurnIds).toEqual(["turn-existing"]);
-    expect(harness.timeline().error).toBeNull();
-    expect(harness.timeline().loadingBefore).toBe(false);
-    expect(harness.timeline().loadingAfter).toBe(false);
-    expect(harness.state().status).toContain("可继续重试");
+    const before = applyTurnHistoryPage(harness.timeline(), aroundPage("turn-existing"), "around");
+    harness.replaceTimeline(before);
+    const status = harness.state().status;
+    await expect(harness.load("turn-new")).rejects.toThrow("Failed to fetch");
+    expect(harness.timeline()).toEqual(before);
+    expect(harness.state().status).toBe(status);
   });
 
   test("指定目标404只拒绝导航，保留ready历史、详情与游标供原事件流继续使用", async () => {

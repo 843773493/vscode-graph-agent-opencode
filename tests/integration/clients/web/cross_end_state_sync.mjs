@@ -243,7 +243,8 @@ try {
           responses.push(await perf.stage("sync.navigation.api", { path: endpoint }, () => api(pages[0], endpoint)));
         }
         await perf.stage("sync.navigation.locate", {}, () => expect(pages[0].getByTestId(nodeId)).toBeVisible());
-        await perf.stage("sync.navigation.click", {}, () => pages[0].getByTestId(nodeId).getByTitle("两端确认后的名称", { exact: true }).click());
+        await perf.stage("sync.navigation.click", {}, () => pages[0].getByTestId(nodeId)
+          .getByRole("button", { name: "查看会话 两端确认后的名称", exact: true }).click());
         await perf.stage("sync.navigation.editable", {}, () => expect(first.getByTestId("composer-input")).toBeEditable());
         return responses.map(({ ms, bytes, requestId }) => ({ ms, bytes, requestId }));
       }));
@@ -327,6 +328,23 @@ try {
     };
     result.phase = "archive-fork";
     await send(pages[0], first, main, "待归档的原消息");
+    await first.locator(".chat-user-bubble").filter({ hasText: "待归档的原消息" }).click({ button: "right" });
+    await expect(pages[0].getByRole("menuitem", { name: "自定义创建分支…", exact: true })).toBeVisible();
+    const [quickResponse] = await Promise.all([
+      pages[0].waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === root + "/fork-context"),
+      pages[0].getByRole("menuitem", { name: "从此处创建分支", exact: true }).click(),
+    ]);
+    assert.equal(quickResponse.status(), 200, await quickResponse.text());
+    const quickResult = (await quickResponse.json()).data;
+    assert.notEqual(quickResult.session.session_id, owner.sessionId);
+    assert.equal(quickResult.creation_kind, "new_session_main");
+    assert.equal(quickResult.goal_id, null);
+    const quickPane = pages[0].locator(`section.boxteam-thread[data-thread-id="${quickResult.thread_id}"]`);
+    await expect(quickPane.getByTestId("composer-input")).toBeEditable();
+    await expect(quickPane).toContainText("待归档的原消息");
+    await expect(quickPane).not.toContainText("原身份消息只执行一次。");
+    await thread(pages[0]);
     const point = (await api(pages[0], root + "/fork-source-point")).body.data;
     const fork = async key => (await api(pages[0], root + "/fork-context", { method: "POST", body: JSON.stringify({
       idempotency_key: key, source_uri: point.source_uri, source_view_id: point.source_view_id,
@@ -502,9 +520,14 @@ try {
     const workspace = pages[0].getByTestId(`workspace-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}`);
     await workspace.click({ button: "right" });
     const archive = pages[0].locator(".archive-session-list");
+    const archiveHeader = pages[0].locator(".pane-header").filter({ hasText: "已归档会话" });
+    await expect(archiveHeader).toHaveAttribute("aria-expanded", "false");
     const sessionPage = await timed(async () => {
       await pages[0].getByRole("menuitem", { name: "已归档会话", exact: true }).click();
+      await expect(archiveHeader).toHaveAttribute("aria-expanded", "true");
       await expect(archive.locator(".archive-session-row")).toHaveCount(pageSize);
+      await expect(archive.locator(".archive-session-row").first()).toContainText("跨端同步验收");
+      await expect(archive.locator(".archive-session-row").nth(1)).toContainText(`归档分页样本 ${pageSize}`);
     });
     const nextSessions = await timed(async () => {
       await archive.getByRole("button", { name: "加载更多", exact: true }).click();
@@ -519,7 +542,8 @@ try {
     await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿");
     await expect(row).toBeVisible();
     await api(pages[0], (await branch()) + "&cursor=" + encodeURIComponent(branchPage.cursor), {}, 409);
-    await archive.getByRole("button", { name: "关闭", exact: true }).click();
+    await archiveHeader.click();
+    await expect(archive).toHaveCount(0);
     await send(pages[1], remote, child, "恢复后从原标签发送");
     await expectReply(picked.value, "恢复后从原标签发送");
     result.archivePages = {

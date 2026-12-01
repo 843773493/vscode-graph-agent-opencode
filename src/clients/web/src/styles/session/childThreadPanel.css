@@ -30,7 +30,7 @@
   font: inherit;
 }
 .child-thread-team-control:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+  outline: 1px solid var(--bt-focus-border);
 }
 .child-thread-list .child-thread-owner-item {
   position: sticky;
@@ -39,9 +39,9 @@
   background: var(--bt-panel-background);
 }
 .child-thread-main[aria-current="page"] {
-  --bt-button-hover-background: color-mix(in srgb, var(--vscode-list-inactiveSelectionBackground), var(--vscode-list-inactiveSelectionForeground) 8%);
-  background: var(--vscode-list-inactiveSelectionBackground);
-  color: var(--vscode-list-inactiveSelectionForeground);
+  --bt-button-hover-background: color-mix(in srgb, var(--bt-inactive-selection-background), var(--bt-inactive-selection-foreground) 8%);
+  background: var(--bt-inactive-selection-background);
+  color: var(--bt-inactive-selection-foreground);
 }
 
 .child-thread-notice-slot {

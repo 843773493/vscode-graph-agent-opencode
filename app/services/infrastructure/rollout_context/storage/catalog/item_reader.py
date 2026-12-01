@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import BinaryIO
 
 from app.domain.itemized.records import CanonicalItemRecord
@@ -83,6 +83,7 @@ class RolloutCanonicalReadMixin:
         length: int,
         validated_commits: set[int] | None = None,
         validated_scopes: set[tuple[str, str]] | None = None,
+        capture_bytes: Callable[[bytes], object] | None = None,
     ) -> CanonicalItemRecord:
         """从 catalog 指向的 JSONL line 读取并校验唯一 canonical item。
 
@@ -157,6 +158,8 @@ class RolloutCanonicalReadMixin:
             tool_call_id=strict_optional_text(catalog[5], field="item_catalog.tool_call_id"),
             relation_rows=relations,
         )
+        if capture_bytes is not None:
+            capture_bytes(raw)
         return item
 
     def _read_canonical_item_from_catalog(

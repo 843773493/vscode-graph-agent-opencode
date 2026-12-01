@@ -8,6 +8,7 @@ import type {
   SessionForkResult,
   SessionForkSourcePoint,
 } from "../../types/backend";
+import type { QuickForkDestination } from "../../types/frontend";
 import { errorMessage } from "../../utils/errorMessage";
 
 export interface SessionForkDialogState {
@@ -35,13 +36,15 @@ export type SessionForkDialogSelection = Pick<SessionForkDialogState, "mode" | "
 export interface SessionForkSourceSelection {
   threadId?: string; turnId?: string; itemId?: string;
   sourceViewId?: string; sourceViewRevision?: number;
+  quickDestination?: QuickForkDestination;
 }
 
 export interface SessionForkDialogInput {
   apiPort: number;
   forkSessionContext: (workspaceId: string, sourceSessionId: string, request: SessionForkRequest) => Promise<SessionForkResult>;
   readSessionSelectionIntent: () => number;
-  onForkCreated?: (workspaceId: string, result: SessionForkResult, selectionIntent: number, title: string | undefined) => Promise<void>;
+  onForkCreated?: (workspaceId: string, result: SessionForkResult, selectionIntent: number, title: string | undefined,
+    notice?: string) => Promise<void>;
   invalidateSessionCatalog: (workspaceId: string) => void;
 }
 
@@ -68,6 +71,11 @@ export function useSessionForkDialog({
     command.current?.complete();
   }, []);
 
+  const publishFork = async (workspaceId: string, result: SessionForkResult, intent: number, title?: string, notice?: string) => {
+    invalidateSessionCatalog(workspaceId);
+    await onForkCreated?.(workspaceId, result, intent, title, notice);
+  };
+
   const forkSession = async (
     workspaceId: string,
     sourceSessionId: string,
@@ -76,6 +84,32 @@ export function useSessionForkDialog({
   ) => {
     if (forkDialog?.submitting) throw new Error(t('navigation.fork.submittingWait'));
     invocation?.assertAccess();
+    const { quickDestination, ...selection } = sourceSelection;
+    if (quickDestination) {
+      const initialIntent = readSessionSelectionIntent();
+      const point = await getSessionForkSourcePoint(apiPort, sourceSessionId, { ...selection, quick: true }, workspaceId);
+      invocation?.assertAccess();
+      if (!point.anchor_item_id || point.resource_mode !== "view_prefix_fork"
+        || (sourceSelection.sourceViewId && sourceSelection.sourceViewId !== point.source_view_id)
+        || (point.resource_anchor_mode === "inclusive" && sourceSelection.itemId && point.anchor_item_id !== sourceSelection.itemId)) {
+        throw new Error(t('navigation.fork.sourceReceiptMismatch'));
+      }
+      const shouldOpen = readSessionSelectionIntent() === initialIntent;
+      const operation = forkSessionContext(workspaceId, sourceSessionId, {
+        idempotency_key: crypto.randomUUID(),
+        source_uri: point.source_uri, source_view_id: point.source_view_id, source_view_revision: point.source_view_revision,
+        anchor_item_id: point.anchor_item_id, mode: point.resource_mode, anchor_mode: point.resource_anchor_mode,
+        target_container_uri: quickDestination === "child_session" ? point.child_container_uri : point.main_container_uri,
+        creation_kind: "new_session_main",
+        title: point.title, relationship: "detached",
+        resources: point.resources.filter(resource => !resource.required_for_context)
+          .map(resource => ({ resource_uri: resource.resource_uri, action: "omit" })),
+      });
+      const intent = shouldOpen ? readSessionSelectionIntent() : -1;
+      await publishFork(workspaceId, await operation, intent, point.title,
+        point.resource_anchor_mode === "before" ? t('chat.itemMenu.forkAdjusted') : undefined);
+      return;
+    }
     command.current?.complete();
     const closed = new Promise<void>((complete) => { command.current = { assertAccess: invocation?.assertAccess, complete }; });
     const requestVersion = ++dialogRequestVersion.current;
@@ -87,7 +121,7 @@ export function useSessionForkDialog({
       idempotencyKey: crypto.randomUUID(), sourcePoint: null, frozenRequest: null,
       loading: true, submitting: false, error: null,
     });
-    void getSessionForkSourcePoint(apiPort, sourceSessionId, sourceSelection, workspaceId).then((sourcePoint) => {
+    void getSessionForkSourcePoint(apiPort, sourceSessionId, selection, workspaceId).then((sourcePoint) => {
       if (dialogRequestVersion.current !== requestVersion) return;
       command.current?.assertAccess?.();
       if (sourceSelection.sourceViewId !== undefined && (
@@ -179,8 +213,7 @@ export function useSessionForkDialog({
       const forkResult = await operation;
       if (!published) {
         published = true;
-        invalidateSessionCatalog(submittedDialog.sourceWorkspaceId);
-        await onForkCreated?.(submittedDialog.sourceWorkspaceId, forkResult, selectionIntent,
+        await publishFork(submittedDialog.sourceWorkspaceId, forkResult, selectionIntent,
           frozenRequest.title || submittedDialog.sourcePoint?.title);
       }
       const unavailable = forkResult.resources.filter(resource =>

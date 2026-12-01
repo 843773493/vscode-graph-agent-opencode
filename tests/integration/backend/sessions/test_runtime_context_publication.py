@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import traceback
 from collections.abc import Iterator
 from contextlib import closing
@@ -15,6 +14,7 @@ import pytest
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.prompting import internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -39,6 +39,50 @@ def _notice(marker: str) -> PreparedInternalMessage:
         kind="checkpoint_reminder", control=marker + "\n" + "必须复用已保存的事件正文。" * 30,
         metadata={"source": "persistent_task"},
     )
+
+
+@pytest.mark.parametrize("scope", ["session", "thread"])
+async def test_temporary_stop_fences_runtime_acceptance_and_keeps_original_identity(
+    source_case: RuntimeSourceCase, scope: str,
+) -> None:
+    case = source_case
+    session_id = await create_session(case.client, "停止时拒绝新内部输入")
+    sessions = case.container.session_service
+    thread_id = await sessions.resolve_main_thread(session_id)
+    jobs = case.container.job_service
+    dispatcher = case.container.runtime_source_dispatcher
+    orchestrator = case.container.session_orchestrator
+    await jobs.control_thread_advancement(session_id, thread_id, action="pause", expected_execution_id=None)
+    message = _notice("内部触发首次落盘")
+
+    async def submit(key: str):
+        return await orchestrator.submit_runtime_event(
+            session_id, message, thread_id=thread_id, source_id="stop-fence", idempotency_key=key,
+        )
+
+    # 模拟队列提交后、本地调度前退出；恢复必须消费原 wakeup。
+    with patch.object(dispatcher, "dispatch", side_effect=RuntimeError("dispatch interrupted")):
+        with pytest.raises(RuntimeError, match="dispatch interrupted"):
+            await submit("original")
+    original = dispatcher.submitted(session_id, thread_id, idempotency_key="original")
+    assert original is not None
+
+    async def while_closed() -> None:
+        with pytest.raises(SessionDeletionPendingError):
+            await submit("late")
+        assert dispatcher.submitted(session_id, thread_id, idempotency_key="late") is None
+        assert dispatcher.submitted(session_id, thread_id, idempotency_key="original") == original
+
+    await jobs.run_session_control_operation(
+        session_id, while_closed, deadline=None, thread_id=thread_id if scope == "thread" else None,
+    )
+    with RolloutCheckpointSaver(case.container.checkpointer._storage.storage.sessions_dir) as cold:
+        await RuntimeSourceDispatcher(saver=cold, session_service=sessions, job_service=jobs).start()
+    retried = await submit("original")
+    pending = await jobs.list_pending(session_id, thread_id=thread_id)
+    assert retried.job_id == original.job_id
+    assert {request.job_id for request in pending.requests} == {original.job_id}
+    assert case.call_count(session_id, thread_id) == 0
 
 
 @pytest.mark.parametrize("context_mode", ["event", "state"])
@@ -162,9 +206,9 @@ async def test_busy_publication_waits_for_next_model_preparation_without_new_job
     tool_results = [message for message in messages if message["role"] == "tool"]
     assert len(tool_results) == 1 and tool_results[0]["tool_call_id"] == "call_context_only_read"
     read_result = _wire_text(tool_results[0]["content"])
-    read_bytes = (case.workspace / "README.md").read_bytes()
-    assert read_bytes.decode().splitlines()[0] in read_result
-    assert "sha256:" + hashlib.sha256(read_bytes).hexdigest() in read_result
+    assert [line.split("\t", 1)[1] for line in read_result.splitlines()] == (
+        case.workspace / "README.md"
+    ).read_text(encoding="utf-8").splitlines()
     assert case.sql(session_id, thread_id,
         "SELECT execution_origin,turn_id FROM executions") == [("turn", accepted["turn_id"])]
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM model_calls") == [(2,)]

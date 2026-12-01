@@ -6471,7 +6471,7 @@ async function runDefaultChildForkUi(surface) {
       await targetArticle.locator(".chat-user-bubble").click({ button: "right" });
       menuObservation.afterTriggerClick = await observer.capture("after-context-menu");
       // 原生菜单保留 100ms 的防误触窗口，鼠标松开须晚于此窗口。
-      await source.page.getByRole("menuitem", { name: "从此处创建分支（包含此项）", exact: true }).click({ delay: 120 });
+      await source.page.getByRole("menuitem", { name: "自定义创建分支…", exact: true }).click({ delay: 120 });
     } catch (error) {
       actionError = error;
     }
@@ -6620,7 +6620,7 @@ async function runDefaultChildForkUi(surface) {
   const childTurnElement = childContainer.locator(`.chat-turn[data-turn-id="${childSuccessorTurn.turn_id}"]`);
   await childTurnElement.waitFor({ state: "visible" });
   await childTurnElement.locator(".chat-user-bubble").click({ button: "right" });
-  const childUserForkButton = child.page.getByRole("menuitem", { name: "从此处创建分支（包含此项）", exact: true });
+  const childUserForkButton = child.page.getByRole("menuitem", { name: "自定义创建分支…", exact: true });
   const childFinalItem = childTurnElement.locator(`.chat-markdown[data-response-sources*="${childFinalPart.source.item_id}"]`);
   await childUserForkButton.waitFor({ state: "visible" });
   assert.equal(await childUserForkButton.count(), 1, "必须定位到后继 Turn 的用户消息按钮");
@@ -6649,7 +6649,7 @@ async function runDefaultChildForkUi(surface) {
   await childTurnDialog.waitFor({ state: "visible" });
   await childTurnDialog.getByRole("button", { name: "取消", exact: true }).click();
   await childFinalItem.click({ button: "right" });
-  const childFinalForkAction = child.page.getByRole("menuitem", { name: "从此处创建分支（包含此项）", exact: true });
+  const childFinalForkAction = child.page.getByRole("menuitem", { name: "自定义创建分支…", exact: true });
   await expect(childFinalForkAction).toBeVisible();
   const [childItemPointResponse] = await Promise.all([
     child.page.waitForResponse((response) => {

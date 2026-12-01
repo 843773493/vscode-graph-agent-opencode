@@ -1,10 +1,9 @@
 :root {
-  color-scheme: dark;
   font-family:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;
-  background: #101214;
-  color: #eef2f7;
+  background: var(--bt-reading-background);
+  color: var(--bt-reading-foreground);
 }
 
 * {
@@ -14,7 +13,7 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: #101214;
+  background: var(--bt-reading-background);
 }
 
 button,
@@ -56,7 +55,7 @@ input {
 }
 
 .terminal-title span {
-  color: #9aa9bd;
+  color: var(--bt-text-muted);
   display: block;
   min-width: 0;
   max-width: 100%;
@@ -73,10 +72,10 @@ input {
 }
 
 button {
-  border: 1px solid #334155;
+  border: 1px solid var(--bt-widget-border);
   border-radius: 5px;
-  background: #1f2937;
-  color: #f8fafc;
+  background: var(--bt-button-secondary-background);
+  color: var(--bt-reading-foreground);
   cursor: pointer;
   padding: 4px 7px;
 }
@@ -92,37 +91,37 @@ button {
 }
 
 .terminal-icon-button {
-  border-color: #2f3a4a;
-  background: #171d26;
-  color: #dce6f2;
+  border-color: var(--bt-widget-border);
+  background: var(--bt-reading-background);
+  color: var(--bt-reading-foreground);
 }
 
 .terminal-icon-button:hover {
-  border-color: #496077;
-  background: #202938;
-  color: #ffffff;
+  border-color: var(--bt-focus-border);
+  background: var(--bt-hover-background);
+  color: var(--bt-reading-foreground);
 }
 
 .terminal-icon-button.danger-soft {
-  color: #f9c97d;
+  color: var(--bt-status-warning);
 }
 
 .terminal-icon-button.danger-soft:hover {
-  border-color: #9a6a23;
-  background: #2b2217;
+  border-color: var(--bt-status-warning);
+  background: color-mix(in srgb, var(--bt-status-warning) 15%, var(--bt-reading-background));
 }
 
 .terminal-icon-button.danger {
-  color: #fca5a5;
+  color: var(--bt-status-danger);
 }
 
 .terminal-icon-button.danger:hover {
-  border-color: #a94d4d;
-  background: #2c171a;
+  border-color: var(--bt-status-danger);
+  background: color-mix(in srgb, var(--bt-status-danger) 15%, var(--bt-reading-background));
 }
 
 .terminal-icon-button.send-button {
-  color: #bfdbfe;
+  color: var(--bt-link-foreground);
 }
 
 .button-icon {
@@ -154,7 +153,7 @@ button {
 }
 
 button:hover {
-  background: #293548;
+  background: var(--bt-hover-background);
 }
 
 button:disabled,
@@ -164,15 +163,15 @@ input:disabled {
 }
 
 button:disabled:hover {
-  background: #1f2937;
+  background: var(--bt-button-secondary-background);
 }
 
 .status-line {
   min-height: 22px;
-  border: 1px solid #2f3a4a;
+  border: 1px solid var(--bt-widget-border);
   border-radius: 5px;
-  background: #161b22;
-  color: #b9c4d4;
+  background: var(--bt-reading-background);
+  color: var(--bt-text-muted);
   padding: 3px 7px;
   font-size: 11px;
 }
@@ -182,8 +181,8 @@ button:disabled:hover {
 }
 
 .status-line.error {
-  border-color: #ef4444;
-  color: #fecaca;
+  border-color: var(--bt-status-danger);
+  color: var(--bt-status-danger);
 }
 
 .terminal-search-bar {
@@ -194,9 +193,9 @@ button:disabled:hover {
   justify-content: flex-end;
   max-width: calc(100% - 16px);
   padding: 5px;
-  border: 1px solid #334155;
+  border: 1px solid var(--bt-widget-border);
   border-radius: 8px;
-  background: #161b22;
+  background: var(--bt-reading-background);
   box-shadow: 0 6px 18px rgb(0 0 0 / 45%);
 }
 
@@ -208,16 +207,16 @@ button:disabled:hover {
   min-width: 120px;
   max-width: 320px;
   flex: 1 1 240px;
-  border: 1px solid #334155;
+  border: 1px solid var(--bt-widget-border);
   border-radius: 8px;
-  background: #111827;
-  color: #f8fafc;
+  background: var(--bt-input-background);
+  color: var(--bt-reading-foreground);
   padding: 7px 10px;
 }
 
 .terminal-search-result {
   min-width: 46px;
-  color: #9aa9bd;
+  color: var(--bt-text-muted);
   font-size: 12px;
   text-align: center;
 }
@@ -234,9 +233,9 @@ button:disabled:hover {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid #2f3a4a;
+  border: 1px solid var(--bt-widget-border);
   border-radius: 8px;
-  background: #050607;
+  background: var(--bt-reading-background);
   padding: 8px;
 }
 
@@ -271,7 +270,7 @@ button:disabled:hover {
 
 .embedded-terminal,
 .embedded-terminal body {
-  background: var(--terminal-background);
+  background: transparent;
 }
 
 .embedded-terminal .terminal-shell {
@@ -298,6 +297,6 @@ button:disabled:hover {
 .embedded-terminal .terminal {
   border: 0;
   border-radius: 0;
-  background: var(--terminal-background);
+  background: transparent;
   padding: 4px;
 }

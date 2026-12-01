@@ -38,7 +38,7 @@ export interface ThreadSessionSeed {
   history?: SessionTurnTimeline | null;
   browserViewScope: string;
   session: Session;
-  bootstrap: Promise<SessionTurnBootstrap>;
+  bootstrap?: Promise<SessionTurnBootstrap>;
   workspaces: GatewayWorkspace[];
   settings: WebUiSettings;
 }
@@ -144,6 +144,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   }, [cacheOwner]);
   const history = useSessionTurnHistory({
     initialBootstrap: seed.bootstrap,
+    resumeLoadedWindow: seed.history?.phase === "ready",
     apiPort: 0, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, getCurrentTimeline: getCurrentTurnTimeline,
     reloadNonce: state.sessionHistoryReloadNonce, setState,

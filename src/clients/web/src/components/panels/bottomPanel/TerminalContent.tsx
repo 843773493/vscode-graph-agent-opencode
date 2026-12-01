@@ -1,15 +1,16 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import type { PanelToolbarControl, RenderPanelToolbar } from "./PanelToolbar";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import type { WorkspaceResourcesController } from "../../../hooks/workspace/useWorkspaceResources";
 import type { ResourceAction, ResourceThreadRef, WorkspaceResourceDTO } from "../../../api/workspaceResources";
-import { TerminalOutput, TerminalThemeContext } from "./TerminalOutput";
+import { TerminalOutput } from "./TerminalOutput";
 import { buildGatewayAttachUrl } from "../../../utils/attachUrls";
 import { errorMessage } from "../../../utils/errorMessage";
 import { statusLabel, stripTerminalNamePrefix } from "../../../state/display/resourceDisplay";
 import { formatLocalTime } from "../../../utils/format";
 import { useTerminalFrameObservation } from "../../../hooks/workspace/useTerminalFrameObservation";
+import { useResourceAppearance } from "../../../hooks/workspace/useResourceAppearance";
 
 /** 终端 iframe 等待就绪的上限；超过即视为无响应，必须给用户明确的兜底说明与重试入口。 */
 export const TERMINAL_FRAME_READY_TIMEOUT_MS = 15_000;
@@ -48,7 +49,7 @@ export function TerminalContent({
   const [frameReloadToken, setFrameReloadToken] = useState(0);
   const resizingRef = useRef(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const terminalTheme = useContext(TerminalThemeContext);
+  const frameTimer = useRef<number>();
   const selectedEntry = useMemo(
     () => selectedTerminalId === null ? entries[0] ?? null : entries.find(
       (entry) => entry.resource_id === selectedTerminalId,
@@ -102,28 +103,15 @@ export function TerminalContent({
       return;
     }
     setFrameStatus("loading");
-    const timerId = window.setTimeout(() => {
+    const timerId = frameTimer.current = window.setTimeout(() => {
       setFrameStatus((current) => (current === "loading" ? "stalled" : current));
     }, TERMINAL_FRAME_READY_TIMEOUT_MS);
-    const terminalId = new URL(frameUrl).searchParams.get("terminalId");
-    const receiveReady = (event: MessageEvent<unknown>) => {
-      const source = frameRef.current?.contentWindow;
-      if (!source || event.origin !== window.location.origin || event.source !== source
-        || !event.data || typeof event.data !== "object") return;
-      const message = event.data as { type?: string; terminalId?: string };
-      if (message.type !== "boxteam.terminal.ready" || message.terminalId !== terminalId) return;
-      window.clearTimeout(timerId);
-      setFrameStatus("ready");
-    };
-    window.addEventListener("message", receiveReady);
-    return () => { window.clearTimeout(timerId); window.removeEventListener("message", receiveReady); };
+    return () => window.clearTimeout(timerId);
   }, [frameUrl, frameReloadToken]);
-
-  useEffect(() => {
-    if (frameStatus === "ready") frameRef.current?.contentWindow?.postMessage({
-      type: "boxteam.terminal.theme", terminalId: selectedEntry?.resource_id, theme: terminalTheme,
-    }, window.location.origin);
-  }, [terminalTheme, frameStatus, frameUrl, selectedEntry?.resource_id]);
+  useResourceAppearance(frameRef, frameUrl, "terminal", () => {
+    window.clearTimeout(frameTimer.current);
+    setFrameStatus("ready");
+  }, frameReloadToken);
 
   const controlTerminal = async (resource: WorkspaceResourceDTO | null, action: ResourceAction, thread?: ResourceThreadRef) => {
     if (!resource || !canControlTerminal(resource, action)) return;

@@ -25,7 +25,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--vscode-descriptionForeground);
+  color: var(--bt-text-muted);
   cursor: pointer;
 }
 
@@ -55,7 +55,7 @@
 }
 
 .chat-context-notice button:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+  outline: 1px solid var(--bt-focus-border);
   outline-offset: -1px;
 }
 
@@ -64,18 +64,18 @@
   flex-direction: column;
   min-width: 0;
   overflow-wrap: anywhere;
-  color: var(--vscode-descriptionForeground);
+  color: var(--bt-text-muted);
 }
 
 .chat-context-heading {
-  color: var(--vscode-foreground);
+  color: var(--bt-text-body);
 }
 
 .chat-context-details {
   margin: 0 0 8px 7px;
   padding: 4px 0 6px 12px;
-  border-left: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-  border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  border-left: 1px solid var(--bt-widget-border, var(--bt-panel-border));
+  border-bottom: 1px solid var(--bt-widget-border, var(--bt-panel-border));
   font-size: var(--bt-font-size-small);
 }
 
@@ -164,43 +164,6 @@
 .chat-history-page-footer { padding-bottom: 30px; }
 
 .chat-history-page-progress { position: absolute; z-index: 5; top: 4px; right: 12px; }
-
-.chat-history-page-error {
-  position: absolute; z-index: 5; inset-inline: 12px; top: 4px;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 45%, var(--bt-border));
-  border-radius: 6px;
-  color: var(--bt-status-danger);
-  background: var(--bt-floating-surface);
-  box-shadow: var(--bt-surface-shadow);
-}
-
-.chat-history-page-error-message {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-history-page-header button {
-  border: 1px solid var(--bt-button-border);
-  border-radius: 6px;
-  padding: 5px 10px;
-  background: var(--bt-button-secondary-background);
-  color: var(--bt-button-secondary-foreground);
-  cursor: pointer;
-}
-
-.chat-history-page-header button:disabled {
-  cursor: wait;
-  opacity: 0.7;
-}
 
 .chat-transcript {
   flex: 1 1 auto;
@@ -528,8 +491,8 @@
 }
 
 .chat-message-location mark {
-  color: var(--vscode-editor-findMatchForeground, inherit);
-  background: var(--vscode-editor-findMatchBackground);
+  color: var(--bt-match-foreground, inherit);
+  background: var(--bt-match-background);
 }
 
 .chat-markdown {
@@ -930,9 +893,16 @@
 }
 
 .chat-process-header { display: flex; align-items: center; gap: 4px; }
+:host-context(.boxteam-theme-background) .chat-turn-activity > .chat-process-header {
+  --bt-text-muted: var(--bt-reading-muted);
+  padding-inline: 5px;
+  border-radius: var(--bt-radius-small);
+  background: var(--bt-reading-background);
+  color: var(--bt-reading-foreground);
+}
 .chat-process-notice-link { flex: 0 0 auto; min-width: 22px; height: 22px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--bt-status-danger); cursor: pointer; }
-.chat-process-notice-link:hover { background: var(--vscode-toolbar-hoverBackground); }
-.chat-process-notice-link:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.chat-process-notice-link:hover { background: var(--bt-toolbar-hover-background); }
+.chat-process-notice-link:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
 
 .chat-process-header > .chat-thinking-toggle {
   display: grid;
@@ -987,7 +957,7 @@
 
 .chat-activity-group .chat-thinking-body {
   padding-inline-start: 12px;
-  border-inline-start: 1px solid var(--vscode-tree-indentGuidesStroke);
+  border-inline-start: 1px solid var(--bt-tree-guide);
 }
 
 .chat-process-header > .chat-thinking-toggle:disabled {
@@ -1062,10 +1032,6 @@
   color: var(--bt-text-primary);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--bt-text-primary) 16%, transparent);
   cursor: pointer;
-}
-
-.chat-stream-shell:has(> .chat-jump-to-latest) > .panel-feedback {
-  bottom: 52px;
 }
 
 @media (max-width: 640px) {

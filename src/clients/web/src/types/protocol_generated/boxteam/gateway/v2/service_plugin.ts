@@ -143,12 +143,37 @@ export interface PluginThemeSurface_OrnamentEntry {
   value: string;
 }
 
+export interface PluginThemeButtonTexture {
+  mode: string;
+  path?: string | undefined;
+  slice?: number | undefined;
+}
+
+export interface PluginThemeButtonStyle {
+  border_texture?: PluginThemeButtonTexture | undefined;
+}
+
+export interface PluginThemeButton {
+  default?: PluginThemeButtonStyle | undefined;
+  slots: { [key: string]: PluginThemeButtonStyle };
+}
+
+export interface PluginThemeButton_SlotsEntry {
+  key: string;
+  value: PluginThemeButtonStyle | undefined;
+}
+
+export interface PluginThemeControls {
+  button?: PluginThemeButton | undefined;
+}
+
 export interface PluginThemeContribution {
   id: string;
   name: string;
   colors: { [key: string]: string };
   background?: PluginThemeBackground | undefined;
   surfaces: { [key: string]: PluginThemeSurface };
+  controls?: PluginThemeControls | undefined;
 }
 
 export interface PluginThemeContribution_ColorsEntry {
@@ -1313,8 +1338,208 @@ export const PluginThemeSurface_OrnamentEntry: MessageFns<PluginThemeSurface_Orn
   },
 };
 
+function createBasePluginThemeButtonTexture(): PluginThemeButtonTexture {
+  return { mode: "", path: undefined, slice: undefined };
+}
+
+export const PluginThemeButtonTexture: MessageFns<PluginThemeButtonTexture> = {
+  fromJSON(object: any): PluginThemeButtonTexture {
+    return {
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      path: isSet(object.path) ? globalThis.String(object.path) : undefined,
+      slice: isSet(object.slice) ? globalThis.Number(object.slice) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeButtonTexture): unknown {
+    const obj: any = {};
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.path !== undefined) {
+      obj.path = message.path;
+    }
+    if (message.slice !== undefined) {
+      obj.slice = Math.round(message.slice);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButtonTexture>, I>>(base?: I): PluginThemeButtonTexture {
+    return PluginThemeButtonTexture.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButtonTexture>, I>>(object: I): PluginThemeButtonTexture {
+    const message = createBasePluginThemeButtonTexture();
+    message.mode = object.mode ?? "";
+    message.path = object.path ?? undefined;
+    message.slice = object.slice ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeButtonStyle(): PluginThemeButtonStyle {
+  return { border_texture: undefined };
+}
+
+export const PluginThemeButtonStyle: MessageFns<PluginThemeButtonStyle> = {
+  fromJSON(object: any): PluginThemeButtonStyle {
+    return {
+      border_texture: isSet(object.border_texture)
+        ? PluginThemeButtonTexture.fromJSON(object.border_texture)
+        : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeButtonStyle): unknown {
+    const obj: any = {};
+    if (message.border_texture !== undefined) {
+      obj.border_texture = PluginThemeButtonTexture.toJSON(message.border_texture);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButtonStyle>, I>>(base?: I): PluginThemeButtonStyle {
+    return PluginThemeButtonStyle.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButtonStyle>, I>>(object: I): PluginThemeButtonStyle {
+    const message = createBasePluginThemeButtonStyle();
+    message.border_texture = (object.border_texture !== undefined && object.border_texture !== null)
+      ? PluginThemeButtonTexture.fromPartial(object.border_texture)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeButton(): PluginThemeButton {
+  return { default: undefined, slots: {} };
+}
+
+export const PluginThemeButton: MessageFns<PluginThemeButton> = {
+  fromJSON(object: any): PluginThemeButton {
+    return {
+      default: isSet(object.default) ? PluginThemeButtonStyle.fromJSON(object.default) : undefined,
+      slots: isObject(object.slots)
+        ? (globalThis.Object.entries(object.slots) as [string, any][]).reduce(
+          (acc: { [key: string]: PluginThemeButtonStyle }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: PluginThemeButtonStyle.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PluginThemeButton): unknown {
+    const obj: any = {};
+    if (message.default !== undefined) {
+      obj.default = PluginThemeButtonStyle.toJSON(message.default);
+    }
+    if (message.slots) {
+      const entries = globalThis.Object.entries(message.slots) as [string, PluginThemeButtonStyle][];
+      if (entries.length > 0) {
+        obj.slots = {};
+        entries.forEach(([k, v]) => {
+          obj.slots[k] = PluginThemeButtonStyle.toJSON(v);
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButton>, I>>(base?: I): PluginThemeButton {
+    return PluginThemeButton.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButton>, I>>(object: I): PluginThemeButton {
+    const message = createBasePluginThemeButton();
+    message.default = (object.default !== undefined && object.default !== null)
+      ? PluginThemeButtonStyle.fromPartial(object.default)
+      : undefined;
+    message.slots = (globalThis.Object.entries(object.slots ?? {}) as [string, PluginThemeButtonStyle][]).reduce(
+      (acc: { [key: string]: PluginThemeButtonStyle }, [key, value]: [string, PluginThemeButtonStyle]) => {
+        if (value !== undefined) {
+          acc[key] = PluginThemeButtonStyle.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePluginThemeButton_SlotsEntry(): PluginThemeButton_SlotsEntry {
+  return { key: "", value: undefined };
+}
+
+export const PluginThemeButton_SlotsEntry: MessageFns<PluginThemeButton_SlotsEntry> = {
+  fromJSON(object: any): PluginThemeButton_SlotsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? PluginThemeButtonStyle.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeButton_SlotsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = PluginThemeButtonStyle.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButton_SlotsEntry>, I>>(base?: I): PluginThemeButton_SlotsEntry {
+    return PluginThemeButton_SlotsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButton_SlotsEntry>, I>>(object: I): PluginThemeButton_SlotsEntry {
+    const message = createBasePluginThemeButton_SlotsEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? PluginThemeButtonStyle.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeControls(): PluginThemeControls {
+  return { button: undefined };
+}
+
+export const PluginThemeControls: MessageFns<PluginThemeControls> = {
+  fromJSON(object: any): PluginThemeControls {
+    return { button: isSet(object.button) ? PluginThemeButton.fromJSON(object.button) : undefined };
+  },
+
+  toJSON(message: PluginThemeControls): unknown {
+    const obj: any = {};
+    if (message.button !== undefined) {
+      obj.button = PluginThemeButton.toJSON(message.button);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeControls>, I>>(base?: I): PluginThemeControls {
+    return PluginThemeControls.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeControls>, I>>(object: I): PluginThemeControls {
+    const message = createBasePluginThemeControls();
+    message.button = (object.button !== undefined && object.button !== null)
+      ? PluginThemeButton.fromPartial(object.button)
+      : undefined;
+    return message;
+  },
+};
+
 function createBasePluginThemeContribution(): PluginThemeContribution {
-  return { id: "", name: "", colors: {}, background: undefined, surfaces: {} };
+  return { id: "", name: "", colors: {}, background: undefined, surfaces: {}, controls: undefined };
 }
 
 export const PluginThemeContribution: MessageFns<PluginThemeContribution> = {
@@ -1351,6 +1576,7 @@ export const PluginThemeContribution: MessageFns<PluginThemeContribution> = {
           {},
         )
         : {},
+      controls: isSet(object.controls) ? PluginThemeControls.fromJSON(object.controls) : undefined,
     };
   },
 
@@ -1383,6 +1609,9 @@ export const PluginThemeContribution: MessageFns<PluginThemeContribution> = {
         });
       }
     }
+    if (message.controls !== undefined) {
+      obj.controls = PluginThemeControls.toJSON(message.controls);
+    }
     return obj;
   },
 
@@ -1414,6 +1643,9 @@ export const PluginThemeContribution: MessageFns<PluginThemeContribution> = {
       },
       {},
     );
+    message.controls = (object.controls !== undefined && object.controls !== null)
+      ? PluginThemeControls.fromPartial(object.controls)
+      : undefined;
     return message;
   },
 };
