@@ -193,5 +193,12 @@ async function worker(phase, root, runRoot) {
 if (process.argv[2] === "--worker") {
   await worker(...process.argv.slice(3));
 } else {
-  await prepareWindowsUpdate(process.argv[2]);
+  try {
+    await prepareWindowsUpdate(process.argv[2]);
+  } catch (error) {
+    const launcher = path.resolve(process.execPath, "../../../BoxTeam.exe");
+    const detail = error instanceof Error ? error.message : String(error);
+    await once(spawn(launcher, ["--update-error", detail], { windowsHide: true, stdio: "ignore" }), "exit");
+    throw error;
+  }
 }

@@ -123,6 +123,11 @@ static int fail_with_message(const wchar_t *message) {
     return 1;
 }
 
+static int show_update_error(const wchar_t *message) {
+    MessageBoxW(NULL, message, L"BoxTeam 更新失败", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    return 1;
+}
+
 /* 安装器通过交互桌面的 Shell 启动应用，不继承安装器的管理员令牌。 */
 static int launch_from_desktop_shell(const wchar_t *executable, const wchar_t *argument) {
     IShellWindows *windows = NULL;
@@ -251,7 +256,7 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
     PWSTR program_files = NULL;
     wchar_t expected[32768], node[32768], script[32768], command[32768] = L"";
     if (FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, 0, NULL, &program_files))) {
-        return fail_with_message(L"cannot resolve the protected Program Files directory");
+        return show_update_error(L"无法定位受保护的 Windows 程序目录。");
     }
     const BOOL located = join_path(expected, _countof(expected), program_files, L"BoxTeam");
     CoTaskMemFree(program_files);
@@ -259,7 +264,7 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
         !join_path(node, _countof(node), root, L"runtime\\node\\node.exe") ||
         !join_path(script, _countof(script), root, L"launcher\\windows-apply-update.mjs") ||
         !direct_program_path(node) || !direct_program_path(script)) {
-        return fail_with_message(L"online repair requires the protected BoxTeam system installation");
+        return show_update_error(L"在线更新需要安装在受保护的系统目录中。");
     }
     wchar_t system_directory[MAX_PATH];
     if (!GetSystemDirectoryW(system_directory, _countof(system_directory))) return 1;
@@ -284,7 +289,7 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION spawned;
     if (!CreateProcessW(node, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &startup, &spawned)) {
-        return fail_with_message(L"cannot start signed component validation");
+        return show_update_error(L"无法启动更新签名与组件校验。");
     }
     CloseHandle(spawned.hThread);
     CloseHandle(spawned.hProcess);
@@ -299,6 +304,10 @@ int wmain(int argument_count, wchar_t **arguments) {
     }
     if (argument_count == 4 && wcscmp(arguments[1], L"--installer-launch") == 0) {
         return launch_from_desktop_shell(arguments[2], arguments[3]);
+    }
+    if (argument_count == 3 && wcscmp(arguments[1], L"--update-error") == 0) {
+        show_update_error(arguments[2]);
+        return 0;
     }
     if (argument_count == 3 && wcscmp(arguments[1], L"--request-component-update") == 0) {
         return request_component_update(module_path, arguments[2]);

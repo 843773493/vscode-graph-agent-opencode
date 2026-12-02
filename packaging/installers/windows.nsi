@@ -47,6 +47,7 @@ Var UpdateHome
 Var UpdateAccepted
 Var TrialStarted
 Var RollingBack
+Var UpdateFailure
 !endif
 
 ; 只替换这些程序资产；Home、工作区和安装目录中的其它文件均不参与。
@@ -80,7 +81,20 @@ FunctionEnd
 !macro Fail PREFIX MESSAGE
   Push "${MESSAGE}"
   Call ${PREFIX}LogMessage
-  MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log" /SD IDOK
+  !if "${PREFIX}" == ""
+    !ifdef ONLINE_UPDATE
+      ${If} $UpdateAccepted == 1
+      ${AndIf} $RollingBack != 1
+        StrCpy $UpdateFailure "${MESSAGE}"
+      ${Else}
+        MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log"
+      ${EndIf}
+    !else
+      MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log" /SD IDOK
+    !endif
+  !else
+    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log" /SD IDOK
+  !endif
   Abort
 !macroend
 
@@ -389,6 +403,11 @@ FunctionEnd
 
 Function .onInstFailed
   Call RollbackInstallation
+  !ifdef ONLINE_UPDATE
+    ${If} $UpdateFailure != ""
+      MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\r$\n安装日志：$TEMP\BoxTeam-install.log"
+    ${EndIf}
+  !endif
 FunctionEnd
 
 Function StartApplication
@@ -550,7 +569,15 @@ Section "BoxTeam" MainSection
   RMDir "$Backup"
   RMDir /r "$Incoming"
   ${If} $RemovalFailed == 1
-    MessageBox MB_ICONEXCLAMATION|MB_OK "新版已安装，旧程序清理未完成：$Backup。用户数据未删除。" /SD IDOK
+    !ifdef ONLINE_UPDATE
+      MessageBox MB_ICONEXCLAMATION|MB_OK "已更新到 BoxTeam ${VERSION}，旧程序清理未完成：$Backup。"
+    !else
+      MessageBox MB_ICONEXCLAMATION|MB_OK "新版已安装，旧程序清理未完成：$Backup。用户数据未删除。" /SD IDOK
+    !endif
+  !ifdef ONLINE_UPDATE
+  ${Else}
+    MessageBox MB_ICONINFORMATION|MB_OK "已更新到 BoxTeam ${VERSION}。"
+  !endif
   ${EndIf}
 SectionEnd
 
