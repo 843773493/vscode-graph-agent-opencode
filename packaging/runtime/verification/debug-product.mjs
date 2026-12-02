@@ -6,8 +6,8 @@ import { setDeveloperPluginBinding } from "./plugin-config.mjs";
 
 function assertTargetNode(pid, executable) {
   const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-  const script = `$p=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if(!$p -or $p.ExecutablePath -ne '${executable.replaceAll("'", "''")}'){exit 7}; Write-Output $p.ExecutablePath`;
-  const result = spawnSync(powershell, ["-NoProfile", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+  const script = `$ErrorActionPreference='Stop'; [System.Diagnostics.Process]::GetProcessById(${pid}).MainModule.FileName`;
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
     encoding: "utf8", stdio: "pipe", timeout: 10_000,
   });
   if (result.error) throw result.error;
