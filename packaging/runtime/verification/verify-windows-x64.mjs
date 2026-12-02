@@ -144,7 +144,8 @@ async function waitForGatewayStopped({
     } catch (error) {
       if (controller.signal.aborted) {
         lastCause = controller.signal.reason;
-      } else if (phase === "fetch" && hasErrorCode(error, "ECONNREFUSED")) {
+      } else if (phase === "fetch" &&
+        (hasErrorCode(error, "ECONNREFUSED") || hasErrorCode(error, "ConnectionRefused"))) {
         if (performance.now() < deadline) return;
         lastCause = error;
       } else if (hasRetryableError(error)) {
@@ -301,6 +302,9 @@ async function main() {
       `windows-x64 验证器不支持当前平台: ${process.platform}-${process.arch}`,
     );
   }
+  // 安装验收只连接本机 Gateway，保留系统代理用于安装依赖。
+  process.env.NO_PROXY = [process.env.NO_PROXY ?? process.env.no_proxy, "127.0.0.1", "localhost"]
+    .filter(Boolean).join(",");
   const mainTarball = requiredTarball(`boxteam-${BOXTEAM_VERSION}`);
   const runtimeTarball = requiredTarball(
     `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`,
