@@ -40,6 +40,8 @@ bun run worktree create experiment HEAD <task_name> --no-setup
 bun run worktree setup dev --scopes=python,root
 # 整批已提交改动按提交同步，快进 dev HEAD，不带入根目录后续草稿
 bun run worktree sync dev --ref HEAD
+# 固定 release 已存在时，在原路径快进到明确候选
+bun run worktree sync release --ref <candidate-sha>
 # 未提交的完整业务切片才指定文件；大清单使用 JSON 字符串数组
 bun run worktree sync dev app/example.py tests/unit/test_example.py
 bun run worktree sync dev --files-from /absolute/selected-files.json
@@ -49,7 +51,9 @@ bun run worktree artifact <task_name>
 bun run worktree archive dev <task_name> --checked-references
 ```
 
-`sync --ref` 在主 worktree 解析并冻结提交，不读取主树暂存或未提交内容；只允许快进，分叉、目标存在暂存改动或未完成的 merge/rebase/cherry-pick/revert 时，在写入前拒绝。它能接管有原同步记录且内容吻合的旧文件同步状态，使目标分支、index 和已同步源码归于同一提交；目标未涉及的独有编辑、本地配置与 Home 保留。release 不接收此开发同步。
+`sync --ref` 在主 worktree 解析并冻结提交，不读取主树暂存或未提交内容；只允许快进，分叉、目标存在暂存改动或未完成的 merge/rebase/cherry-pick/revert 时，在写入前拒绝。dev 与实验 checkout 可接管有原同步记录且内容吻合的旧文件同步状态；目标未涉及的独有编辑、本地配置与 Home 保留。
+
+固定 release 只接受 `sync --ref`。命令核验干净源码、detached HEAD 和子模块，在原路径快进，并按候选提交初始化或更新子模块。父树和子模块均核验成功后才登记发布候选 SHA。本地产物保留，移除或替换已存在的子模块路径需要单独处理原目录。子模块更新失败时，解决 Git 报错后可用同一候选重试；登记完成前发布检查会拒绝这个工作树。
 
 文件切片的路径相对主 worktree，支持新增、删除、二进制及普通文件模式；不接受目录、符号链接或未跟踪的忽略文件。未提交改动只从共享主 worktree 读取。`--files-from` 接受 JSON 字符串数组，与位置文件参数及 `--ref` 互斥；Git 路径清单在内部通过 NUL stdin 批量传递，不放入超长命令参数。同步回执只返回模式、来源／目标提交、选中文件数和是否变化，不输出全部路径或补丁，保持 CLI JSON 完整且有界；`file_count` 包括选中但内容已一致的文件，`changed` 表示工作文件或目标 HEAD 是否变化。
 
@@ -65,7 +69,7 @@ bun run worktree archive dev <task_name> --checked-references
 | 分配临时产物 | 遵循现有 `out/tests/temp/YYYY/MM/DD/<task_name>/{workspace,artifacts}/`；不另建第二套测试输出根 |
 | 查看与回收 | 列出 Git 注册、脏状态、systemd unit 名与运行记录路径；归档要求调用者核对进程和其他任务引用，活动 manager/launcher 和 Linux systemd unit 拒绝归档，查询失败也拒绝；Git move 保留所有提交、暂存、未提交及忽略数据，不删除分支或 Home |
 
-同步必须包含生产代码、声明、生成结果与测试所需的完整切片，不能只拷测试文件。整批提交优先用 `--ref`；同步前检查目标已有改动，重叠修改和基础不兼容时先报告冲突，不强制覆盖。文件切片模式在目标私有 Git 目录保存 blob 基线；提交接管成功后清除这批基线，实际提交以 Git HEAD 为准，不重复持久化。源暂存区不参与写入，文件模式也保留目标无关暂存；暂存改名的原路径和新路径都受保护。提交模式只在目标无暂存时更新其 index 并沿 Git 快进分支，不切分支、stash 或 reset。应用前检查完整补丁并复核源/目标快照；池内创建、同步、归档互斥，锁不覆盖日常编辑，因此 Agent 仍须协调同步期间的同文件写入。子模块版本变化须单独处理，不能当普通文件补丁写入；未变化的子模块保留原状。归档记录放 Git 私有目录，不另建业务数据库；含已初始化子模块的 Git worktree 可能被 Git 拒绝移动，错误直接保留，不能强制删除。
+同步必须包含生产代码、声明、生成结果与测试所需的完整切片，不能只拷测试文件。整批提交优先用 `--ref`；同步前检查目标已有改动，重叠修改和基础不兼容时先报告冲突，不强制覆盖。文件切片模式在目标私有 Git 目录保存 blob 基线；提交接管成功后清除这批基线，实际提交以 Git HEAD 为准，不重复持久化。源暂存区不参与写入，文件模式也保留目标无关暂存；暂存改名的原路径和新路径都受保护。提交模式只在目标无暂存时更新其 index 并沿 Git 快进分支，不切分支、stash 或 reset。应用前检查完整补丁并复核源/目标快照；池内创建、同步、归档互斥，锁不覆盖日常编辑，因此 Agent 仍须协调同步期间的同文件写入。dev 与实验 checkout 的子模块版本变化须单独处理，不能当普通文件补丁写入。归档记录放 Git 私有目录，不另建业务数据库；含已初始化子模块的 Git worktree 可能被 Git 拒绝移动，错误直接保留，不能强制删除。
 
 依赖下载缓存可共享，各 checkout 的项目依赖解析、`.venv`、前端构建输出和生成文件保持本地归属，不通过复制依赖目录或跨树软链接造成源码混用。
 

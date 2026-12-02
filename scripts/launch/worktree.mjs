@@ -14,7 +14,7 @@ export async function main(args = process.argv.slice(2), cwd = process.cwd()) {
   if (!command || command === "help") return { usage: [
     "create dev|release <base-ref> [--no-setup] [--scopes=python,root,web,workbench]",
     "create experiment <base-ref> <task> [--no-setup]", "setup <dev|path> [--scopes=...]",
-    "sync <dev|path> --ref <ref>", "sync <dev|path> <file...>", "sync <dev|path> --files-from <json-file>",
+    "sync <dev|release|path> --ref <ref>", "sync <dev|path> <file...>", "sync <dev|path> --files-from <json-file>",
     "list", "artifact <task>", "archive <dev|release|path> <task> --checked-references",
   ] };
   const options = { create: ["no-setup", "scopes"], setup: ["scopes"], sync: ["ref", "files-from"],

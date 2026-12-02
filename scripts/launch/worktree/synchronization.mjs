@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { assertNoLinkedParents, atomicJson, commitFor, git, gitText, metadataPath, relativeFile } from "./repository.mjs";
+import { assertCleanCheckout } from "./configuration.mjs";
 
 function privateIndex(checkout, action) {
   const index = path.join(gitText(checkout, ["rev-parse", "--absolute-git-dir"]), `boxteam-index-${randomUUID()}`);
@@ -59,9 +60,10 @@ function hasStaging(checkout, selected) {
 }
 
 export function synchronize(context, target, metadata, inputFiles, { ref } = {}) {
-  if (metadata.role === "release") throw new Error("release 不接收开发同步；请从明确提交创建发布 checkout");
-  if (metadata.sync_source && metadata.sync_source !== context.root) throw new Error("同步来源与已有记录不一致");
   const committed = ref !== undefined;
+  const release = metadata.role === "release";
+  if (release && !committed) throw new Error("release 不接收文件同步；请使用 sync release --ref <提交>");
+  if (metadata.sync_source && metadata.sync_source !== context.root) throw new Error("同步来源与已有记录不一致");
   const sourceHead = committed ? commitFor(context.root, ref) : gitText(context.root, ["rev-parse", "HEAD"]);
   const targetHead = gitText(target, ["rev-parse", "HEAD"]);
   const sourceBase = entries(context.root, sourceHead);
@@ -81,6 +83,28 @@ export function synchronize(context, target, metadata, inputFiles, { ref } = {})
   } else {
     files = [...new Set(inputFiles)];
     if (!files.length) throw new Error("sync 必须指定 --ref 或完整切片的文件");
+  }
+  if (release) {
+    if (git(target, ["symbolic-ref", "-q", "HEAD"], { allowFailure: true }).status !== 1) throw new Error("release 必须为 detached HEAD");
+    const pendingSubmodules = targetHead === sourceHead && metadata.base_commit !== sourceHead;
+    assertCleanCheckout(target, { pendingSubmodules });
+    if (files.some(file => targetBase.get(file)?.mode === "160000" && sourceBase.get(file)?.mode !== "160000")) {
+      throw new Error("release 所选提交移除或替换了子模块路径，请单独处理原目录");
+    }
+    const changed = targetHead !== sourceHead || metadata.base_commit !== sourceHead;
+    // 干净的发布 checkout 直接走 Git 快进，同时保护可能与新源码重名的忽略文件。
+    if (targetHead !== sourceHead) {
+      git(target, ["-c", "merge.autoStash=false", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-overwrite-ignore", sourceHead]);
+    }
+    if (pendingSubmodules || files.some(file => sourceBase.get(file)?.mode === "160000")) {
+      git(target, ["submodule", "update", "--init", "--recursive", "--checkout"]);
+      assertCleanCheckout(target);
+    }
+    if (changed) {
+      if (gitText(target, ["rev-parse", "HEAD"]) !== sourceHead) throw new Error("release HEAD 与本次候选不一致，未更新候选记录");
+      atomicJson(metadataPath(target), { ...metadata, base_commit: sourceHead });
+    }
+    return { target, mode: "commit", source_commit: sourceHead, target_commit: sourceHead, file_count: files.length, changed };
   }
   for (const file of files) relativeFile(file);
   const stagedScope = committed ? null : new Set(files);

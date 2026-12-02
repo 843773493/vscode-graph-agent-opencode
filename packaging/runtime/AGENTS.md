@@ -158,4 +158,4 @@ Terminal／Browser attach 页面及其明确使用的 xterm／codicon 静态文�
 
 公共日志与生成协议由正常安装的 SDK 提供，不再复制旧公共入口。应用 Node 清单携带 `vendor/sdk/<sha256>/` 归档，Python 发行依赖安装锁定 wheel；先核对当前 SDK 来源，再按标准锁安装依赖，最后执行应用合同门。
 
-产品入口统一为 `bun run package:runtime [--platform linux-x64|windows-x64]`；Windows 桌面入口 `bun run package:desktop` 复用同一 runtime 构建与验收。各 builder / verifier 显式接收 `--output-root`，不再从不同默认目录取产物。便携版从已有 runtime manifest 只调整 distribution，复制已有许可证；组装与安装器细节归 `windows/`。
+后台入口为 `bun run package:runtime [--platform linux-x64|windows-x64]`，构建后验收。Windows 桌面入口 `bun run package:desktop` 复用同一 runtime 构建；使用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 独立验收原产物。便携版从已有 runtime manifest 只调整 distribution，复制已有许可证；组装与安装器细节归 `windows/`。

@@ -33,6 +33,7 @@ class BrowserRequestError(ResourceRequestError):
         self.path = path
         self.status = status
         self.payload = payload
+        self.operation_confirmed = False
         if method == "POST" and path == "/api/browsers" and isinstance(payload, dict):
             self.creation_receipt = payload.get("creation_receipt")
         self.code = payload.get("code") if isinstance(payload, dict) else None

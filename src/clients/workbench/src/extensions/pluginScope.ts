@@ -182,16 +182,28 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
       if (failure !== undefined) notifications.error(failure instanceof Error ? failure : errorMessage(failure));
     });
     actions.push(item);
+    return item;
   };
   const themes = plugin.contributes?.themes ?? [];
-  for (const { theme } of state.themes(manifest.package_id, plugin.id).filter(item => themes.some(theme => theme.id === item.theme.id))) {
+  const multipleThemes = themes.length > 1;
+  const availableThemes = state.themes(manifest.package_id, plugin.id).filter(item => themes.some(theme => theme.id === item.theme.id));
+  const current = availableThemes.length ? state.theme : null;
+  let themeActive = false;
+  for (const { theme } of availableThemes) {
     const selection = { gateway_id: target.gateway_id, package_id: manifest.package_id,
       plugin_id: plugin.id, theme_id: theme.id };
-    const current = state.theme;
-    const selected = current && themeSelectionKeys.every(key => current[key] === selection[key]);
-    action(`plugin.theme.${theme.id}`, selected ? t('appearance.disablePluginTheme') : t('appearance.applyPluginTheme', theme.name),
-      () => selectPluginTheme(state.configuration, selected ? null : selection), false);
+    const selected = Boolean(current && themeSelectionKeys.every(key => current[key] === selection[key]));
+    themeActive ||= selected;
+    if (multipleThemes) {
+      action(`plugin.theme.select.${theme.id}`, theme.name,
+        () => selectPluginTheme(state.configuration, selection, Boolean(theme.background)), false).checked = selected;
+    } else {
+      action(`plugin.theme.${theme.id}`, selected ? t('appearance.disablePluginTheme') : t('appearance.applyPluginTheme', theme.name),
+        () => selectPluginTheme(state.configuration, selected ? null : selection), false);
+    }
   }
+  if (multipleThemes && themeActive) action('plugin.theme.disable', t('appearance.disablePluginTheme'),
+    () => selectPluginTheme(state.configuration, null), false);
   const configure = (enabled: boolean | null | 'preserve', parameters = false, secret?: ReturnType<typeof writeOnlyFields>[number]) =>
     manageConfig(scope, target, workspace, quickInput, notifications, value, enabled, parameters, secret, lifecycle.check, lifecycle.token, lifecycle.signal);
   // 纯声明主题只使用 profile 选择；已有范围绑定仍可由原配置入口解除。

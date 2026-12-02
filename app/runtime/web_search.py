@@ -10,6 +10,10 @@ import httpx
 from app.runtime.network_proxy import ProxyRoutes
 
 
+class WebSearchError(RuntimeError):
+    """搜索服务未能返回结果。"""
+
+
 class _SearchHTTPClient(httpx.Client):
     @property
     def client(self) -> _SearchHTTPClient:
@@ -28,6 +32,7 @@ def search_web(
     from ddgs.ddgs import DDGS
     from ddgs.engines import ENGINES
     from ddgs.engines.duckduckgo import Duckduckgo
+    from ddgs.exceptions import DDGSException
 
     # TODO: ddgs 9.14.4 只有单代理参数且会读取全局环境；SDK 提供实例 client factory 后改用公开注入点。
     # 原引擎只依赖 request 的 status_code/content/text 和 client.set_cookies；HTTPX 保留这些真实接口。
@@ -54,9 +59,12 @@ def search_web(
                     self.results = []
 
             search._engines_cache[engine_type] = BoundEngine(client)
-        results = (search.text if search_type == "text" else search.news)(
-            query, region=region, safesearch=safesearch, timelimit=time_range, max_results=max_results,
-        )
+        try:
+            results = (search.text if search_type == "text" else search.news)(
+                query, region=region, safesearch=safesearch, timelimit=time_range, max_results=max_results,
+            )
+        except DDGSException as error:
+            raise WebSearchError(str(error)) from error
     return [{"title": result["title"], "url": result["href" if search_type == "text" else "url"],
              "snippet": result["body"],
              **({"date": result["date"], "source": result["source"]} if search_type == "news" else {})}

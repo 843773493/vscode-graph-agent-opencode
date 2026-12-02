@@ -30,7 +30,7 @@ verification/
 
 # 规范
 
-- 产品入口负责按本机平台先构建、再调用本目录对应的 verifier；Windows desktop 也复用同一个 verifier。构建与验收传入同一 `--output-root`，不另建桌面专用后台验收。
+- `package:runtime` 按本机平台构建并调用本目录对应的 verifier。Windows 桌面产物通过 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 独立执行同一个 verifier。桌面 `Setup.exe` 安装及启动检查使用成品，在隔离 Windows 环境执行。
 - 两个平台共用 Gateway 就绪探针，平台特有的安装、Launcher 关闭和产品验收仍归各自 verifier。
 - Windows npm／便携版共用原安装验收步骤；业务和 Launcher 清理同时失败时按顺序保留两个原始错误，不能由清理异常覆盖业务失败。
 - 测试运行文件写入 `out/tests/packaging/runtime/verification/<测试名>/workspace/` 镜像目录。

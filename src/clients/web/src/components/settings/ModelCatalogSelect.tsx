@@ -91,14 +91,16 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
       </button>
     </div>
     <AnchoredOverlay open={open} anchorRef={anchor} manageFocus initialFocus={-1} offset={2} onClose={() => setQuery(null)}>
-      <div className="configuration-catalog-popup">
-        <div ref={list} id={id} role="listbox" aria-label={label} className="configuration-catalog-results">
+      <div className="configuration-catalog-popup" onMouseDown={event => event.preventDefault()}>
+        <div ref={list} id={id} role="listbox" aria-label={label} className="configuration-catalog-results" data-kind={kind}>
           {items.map((item, index) => <div key={item.id}>
             {kind === 'provider' && !query && (index === 0 || Boolean(item.endpoint) !== Boolean(items[index - 1].endpoint))
               ? <div className="configuration-catalog-group" role="presentation">{t(item.endpoint ? 'configuration.catalog.templatesGroup' : 'configuration.catalog.otherGroup')}</div> : null}
             <button type="button" tabIndex={-1} role="option" id={`${id}-${index}`} aria-selected={active === index}
-              title={item.detail} onMouseDown={event => event.preventDefault()} onMouseMove={() => setActive(index)} onClick={() => select(item)}>
-              <span>{item.label}</span>{item.detail ? <small>{item.detail}</small> : null}
+              title={item.detail} onMouseMove={() => setActive(index)} onClick={() => select(item)}>
+              <span className="configuration-catalog-option-label">
+                <span>{item.label}</span>{item.detail ? <small>{item.detail}</small> : null}
+              </span>
             </button>
           </div>)}
           {!choices && !error ? <p role="status">{t('configuration.catalog.loading')}</p>

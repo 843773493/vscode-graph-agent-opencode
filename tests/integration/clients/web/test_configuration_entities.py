@@ -28,6 +28,7 @@ def entity_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     prepared = os.getenv("BOXTEAM_ENTITIES_WEB_ASSETS")
     assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 
 @pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])

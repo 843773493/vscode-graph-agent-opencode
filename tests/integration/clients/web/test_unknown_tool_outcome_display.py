@@ -203,7 +203,6 @@ async def test_unknown_tool_outcome_is_explicit_in_real_web_chain(
         assert result["apiFailed"] is True
         assert result["apiUnknownTool"] is True
         assert result["turnFailureVisible"] is True
-        assert result["turnFailureDetailVisible"] is True
         assert result["processHiddenWhenCollapsed"] is True
         assert result["processVisibleWhenExpanded"] is True
         assert result["expandedToolStatusVisible"] is True

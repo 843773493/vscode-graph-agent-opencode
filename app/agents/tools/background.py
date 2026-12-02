@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 
 from app.abstractions.background_mailbox import BackgroundMailboxProtocol
 from app.agents.tool_invocation_context import (
@@ -41,7 +41,7 @@ def create_system_time_emitter_tool(
     ) -> dict[str, Any]:
         """按固定间隔向当前 thread 的后台邮箱发送系统时间。"""
         if interval_seconds <= 0 or message_count <= 0:
-            raise ValueError("interval_seconds 和 message_count 必须大于 0")
+            raise ToolException("interval_seconds 和 message_count 必须大于 0")
         task_id = "bgt_" + invocation_context.require_operation_id("background_time_emitter").removeprefix("cop_")
         binding = _thread(invocation_context, session_id)
         handle = await background_task_registry.spawn(

@@ -159,7 +159,7 @@ export class ComposerModelPicker extends Disposable {
           disabled: submitting, filterText: modelPlanSearch(plan),
           group: { title: '', icon: id === request.currentPlanId ? Codicon.check : Codicon.blank },
           hover: {
-            content: () => planHover(anchor!.ownerDocument, plan), expandable: true, tabThroughPanel: true,
+            content: () => planHover(anchor!.ownerDocument, plan), expandable: true, tabThroughPanel: true, showIndicator: false,
             actions: [
               { commandId: 'boxteam.modelPlan.favorite', label: t(favorite ? 'composer.model.unfavorite' : 'composer.model.favorite'),
                 iconClass: ThemeIcon.asClassName(favorite ? Codicon.starFull : Codicon.starEmpty), run: () => changePreference(id, 'favorite') },

@@ -4,7 +4,7 @@
 
 # 可修改内容
 
-plugin.jsonc 的原生颜色 token、主题参数、alpine-lake.webp 背景与五组绿植 PNG 素材。
+plugin.jsonc 的原生颜色 token、主题参数、WebP 背景与五组绿植 PNG 素材。
 
 # 不可修改内容
 
@@ -13,3 +13,4 @@ plugin.jsonc 的原生颜色 token、主题参数、alpine-lake.webp 背景与�
 # 规范
 
 纯声明 ZIP 沿原 Gateway 安装入口发布；更新递增包版本，不修改已安装的不可变版本。
+背景变体由共同打包入口展开为主题声明，共用源清单中的配色、材质和装饰。

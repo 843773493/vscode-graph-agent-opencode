@@ -215,7 +215,7 @@ async def test_tool_error_waits_for_original_result_commit_before_scheduler_fail
         failure_case.model_delta_sink.fail_tool_invocation.assert_awaited_once_with(
             "original-model",
             "original-call",
-            error="工具执行失败: tool=test_tool, call_id=original-call: stage=tool-execution, error=RuntimeError",
+            error="工具执行失败: tool=test_tool, call_id=original-call: stage=tool-execution, error=RuntimeError, reason=target-deleted",
         )
         with pytest.raises(RuntimeError, match="缺少 tool_call_id"):
             tool_invocation_context.require_tool_call_id()
@@ -456,7 +456,7 @@ async def test_transport_timeout_returns_recoverable_tool_result_without_abortin
         "code": "tool_execution_timeout",
         "error": (
             "工具执行超时: tool=test_tool, call_id=call_transport_timeout；"
-            "下游操作结果未确认: stage=tool-timeout, error=TimeoutError, errno=None"
+            "下游操作结果未确认: stage=tool-timeout, error=TimeoutError, errno=None, reason=timed out"
         ),
         "retryable": True,
         "recovery": "check_tool_state_before_retry",

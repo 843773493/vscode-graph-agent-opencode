@@ -69,7 +69,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   draftVersion?: number;
   onInspectModel?: (reference: ConfigurationSelector, signal: AbortSignal) => Promise<ConfigurationOptionsReceipt>;
   isNodeReady: (selector: ConfigurationSelector) => boolean;
-  onPrepareOptions: (selector: ConfigurationSelector, signal: AbortSignal) => Promise<void>;
+  onPrepareOptions: (selector: ConfigurationSelector, signal: AbortSignal, showDefaults: boolean) => Promise<ConfigurationOptionsReceipt | void>;
   catalogTarget?: GatewayWorkspaceRequestTarget; catalogSignal?: AbortSignal;
   onProviderTemplate?: (id: string, choice: CatalogChoice) => void;
 }) {
@@ -84,6 +84,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   const [providerSearch, setProviderSearch] = useState('');
   const [providerListFrom, setProviderListFrom] = useState<string>();
   const [modelAddFor, setModelAddFor] = useState<string>();
+  const modelOverrides = useRef<HTMLDetailsElement>(null);
+  const [openModelOverrides, setOpenModelOverrides] = useState<HTMLDetailsElement | null>(null);
   const [inspected, setInspected] = useState<{ version: number; document: ConfigSourceDocumentDTO; data: ConfigurationOptionsReceipt }>();
   const [preparationError, setPreparationError] = useState<unknown>();
   const prepareOptions = useRef(onPrepareOptions);
@@ -134,14 +136,27 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   const modelId = selectedModelId === undefined ? modelIds[0] : selectedModelId;
   const providerReady = selected !== undefined && isNodeReady({ provider_id: selected.id });
   const modelReady = selected !== undefined && (modelId === undefined || isNodeReady({ provider_id: selected.id, model_id: modelId }));
+  const currentReceipt = inspected && inspected.version === draftVersion && inspected.document === document ? inspected.data : undefined;
+  const inspectedProvider = currentReceipt?.provider_options, inspectedModel = currentReceipt?.model_options;
+  const providerReceipt = inspectedProvider?.provider_id === selected?.id ? inspectedProvider : undefined;
+  const modelReceipt = inspectedModel?.model_ref?.provider_id === selected?.id && inspectedModel?.model_ref?.model_id === modelId
+    ? inspectedModel : undefined;
+  const missingDefaults = openModelOverrides !== null && !modelReceipt;
   useEffect(() => {
     setPreparationError(undefined);
     if (!selected) return;
     const controller = new AbortController();
-    void prepareOptions.current({ provider_id: selected.id, ...(modelId === undefined ? {} : { model_id: modelId }) }, controller.signal)
-      .catch(error => { if (!controller.signal.aborted) setPreparationError(error); });
-    return () => controller.abort();
-  }, [selected?.id, modelId, draftVersion, document, providerReady, modelReady]);
+    const showDefaults = missingDefaults && openModelOverrides === modelOverrides.current;
+    const prepare = () => void prepareOptions.current(
+      { provider_id: selected.id, ...(modelId === undefined ? {} : { model_id: modelId }) }, controller.signal, showDefaults,
+    ).then(data => {
+      if (data && draftVersion !== undefined && !controller.signal.aborted) setInspected({ version: draftVersion, document, data });
+    }, error => { if (!controller.signal.aborted) setPreparationError(error); });
+    // 仅为展示刷新时合并连续输入。写入归属缺失时仍立即准备。
+    const timer = showDefaults && providerReady && modelReady ? setTimeout(prepare, 250) : undefined;
+    if (timer === undefined) prepare();
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [selected?.id, modelId, draftVersion, document, providerReady, modelReady, openModelOverrides, missingDefaults]);
   const modelPath = modelId === undefined ? [] : ['models', modelId];
   const modelTitle = text(selectedValue([...modelPath, 'model']) ?? inherited([...modelPath, 'model'])) || modelId || '';
   useEffect(() => {
@@ -189,19 +204,32 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     const reference = definitionValue(selected?.value, [...prefix, 'config_ref']);
     const profilePath = localProfilePath(reference, document.source_baseline[document.source_key]?.uri);
     const local = profilePath ? definitionObject(definitionValue(draft, [...profilePath, 'settings'])) : {};
-    const currentReceipt = inspected?.version === draftVersion && inspected?.document === document ? inspected.data : undefined;
-    const providerReceipt = currentReceipt?.provider_options, modelReceipt = currentReceipt?.model_options;
-    const receipt = targetModel === undefined ? providerReceipt && providerReceipt.provider_id === selected?.id ? providerReceipt : undefined
-      : modelReceipt?.model_ref && modelReceipt.model_ref.provider_id === selected?.id && modelReceipt.model_ref.model_id === targetModel ? modelReceipt : undefined;
+    const receipt = targetModel === undefined ? providerReceipt : targetModel === modelId ? modelReceipt : undefined;
     const selector = { provider_id: selected!.id, ...(targetModel === undefined ? {} : { model_id: targetModel }) };
     const lower = profilePath ? receipt?.inherited_settings : receipt ? { model_options: receipt.options, network: receipt.network } : undefined;
     return { local, lower, profilePath, receipt, prefix, selector, ready: isNodeReady(selector) };
+  };
+  const modelCapabilityDefault = (key: string) => {
+    const value = definitionValue(modelReceipt?.options, ['api_mode', 'model_info', key]);
+    if (typeof value !== 'boolean' && typeof value !== 'number') return undefined;
+    const origin = modelReceipt?.origins.find(origin => origin.path === `/api_mode/model_info/${key}`);
+    if (!origin) return undefined;
+    const fromService = providerReceipt && modelReceipt?.chain.some(node => node.node_id === providerReceipt.node_id)
+      && providerReceipt.chain.some(node => node.node_id === origin.node_id);
+    const source = origin.definition === 'catalog' ? 'LiteLLM'
+      : t(origin.definition === 'builtin' ? 'configuration.options.builtinDefault'
+        : fromService ? 'configuration.options.serviceDefault' : 'configuration.entities.inherit');
+    return { value, source };
   };
   const optionFields = (targetModel?: string) => <ModelOptionFields
     scope={targetModel === undefined ? 'provider' : 'model'}
     schema={definitionObject(definitionValue(document.json_schema, ['$defs', 'modelOptions']))} disabled={!editable || !onEditOptions || !nodeView(targetModel).ready}
     read={path => definitionValue(nodeView(targetModel).local, ['model_options', ...path])}
     inherited={path => definitionValue(nodeView(targetModel).lower, ['model_options', ...path])}
+    capabilityDefault={targetModel !== undefined ? modelCapabilityDefault : undefined}
+    capabilityFeedback={targetModel !== undefined && missingDefaults
+      ? (preparationError ? <small className="failure-summary" role="alert">{errorSummary(preparationError)}</small>
+        : <small role="status">{t('configuration.inspect.loading')}</small>) : undefined}
     onEdit={(path, value) => onEditOptions?.(nodeView(targetModel).selector, ['model_options', ...path], value)} />;
   const optionField = (label: string, path: string[], targetModel?: string) => {
     const node = nodeView(targetModel), local = definitionValue(node.local, path), lower = definitionValue(node.lower, path);
@@ -307,7 +335,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
         })}
         {!visibleModels.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
       </nav> : <p>{t('configuration.entities.noModels')}</p>}
-      {modelId !== undefined && modelIds.includes(modelId) ? <section key={modelId} data-model-id={modelId} className="configuration-model-detail">
+      {modelId !== undefined && modelIds.includes(modelId) ? <section key={JSON.stringify([selected.id, modelId])} data-model-id={modelId} className="configuration-model-detail">
         <div className="configuration-section-heading">
           <h4 title={modelTitle}>{t('configuration.catalog.selectedModel', modelTitle)}</h4>
           <div className="configuration-model-actions">
@@ -323,7 +351,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
           {field(t('configuration.entities.model'), [...modelPath, 'model'])}
           {field(t('configuration.entities.name'), [...modelPath, 'name'])}
         </div>
-        <details className="configuration-model-overrides"><summary>{t('configuration.entities.modelOverrides')}</summary>
+        <details ref={modelOverrides} className="configuration-model-overrides"
+          onToggle={event => setOpenModelOverrides(event.currentTarget.open ? event.currentTarget : null)}>
+          <summary>{t('configuration.entities.modelOverrides')}</summary>
           <p>{t('configuration.entities.modelDefaultsHint')}</p>
           {optionField(t('configuration.entities.endpoint'), ['model_options', 'endpoint'], modelId)}
           {optionFields(modelId)}

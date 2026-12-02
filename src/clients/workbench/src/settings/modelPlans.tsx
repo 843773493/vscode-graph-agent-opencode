@@ -14,9 +14,12 @@ export function sourcePlanChoices(draft: DefinitionObject | undefined, document:
   const inherited = definitionObject(definitionValue(document.source_inherited, modelPlansPath));
   return [...new Set([...Object.keys(inherited), ...Object.keys(local)])].sort().map(id => ({
     id, local: definitionObject(local[id]), inherited: definitionObject(inherited[id]),
+    own: Object.hasOwn(local, id), inherits: Object.hasOwn(inherited, id),
     name: string(definitionValue(local[id], ['name'])) ?? string(definitionValue(inherited[id], ['name'])) ?? id,
   }));
 }
+
+export const planRemovalLabel = (inherits: boolean) => t(inherits ? 'configuration.plan.restoreInherited' : 'configuration.plan.remove');
 
 export function sourceModelChoices(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
   const path = ['llm', 'providers'];
@@ -40,11 +43,11 @@ const identity = (value: unknown) => {
   return typeof provider_id === 'string' && typeof model_id === 'string' ? modelKey(provider_id, model_id) : undefined;
 };
 
-export function ModelPlanSettings({ document, draft, selectedId, search, error, dirty, onSelect, onEdit, onChoose, onMore, onProviders }: {
+export function ModelPlanSettings({ document, draft, selectedId, search, error, dirty, onSelect, onEdit, onChoose, onRemove, onMore, onProviders }: {
   document: ConfigSourceDocumentDTO; draft?: DefinitionObject; selectedId?: string; search: string; error?: string; dirty: boolean;
   onSelect(id: string): void; onEdit(id: string, field: string, value: unknown): void;
   onChoose: OpenSettingDropdown;
-  onMore(id: string, anchor: HTMLElement): void; onProviders(): void;
+  onRemove(id: string): void; onMore(id: string, anchor: HTMLElement): void; onProviders(): void;
 }) {
   const entries = sourcePlanChoices(draft, document);
   const selected = entries.find(entry => entry.id === selectedId) ?? entries[0];
@@ -85,6 +88,7 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
       choices={available} open={onChoose} onSelect={model => apply(model.reference)} />;
   };
   const primaryLabel = t('configuration.entities.primaryModel');
+  const choosePrimary = t('configuration.plan.choosePrimary');
   const addFallbackLabel = t('configuration.entities.addFallback');
   const restore = (field: string) => selected?.local[field] !== undefined && selected.inherited[field] !== undefined
     ? <button type="button" disabled={!writable} onClick={() => edit(field, undefined)}>{t('configuration.entities.restoreField')}</button> : null;
@@ -99,7 +103,7 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
       (targets?.[direction]?.disabled ? targets?.[0] : targets?.[direction])?.focus();
     });
   };
-  return <section className={`configuration-entity-content configuration-plans${detail ? ' configuration-plans-detail' : ''}`}>
+  return <section className={`configuration-entity-content configuration-plans${selected && detail ? ' configuration-plans-detail' : ''}`}>
     {error ? <p role="alert">{error}</p> : null}
     {dirty || document.status?.restart_required ? <small role="status">{t(dirty ? 'configuration.plan.unsaved' : 'configuration.plan.pending')}</small> : null}
     <div className="configuration-entity-columns">
@@ -116,6 +120,10 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
         </button>
         <div className="configuration-definition-heading">
           <h2 ref={heading} tabIndex={-1}>{selected.name}</h2>
+          {writable && selected.own ? <button type="button" className="configuration-actions-button" aria-label={planRemovalLabel(selected.inherits)}
+            title={planRemovalLabel(selected.inherits)} onClick={() => onRemove(selected.id)}>
+            <span className={`codicon codicon-${selected.inherits ? 'discard' : 'trash'}`} aria-hidden="true" />
+          </button> : null}
           <button type="button" className="configuration-actions-button" aria-label={t('configuration.plan.more')}
             onClick={event => onMore(selected.id, event.currentTarget)}><span className="codicon codicon-ellipsis" aria-hidden="true" /></button>
         </div>
@@ -126,7 +134,7 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
         <div className="configuration-entity-field">
           <span>{primaryLabel}</span>
           <div className="configuration-field-control">
-            {modelDropdown(primaryLabel, labelOf(primary) || '—', primary, fallbacks, reference => edit('primary', reference))}
+            {modelDropdown(primaryLabel, labelOf(primary) ?? choosePrimary, primary, fallbacks, reference => edit('primary', reference))}
             {restore('primary')}
           </div>
         </div>

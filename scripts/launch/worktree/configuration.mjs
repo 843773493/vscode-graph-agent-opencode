@@ -78,9 +78,19 @@ export function setupWorktree(target, scopes, run = spawnSync, { frozen = false 
   return commands;
 }
 
-export function assertCleanCheckout(target) {
-  if (gitText(target, ["status", "--porcelain", "--untracked-files=all"]) !== "") throw new Error(`发布 checkout 存在未提交源码: ${target}`);
-  if (gitText(target, ["submodule", "status", "--recursive"]).split("\n").some((line) => line && /^[+U-]/.test(line))) throw new Error(`发布子模块不匹配或未初始化: ${target}`);
+export function assertCleanCheckout(target, { pendingSubmodules = false } = {}) {
+  const status = ["status", "--porcelain", "--untracked-files=all"];
+  const staged = ["diff", "--cached", "--name-only", "--ignore-submodules=none"];
+  const dirty = pendingSubmodules
+    // 重试只容许子模块 HEAD 尚未对齐，父树和各子模块仍须无真实编辑或暂存。
+    ? gitText(target, [...status, "--ignore-submodules=all"]) || gitText(target, staged)
+      || gitText(target, ["submodule", "--quiet", "foreach", "--recursive",
+        `git ${[...status, "--ignore-submodules=all"].join(" ")} && git ${staged.join(" ")}`])
+    : gitText(target, [...status, "--ignore-submodules=none"]);
+  if (dirty) throw new Error(`发布 checkout 存在未提交源码: ${target}`);
+  if (!pendingSubmodules && gitText(target, ["submodule", "status", "--recursive"]).split("\n").some((line) => line && /^[+U-]/.test(line))) {
+    throw new Error(`发布子模块不匹配或未初始化: ${target}`);
+  }
   const candidates = readdirSync(target).filter((file) => /^\.env(?:\..+)?$/.test(file));
   const configDirectory = path.join(target, "configs");
   if (existsSync(configDirectory)) candidates.push(...readdirSync(configDirectory).filter((file) => file.endsWith("_local.jsonc")).map((file) => `configs/${file}`));

@@ -62,23 +62,28 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
     (context.artifacts_dir / "theme-package-process.json").write_text(json.dumps({"command": command, "exit_code": packed.returncode}))
     assert packed.returncode == 0, f"{packed.stderr}\n{context.artifacts_dir}"
     with ZipFile(archive_path) as archive:
-        expected_files = ["alpine-lake.webp", "plugin.jsonc", "foliage-center.png", "foliage-vine-cap.png",
+        expected_files = ["alpine-lake.webp", "snowy-valley.webp", "plugin.jsonc", "foliage-center.png", "foliage-vine-cap.png",
                           "foliage-vine-body.png", "foliage-corner.png", "foliage-edging.png"]
         assert sorted(archive.namelist()) == sorted(expected_files)
-        for name in archive.namelist():
+        for name in expected_files:
+            if name == "plugin.jsonc":
+                continue
             assert archive.read(name) == (Path.cwd() / "resources/plugins/alpine-lake" / name).read_bytes()
+        packaged_manifest = archive.read("plugin.jsonc")
     updates = []
     for offset in (1, 2):
-        manifest = json.loads((Path.cwd() / "resources/plugins/alpine-lake/plugin.jsonc").read_text())
+        manifest = json.loads(packaged_manifest)
         major, minor, patch = version.split(".")
         manifest["version"] = f"{major}.{minor}.{int(patch) + offset}"
-        theme = manifest["plugins"][0]["contributes"]["themes"][0]
+        themes = manifest["plugins"][0]["contributes"]["themes"]
+        theme = themes[0]
         theme["surfaces"]["composer"]["blur"] = 6
         texture = {"mode": "image", "path": "foliage-corner.png", "slice": 8}
         theme["controls"] = {"button": {"default": {"border_texture": texture}, "slots": {
             "composer.primary_action": {"border_texture": {**texture, "slice": 10}},
         }}}
         if offset == 2:
+            themes[:] = [theme]
             theme["id"] = "replacement"
             theme["name"] = "替代主题"
             theme["controls"]["button"]["slots"]["composer.primary_action"]["border_texture"] = {"mode": "none"}
@@ -106,7 +111,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
             assert image.content == (Path.cwd() / "resources/plugins/alpine-lake/alpine-lake.webp").read_bytes()
             assert image.headers["content-type"] == "image/webp"
             assert client.get(image_path.replace(gateway_id, "other-gateway")).status_code == 409
-            for role, asset in json.loads((Path.cwd() / "resources/plugins/alpine-lake/plugin.jsonc").read_text())["plugins"][0]["contributes"]["themes"][0]["surfaces"]["composer"]["ornament"].items():
+            for role, asset in json.loads(packaged_manifest)["plugins"][0]["contributes"]["themes"][0]["surfaces"]["composer"]["ornament"].items():
                 url = image_path.removesuffix("/background") + "/ornament/" + role
                 response = client.get(url).raise_for_status()
                 assert response.content == (Path.cwd() / "resources/plugins/alpine-lake" / asset).read_bytes()

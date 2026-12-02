@@ -221,6 +221,7 @@ class ConfigSourceEditMixin:
             for prefix, definitions in (
                 (("agents",), cast(dict[str, object], workspace.get("agents", {}))),
                 (("llm", "providers"), cast(dict[str, object], llm.get("providers", {}))),
+                (("llm", "model_plans"), cast(dict[str, object], llm.get("model_plans", {}))),
             ):
                 for identity in definitions:
                     path = (*prefix, identity)

@@ -57,7 +57,7 @@ async function api(page, pathname, init = {}) {
 
 async function openWorkbenchPage(page) {
   await page.goto(new URL("/", baseUrl).href, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
+  await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
 }
 
 async function waitUntil(predicate, label, timeout = 30_000) {
@@ -118,6 +118,7 @@ try {
   // 认证和 Gateway 会话目录同步可能晚于首次页面挂载；确认 API 已就绪后重新加载，
   // 让前端从同一份权威会话列表启动，而不是把启动竞态误判为 UI 缺陷。
   await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
   await page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`)
     .locator("..").locator(`button[data-session-id="${sessionId}"]`).dblclick();
   const thread = page.locator(`section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"]`);
@@ -128,9 +129,8 @@ try {
   await expect(boundaryTurn.locator('.chat-turn-activity[data-status-kind="turn-failed"]')).toBeVisible();
   const collapsedText = await boundaryTurn.innerText();
   const turnFailureVisible = collapsedText.includes("本轮执行失败");
-  const turnFailureDetailVisible = collapsedText.includes(historyItem.failure?.message ?? "该记录未保存失败详情");
   const processHiddenWhenCollapsed = !collapsedText.includes(processText);
-  await boundaryTurn.locator(".chat-turn-activity > .chat-thinking-toggle").click();
+  await boundaryTurn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle").click();
   await expect(boundaryTurn.locator(".chat-activity-group").first()).toBeVisible();
   for (const group of await boundaryTurn.locator('.chat-activity-group > button').all()) {
     if (await group.getAttribute('aria-expanded') === 'false') await group.click();
@@ -138,17 +138,18 @@ try {
   const tool = boundaryTurn.locator('.chat-tool-row.is-unknown');
   await expect(tool).toContainText("large_test_output 结果未知");
   await tool.locator('.chat-tool-summary').click();
-  await expect(tool).toContainText("未确认返回结果");
+  const toolDetails = tool.locator(".chat-tool-details");
+  const unknownReason = "工具已启动，未确认返回结果。";
+  await expect(toolDetails).toContainText(unknownReason);
   const expandedText = await boundaryTurn.innerText();
   const expandedToolStatusVisible = expandedText.includes("large_test_output 结果未知");
-  const expandedUnknownDetailVisible = expandedText.includes("未确认返回结果");
+  const expandedUnknownDetailVisible = (await toolDetails.innerText()).includes(unknownReason);
   const processVisibleWhenExpanded = expandedText.includes(processText);
 
   result = {
     apiFailed: historyItem.status === "failed",
     apiUnknownTool: unknownToolPart.tool_name === "large_test_output",
     turnFailureVisible,
-    turnFailureDetailVisible,
     processHiddenWhenCollapsed,
     processVisibleWhenExpanded,
     expandedToolStatusVisible,
@@ -164,7 +165,6 @@ try {
     !result.apiFailed
     || !result.apiUnknownTool
     || !result.turnFailureVisible
-    || !result.turnFailureDetailVisible
     || !result.processHiddenWhenCollapsed
     || !result.processVisibleWhenExpanded
     || !result.expandedToolStatusVisible

@@ -168,6 +168,72 @@ test("release 来源、基线证据及版本范围不会隐式认定验收", asy
   observations.push({ name: "release", comparison, release });
 }, 30000);
 
+test("release 原地快进已初始化子模块的 checkout，并登记候选提交", async () => {
+  const root = fixture("release-sync");
+  const module = fixture("release-sync-submodule");
+  git(root, ["-c", "protocol.file.allow=always", "submodule", "add", module, "vendor"]);
+  git(root, ["commit", "-qm", "add submodule"]);
+  const { target, commit: base } = await main(["create", "release", "HEAD", "--no-setup"], root);
+  git(target, ["-c", "protocol.file.allow=always", "submodule", "update", "--init"]);
+  const submodule = gitText(path.join(target, "vendor"), ["rev-parse", "HEAD"]);
+  mkdirSync(path.join(target, "out"));
+  const outputFile = path.join(target, "out", "artifact.txt");
+  writeFileSync(outputFile, "previous artifact\n");
+
+  writeFileSync(path.join(root, "tracked.txt"), "release candidate\n");
+  git(root, ["commit", "-qam", "release candidate"]);
+  const candidate = gitText(root, ["rev-parse", "HEAD"]);
+  writeFileSync(path.join(root, "tracked.txt"), "uncommitted draft\n");
+  const tracked = path.join(target, "tracked.txt");
+  writeFileSync(tracked, "private edit\n");
+  await expect(main(["sync", "release", "--ref", candidate], root)).rejects.toThrow("未提交源码");
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(base);
+  expect(readMetadata(target).base_commit).toBe(base);
+  expect(readFileSync(tracked, "utf8")).toBe("private edit\n");
+  writeFileSync(tracked, "base\n");
+
+  const sync = await main(["sync", "release", "--ref", candidate], root);
+  expect(sync).toMatchObject({ mode: "commit", target_commit: candidate, file_count: 1, changed: true });
+  expect((await releasePolicy(["check"], target)).commit).toBe(candidate);
+  expect(readFileSync(tracked, "utf8")).toBe("release candidate\n");
+  expect(readFileSync(outputFile, "utf8")).toBe("previous artifact\n");
+  expect(gitText(path.join(target, "vendor"), ["rev-parse", "HEAD"])).toBe(submodule);
+  expect((await main(["sync", "release", "--ref", candidate], root)).changed).toBe(false);
+  await expect(main(["sync", "release", "--ref", base], root)).rejects.toThrow("不能快进");
+
+  git(module, ["commit", "--allow-empty", "-qm", "upstream update"]);
+  const newSubmodule = gitText(module, ["rev-parse", "HEAD"]);
+  const sourceVendor = path.join(root, "vendor");
+  git(sourceVendor, ["-c", "protocol.file.allow=always", "fetch", "origin"]);
+  git(sourceVendor, ["checkout", "--detach", newSubmodule]);
+  git(root, ["add", "vendor"]);
+  git(root, ["commit", "-qm", "pin upstream update"]);
+  const newCandidate = gitText(root, ["rev-parse", "HEAD"]);
+  const releaseVendor = path.join(target, "vendor");
+  git(releaseVendor, ["config", "protocol.file.allow", "always"]);
+  git(releaseVendor, ["remote", "set-url", "origin", path.join(workspace, "unavailable")]);
+  await expect(main(["sync", "release", "--ref", newCandidate], root)).rejects.toThrow("submodule");
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(newCandidate);
+  expect(readMetadata(target).base_commit).toBe(candidate);
+  expect(() => assertReleaseSource(target)).toThrow("与选定提交不一致");
+
+  git(releaseVendor, ["remote", "set-url", "origin", module]);
+  const edited = path.join(releaseVendor, "tracked.txt");
+  writeFileSync(edited, "private submodule edit\n");
+  await expect(main(["sync", "release", "--ref", newCandidate], root)).rejects.toThrow("未提交源码");
+  expect(readFileSync(edited, "utf8")).toBe("private submodule edit\n");
+  writeFileSync(edited, "base\n");
+  await main(["sync", "release", "--ref", newCandidate], root);
+  expect(assertReleaseSource(target).commit).toBe(newCandidate);
+  expect(gitText(releaseVendor, ["rev-parse", "HEAD"])).toBe(newSubmodule);
+
+  git(root, ["rm", "vendor"]);
+  git(root, ["commit", "-qm", "remove submodule"]);
+  await expect(main(["sync", "release", "--ref", "HEAD"], root)).rejects.toThrow("移除或替换了子模块路径");
+  expect(assertReleaseSource(target).commit).toBe(newCandidate);
+  observations.push({ name: "release-fast-forward", sync, submodule, newSubmodule, newCandidate });
+}, 30000);
+
 test("release 比较两个 Git ref 时直接读取版本声明和维护登记", async () => {
   const root = fixture("release-version-declarations");
   const legacy = gitText(root, ["rev-parse", "HEAD"]);

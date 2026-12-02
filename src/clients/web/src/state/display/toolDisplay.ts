@@ -104,6 +104,8 @@ function isTerminalToolItem(item: AggregatedToolItem): boolean {
 function formatTerminalToolContent(
   inputRecord: Record<string, unknown>,
   resultRecord: Record<string, unknown>,
+  failed: boolean,
+  failure: string,
 ): ToolDetails {
   const terminalId = fieldText(resultRecord, "chunk_id") ||
     fieldText(resultRecord, "session_id") ||
@@ -111,7 +113,7 @@ function formatTerminalToolContent(
   const runningSessionId = fieldText(resultRecord, "session_id");
   const exitCode = fieldText(resultRecord, "exit_code");
   const hasExitCode = Object.prototype.hasOwnProperty.call(resultRecord, "exit_code");
-  const status = runningSessionId ? "running" : hasExitCode ? "completed" : "";
+  const status = failed ? "failed" : runningSessionId ? "running" : hasExitCode ? "completed" : "";
   const output = fieldText(resultRecord, "output");
 
   const input = [
@@ -142,6 +144,7 @@ function formatTerminalToolContent(
     terminalId
       ? t("chat.tool.terminalHint")
       : "",
+    failure ? t("chat.tool.outputBody", failure) : "",
     output ? t("chat.tool.outputContent", output) : "",
   ].filter((part) => part.trim().length > 0).join("\n\n");
 
@@ -209,34 +212,39 @@ export function deriveToolRowDisplay(
   item: AggregatedToolItem,
   includeExpandedContent: boolean,
 ): ToolRowDisplay {
-  if (isTerminalToolItem(item)) {
-    const resultRecord = toolResultRecord(item);
-    const previewText = item.declared ? t("chat.tool.executionUnavailable")
-      : item.active ? t("chat.tool.running", item.toolName) : terminalToolCollapsedText(item, resultRecord);
-    return {
-      previewText,
-      detailsContent: includeExpandedContent
-        ? formatTerminalToolContent(toolInputRecord(item), resultRecord)
-        : null,
-    };
-  }
   if (item.outcomeUnknown) {
     return {
       previewText: t("chat.tool.unconfirmed"),
+      detailsContent: includeExpandedContent ? formatCustomToolCardContent(item) : null,
+    };
+  }
+  const resultRecord = toolResultRecord(item);
+  const failure = item.failed
+    ? fieldText(parseJsonRecord(resultRecord.error) ?? {}, "message") ||
+      fieldText(resultRecord, "error") || fieldText(resultRecord, "result") ||
+      (Object.keys(resultRecord).length === 0 ? item.resultText : "")
+    : "";
+  if (isTerminalToolItem(item)) {
+    const exitCode = fieldText(resultRecord, "exit_code");
+    const previewText = item.failed ? compactInline(failure, 80) ||
+      (exitCode ? `${t("chat.tool.exitCode")} ${exitCode}` : t("chat.tool.commandFailed"))
+      : item.declared ? t("chat.tool.executionUnavailable")
+        : item.active ? t("chat.tool.running", item.toolName) : terminalToolCollapsedText(item, resultRecord);
+    return {
+      previewText,
       detailsContent: includeExpandedContent
-        ? formatCustomToolCardContent(item)
+        ? formatTerminalToolContent(toolInputRecord(item), resultRecord, item.failed === true, failure)
         : null,
     };
   }
 
   const inputRecord = toolInputRecord(item);
-  const resultRecord = toolResultRecord(item);
   const path = fieldText(inputRecord, "file_path") || fieldText(inputRecord, "path");
   const names = skillNames(item);
   const prefix = names.length > 0
     ? t("chat.tool.recorded", names.join(t("chat.nameSeparator")), invocationLabel(item))
     : invocationLabel(item);
-  const result =
+  const result = failure ||
     fieldText(resultRecord, "stdout") ||
     fieldText(resultRecord, "result") ||
     fieldText(resultRecord, "content") ||

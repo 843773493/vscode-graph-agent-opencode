@@ -300,8 +300,17 @@ test('失败和取消的测试不推荐应用模式，只有成功结果可以�
   for (const next of ['failed', 'cancelled', 'passed'] as const) {
     status = next;
     await click('configuration.probe.test.configured');
-    const actions = view!.root.findAllByType('button').filter(item => item.children.includes(t('configuration.probe.applyMode')));
-    expect(actions.length).toBe(next === 'passed' ? 1 : 0);
+    const summary = view!.root.findByProps({ className: 'configuration-test-summary' });
+    expect(summary.props.title).toContain(t(`configuration.probe.status.${next}`));
+    expect(view!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
+    expect(button('configuration.probe.applyMode')).toBeUndefined();
+    act(() => summary.props.onClick());
+    const details = view!.root.findByProps({ role: 'dialog' });
+    expect(details.findAllByType('button').filter(item => item.children.includes(t('configuration.probe.applyMode'))))
+      .toHaveLength(next === 'passed' ? 1 : 0);
+    act(() => fixture.selectModel('backup'));
+    expect(view!.root.findAllByProps({ className: 'configuration-test-summary' })).toHaveLength(0);
+    act(() => fixture.selectModel('main'));
   }
   expect(fixture.onApplyMode).not.toHaveBeenCalled();
 });
@@ -324,6 +333,8 @@ test('批量正常返回的失败保留逐项结果和完整原因，默认摘�
   expect(calls).toEqual(['main', 'backup']);
   const rows = view!.root.findAllByProps({ className: 'configuration-probe-result' });
   expect(rows).toHaveLength(2);
+  expect(view!.root.findByProps({ className: 'configuration-probe-more' }).findAllByProps({ className: 'configuration-probe-result' }))
+    .toEqual(rows);
   const failed = rows.find(row => row.props['data-probe-model'] === 'main')!;
   const summary = failed.findByProps({ role: 'alert' }).children.join('');
   expect(Array.from(summary).length).toBeLessThanOrEqual(160);

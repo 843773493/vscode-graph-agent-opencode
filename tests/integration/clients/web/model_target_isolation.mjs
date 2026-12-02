@@ -128,10 +128,15 @@ try {
     assert.equal(body.provider_id, 'primary');
     assert.equal(body.model_id, 'backup');
     assert.equal(body.mode, 'active');
-    const completed = panel.locator('.configuration-probe-result[data-probe-model="backup"]');
-    await expect(completed.getByRole('status')).toContainText('本次通过');
+    const summary = panel.locator('[data-model-id="backup"] .configuration-test-summary');
+    await expect(summary).toContainText('本次通过');
+    await summary.click();
+    const completed = page.getByRole('dialog', { name: '模型快速测试', exact: true });
     await expect(completed.locator('pre')).toHaveText('Hello from the configured model.');
+    await completed.getByText('本次连接详情', { exact: true }).click();
     await expect(completed).toContainText('vault r1');
+    await page.keyboard.press('Escape');
+    await expect(completed).toHaveCount(0);
     const requestId = response.headers()['x-request-id'];
     assert(requestId);
     result.probes.push({ gatewayId: fixture.gatewayIds[index], requestId });

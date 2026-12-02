@@ -6,13 +6,13 @@ from typing import Literal
 from urllib.parse import urlparse
 
 import httpx
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.custom_tools import CustomToolFactoryContext
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, failure_message, mark_public_failure
 from app.runtime.web_content import extract_readable_document
-from app.runtime.web_search import search_web
+from app.runtime.web_search import WebSearchError, search_web
 from app.services.infrastructure.tool_output_store import ToolOutputStore
 
 _MAX_DOWNLOAD_BYTES = 2_000_000
@@ -69,12 +69,23 @@ class FetchWebPageInput(BaseModel):
 
 def _validated_web_url(raw_url: str) -> str:
     url = raw_url.strip()
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError as error:
+        raise ToolException("网页 URL 格式无效") from error
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError(f"只支持包含主机名的 HTTP/HTTPS URL: {raw_url!r}")
+        raise ToolException("只支持包含主机名的 HTTP/HTTPS URL")
     if parsed.username or parsed.password:
-        raise ValueError(f"URL 不允许包含用户名或密码: {raw_url!r}")
+        raise ToolException("URL 不允许包含用户名或密码")
     return url
+
+
+def _web_failure(error: Exception, *, stage: str, label: str) -> ToolException:
+    native = error.__cause__ if isinstance(error.__cause__, OSError) else error
+    filename = native.filename if isinstance(native, OSError) else None
+    if isinstance(filename, str):
+        mark_public_failure(error, failure_message(error, secrets=(repr(filename)[1:-1], filename)))
+    return ToolException(failure_detail(error, stage=stage, label=label))
 
 
 def _content_type_is_text(content_type: str) -> bool:
@@ -99,7 +110,7 @@ async def _fetch_page(
             response.raise_for_status()
             content_type = response.headers.get("content-type", "")
             if not _content_type_is_text(content_type):
-                raise ValueError(
+                raise ToolException(
                     f"fetch_webpage 只支持文本响应: url={validated_url}, "
                     f"content_type={content_type or 'unknown'}"
                 )
@@ -132,10 +143,8 @@ async def _fetch_page(
                 "page_chars": len(page_text),
                 "download_truncated": download_truncated,
             }
-    except (httpx.HTTPError, TimeoutError) as error:
-        raise RuntimeError(failure_detail(
-            error, stage="web-fetch", label=f"抓取网页失败: url={validated_url}",
-        )) from error
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as error:
+        raise _web_failure(error, stage="web-fetch", label=f"抓取网页失败: url={validated_url}") from error
 
 
 def create_web_search_tool(context: CustomToolFactoryContext) -> BaseTool:
@@ -151,17 +160,15 @@ def create_web_search_tool(context: CustomToolFactoryContext) -> BaseTool:
     ) -> str:
         normalized_query = query.strip()
         if not normalized_query:
-            raise ValueError("query 不能为空")
+            raise ToolException("query 不能为空")
         routes = await context.config_service.resolve_workspace_proxy_routes()
         try:
             results = await asyncio.to_thread(
                 search_web, normalized_query, routes=routes, max_results=max_results,
                 search_type=search_type, region=region, safesearch=safesearch, time_range=time_range,
             )
-        except Exception as error:
-            raise RuntimeError(failure_detail(
-                error, stage="web-search", label=f"DuckDuckGo 搜索失败: query={normalized_query!r}",
-            )) from error
+        except (WebSearchError, httpx.HTTPError, OSError) as error:
+            raise _web_failure(error, stage="web-search", label=f"DuckDuckGo 搜索失败: query={normalized_query!r}") from error
         return _json(
             {
                 "query": normalized_query,

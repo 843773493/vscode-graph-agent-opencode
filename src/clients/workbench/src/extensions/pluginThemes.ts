@@ -13,11 +13,17 @@ import { APPEARANCE_SETTING } from '../../../web/src/theme/theme.js';
 import { readAppearanceSettings, themeSelectionKeys, type PluginThemeSelection } from '../../../web/src/theme/appearance.js';
 
 /** 所有主题入口只更新当前 profile 的覆盖层，不写 Gateway 插件绑定。 */
-export function selectPluginTheme(configuration: IConfigurationService, selection: PluginThemeSelection | null): Promise<void> {
+export function selectPluginTheme(configuration: IConfigurationService, selection: PluginThemeSelection | null, useThemeBackground = false): Promise<void> {
   if (selection && workspaceContext.getSnapshot().gatewayId !== selection.gateway_id) throw new Error(t('appearance.themeGatewayChanged'));
-  return configuration.updateValue(APPEARANCE_SETTING, {
-    ...readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING)), theme: selection,
-  }, ConfigurationTarget.USER);
+  const settings = readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING));
+  const overrides = { ...settings.overrides };
+  if (useThemeBackground && overrides.background) {
+    const background = { ...overrides.background };
+    delete background.image;
+    if (Object.keys(background).length) overrides.background = background;
+    else delete overrides.background;
+  }
+  return configuration.updateValue(APPEARANCE_SETTING, { theme: selection, overrides }, ConfigurationTarget.USER);
 }
 
 export function pluginThemeAssetUrl(selection: PluginThemeSelection, version: string, kind: 'background' | 'ornament' | 'texture', path = ''): string {

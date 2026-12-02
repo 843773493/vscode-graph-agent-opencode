@@ -28,7 +28,7 @@ import { ThreadPane } from '../threadPane.js';
 import { ReactSurface } from '../react/surface.js';
 import { createManagementTargetLifecycle } from '../managementTarget.js';
 import type { ModelReference } from '../../../web/src/types/backend.js';
-import { ModelPlanSettings, modelPlansPath, sourcePlanChoices, sourceModelChoices } from './modelPlans.js';
+import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sourcePlanChoices } from './modelPlans.js';
 import { AgentSettings, agentDraftPath, sourceAgentEntries } from './agents.js';
 import type { OpenSettingDropdown } from './settingDropdown.js';
 import { parse } from '../../upstream/src/vs/base/common/json.js';
@@ -197,6 +197,7 @@ export class ConfigurationEntityView extends Disposable {
         onSelect={id => { this.selectedId = id; this.render(); }}
         onEdit={(id, field, value) => this.run(() => this.source.editPath([...modelPlansPath, id, field], value))}
         onChoose={this.showSettingDropdown}
+        onRemove={id => this.run(() => this.removePlan(id))}
         onMore={(id, anchor) => this.run(() => this.showPlanActions(id, anchor))}
         onProviders={() => this.run(() => this.commands.executeCommand('boxteam.settings.modelsProviders', this.source.location))} />);
       return;
@@ -237,14 +238,8 @@ export class ConfigurationEntityView extends Disposable {
         const selector = { provider_id: providerId };
         return this.nodeReady(selector) ? this.nodeTargets.get(this.nodeKey(selector))?.connectionDefaults : undefined;
       }}
-      onPrepareOptions={(selector, signal) => this.prepareNodes(selector, signal)}
-      onInspectModel={async (modelRef, signal) => {
-        this.check();
-        const result = await this.source.inspectOptions(AbortSignal.any([signal, this.lifetime.signal]), modelRef);
-        this.check();
-        if (!('provider_options' in result) || !result.provider_options) throw new Error(t('configuration.inspect.missing'));
-        return result;
-      }}
+      onPrepareOptions={(selector, signal, showDefaults) => this.prepareNodes(selector, signal, showDefaults)}
+      onInspectModel={(selector, signal) => this.inspectOptions(selector, signal)}
       onEditOptions={(selector, path, value) => this.run(() => this.editNode(selector, path, value))}
       onEditNodeParent={(selector, value) => this.run(() => this.editNode(selector, ['extends'], value))}
       pendingSubmission={this.source.pendingSubmission}
@@ -301,17 +296,24 @@ export class ConfigurationEntityView extends Disposable {
   private nodeReady(selector: ConfigurationSelector): boolean {
     return this.nodeTargets.get(this.nodeKey(selector))?.version === this.source.model.textEditorModel!.getVersionId();
   }
-  private async prepareNodes(selector: ConfigurationSelector, signal: AbortSignal): Promise<void> {
-    const provider = { provider_id: selector.provider_id };
-    if (this.nodeReady(provider) && this.nodeReady(selector)) return;
+  private async inspectOptions(selector: ConfigurationSelector, signal: AbortSignal) {
+    this.check();
     const version = this.source.model.textEditorModel!.getVersionId();
     const result = await this.source.inspectOptions(AbortSignal.any([signal, this.lifetime.signal]), selector);
     this.check(); signal.throwIfAborted();
     if (version !== this.source.model.textEditorModel!.getVersionId()) throw new Error(t('configuration.entities.definitionChanged', selector.provider_id));
     if (!('provider_options' in result) || !result.provider_options || selector.model_id !== undefined && !result.model_options) throw new Error(t('configuration.inspect.missing'));
+    return { ...result, provider_options: result.provider_options };
+  }
+  private async prepareNodes(selector: ConfigurationSelector, signal: AbortSignal, showDefaults: boolean) {
+    const provider = { provider_id: selector.provider_id };
+    const ready = this.nodeReady(provider) && this.nodeReady(selector);
+    if (ready && !showDefaults) return;
+    const result = await this.inspectOptions(selector, signal);
     this.prepareNode(provider, result.provider_options);
     if (selector.model_id !== undefined && result.model_options) this.prepareNode(selector, result.model_options);
-    this.render();
+    if (!ready) this.render();
+    return result;
   }
   private prepareNode(selector: ConfigurationSelector, inspection: NodeInspection): void {
     if (this.nodeReady(selector)) return;
@@ -508,58 +510,64 @@ export class ConfigurationEntityView extends Disposable {
     if (current.extends !== saved.extends) throw new Error(t('configuration.plan.parentChanged'));
   }
 
-  private async chooseModel(): Promise<ModelReference | undefined> {
-    const document = this.source.document;
-    if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
-    this.assertDraftParent();
-    const version = this.source.model.textEditorModel!.getVersionId();
-    const choices = sourceModelChoices(this.source.readDraft(), document);
-    if (!choices.length) throw new Error(t('configuration.plan.noModels'));
-    const selected = await this.quick.pick(choices, { title: t('configuration.catalog.chooseModel'),
-      matchOnDescription: true, matchOnDetail: true }, this.lifetime.token);
-    this.check();
-    if (version !== this.source.model.textEditorModel!.getVersionId() || document !== this.source.document) {
-      throw new Error(t('configuration.plan.definitionChanged'));
-    }
-    return selected?.reference;
-  }
-
   private async createPlan(primary?: ModelReference, copyId?: string): Promise<void> {
     const document = this.source.document;
     if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
-    this.assertDraftParent();
+    if (primary || copyId) this.assertDraftParent();
+    const kind = this.kind;
     const version = this.source.model.textEditorModel!.getVersionId();
-    const plans = sourcePlanChoices(this.source.readDraft(), document);
-    const copy = plans.find(plan => plan.id === copyId);
+    const copy = copyId ? sourcePlanChoices(this.source.readDraft(), document).find(plan => plan.id === copyId) : undefined;
+    if (copyId && !copy) throw new Error(t('configuration.plan.definitionChanged'));
     const name = await this.quick.input({ title: t('configuration.plan.add'), prompt: t('configuration.entities.name'),
       value: copy ? `${copy.name} (copy)` : undefined,
       validateInput: async value => value.trim() ? undefined : t('configuration.entities.required') }, this.lifetime.token);
-    if (!name) return;
-    const reference = copy?.local.primary ?? copy?.inherited.primary ?? primary ?? await this.chooseModel();
-    if (!reference) return;
+    if (!name || !this.visible || this.kind !== kind) return;
     this.check();
     if (version !== this.source.model.textEditorModel!.getVersionId() || document !== this.source.document) {
       throw new Error(t('configuration.plan.definitionChanged'));
     }
     const id = `plan-${generateUuid()}`;
-    this.source.editPath([...modelPlansPath, id], { name: name.trim(), primary: reference,
+    const reference = copy?.local.primary ?? copy?.inherited.primary ?? primary;
+    this.source.editPath([...modelPlansPath, id], { name: name.trim(),
+      ...(reference === undefined ? {} : { primary: reference }),
       fallbacks: copy?.local.fallbacks ?? copy?.inherited.fallbacks ?? [] });
     if (this.kind === 'modelPlans') { this.selectedId = id; this.render(); }
     else await this.commands.executeCommand('boxteam.settings.modelPlans', this.source.location, id);
   }
 
   private showPlanActions(id: string, anchor: HTMLElement): void {
-    const enabled = this.source.document.writable;
-    const path = [...modelPlansPath, id];
-    const actions = [
-      toAction({ id: 'settings.plan.copy', label: t('configuration.plan.copy'), enabled, run: () => this.run(() => this.createPlan(undefined, id)) }),
-      toAction({ id: 'settings.plan.source', label: t('configuration.entities.openJsonc'), run: () => this.run(() => this.openSource(undefined, path.join('/'))) }),
-    ];
-    if (definitionValue(this.source.readDraft(), ['settings', 'workspace', ...path]) !== undefined) {
-      actions.push(toAction({ id: 'settings.plan.remove', label: t('configuration.plan.remove'), enabled,
-        run: () => this.run(() => this.source.editPath(path, undefined)) }));
-    }
+    const document = this.source.document;
+    if (!('workspace_id' in document)) return;
+    const plan = sourcePlanChoices(this.source.readDraft(), document).find(entry => entry.id === id);
+    if (!plan) return;
+    const path = '/' + [...modelPlansPath, id].map(part => part.replace(/~/g, '~0').replace(/\//g, '~1')).join('/');
+    const actions = [toAction({ id: 'settings.plan.copy', label: t('configuration.plan.copy'), enabled: document.writable,
+      run: () => this.run(() => this.createPlan(undefined, id)) })];
+    const inheritedSource = document.source_inherited_origins.find(origin => origin.path === path)?.source_key;
+    if (plan.own) actions.push(toAction({ id: 'settings.plan.source', label: t('configuration.entities.openJsonc'),
+      run: () => this.run(() => this.openSource(undefined, '/settings/workspace' + path)) }));
+    else if (inheritedSource) actions.push(toAction({ id: 'settings.plan.source', label: t('configuration.entities.editOwningSource'),
+      run: () => this.run(() => this.commands.executeCommand('boxteam.settings.modelPlans',
+        { ...this.source.location, source_key: inheritedSource }, id)) }));
     this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
+  }
+
+  private async removePlan(id: string): Promise<void> {
+    const document = this.source.document;
+    if (!('workspace_id' in document)) return;
+    const version = this.source.model.textEditorModel!.getVersionId();
+    const plan = sourcePlanChoices(this.source.readDraft(), document).find(entry => entry.id === id);
+    if (!plan?.own) return;
+    const result = await this.dialogs.confirm({ type: 'warning',
+      message: t('configuration.entities.confirmRemove', plan.name), primaryButton: planRemovalLabel(plan.inherits) });
+    this.check();
+    if (!result.confirmed) return;
+    if (version !== this.source.model.textEditorModel!.getVersionId() || document !== this.source.document) {
+      throw new Error(t('configuration.plan.definitionChanged'));
+    }
+    if (!plan.inherits) this.selectedId = undefined;
+    this.source.editPath([...modelPlansPath, id], undefined);
+    this.render();
   }
 
   private async setSecret(id: string, modelId?: string): Promise<void> {

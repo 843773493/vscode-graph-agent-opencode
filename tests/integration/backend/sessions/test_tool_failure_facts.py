@@ -233,11 +233,11 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     failing = True
     observed: list[str] = []
 
-    def search(_self: object, query: str) -> list[dict[str, str]]:
+    def search(query: str, **_kwargs: object) -> list[dict[str, str]]:
         observed.append(query)
         if failing:
             raise dependency_error
-        return [{"title": "恢复后的搜索结果", "link": url, "snippet": "外部依赖恢复"}]
+        return [{"title": "恢复后的搜索结果", "url": url, "snippet": "外部依赖恢复"}]
 
     handle = httpx.AsyncHTTPTransport.handle_async_request
 
@@ -249,29 +249,38 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
             return httpx.Response(200, request=request, headers={"content-type": "text/plain"}, text="外部依赖恢复")
         return await handle(transport, request)
 
-    monkeypatch.setattr(web_tools.DuckDuckGoSearchResults, "invoke", search)
+    monkeypatch.setattr(web_tools, "search_web", search)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fetch)
     arguments = {"query": "Python documentation"} if tool_name == "web_search" else {"urls": [url]}
     reply = _tool_reply("invoke_extension_tool", {"tool_name": tool_name, "arguments": arguments}, "web-dependency")
-    calls = await case.plan(session_id, [reply])
+    calls = await case.plan(session_id, [reply, {"content": "网页暂不可用，已保留原因。"}])
     with caplog.at_level(logging.ERROR):
         accepted = await _send(case, session_id, "验证网页工具依赖失败，保留明确的恢复依据。")
         job_id = accepted["job_id"]
         assert isinstance(job_id, str)
-        job = await _job(case, job_id, expected="failed")
+        job = await _job(case, job_id)
     assert observed == ["Python documentation" if tool_name == "web_search" else url]
-    assert case.call_count(session_id, thread_id) == 1
+    assert case.call_count(session_id, thread_id) == 2
     items = case.container.checkpointer._storage.storage.read_items(session_id, thread_id)
-    result, = [item for item in items if item.semantic_kind == "tool_result"]
+    result, = [item for item in items
+               if item.semantic_kind == "tool_result" and item.producer_ref["producer_kind"] == "tool"]
     assert isinstance(result.payload, Mapping)
     assert result.payload["tool_call_id"] == calls[0] + ":tool-call:web-dependency"
     assert result.payload["name"] == "invoke_extension_tool"
-    assert result.payload["tool_outcome"] == "unknown" and result.payload["execution_confirmed"] is False
+    assert result.payload["tool_outcome"] == "failure"
+    message, = [message for message in case.request(calls[1])["messages"] if message["role"] == "tool"]
+    assert message["content"] == result.payload["content"]
+    assert ("stage=web-search" if tool_name == "web_search" else "stage=web-fetch") in message["content"]
     root = f"/api/v1/sessions/{session_id}/turns/{accepted['turn_id']}/message-stream"
     snapshot = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
     assert snapshot.status_code == 200, snapshot.text
     frozen_stream = snapshot.json()["data"]
-    assert frozen_stream["stream_status"] == "failed"
+    assert frozen_stream["stream_status"] == "completed" and frozen_stream.get("failure") is None
+    events = await case.container.message_stream_store.list_events(
+        session_id=session_id, turn_stream_id=frozen_stream["turn_stream_id"], after_seq=0,
+    )
+    completion, = [event["payload"] for event in events if event["type"] == "tool.completed"]
+    assert completion["status"] == "failed" and completion["result"] == message["content"]
     logs = await read_llm_request_logs(case.client, session_id)
     traces = await case.client.get(f"/api/v1/sessions/{session_id}/traces", params={"thread_id": thread_id})
     for response in (snapshot, traces):
@@ -284,7 +293,8 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     storage = case.container.checkpointer._storage.storage
     with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
         assert location.name not in "\n".join(connection.iterdump())
-    assert any(record.name == "app.core.failures" and record.exc_info and record.exc_info[1] is dependency_error for record in caplog.records)
+    assert any(record.name == "app.core.failures" and str(dependency_error) in record.getMessage()
+               for record in caplog.records)
     assert str(location) in caplog.text
     original_items = case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")
 
@@ -295,7 +305,7 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     successor_job = successor["job_id"]
     assert isinstance(successor_job, str)
     await _job(case, successor_job)
-    assert len(observed) == 2 and case.call_count(session_id, thread_id) == 3
+    assert len(observed) == 2 and case.call_count(session_id, thread_id) == 4
     original = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
     assert original.status_code == 200 and original.json()["data"] == frozen_stream
     assert case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")[:len(original_items)] == original_items
@@ -351,19 +361,27 @@ async def test_tool_business_error_followed_by_success_has_no_turn_failure(sourc
     session_id, thread_id, _ = await _target(case)
     await case.plan(session_id, [
         _tool_reply("read_file", {"path": "does-not-exist.txt"}, "missing-file"),
-        {"content": "文件不存在，已向用户说明。"},
+        _tool_reply("wait_for_session", {
+            "target_session_id": session_id, "job_id": "job_invalid", "turn_id": "turn_invalid",
+        }, "too-many-selectors"),
+        _tool_reply("update_goal", {"status": "paused"}, "no-active-goal"),
+        {"content": "文件不存在，当前也没有进行中的 Goal。"},
     ])
     accepted = await _send(case, session_id, "读取不存在的文件并说明结果。")
     await _job(case, str(accepted["job_id"]))
-    assert case.call_count(session_id, thread_id) == 2
+    assert case.call_count(session_id, thread_id) == 4
     history = await case.client.post(f"/api/v1/sessions/{session_id}/threads/{thread_id}/history",
         json={"turn_ids": [accepted["turn_id"]]})
     assert history.status_code == 200, history.text
     turn = history.json()["data"]["items"][0]
     assert turn["status"] == "completed" and turn.get("failure") is None
-    result, = [item for item in case.container.checkpointer._storage.storage.read_items(session_id, thread_id)
-               if item.semantic_kind == "tool_result"]
-    assert result.payload["tool_outcome"] == "failure"
+    results = [item.payload for item in case.container.checkpointer._storage.storage.read_items(session_id, thread_id)
+               if item.semantic_kind == "tool_result" and item.producer_ref["producer_kind"] == "tool"]
+    assert [(result["name"], result["tool_outcome"]) for result in results] == [
+        ("read_file", "failure"), ("wait_for_session", "failure"), ("update_goal", "failure"),
+    ]
+    assert "wait selector 至多传一个" in results[1]["content"]
+    assert "当前没有进行中的 Goal" in results[2]["content"]
     snapshot = await case.client.get(
         f"/api/v1/sessions/{session_id}/turns/{accepted['turn_id']}/message-stream/snapshot",
         params={"thread_id": thread_id},

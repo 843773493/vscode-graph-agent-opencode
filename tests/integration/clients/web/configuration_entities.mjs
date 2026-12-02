@@ -24,7 +24,8 @@ let browser, page;
 const secret = 'integration-secret-' + randomUUID();
 const safe = value => typeof value === 'string' ? value.replaceAll(secret, '[test-secret-redacted]') : JSON.parse(JSON.stringify(value).replaceAll(secret, '[test-secret-redacted]'));
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    ignoreDefaultArgs: ['--hide-scrollbars'] });
   page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => result.pageErrors.push(error.message));
@@ -155,9 +156,46 @@ try {
   await expect(quick).not.toBeVisible();
   const providerId = await form('providers').locator('article[data-definition-id]').getAttribute('data-definition-id');
   assert(providerId);
-  await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).fill('openai');
-  await form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true }).press('Enter');
+  const adapter = form('providers').getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true });
+  await form('providers').getByRole('button', { name: '输入或选择服务适配器，如 openai', exact: true }).click();
+  const adapters = page.getByRole('listbox', { name: '输入或选择服务适配器，如 openai', exact: true });
+  const anthropic = adapters.getByRole('option', { name: /^anthropic\s/ });
+  await expect(anthropic).toBeVisible();
+  const popup = page.locator('.configuration-catalog-popup');
+  const optionLayout = () => anthropic.evaluate(option => {
+    const label = option.firstElementChild;
+    const [name, detail] = label.children;
+    const bottom = label.getBoundingClientRect().bottom;
+    return { nameFits: name.getBoundingClientRect().bottom <= bottom && name.scrollWidth === name.clientWidth,
+      detailFits: detail.getBoundingClientRect().bottom <= bottom, detailClipped: detail.getBoundingClientRect().top >= bottom };
+  });
+  await expect.poll(optionLayout).toMatchObject({ nameFits: true, detailFits: true });
+  await popup.screenshot({ path: path.join(artifacts, 'provider-adapters.png') });
+  await popup.evaluate(element => { element.style.maxWidth = '105px'; });
+  await expect.poll(optionLayout).toMatchObject({ nameFits: true, detailClipped: true });
+  await popup.screenshot({ path: path.join(artifacts, 'provider-adapters-narrow.png') });
+  await popup.evaluate(element => { element.style.removeProperty('max-width'); });
+  const track = await adapters.evaluate(list => {
+    const rect = list.getBoundingClientRect();
+    return { x: rect.left + (list.clientWidth + rect.width) / 2, y: rect.top, height: rect.height,
+      scrollbarWidth: rect.width - list.clientWidth, scrollable: list.scrollHeight > list.clientHeight };
+  });
+  assert(track.scrollable && track.scrollbarWidth > 0, JSON.stringify(track));
+  await page.mouse.move(track.x, track.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(track.x, track.y + track.height / 2, { steps: 8 });
+  await expect(adapters).toBeVisible();
+  await expect.poll(() => adapters.evaluate(list => list.scrollTop)).toBeGreaterThan(track.height);
+  await page.mouse.up();
+  await expect(adapter).toBeFocused();
+  await adapter.fill('openai');
+  await adapter.press('Enter');
   await form('providers').getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
+  const capabilitySection = within => within.locator('.configuration-option-section')
+    .filter({ has: page.getByText('能力与输入容量', { exact: true }) });
+  const serviceOptions = form('providers').locator('.configuration-provider-connection');
+  await openDetails(capabilitySection(serviceOptions));
+  await serviceOptions.getByRole('combobox', { name: '音频输入', exact: true }).selectOption('false');
   await form('providers').getByRole('textbox', { name: '显示名', exact: true }).fill('entities-provider');
   await openDetails(form('providers').locator('.configuration-probe-more'));
   await form('providers').getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
@@ -170,6 +208,38 @@ try {
   await save('providers');
   const connectionSaved = parse((await api(sourceUrl, fixture)).data.jsonc).settings.workspace.llm.providers[providerId];
   assert.deepEqual(connectionSaved.models, {}, '连接应可在没有模型时保存');
+  result.phase = 'model-plan-create-and-delete';
+  await page.locator('.settings-toc-container').getByText('模型方案', { exact: true }).click();
+  const plansForm = form('modelPlans');
+  const planName = '仅输入显示名的方案';
+  await plansForm.getByRole('button', { name: '新建方案', exact: true }).click();
+  await input(planName);
+  await expect(quick).toBeHidden();
+  await expect(plansForm.getByRole('heading', { name: planName, exact: true })).toBeVisible();
+  const primary = plansForm.getByRole('button', { name: '主模型', exact: true });
+  await expect(primary).toHaveText('选择主模型');
+  await plansForm.screenshot({ path: path.join(artifacts, 'model-plan-name-only.png') });
+  await primary.click();
+  await options.getByText('big-pickle', { exact: true }).first().click();
+  await save('modelPlans');
+  const savedPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
+  const createdPlan = Object.entries(savedPlans).find(([, plan]) => plan.name === planName);
+  assert(createdPlan);
+  assert.deepEqual(createdPlan[1].primary, { provider_id: 'primary', model_id: 'default' });
+  const deletePlan = plansForm.getByRole('button', { name: '删除方案…', exact: true });
+  await deletePlan.click();
+  await expect(modal).toContainText(planName);
+  await modal.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(deletePlan).toBeVisible();
+  await deletePlan.click();
+  await modal.getByRole('button', { name: '删除方案…', exact: true }).click();
+  await expect(plansForm.getByText(planName, { exact: true })).toHaveCount(0);
+  await save('modelPlans');
+  const remainingPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
+  assert.equal(remainingPlans[createdPlan[0]], undefined);
+  result.modelPlanCreatedAndDeleted = true;
+
+  result.phase = 'provider-reload';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
@@ -182,6 +252,31 @@ try {
   await form('providers').getByRole('button', { name: '添加模型…', exact: true }).click();
   await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('entities-backup');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
+  result.phase = 'model-capability-defaults';
+  await form('providers').getByRole('button', { name: '添加模型…', exact: true }).click();
+  await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('gpt-6-luna');
+  await page.getByRole('option', { name: /^gpt-6-luna\s/ }).first().click();
+  await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
+  const luna = form('providers').locator('[data-model-id="gpt-6-luna"]');
+  await openDetails(luna.locator('.configuration-model-overrides'));
+  await openDetails(capabilitySection(luna));
+  const capacity = luna.getByRole('textbox', { name: '最大输入容量（tokens）', exact: true });
+  await expect(capacity).toHaveAttribute('placeholder', '922,000');
+  await expect(capacity).toHaveValue('');
+  await expect(luna.getByRole('textbox', { name: '总上下文窗口（输入＋输出，tokens）', exact: true })).not.toHaveAttribute('placeholder');
+  const vision = luna.getByRole('combobox', { name: '图片理解', exact: true });
+  await expect(vision.locator('option:checked')).toHaveText('默认 · 支持（LiteLLM）');
+  await expect(vision).toHaveCSS('max-width', '100%');
+  await expect(luna.getByRole('combobox', { name: '音频输入', exact: true }).locator('option:checked')).toHaveText('默认 · 不支持（服务默认）');
+  await page.screenshot({ path: path.join(artifacts, 'model-capability-defaults.png') });
+  const writesBeforeAccept = result.writes.length;
+  await capacity.press('Tab');
+  await expect(capacity).toHaveValue('');
+  await capacity.press('ArrowDown');
+  await expect(luna.getByRole('button', { name: '采用 922,000（LiteLLM）' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(capacity).toHaveValue('922,000');
+  assert.equal(result.writes.length, writesBeforeAccept, '采用建议只改草稿');
   await form('providers').getByRole('navigation', { name: '模型列表', exact: true }).getByText('entities-model', { exact: true }).click();
   result.emptyProviderSavedAndRestored = true;
   result.phase = 'same-jsonc-model';
@@ -201,6 +296,8 @@ try {
   const savedProvider = parse(providerSaved.jsonc).settings.workspace.llm.providers[providerId];
   assert.equal(savedProvider.models['entities-model'].model, 'entities-model-edited');
   assert.equal(savedProvider.models['entities-backup'].model, 'entities-backup');
+  assert.deepEqual(localModelOptions(parse(providerSaved.jsonc), providerId, 'gpt-6-luna'),
+    { api_mode: { model_info: { max_input_tokens: 922000 } } });
   result.multipleModelsShareConnection = true;
   await page.screenshot({ path: path.join(artifacts, 'provider-simple-form.png') });
   assert.equal(localModelOptions(parse(result.writes.at(-1).jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}');

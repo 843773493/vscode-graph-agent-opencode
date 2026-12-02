@@ -2,7 +2,7 @@
   "name": "vscode-graph-agent",
   "displayName": "BoxTeam",
   "description": "A local workspace-aware AI coding assistant with a FastAPI backend and Web client.",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "type": "module",
   "scripts": {
     "worktree": "bun scripts/launch/worktree.mjs",
@@ -30,6 +30,7 @@
     "build:electron": "bun run --cwd src/clients/electron build",
     "package:desktop": "bun scripts/release/package-desktop.mjs",
     "package:runtime": "bun scripts/release/package-runtime.mjs",
+    "verify:runtime:windows": "bun packaging/runtime/verification/verify-windows-x64.mjs",
     "check:protocol:application": "bun scripts/check_protocol_application.mjs",
     "sdk:node:build": "node sdk/node/build.mjs",
     "sdk:node:watch": "node sdk/node/build.mjs --watch",

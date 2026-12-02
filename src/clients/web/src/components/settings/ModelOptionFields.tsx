@@ -1,4 +1,4 @@
-import { useRef, type FormEvent, type ReactNode } from 'react';
+import { useId, useRef, type FormEvent, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 
 interface OptionSchema {
@@ -12,6 +12,7 @@ interface OptionSchema {
 }
 
 type OptionPath = string[];
+type CapabilityDefault = { value: number | boolean; source: string };
 
 function shown(value: unknown): string {
   return value === undefined ? '' : JSON.stringify(value, null, 2);
@@ -21,11 +22,19 @@ const capacityNumber = new Intl.NumberFormat('en-US');
 const capacityCompact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
 
 /** 千位分隔只属于展示；原来源仍接收整数，按数字位置恢复编辑光标。 */
-function ContextCapacityInput({ value, minimum, maximum, disabled, onEdit }: {
-  value: unknown; minimum?: number; maximum?: number; disabled: boolean; onEdit: (value: number | undefined) => void;
+function ContextCapacityInput({ id, value, suggested, minimum, maximum, disabled, onEdit }: {
+  id: string; value: unknown; suggested?: { value: number; source: string };
+  minimum?: number; maximum?: number; disabled: boolean; onEdit: (value: number | undefined) => void;
 }) {
   const selection = useRef<[number, number]>();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const suggestionButton = useRef<HTMLButtonElement>(null);
   const formatted = typeof value === 'number' ? capacityNumber.format(value) : '';
+  const accept = () => {
+    if (suggested === undefined) return;
+    inputRef.current?.focus();
+    onEdit(suggested.value);
+  };
   const restoreSelection = (element: HTMLInputElement) => {
     if (!selection.current) return;
     const position = (digits: number) => {
@@ -39,9 +48,20 @@ function ContextCapacityInput({ value, minimum, maximum, disabled, onEdit }: {
     element.setSelectionRange(position(selection.current[0]), position(selection.current[1]));
   };
   return <span className="configuration-capacity-input">
-    <input ref={element => { if (element) { restoreSelection(element); selection.current = undefined; } }} type="text" inputMode="numeric" value={formatted} disabled={disabled}
+    <input id={id} ref={element => {
+      inputRef.current = element;
+      if (element) { restoreSelection(element); selection.current = undefined; }
+    }} type="text" inputMode="numeric" value={formatted} disabled={disabled}
+      placeholder={suggested === undefined ? undefined : capacityNumber.format(suggested.value)}
+      aria-describedby={suggested ? `${id}-source` : undefined}
+      title={suggested && !disabled ? t('configuration.options.selectSuggestion') : undefined}
+      aria-keyshortcuts={suggested && !disabled ? 'ArrowDown' : undefined}
       onBlur={() => { selection.current = undefined; }} onKeyDown={event => {
         const element = event.currentTarget, caret = element.selectionStart;
+        if (event.key === 'ArrowDown' && suggestionButton.current && !event.nativeEvent.isComposing
+          && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+          event.preventDefault(); suggestionButton.current.focus(); return;
+        }
         if (caret === null || caret !== element.selectionEnd || event.ctrlKey || event.metaKey || event.altKey) return;
         if (event.key === 'Backspace' && element.value[caret - 1] === ',') element.setSelectionRange(caret - 1, caret - 1);
         if (event.key === 'Delete' && element.value[caret] === ',') element.setSelectionRange(caret + 1, caret + 1);
@@ -58,6 +78,15 @@ function ContextCapacityInput({ value, minimum, maximum, disabled, onEdit }: {
         restoreSelection(element);
         onEdit(next);
       }} />
+    {suggested ? <>
+      <small id={`${id}-source`}>{suggested.source}</small>
+      {!disabled ? <button ref={suggestionButton} type="button" tabIndex={-1} className="configuration-field-reset"
+        aria-label={t('configuration.options.useSuggestion', capacityNumber.format(suggested.value), suggested.source)}
+        title={t('configuration.options.selectSuggestion')} onClick={accept} onKeyDown={event => {
+          if (event.key === 'Tab' && !event.shiftKey) accept();
+          if (event.key === 'Escape') { event.stopPropagation(); inputRef.current?.focus(); }
+        }}>{t('configuration.options.acceptSuggestion')}</button> : null}
+    </> : null}
     {typeof value === 'number' && value >= 1000 ? <small>{t('configuration.options.capacityApprox', capacityCompact.format(value))}</small> : null}
   </span>;
 }
@@ -99,20 +128,27 @@ function JsonOption({ label, value, inherited, disabled, objectOnly = false, onE
 }
 
 /** 只编辑当前来源的明确选项；有效选项和协议一致性仍由原 Backend resolver 决定。 */
-export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, scope, advanced }: {
+export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, scope, advanced, capabilityDefault, capabilityFeedback }: {
   schema: OptionSchema; read: (path: OptionPath) => unknown; inherited: (path: OptionPath) => unknown;
   disabled: boolean; onEdit: (path: OptionPath, value: unknown) => void;
   scope: 'provider' | 'model'; advanced?: ReactNode;
+  capabilityDefault?: (key: string) => CapabilityDefault | undefined;
+  capabilityFeedback?: ReactNode;
 }) {
+  const fieldsId = useId();
   const apiMode = schema.properties?.api_mode.properties;
   const protocol = read(['api_mode', 'protocol']);
   const stream = read(['api_mode', 'streaming']);
   const booleanField = (name: string, path: OptionPath, description?: string) => {
-    const value = read(path), label = t(`configuration.capability.${path.at(-1)}`);
+    const key = path.at(-1)!;
+    const value = read(path), label = t(`configuration.capability.${key}`);
+    const suggested = value === undefined ? capabilityDefault?.(key) : undefined;
     return <label key={name} className="configuration-entity-field" data-search-key={path.join('.')} title={description}>{label}
       <select aria-label={label} value={typeof value === 'boolean' ? String(value) : ''} disabled={disabled}
         onChange={event => onEdit(path, event.target.value === '' ? undefined : event.target.value === 'true')}>
-        <option value="">{t('configuration.entities.defaultValue')}</option>
+        <option value="">{typeof suggested?.value === 'boolean'
+          ? t('configuration.options.suggestedDefault', t(suggested.value ? 'configuration.options.enabled' : 'configuration.options.disabled'), suggested.source)
+          : t('configuration.entities.defaultValue')}</option>
         <option value="true">{t('configuration.options.enabled')}</option><option value="false">{t('configuration.options.disabled')}</option>
       </select>
 
@@ -164,19 +200,23 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
       {advanced}
       <details className="configuration-option-section"><summary>{t('configuration.options.capabilities')}</summary>
       <p>{t('configuration.catalog.autoCapabilities')}</p>
+      {capabilityFeedback}
       <div className="configuration-form-grid">
       {Object.entries(apiMode?.model_info.properties ?? {}).map(([key, field]) => {
         const path = ['api_mode', 'model_info', key], value = read(path);
         if (field.type === 'boolean') return booleanField(field.title ?? key, path, field.description);
-        return <label key={key} className="configuration-entity-field" data-search-key={path.join('.')} title={field.description}>{t(`configuration.capability.${key}`)}
-          {key === 'max_input_tokens' || key === 'context_window' ? <ContextCapacityInput value={value} minimum={field.minimum} maximum={field.maximum}
-            disabled={disabled} onEdit={next => onEdit(path, next)} /> : <input type="number" value={typeof value === 'number' ? value : ''} step={field.type === 'integer' ? 1 : 'any'}
+        const id = `${fieldsId}-${key}`, suggested = value === undefined ? capabilityDefault?.(key) : undefined;
+        return <div key={key} className="configuration-entity-field" data-search-key={path.join('.')} title={field.description}>
+          <label htmlFor={id}>{t(`configuration.capability.${key}`)}</label>
+          {key === 'max_input_tokens' || key === 'context_window' ? <ContextCapacityInput id={id} value={value} minimum={field.minimum} maximum={field.maximum}
+            suggested={typeof suggested?.value === 'number' ? { value: suggested.value, source: suggested.source } : undefined}
+            disabled={disabled} onEdit={next => onEdit(path, next)} /> : <input id={id} type="number" value={typeof value === 'number' ? value : ''} step={field.type === 'integer' ? 1 : 'any'}
             min={field.minimum} max={field.maximum} disabled={disabled} onChange={event => {
               if (event.target.value === '') onEdit(path, undefined);
               else if (event.target.validity.valid) onEdit(path, event.target.valueAsNumber);
             }} />}
 
-        </label>;
+        </div>;
       })}
       </div></details>
       <details className="configuration-option-section"><summary>{t('configuration.options.reasoning')}</summary>

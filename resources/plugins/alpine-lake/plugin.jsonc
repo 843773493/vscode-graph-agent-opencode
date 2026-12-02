@@ -1,9 +1,9 @@
 {
   "manifest_version": 1,
   "package_id": "boxteam.alpine-lake",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "name": "雪山湖泊 · Alpine Lake",
-  "description": "雪山湖泊背景、局部毛玻璃与五组绿植输入框装饰。",
+  "description": "可切换雪山湖泊和雪峰溪谷背景，搭配局部毛玻璃与绿植输入框装饰。",
   "extension_contract_version": 1,
   "plugins": [
     {

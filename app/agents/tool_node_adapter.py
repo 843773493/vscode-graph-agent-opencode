@@ -133,9 +133,15 @@ class AgentToolNode(ToolNode):
 
 
 def adapt_agent_tool_node(node: ToolNode) -> ToolNode:
-    """用项目 ToolNode 重建同一节点，保留原工具、注入、错误策略和中间件。"""
+    """在 SDK 发出工具终态事件之前统一处理工具主动声明的业务失败。"""
+    # BaseTool 只转换 ToolException，并沿原 on_tool_end 发布配对结果。
+    # 在 ToolNode 捕获会晚于 on_tool_error，实时事件将看不到该工具结果。
+    tools = [
+        tool if tool.handle_tool_error else tool.model_copy(update={"handle_tool_error": True})
+        for tool in node.tools_by_name.values()
+    ]
     return AgentToolNode(
-        list(node.tools_by_name.values()), name=node.name,
+        tools, name=node.name,
         tags=list(node.tags) if node.tags is not None else None,
         handle_tool_errors=node._handle_tool_errors, messages_key=node._messages_key,
         wrap_tool_call=node._wrap_tool_call, awrap_tool_call=node._awrap_tool_call,

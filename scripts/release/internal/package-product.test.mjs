@@ -38,7 +38,7 @@ childProcess.spawnSync = (command, args, options) => {
     const script = path.relative(workspace, args[0]).replaceAll('\\\\', '/');
     calls.push({ script, command, args, cwd: options.cwd, root: options.env.BOXTEAM_PROJECT_ROOT,
       staleRelease: existsSync(path.join(${JSON.stringify(output)}, 'release.json')),
-      stagePresent: existsSync(path.join(args[2], 'stage')) });
+      stagePresent: existsSync(path.join(args[2], script.startsWith('packaging/electron/') ? 'runtime/stage' : 'stage')) });
     writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
     if (script === ${JSON.stringify(failure)}) return { status: 23, signal: null };
     if (script.includes('build-windows')) mkdirSync(path.join(args[2], 'stage'), { recursive: true });
@@ -69,7 +69,7 @@ await import(${JSON.stringify(new URL(`../package-${product}.mjs`, import.meta.u
 for (const [product, platform, stages] of [
   ["runtime", "linux", ["runtime/build-linux-x64.mjs", "runtime/verification/verify-linux-x64.mjs"]],
   ["runtime", "win32", ["runtime/build-windows-x64.mjs", "runtime/verification/verify-windows-x64.mjs"]],
-  ["desktop", "win32", ["runtime/build-windows-x64.mjs", "runtime/verification/verify-windows-x64.mjs", "electron/build.mjs", "electron/package.mjs"]],
+  ["desktop", "win32", ["runtime/build-windows-x64.mjs", "electron/build.mjs", "electron/package.mjs"]],
   ["desktop", "linux", ["electron/build.mjs", "electron/package.mjs"]],
 ]) test(`真实${product}入口/${platform}共用源码与输出根并按顺序执行`, () => {
   const probe = fixture(`${product}-${platform}`);
@@ -82,12 +82,13 @@ for (const [product, platform, stages] of [
     expect(call.root).toBe(probe.workspace);
     expect(call.args.slice(1)).toEqual(["--output-root", product === "desktop" && call.script.startsWith("packaging/runtime/") ? path.join(output, "runtime") : output]);
     expect(call.staleRelease).toBe(false);
-    if (call.script.includes("verify-windows")) expect(call.stagePresent).toBe(false);
+    if (platform === "win32" && !call.script.includes("build-windows")) expect(call.stagePresent).toBe(false);
   }
 });
 
-for (const failure of ["packaging/runtime/build-windows-x64.mjs", "packaging/runtime/verification/verify-windows-x64.mjs"]) test(`桌面前置阶段失败不继续组装：${failure}`, () => {
-  const probe = fixture(`failure-${path.basename(failure)}`);
+test("Windows 后台构建失败后不组装桌面也不保留旧成功清单", () => {
+  const failure = "packaging/runtime/build-windows-x64.mjs";
+  const probe = fixture("desktop-runtime-build-failure");
   const output = path.join(probe.workspace, "产物 with spaces");
   mkdirSync(output);
   writeFileSync(path.join(output, "release.json"), '{"version":"stale"}');

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from jsonschema import Draft202012Validator
+from langchain_core.tools import ToolException
 from pydantic import ValidationError
 
 from app.agents.tools import web as web_tools
@@ -163,7 +164,7 @@ async def test_fetch_page_rejects_binary_response() -> None:
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(ValueError, match="只支持文本响应"):
+        with pytest.raises(ToolException, match="只支持文本响应"):
             await web_tools._fetch_page(
                 client,
                 "https://example.com/image.png",
@@ -171,7 +172,7 @@ async def test_fetch_page_rejects_binary_response() -> None:
 
 
 def test_fetch_page_rejects_url_credentials() -> None:
-    with pytest.raises(ValueError, match="不允许包含用户名或密码"):
+    with pytest.raises(ToolException, match="不允许包含用户名或密码"):
         web_tools._validated_web_url("https://user:secret@example.com/")
 
 
@@ -222,7 +223,7 @@ async def test_fetch_page_total_deadline_closes_continuously_streaming_response(
     async with httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(200, headers={"content-type": "text/plain"}, stream=stream),
     )) as client:
-        with pytest.raises(RuntimeError, match="抓取网页失败") as caught:
+        with pytest.raises(ToolException, match="抓取网页失败") as caught:
             await web_tools._fetch_page(client, "https://example.com/slow")
     assert isinstance(caught.value.__cause__, TimeoutError)
     assert stream.closed is True
@@ -268,7 +269,7 @@ async def test_batch_fetch_closes_other_streams_before_leaving(
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            with pytest.raises(RuntimeError, match="抓取网页失败") as caught:
+            with pytest.raises(ToolException, match="抓取网页失败") as caught:
                 await task
             assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
         assert stream.closed is True
@@ -317,12 +318,15 @@ async def test_web_dependency_failure_preserves_cause_without_publishing_native_
     context.tool_options = {}
     tool = web_tools.create_web_search_tool(context) if tool_name == "web_search" else web_tools.create_fetch_webpage_tool(context)
     arguments = {"query": "  Python documentation  "} if tool_name == "web_search" else {"urls": [url]}
-    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError) as caught:
+    with caplog.at_level(logging.ERROR), pytest.raises(ToolException) as caught:
         await tool.ainvoke(arguments)
     assert caught.value.__cause__ is dependency_error
     assert location not in str(caught.value) and "web-library-cache" not in str(caught.value)
     assert f"error={type(dependency_error).__name__}" in str(caught.value)
     assert ("Python documentation" if tool_name == "web_search" else url) in str(caught.value)
     assert observed == ["Python documentation" if tool_name == "web_search" else url]
-    assert any(record.exc_info and record.exc_info[1] is dependency_error for record in caplog.records)
+    assert any(
+        record.name == "app.core.failures" and str(dependency_error) in record.getMessage()
+        for record in caplog.records
+    )
     assert location in caplog.text

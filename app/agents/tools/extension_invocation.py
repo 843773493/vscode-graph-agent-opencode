@@ -180,7 +180,7 @@ async def _invoke_target_tool_without_nested_callbacks(
     result = await target_tool.ainvoke(tool_input, config={"callbacks": []})
     if isinstance(result, ToolMessage):
         if tool_call_id and result.tool_call_id != tool_call_id:
-            raise ToolException("扩展工具返回了与原调用不一致的 tool_call_id")
+            raise RuntimeError("扩展工具返回了与原调用不一致的 tool_call_id")
         return result.model_copy(update={"name": envelope_name})
     return result
 
@@ -211,11 +211,8 @@ def create_extension_tool_invoker_tool(
     async def invoke_extension_tool(
         tool_call_id: str, envelope_name: str, parameters: dict[str, Any], /,
     ) -> Any:
-        tool_name = parameters["tool_name"]
+        resolved_tool_name = parameters["tool_name"]
         arguments = parameters.get("arguments")
-        resolved_tool_name = tool_name.strip()
-        if not resolved_tool_name:
-            raise ValueError("tool_name 不能为空")
 
         with ExitStack() as access:
             # 旧 tool call 只按封存 ref 解析；live 目录后续增删改

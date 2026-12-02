@@ -176,16 +176,27 @@ installed 模式不启动 Vite，由 Gateway 同源托管静态 Web 资源。Ele
 
 ## 打包入口
 
-开发者和 CI 只使用两个产品入口；平台默认本机，也可用 `--platform` 显式核对：
+省略 `--platform` 时，打包目标是执行命令的机器的系统和架构。`--platform` 选择产物的平台，以下是桌面和后台共用的构建约定。
+
+| 执行环境 | 目标 | 构建方式 |
+| --- | --- | --- |
+| 入口支持的宿主 | 省略 `--platform` 或指定与宿主一致的目标 | 在当前机器原生构建 |
+| Linux | `--platform windows-x64` | 在当前 Linux 机器交叉构建 Windows x64 产物 |
+| Windows x64 | `--platform windows-x64` | 在当前 Windows 机器原生构建 |
+
+按此约定，Linux 上的 Windows 交叉构建由现有打包入口选择，无需额外参数，也无需连接 Windows 构建机。当前 Windows 原生构建入口可用，公开入口仍会拒绝跨平台目标，Linux 交叉构建 Windows 安装包尚待接通。
 
 | 命令 | 产物和验收 |
 | --- | --- |
-| `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256；Windows 先构建并验收后台，再生成包含 Gateway、后端和桌面的完整安装器。Linux/macOS 桌面连接已有 Gateway。 |
+| `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256。Windows 还生成包含 Gateway、后端和桌面的完整安装器。Linux/macOS 桌面连接已有 Gateway。 |
 | `bun run package:runtime` | 本机 Linux x64／Windows x64 的 npm tarball 与独立 runtime 归档，并执行原安装、目录迁移和产品验收；Windows 另含便携 ZIP 与后台安装器。 |
+| `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中使用已经构建的 npm 与便携版归档，独立检查安装、目录迁移、Gateway、Browser 和 Debug。 |
 
-`--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
+两个打包命令的 `--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
 
-当前只支持本机构建，旧 Windows 交叉入口已删除。命令不自动执行 npm publish 或登记用户验收基线。公开脚本位于 `scripts/release/`，阶段编排位于其 `internal/`，平台实现位于 `packaging/`；Windows 后台便携包与原生启动器位于 `packaging/runtime/windows/`；共用 ZIP 实现在 `packaging/archives/`，桌面与后台共用的 NSIS 模板在 `packaging/installers/windows.nsi`。阶段编排文件为 `scripts/release/internal/package-product.mjs`。
+Windows 安装和启动验收在隔离 Windows 环境执行，可直接使用原生构建或交叉构建生成的原产物。桌面验收从 `releases/` 取 `setup.exe`，核对 SHA-256，打开安装向导并经完成页启动 BoxTeam，确认工作台能打开默认工作区。后台验收独立读原归档，修复验收脚本后可直接重跑。验收会重建产物根下的 `verification/`，并使用本机的 8010 和 8014 端口。
+
+命令不自动执行 npm publish 或登记用户验收基线。公开脚本位于 `scripts/release/`，共用阶段编排位于 `scripts/release/internal/package-product.mjs`。平台实现位于 `packaging/`，其中 `packaging/runtime/windows/` 负责 Windows 后台便携包与原生启动器。共用 ZIP 实现在 `packaging/archives/`，桌面与后台共用的 NSIS 模板在 `packaging/installers/windows.nsi`。
 
 发行文件统一使用小写产品、平台、架构和版本，区分 `boxteam-desktop-windows-x64-<版本>-setup.exe`、`boxteam-runtime-windows-x64-<版本>-setup.exe` 与 `boxteam-runtime-windows-x64-<版本>.zip`。桌面归档同样使用 `boxteam-desktop-<平台>-<架构>-<版本>.tar.gz`；npm 包名和 runtime manifest 字段保持原契约。
 

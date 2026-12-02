@@ -14,11 +14,12 @@ from app.abstractions.terminal.resources import (
 )
 from app.abstractions.workspace_resources import (
     ResourceChanges,
+    ResourceRequestNotDispatched,
     ResourceSessionAccess,
     ResourceThreadResolver,
     RetentionScope,
 )
-from app.core.failures import failure_detail
+from app.core.failures import mark_public_failure, report_failure
 from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.terminal_resources.operations import TerminalOperations
@@ -96,12 +97,11 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
             label = f"Terminal 目录 URI 解析失败: uri={uri_input}" if uri_input is not None else (
                 f"Terminal 工作目录解析失败: workspace_id={self.workspace_id}"
             )
-            detail = failure_detail(error, stage="terminal_workdir", label=label)
-            if uri_input is None and isinstance(error, OSError):
-                if (winerror := getattr(error, "winerror", None)) is not None:
-                    raise type(error)(error.errno, detail, None, winerror) from error
-                raise type(error)(error.errno, detail) from error
-            raise RuntimeError(detail) from error
+            detail = f"{label}: stage=terminal_workdir, error={type(error).__name__}"
+            if isinstance(error, OSError) and error.errno is not None:
+                detail += f", errno={error.errno}"
+            detail = report_failure(error, detail=detail)
+            raise mark_public_failure(ResourceRequestNotDispatched(detail), detail) from error
 
     async def create_terminal(
         self,

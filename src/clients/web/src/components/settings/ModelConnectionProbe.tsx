@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
+import AnchoredOverlay from '../overlays/AnchoredOverlay.js';
 import { modelMetadataDetails } from './modelMetadata.js';
 import { errorDiagnostic, errorSummary } from '../../utils/errorMessage.js';
 import { failureSummary } from '../../../../shared/core/failurePresentation.js';
@@ -29,12 +30,39 @@ export interface ModelProbeContent {
 interface TestObservation {
   modelId: string;
   mode: 'configured' | 'stream' | 'complete';
+  placement: 'model' | 'diagnostics';
   status: 'running' | 'passed' | 'failed' | 'cancelled';
   version: number;
   preview: string;
   start?: LlmTestStartDTO;
   result?: LlmTestResultDTO;
   error?: unknown;
+}
+
+function ModelTestFeedback({ status, summary, children }: {
+  status?: TestObservation['status']; summary?: string; children: ReactNode;
+}) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  if (!summary) return <span role="status" />;
+  return <span className="configuration-test-feedback" role="status">
+    <button ref={anchor} type="button" className="configuration-test-summary" data-status={status}
+      title={summary} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <span>{summary}</span><span className="codicon codicon-chevron-down" aria-hidden="true" />
+    </button>
+    <AnchoredOverlay open={open} anchorRef={anchor} placement="bottom-end" offset={4} manageFocus onClose={() => setOpen(false)}>
+      <section className="configuration-test-popover" role="dialog" aria-label={t('configuration.probe.quickTest')}>
+        <div className="configuration-test-popover-heading">
+          <strong>{summary}</strong>
+          <button type="button" className="configuration-actions-button" aria-label={t('dialogs.close')}
+            onClick={() => { setOpen(false); anchor.current?.focus(); }}>
+            <span className="codicon codicon-close" aria-hidden="true" />
+          </button>
+        </div>
+        {children}
+      </section>
+    </AnchoredOverlay>
+  </span>;
 }
 
 function baselineKey(document: ConfigSourceDocumentDTO | LlmProbeObservationDTO): string {
@@ -72,7 +100,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [testSelection, setTestSelection] = useState<Set<string>>(new Set());
   const [tests, setTests] = useState<Record<string, TestObservation>>({});
-  const [testing, setTesting] = useState(false);
+  const [testing, setTesting] = useState<TestObservation['placement']>();
   const discovery = useRef<AbortController>();
   const batch = useRef<AbortController>();
   const versionRead = useRef<AbortController>();
@@ -165,10 +193,17 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     } catch (cause) { if (!controller.signal.aborted) setError(cause); }
     finally { if (versionRead.current === controller) { versionRead.current = undefined; setRefreshing(false); } }
   };
-  const runTests = async (ids: string[], testMode: TestObservation['mode'] | 'both') => {
+  const runTests = async (ids: string[], testMode: TestObservation['mode'] | 'both',
+    placement: TestObservation['placement'] = 'diagnostics') => {
     if (!ids.length || batch.current) return;
     const controller = new AbortController(); batch.current = controller;
-    setTesting(true); setError(undefined);
+    setTesting(placement); setError(undefined);
+    const publish = (entry: TestObservation) => {
+      if (batch.current !== controller || editor.signal.aborted) return;
+      const key = placement === 'model' ? `model:${entry.modelId}` : `diagnostics:${entry.modelId}:${entry.mode}`;
+      const snapshot = { ...entry };
+      setTests(previous => ({ ...previous, [key]: snapshot }));
+    };
     try {
       // 一次点击冻结全部输入，最多三个消费者；停止后不再领取剩余模型。
       const input = request(actualMode), target = { ...editor.target };
@@ -177,26 +212,29 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       let cursor = 0;
       const worker = async () => {
         while (!controller.signal.aborted && cursor < queue.length) {
-          const { modelId, mode } = queue[cursor++], key = `${modelId}:${mode}`;
-          const entry: TestObservation = { modelId, mode, status: 'running', version, preview: '' };
-          const update = () => { if (batch.current === controller && !editor.signal.aborted) setTests(previous => ({ ...previous, [key]: { ...entry } })); };
-          update();
+          const { modelId, mode } = queue[cursor++];
+          const entry: TestObservation = { modelId, mode, placement, status: 'running', version, preview: '' };
+          publish(entry);
           try {
             const result = await testLlmModel(0, target, { ...input, model_id: modelId, timeout_seconds: 60,
               ...(mode === 'configured' ? {} : { streaming: mode === 'stream' }) }, {
               signal: controller.signal,
-              onStart: start => { entry.start = start; update(); },
-              onDelta: delta => { entry.preview += delta.text; update(); },
+              onStart: start => { entry.start = start; publish(entry); },
+              onDelta: delta => { entry.preview += delta.text; publish(entry); },
             });
             entry.result = result; entry.preview = result.preview;
             entry.status = result.status === 'cancelled' ? 'cancelled' : result.status === 'passed' ? 'passed' : 'failed';
           } catch (cause) { entry.status = controller.signal.aborted ? 'cancelled' : 'failed'; entry.error = controller.signal.aborted ? undefined : cause; }
-          update();
+          publish(entry);
         }
       };
       await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
-    } catch (cause) { if (!controller.signal.aborted) setError(cause); }
-    finally { if (batch.current === controller) { batch.current = undefined; setTesting(false); } }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        if (placement === 'model') publish({ modelId: ids[0], mode: 'configured', placement, status: 'failed', version, preview: '', error: cause });
+        else setError(cause);
+      }
+    } finally { if (batch.current === controller) { batch.current = undefined; setTesting(undefined); } }
   };
   const cancel = () => { discovery.current?.abort(); batch.current?.abort(); secretEdited.current = false; changeSecret(''); };
   const configured = new Set(models.map(model => model.model));
@@ -209,15 +247,46 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     {' · '}{t('configuration.probe.editVersion', value.edit_version)} · {value.credential?.source}
     {value.credential?.revision == null ? '' : ` r${value.credential.revision}`}
     {value.mode === 'active' ? ` · active r${value.active_revision}` : ` · ${value.source_key}`}</small>;
-  const testAction = <button type="button" disabled={testing || !selectedModelId}
-    onClick={() => { if (selectedModelId) void runTests([selectedModelId], 'configured'); }}>{t('configuration.probe.test.configured')}</button>;
+  const testStale = (entry: TestObservation) => stale(entry.result?.observation ?? entry.start?.observation, entry.version);
+  const renderTestDetails = (entry: TestObservation) => <>
+    {entry.start ? <details><summary>{t('configuration.probe.observationDetails')}</summary>
+      {entry.start.observation ? observation(entry.start.observation) : null}
+      <small>request_id: {entry.start.request_id}</small>
+    </details> : null}
+    {entry.preview ? <pre>{entry.preview}</pre> : null}
+    {entry.result ? <p>{t('configuration.probe.timing', entry.result.first_content_ms?.toFixed(0) ?? '—', entry.result.elapsed_ms.toFixed(0))}
+      {entry.result.preview_truncated ? ` · ${t('configuration.probe.truncated')}` : ''}
+      {entry.result.usage ? ` · usage ${JSON.stringify(entry.result.usage)}` : ''}</p> : null}
+    {entry.error || entry.result?.error ? <>
+      <p role="alert" className="failure-summary">{entry.error ? errorSummary(entry.error) : failureSummary(entry.result!.error!.message)}</p>
+      <details><summary>{t('configuration.probe.errorDetails')}</summary>
+        <pre>{entry.error ? errorDiagnostic(entry.error) : `${entry.result!.error!.category}${entry.result!.error!.field ? ` · ${entry.result!.error!.field}` : ''}\n${entry.result!.error!.message}`}
+          {entry.start ? `\nrequest_id: ${entry.start.request_id}` : ''}</pre>
+        {onOpenSource ? <button type="button" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
+      </details>
+    </> : null}
+    {entry.status === 'passed' && entry.result ? <button type="button" disabled={!document.writable || !canApplyMode(entry.modelId) || testStale(entry) || !models.some(model => model.id === entry.modelId)} onClick={() => onApplyMode(entry.modelId, entry.result!.streaming)}>{t('configuration.probe.applyMode')}</button> : null}
+  </>;
+  const quickTest = tests[`model:${selectedModelId}`];
+  const quickSummary = quickTest && [
+    t(`configuration.probe.status.${quickTest.status}`),
+    quickTest.result && t('configuration.probe.elapsed', quickTest.result.elapsed_ms.toFixed(0)),
+    testStale(quickTest) && t('configuration.probe.outOfDate'),
+  ].filter(Boolean).join(' · ');
+  const testAction = <>
+    <button type="button" disabled={Boolean(testing) || !selectedModelId}
+      onClick={() => { if (selectedModelId) void runTests([selectedModelId], 'configured', 'model'); }}>{t('configuration.probe.test.configured')}</button>
+    <ModelTestFeedback key={selectedModelId} status={quickTest?.status} summary={quickSummary}>
+      {quickTest ? renderTestDetails(quickTest) : null}
+    </ModelTestFeedback>
+  </>;
 
   return <section className="configuration-model-probe" aria-label={t('configuration.probe.title')}>
     <div className="configuration-section-heading"><h3>{t('configuration.entities.models')}</h3>
       <div className="configuration-probe-actions">
         <button type="button" disabled={discovering || Boolean(secret && secretScope === 'model')} onClick={() => void discover()}>{t('configuration.probe.discover')}</button>
         {content.addModel}
-        {discovering || testing ? <button type="button" onClick={cancel}>{t(testing ? 'configuration.probe.stop' : 'configuration.probe.cancel')}</button> : null}
+        {discovering || testing ? <button type="button" onClick={cancel}>{t(testing === 'diagnostics' ? 'configuration.probe.stop' : 'configuration.probe.cancel')}</button> : null}
       </div>
     </div>
     {catalog ? <details className="configuration-upstream-candidates" open><summary>{t('configuration.probe.browse')}</summary>
@@ -257,7 +326,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     <details className="configuration-probe-more"><summary>{t('configuration.probe.diagnostics')}</summary>
     <label><input type="checkbox" checked={editor.autoDiscover} onChange={event => editor.onAutoDiscover(event.target.checked)} /> {t('configuration.probe.autoDiscover')}</label>
     <label className="configuration-entity-field">{t('configuration.probe.inputMode')}
-      <select value={actualMode} disabled={discovering || testing} onChange={event => setMode(event.target.value as 'draft' | 'active')}>
+      <select value={actualMode} disabled={discovering || Boolean(testing)} onChange={event => setMode(event.target.value as 'draft' | 'active')}>
         <option value="draft">{t('configuration.probe.draft')}</option><option value="active">{t('configuration.probe.active')}</option>
       </select>
       <small>{t('configuration.probe.versionSummary', editor.version, observedDocument.active_revision ?? '—', document.source_key)}</small>
@@ -266,7 +335,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     <details><summary>{t('configuration.probe.temporaryKey')}</summary>
       <p>{t('configuration.probe.temporaryKeyHint')}</p>
       <label className="configuration-entity-field">{t('configuration.probe.keyScope')}
-        <select value={secretScope} disabled={actualMode === 'active' || testing || discovering} onChange={event => {
+        <select value={secretScope} disabled={actualMode === 'active' || Boolean(testing) || discovering} onChange={event => {
           setSecretScope(event.target.value as 'provider' | 'model'); changeSecret('');
         }}><option value="provider">{providerId}</option>
           {selectedModelId ? <option value="model">{providerId} / {selectedModelId}</option> : null}</select>
@@ -288,32 +357,16 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       })} /> {model.id} · {model.model}
     </label>)}</div>
     <div className="configuration-probe-actions">{(['stream', 'complete', 'both'] as const).map(testMode => <button type="button" key={testMode}
-      disabled={testing || !selectedModelId} onClick={() => void runTests([selectedModelId!], testMode)}>{t(`configuration.probe.test.${testMode}`)}</button>)}
-      <button type="button" disabled={testing || Boolean(secret && secretScope === 'model') || !models.some(model => testSelection.has(model.id))}
+      disabled={Boolean(testing) || !selectedModelId} onClick={() => void runTests([selectedModelId!], testMode)}>{t(`configuration.probe.test.${testMode}`)}</button>)}
+      <button type="button" disabled={Boolean(testing) || Boolean(secret && secretScope === 'model') || !models.some(model => testSelection.has(model.id))}
         onClick={() => void runTests(models.filter(model => testSelection.has(model.id)).map(model => model.id), 'configured')}>{t('configuration.probe.testSelected')}</button>
     </div>
-    </details>
-    {Object.entries(tests).map(([key, entry]) => <section key={key} className="configuration-probe-result" data-probe-model={entry.modelId}>
+    {Object.entries(tests).filter(([, entry]) => entry.placement === 'diagnostics').map(([key, entry]) => <section key={key} className="configuration-probe-result" data-probe-model={entry.modelId}>
       <p role="status">{entry.modelId} · {t(`configuration.probe.test.${entry.mode}`)} · {t(`configuration.probe.status.${entry.status}`)}
-        {stale(entry.result?.observation ?? entry.start?.observation, entry.version) ? ` · ${t('configuration.probe.stale')}` : ''}</p>
-      {entry.start ? <details><summary>{t('configuration.probe.observationDetails')}</summary>
-        {entry.start.observation ? observation(entry.start.observation) : null}
-        <small>request_id: {entry.start.request_id}</small>
-      </details> : null}
-      {entry.preview ? <pre>{entry.preview}</pre> : null}
-      {entry.result ? <p>{t('configuration.probe.timing', entry.result.first_content_ms?.toFixed(0) ?? '—', entry.result.elapsed_ms.toFixed(0))}
-        {entry.result.preview_truncated ? ` · ${t('configuration.probe.truncated')}` : ''}
-        {entry.result.usage ? ` · usage ${JSON.stringify(entry.result.usage)}` : ''}</p> : null}
-      {entry.error || entry.result?.error ? <>
-        <p role="alert" className="failure-summary">{entry.error ? errorSummary(entry.error) : failureSummary(entry.result!.error!.message)}</p>
-        <details><summary>{t('configuration.probe.errorDetails')}</summary>
-          <pre>{entry.error ? errorDiagnostic(entry.error) : `${entry.result!.error!.category}${entry.result!.error!.field ? ` · ${entry.result!.error!.field}` : ''}\n${entry.result!.error!.message}`}
-            {entry.start ? `\nrequest_id: ${entry.start.request_id}` : ''}</pre>
-          {onOpenSource ? <button type="button" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
-        </details>
-      </> : null}
-      {entry.status === 'passed' && entry.result ? <button type="button" disabled={!document.writable || !canApplyMode(entry.modelId) || stale(entry.result.observation, entry.version) || !models.some(model => model.id === entry.modelId)} onClick={() => onApplyMode(entry.modelId, entry.result!.streaming)}>{t('configuration.probe.applyMode')}</button> : null}
+        {testStale(entry) ? ` · ${t('configuration.probe.stale')}` : ''}</p>
+      {renderTestDetails(entry)}
     </section>)}
+    </details>
     {error ? <p role="alert" className="failure-summary">{errorSummary(error)}</p> : null}
   </section>;
 }

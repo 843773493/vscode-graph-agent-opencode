@@ -1,6 +1,8 @@
 import json
 
 import pytest
+from langchain_core.tools import ToolException
+from pydantic import ValidationError
 
 from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
@@ -91,8 +93,10 @@ async def test_goal_agent_tools_enforce_status_boundary():
     assert (await tools["get_goal"].ainvoke({}))["goal_id"] == created["goal_id"]
     paused = await tools["update_goal"].ainvoke({"status": "paused"})
     assert paused["status"] == "paused"
-    with pytest.raises(ValueError, match="paused、complete 或 blocked"):
+    with pytest.raises(ValidationError) as invalid:
         await tools["update_goal"].ainvoke({"status": GoalStatus.active.value})
+    issue, = invalid.value.errors()
+    assert issue["loc"] == ("status",) and issue["type"] == "literal_error"
     completed = await tools["update_goal"].ainvoke({"status": "complete"})
     assert completed["status"] == "complete"
 
@@ -142,7 +146,7 @@ async def test_child_goal_tools_reject_without_modifying_main_goal(name, payload
             thread_binding=ThreadRuntimeBinding("sess_1", CHILD_THREAD_ID),
         ),
     )}
-    with pytest.raises(ValueError, match="child thread"):
+    with pytest.raises(ToolException, match="child thread"):
         await tools[name].ainvoke(payload)
     assert store.goal is None
 MAIN_THREAD_ID = "thr_019fca64740070008000000000000001"

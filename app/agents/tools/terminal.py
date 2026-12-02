@@ -5,14 +5,19 @@ import os
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException, tool
+from pydantic import Field
 
 from app.abstractions.custom_tool_context import CustomToolConfigProtocol
 from app.abstractions.terminal.resources import (
     TerminalPluginDisabled,
     TerminalRequestError,
+)
+from app.abstractions.workspace_resources import (
+    ResourceAssociationMissing,
+    ResourceRequestNotDispatched,
 )
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools.terminal_command import _build_terminal_input
@@ -27,7 +32,6 @@ from app.agents.tools.terminal_contract import (
     extract_command_output,
     tool_output,
     truncate_output,
-    validate_max_output_tokens,
 )
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.identifier import create_uuid_hex
@@ -78,6 +82,8 @@ async def _terminal_operation(
         raise ToolException(
             f"{detail} 如果操作可能已提交，结果尚未确认。请先核实原终端状态和执行结果，再决定是否重发。"
         ) from error
+    except (ResourceAssociationMissing, ResourceRequestNotDispatched) as error:
+        raise ToolException(str(error)) from error
 
 
 async def _read_pending_output(
@@ -113,8 +119,8 @@ def create_exec_command_tool(
         cmd: str,
         workdir: str | None = None,
         tty: bool = False,
-        yield_time_ms: int = DEFAULT_EXEC_YIELD_TIME_MS,
-        max_output_tokens: int | None = None,
+        yield_time_ms: Annotated[int, Field(ge=0)] = DEFAULT_EXEC_YIELD_TIME_MS,
+        max_output_tokens: Annotated[int, Field(gt=0)] | None = None,
         shell: str | None = None,
         login: bool = True,
         retention_scope: Literal["thread", "workspace"] = "thread",
@@ -129,28 +135,13 @@ def create_exec_command_tool(
         """
         async with _terminal_operation(terminal_owner, invocation_context, session_id=session_id) as terminal_client:
             if not cmd.strip():
-                raise ValueError("cmd 不能为空")
+                raise ToolException("cmd 不能为空")
             if shell is not None and not shell.strip():
-                raise ValueError("shell 不能为空")
+                raise ToolException("shell 不能为空")
             if "\x00" in (shell or ""):
-                raise ValueError("shell 不能包含空字符")
-            validate_max_output_tokens(max_output_tokens)
+                raise ToolException("shell 不能包含空字符")
             resolved_yield_time_ms = effective_yield_time_ms(yield_time_ms)
             started_at = monotonic()
-            try:
-                terminal = await terminal_client.create_terminal(
-                    retention_scope=retention_scope,
-                    title=f"{agent_id} terminal",
-                    agent_id=agent_id,
-                    cwd=workdir.strip() if workdir is not None else None,
-                )
-            except TerminalPluginDisabled as error:
-                raise ToolException(f"命令尚未提交。{_TERMINAL_DISABLED_HINT}") from error
-            except (TerminalRequestError, ConnectionError, TimeoutError) as error:
-                raise ToolException(
-                    f"未能取得可用终端，命令尚未提交。请检查当前工作区的终端插件运行状态。{error}"
-                ) from error
-            terminal_id = str(terminal["terminal_id"])
             run_id = create_uuid_hex()
             start_marker = f"__BOXTEAM_CMD_START_{run_id}__"
             done_marker = f"__BOXTEAM_CMD_DONE_{run_id}__"
@@ -174,6 +165,20 @@ def create_exec_command_tool(
                     f"__boxteam_rc=$?; "
                     f"printf '\\n{done_marker}:%s\\n' \"$__boxteam_rc\"\r"
                 )
+            try:
+                terminal = await terminal_client.create_terminal(
+                    retention_scope=retention_scope,
+                    title=f"{agent_id} terminal",
+                    agent_id=agent_id,
+                    cwd=workdir.strip() if workdir is not None else None,
+                )
+            except TerminalPluginDisabled as error:
+                raise ToolException(f"命令尚未提交。{_TERMINAL_DISABLED_HINT}") from error
+            except (TerminalRequestError, ConnectionError, TimeoutError) as error:
+                raise ToolException(
+                    f"未能取得可用终端，命令尚未提交。请检查当前工作区的终端插件运行状态。{error}"
+                ) from error
+            terminal_id = str(terminal["terminal_id"])
             try:
                 await terminal_client.write_terminal(
                     terminal_id=terminal_id,
@@ -266,12 +271,11 @@ def create_write_stdin_tool(
     async def write_stdin(
         session_id: str,
         chars: str = "",
-        yield_time_ms: int = DEFAULT_WRITE_STDIN_YIELD_TIME_MS,
-        max_output_tokens: int | None = None,
+        yield_time_ms: Annotated[int, Field(ge=0)] = DEFAULT_WRITE_STDIN_YIELD_TIME_MS,
+        max_output_tokens: Annotated[int, Field(gt=0)] | None = None,
     ) -> dict[str, Any]:
         """向 exec_command 返回的 session_id 写入字符；空字符用于轮询后台命令。"""
         async with _terminal_operation(terminal_owner, invocation_context, session_id=owner_session_id) as terminal_client:
-            validate_max_output_tokens(max_output_tokens)
             resolved_yield_time_ms = effective_yield_time_ms(
                 yield_time_ms,
                 empty_poll=not chars,
@@ -282,13 +286,13 @@ def create_write_stdin_tool(
                 terminal.get("status") != "running"
                 and terminal.get("last_command_status") != "completed"
             ):
-                raise ValueError(
+                raise ToolException(
                     f"终端未运行: session_id={session_id}, status={terminal.get('status')}"
                     f", release_reason={terminal.get('release_reason')}"
                 )
             command_status = terminal.get("last_command_status")
             if chars and command_status not in {None, "running"}:
-                raise ValueError(
+                raise ToolException(
                     f"命令已经结束，不能继续写入: session_id={session_id}, "
                     f"command_status={command_status}"
                 )

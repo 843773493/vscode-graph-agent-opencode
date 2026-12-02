@@ -306,7 +306,7 @@ test('总上下文窗口独立显示和编辑，非法整数不写入且清空�
   const provider = view.root.findAllByProps({ className: 'configuration-model-options' })[0];
   expect(provider.findByProps({ 'data-search-key': 'api_mode.model_info.max_input_tokens' }).findByType('input').props.value).toBe('128,000');
   const field = provider.findByProps({ 'data-search-key': 'api_mode.model_info.context_window' });
-  expect(field.children).toContain(t('configuration.capability.context_window'));
+  expect(field.findByType('label').children).toContain(t('configuration.capability.context_window'));
   expect(field.findByType('input').props.value).toBe('200,000');
   const model = view.root.findByProps({ 'data-model-id': 'main' });
   const capacity = model.findByProps({ 'data-search-key': 'api_mode.model_info.context_window' }).findByType('input');

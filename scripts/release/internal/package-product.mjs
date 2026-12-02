@@ -18,7 +18,7 @@ export function packageProduct(product, args = process.argv.slice(2)) {
   if (values.help) {
     const description = product === "runtime"
       ? "后台运行时：npm tarball；Windows 还包含便携 ZIP 与后台安装器。构建后执行安装、迁移目录及产品验收。"
-      : "桌面客户端：Electron 便携归档；Windows 还包含 Gateway、后端与桌面的完整安装器。Linux/macOS 桌面包连接已有 Gateway。";
+      : "桌面客户端：Electron 便携归档；Windows 还包含 Gateway、后端与桌面的完整安装器。Linux/macOS 桌面包连接已有 Gateway。\nWindows 后台产物可另用 bun run verify:runtime:windows --output-root <桌面产物目录>/runtime 验收。";
     console.log(`用法：bun run package:${product} [选项]
 ${description}
 
@@ -55,9 +55,9 @@ ${description}
   if (product === "runtime" || target === "windows-x64") {
     const runtimeOutput = product === "runtime" ? outputRoot : path.join(outputRoot, "runtime");
     run(`packaging/runtime/build-${target}.mjs`, runtimeOutput);
-    // 安装验收只消费最终产物；沿用 Windows 低磁盘环境的中间目录回收。
+    // 后续阶段只消费最终归档，及时回收 Windows 打包中间目录。
     if (target === "windows-x64") rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
-    run(`packaging/runtime/verification/verify-${target}.mjs`, runtimeOutput);
+    if (product === "runtime") run(`packaging/runtime/verification/verify-${target}.mjs`, runtimeOutput);
   }
   if (product === "desktop") {
     run("packaging/electron/build.mjs", outputRoot);

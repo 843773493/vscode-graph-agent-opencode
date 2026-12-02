@@ -44,6 +44,7 @@
 .service-plugin-document pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--vscode-textCodeBlock-background); padding: 12px; }
 .service-plugin-owner { color: var(--bt-reading-muted); overflow-wrap: anywhere; }
 .service-plugin-document .monaco-button { width: fit-content; }
+.service-plugin-document .monaco-button[hidden] { display: none; }
 .service-plugin-document [role=alert] { color: var(--vscode-errorForeground); }
 
 .service-plugin-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 40%; overflow: auto; padding: 4px 8px; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-editorWidget-border); color: var(--vscode-errorForeground); font-size: 12px; overflow-wrap: anywhere; }

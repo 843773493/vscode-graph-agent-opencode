@@ -94,5 +94,6 @@ class BrowserOperations(ResourceOperations):
                 raise error from failure
             raise
         if failure is not None:
+            failure.operation_confirmed = True
             raise failure
         return projected

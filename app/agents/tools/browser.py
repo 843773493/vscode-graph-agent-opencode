@@ -5,11 +5,19 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, Field
 
-from app.abstractions.browser_resources import BrowserAction, BrowserRequestError
-from app.abstractions.workspace_resources import RetentionScope
+from app.abstractions.browser_resources import (
+    BrowserAction,
+    BrowserPluginDisabled,
+    BrowserRequestError,
+)
+from app.abstractions.workspace_resources import (
+    ResourceAssociationMissing,
+    ResourceRequestNotDispatched,
+    RetentionScope,
+)
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.turn_execution_scope import get_current_turn_execution_scope
@@ -36,7 +44,7 @@ def _json_result(payload: dict[str, object]) -> str:
 def _page_id(value: str) -> str:
     resolved = value.strip()
     if not resolved:
-        raise ValueError("pageId 不能为空")
+        raise ToolException("pageId 不能为空")
     return resolved
 
 
@@ -233,12 +241,19 @@ async def _browser_operation(context: CustomToolFactoryContext) -> AsyncIterator
     if scope is None or scope.is_closed:
         raise RuntimeError("Browser 工具缺少活动 execution scope")
     scope.raise_if_cancelled()
-    async with context.browser_resource_owner.operation(
-        session_id=binding.session_id, thread_id=binding.thread_id,
-        holder_id=scope.turn_stream_id, operation_id=context.invocation_context.require_tool_call_id(),
-        created_by_turn_id=admission.turn_id,
-    ) as operations:
-        yield operations
+    try:
+        async with context.browser_resource_owner.operation(
+            session_id=binding.session_id, thread_id=binding.thread_id,
+            holder_id=scope.turn_stream_id, operation_id=context.invocation_context.require_tool_call_id(),
+            created_by_turn_id=admission.turn_id,
+        ) as operations:
+            yield operations
+    except (BrowserPluginDisabled, ResourceAssociationMissing, ResourceRequestNotDispatched) as error:
+        raise ToolException(str(error)) from error
+    except BrowserRequestError as error:
+        if error.operation_confirmed and not error.retryable:
+            raise ToolException(str(error)) from error
+        raise
 
 
 async def _run_browser_action(
@@ -249,9 +264,9 @@ async def _run_browser_action(
         async with _browser_operation(context) as operations:
             return await operations.perform(browser_id, action, payload)
     except BrowserRequestError as error:
-        if error.retryable is not True:
-            raise
-        return _retryable_browser_error_result(error)
+        if error.retryable is True:
+            return _retryable_browser_error_result(error)
+        raise
 
 
 def create_list_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool:

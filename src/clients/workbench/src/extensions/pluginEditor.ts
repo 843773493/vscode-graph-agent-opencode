@@ -159,6 +159,26 @@ class PluginEditorPane extends EditorPane {
       navbar.push(tabs, { icon: false, label: true });
       const identity = append(overview, $('p.service-plugin-owner'));
       identity.textContent = `${managementTargetDisplayName(route)} / ${owner.textContent}`;
+      const themes = plugin.contributes?.themes ?? [];
+      const themePicker = themes.length > 1
+        ? this.presentation.add(new Button(overview, { ...defaultButtonStyles, secondary: true, supportIcons: true }))
+        : undefined;
+      let themeActions: Action[] = [];
+      if (themePicker) {
+        const label = t(themes.every(theme => theme.background) ? 'appearance.selectPluginBackground' : 'appearance.selectPluginTheme');
+        themePicker.label = `${label} $(chevron-down)`;
+        themePicker.element.setAttribute('aria-label', label);
+        themePicker.element.setAttribute('aria-haspopup', 'menu');
+        themePicker.element.setAttribute('aria-expanded', 'false');
+        this.presentation.add(themePicker.onDidClick(() => {
+          themePicker.element.setAttribute('aria-expanded', 'true');
+          this.menus.showContextMenu({
+            getAnchor: () => themePicker.element,
+            getActions: () => themeActions,
+            onHide: () => themePicker.element.setAttribute('aria-expanded', 'false'),
+          });
+        }));
+      }
       const diagnostics = append(overview, $('details.service-plugin-diagnostics'));
       append(diagnostics, $('summary')).textContent = t('plugins.diagnosticDetails');
       const technicalIdentity = append(diagnostics, $('p.service-plugin-owner'));
@@ -182,7 +202,7 @@ class PluginEditorPane extends EditorPane {
           .catch(error => { if (!state.lifecycle.signal.aborted) this.notifications.error(error instanceof Error ? error : String(error)); })
           .finally(() => { if (!state.lifecycle.signal.aborted) logButton.enabled = true; });
       }));
-      const themeIds = !plugin.runtime && plugin.contributes?.themes.length ? plugin.contributes.themes.map(theme => theme.id) : undefined;
+      const themeIds = !plugin.runtime && themes.length ? themes.map(theme => theme.id) : undefined;
       let actionKey: string | undefined;
       const update = () => {
         const status = state.slot(input.packageId, input.pluginId), binding = state.binding(input.packageId, input.pluginId);
@@ -205,8 +225,12 @@ class PluginEditorPane extends EditorPane {
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();
-          const items = pluginActions(state, manifest, plugin, this.quickInput, this.notifications);
-          items.forEach((item, index) => { item.class = `extension-action ${index === 0 ? 'label' : 'text'}`; actionLifetime.add(item); });
+          const available = pluginActions(state, manifest, plugin, this.quickInput, this.notifications);
+          available.forEach(item => actionLifetime.add(item));
+          themeActions = themePicker ? available.filter(item => item.id.startsWith('plugin.theme.')) : [];
+          if (themePicker) themePicker.element.hidden = !themeActions.length;
+          const items = available.filter(item => !themeActions.includes(item));
+          items.forEach((item, index) => { item.class = `extension-action ${index === 0 ? 'label' : 'text'}`; });
           actions.push(items.slice(0, 1), { icon: true, label: true });
           if (items.length > 1) {
             const more = actionLifetime.add(new Action('plugin.manage', t('plugins.managePlugin', plugin.name), 'extension-action icon codicon codicon-gear', true,

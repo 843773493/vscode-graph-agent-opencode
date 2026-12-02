@@ -33,6 +33,10 @@ from app.services.infrastructure.persistent_tasks.store import PersistentTaskSto
 _UNSET = object()
 
 
+class GoalRequestRejected(ValueError):
+    """当前 Goal 状态或归属不接受本次操作。"""
+
+
 class SessionGoalService:
     def __init__(
         self, *, store: PersistentTaskStore, session_service: SessionService, job_event_bus
@@ -47,7 +51,7 @@ class SessionGoalService:
 
     async def assert_agent_thread(self, session_id: str, thread_id: str) -> None:
         if thread_id != await self._session_service.resolve_main_thread(session_id):
-            raise ValueError("Goal 只属于 Session main thread，child thread 不得读取、创建或修改 Goal")
+            raise GoalRequestRejected("Goal 只属于 Session main thread，child thread 不得读取、创建或修改 Goal")
 
     def started_owner(self, session_id: str, thread_id: str) -> str | None:
         """JOB_STARTED 同步发布边界冻结归属；无 await，不与同进程写入交错。"""
@@ -172,7 +176,7 @@ class SessionGoalService:
             current = settled
             if current is None or replace:
                 if objective is None:
-                    raise ValueError("创建 Goal 时 objective 不能为空")
+                    raise GoalRequestRejected("创建 Goal 时 objective 不能为空")
                 normalized = normalize_objective(objective)
                 current = SessionGoalStateDTO(
                     goal_id=create_prefixed_id("goal"),
@@ -224,7 +228,7 @@ class SessionGoalService:
         async with self.lock_for(session_id):
             existing = self._store.goal_read(session_id)
             if existing is not None and existing.status in UNFINISHED_GOAL_STATUSES:
-                raise RuntimeError("当前会话已有未完成 Goal，不能由 Agent 覆盖")
+                raise GoalRequestRejected("当前会话已有未完成 Goal，不能由 Agent 覆盖")
             now = datetime.now(UTC)
             control_revision = self._store.goal_control_revision(session_id)
             goal = SessionGoalStateDTO(
@@ -251,9 +255,9 @@ class SessionGoalService:
             async with self.lock_for(session_id):
                 current = self._store.goal_read(session_id)
                 if current is None or current.status != GoalStatus.active:
-                    raise ValueError("当前没有进行中的 Goal 可以暂停")
+                    raise GoalRequestRejected("当前没有进行中的 Goal 可以暂停")
                 if current.thread_id != thread_id:
-                    raise ValueError("Goal 只能更新权威 main Thread")
+                    raise GoalRequestRejected("Goal 只能更新权威 main Thread")
                 return await self._pause_locked(current)
         if status not in {GoalStatus.complete, GoalStatus.blocked}:
             raise ValueError("Agent 只能将 Goal 更新为 paused、complete 或 blocked")
