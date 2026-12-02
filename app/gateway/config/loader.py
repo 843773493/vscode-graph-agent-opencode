@@ -104,9 +104,11 @@ def load_gateway_config(
     def source_identity(path: Path) -> tuple[str, ConfigSourceLayer]:
         return known.get(path, ("source_" + sha256(str(path).encode()).hexdigest(), "source"))
 
+    frozen_inline_uri: str | None = None
+
     def source_uri(path: Path) -> str:
         if path == resolved_inline_config_path.resolve():
-            return inline_config_source_uri(logical_name="gateway_inline")
+            return frozen_inline_uri or inline_config_source_uri(logical_name="gateway_inline")
         key, _ = source_identity(path)
         return config_file_uri(scope="gateway" if gateway_id else "user", scope_id=gateway_id or "local", logical_name=key)
 
@@ -163,6 +165,7 @@ def load_gateway_config(
                 )
             raw_gateway_config = dict(persisted_payload)
             source_details = list(_gateway_persisted_source_details(persisted_source_baseline))
+            frozen_inline_uri = next((source.uri for source in source_details if source.layer == "inline"), None)
             documents = {
                 str(detail["uri"]): detail["document"]
                 for detail in persisted_source_baseline.values()

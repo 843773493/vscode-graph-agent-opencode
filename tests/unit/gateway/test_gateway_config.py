@@ -949,6 +949,9 @@ def test_gateway_startup_without_ref_uses_persisted_active_snapshot(
             gateway_id="gateway-test",
         )
         service.initialize_active_snapshot()
+        next_manifest = tmp_path / "next-runtime-manifest.json"
+        next_manifest.write_text('{"distribution":"standalone","version":"0.0.23"}', encoding="utf-8")
+        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(next_manifest))
         _replace_gateway_settings(config_path, {"logging": {"runtime": {"level": "debug"}}})
         monkeypatch.delenv("BOXTEAM_CONFIG_CANDIDATE_REF", raising=False)
         restored = load_gateway_config(

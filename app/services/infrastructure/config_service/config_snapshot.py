@@ -221,7 +221,10 @@ class ConfigSnapshotMixin:
                 runtime_override = raw["document"]["settings"]["workspace"]["ui"]
             else:
                 documents[raw["uri"]] = raw["document"]
-        graph = self._build_source_graph(source_documents=documents, runtime_override=runtime_override)
+        frozen_inline_uri = next((source.uri for source in source_details if source.layer == "inline"), None)
+        graph = self._build_source_graph(
+            source_documents=documents, runtime_override=runtime_override, frozen_inline_uri=frozen_inline_uri,
+        )
         graph.resolve_scope()
         source_paths = tuple(graph.source_locations.values())
         snapshot = build_config_snapshot(
