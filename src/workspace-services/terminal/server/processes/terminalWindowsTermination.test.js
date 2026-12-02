@@ -13,6 +13,7 @@ function observeWindowsTermination(scenario) {
     import { syncBuiltinESMExports } from "node:module";
     const [moduleUrl, scenario] = JSON.parse(process.argv[1]);
     Object.defineProperty(process, "platform", { value: "win32" });
+    process.env.SystemRoot = "D:/Windows";
     const diagnostics = [];
     process.stderr.write = chunk => { diagnostics.push(String(chunk)); return true; };
     const pid = scenario === "invalid" ? 0 : 32109;
@@ -54,7 +55,7 @@ function observeWindowsTermination(scenario) {
     };
     childProcess.execFile = (command, args, options, callback) => {
       taskkillCalls++;
-      assert.equal(command, "taskkill");
+      assert.equal(command, "D:\\\\Windows\\\\System32\\\\taskkill.exe");
       assert.deepEqual(args, ["/T", "/F", "/PID", String(pid)]);
       assert.equal(options.encoding, "utf8");
       assert.equal(options.windowsHide, true);

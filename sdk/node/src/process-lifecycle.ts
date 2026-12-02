@@ -8,6 +8,7 @@ export interface ProcessStat {
 }
 import { execFile } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
+import { win32 } from "node:path";
 import { promisify } from "node:util";
 import { boundedFailureText, failureMessage, formatFailureDiagnostic } from "./failures.js";
 import { createRuntimeLogger } from "./logging.js";
@@ -182,7 +183,9 @@ function signalProcess(pid: number, signal: NodeJS.Signals) {
 
 async function requestWindowsProcessTreeTermination(pid: number) {
   try {
-    await execFileAsync("taskkill", ["/T", "/F", "/PID", String(pid)], {
+    const systemRoot = process.env.SystemRoot;
+    if (!systemRoot) throw new Error("Windows 系统目录环境变量 SystemRoot 未设置");
+    await execFileAsync(win32.join(systemRoot, "System32", "taskkill.exe"), ["/T", "/F", "/PID", String(pid)], {
       encoding: "utf8",
       windowsHide: true,
       timeout: TERMINATION_GRACE_MS,

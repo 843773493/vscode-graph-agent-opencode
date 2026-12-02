@@ -82,6 +82,7 @@ function observeNativeFailure(scenario, failSink = false) {
     const platform = scenario.startsWith("posix-") || scenario === "missing-posix" ? "darwin"
       : scenario.startsWith("taskkill-") || scenario === "windows-stat" ? "win32" : "linux";
     Object.defineProperty(process, "platform", { value: platform });
+    process.env.SystemRoot = "D:/Windows";
     const pid = 32109, privatePath = "/private/process-diagnostic";
     const code = scenario === "signal" ? "EPERM" : ["taskkill-exit", "taskkill-probe-after"].includes(scenario) ? 5
       : scenario === "taskkill-timeout" ? null : scenario === "taskkill-spawn" ? "ENOENT"
@@ -126,8 +127,9 @@ function observeNativeFailure(scenario, failSink = false) {
       throw primary;
     };
     childProcess.execFile = (command, args, options, callback) => {
-      if (command === "taskkill") taskkillCalls++;
-      if (command === "taskkill" || scenario === "posix-read" || scenario === "posix-probe-after" || scenario === "missing-posix"
+      const taskkill = command === "D:\\\\Windows\\\\System32\\\\taskkill.exe";
+      if (taskkill) taskkillCalls++;
+      if (taskkill || scenario === "posix-read" || scenario === "posix-probe-after" || scenario === "missing-posix"
           || (scenario === "posix-scan" && args[0] === "-ax")) {
         callback(primary, "", primary.stderr);
       } else {
