@@ -115,11 +115,15 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
     throw new Error(`发行 Debug stop 未回报目标进程退出: ${JSON.stringify(stopped)}`);
   }
   await waitForProcessExit(startPayload.pid);
+  const beforeRestart = await status();
+  if (beforeRestart?.state !== "ready" || beforeRestart.instance?.instance_id !== plugin.instance?.instance_id) {
+    throw new Error(`发行 Debug 插件重启前实例已变化: ${JSON.stringify(beforeRestart)}`);
+  }
   const restart = (await requestJson("/api/gateway/service-plugins/restart", { method: "POST",
     body: JSON.stringify({ gateway_id: gatewayId, package_id: "boxteam.developer-tools",
       package_version: "0.1.1", plugin_id: "debugging", workspace_id: workspaceId,
-      revision: plugin.revision }) })).data;
-  if (restart.state !== "ready" || restart.instance?.instance_id === plugin.instance?.instance_id) {
+      revision: beforeRestart.revision }) })).data;
+  if (restart.state !== "ready" || restart.instance?.instance_id === beforeRestart.instance.instance_id) {
     throw new Error(`发行 Debug 插件显式重启失败: ${JSON.stringify(restart)}`);
   }
   const secondRun = (await requestJson("/api/v1/debug/node/start", { method: "POST", headers,
