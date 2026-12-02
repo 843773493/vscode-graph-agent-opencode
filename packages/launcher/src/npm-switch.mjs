@@ -12,7 +12,6 @@ import { stopLauncher } from "./stop.mjs";
 import { LAUNCHER_STARTUP_TIMEOUT_MS } from "./gateway/client.mjs";
 import { verifyInstalledWorkspace } from "./gateway/product-readiness.mjs";
 
-
 export function assertRuntimeCanSwitch(runtime, environment) {
   const preview = initializeUserConfiguration({ runtime, environment, args: ["--preview"] });
   const report = JSON.parse(preview.output);
@@ -26,7 +25,8 @@ function startGeneration(runtime, environment, token) {
   const child = spawn(resolveNodeExecutable(runtime), [
     launcher, "start", "--no-open",
   ], { env: { ...environment, BOXTEAM_NPM_SWITCH_TOKEN: token, BOXTEAM_RUNTIME_MANIFEST: runtime.manifestPath },
-    stdio: ["ignore", "inherit", "inherit", "ipc"], detached: true });
+    // 常驻进程写入 Launcher 日志，通过 IPC 回传本次启动结果。
+    stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true });
   let timer;
   const ready = new Promise((resolve, reject) => {
     timer = setTimeout(() => reject(new Error(`Launcher ${runtime.version} 就绪超时`)), LAUNCHER_STARTUP_TIMEOUT_MS);

@@ -24,7 +24,7 @@ permissions:
   contents: write
 
 jobs:
-  package-posix:
+  package-linux:
     uses: ./.github/workflows/package-linux-x64.yml
     with:
       ref: ${{ inputs.tag }}
@@ -38,7 +38,7 @@ jobs:
       channel-public-key: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
 
   publish:
-    needs: [package-posix, package-windows]
+    needs: [package-linux, package-windows]
     runs-on: [self-hosted, linux, boxteam-release]
     environment: boxteam-release
     concurrency:
@@ -109,21 +109,16 @@ jobs:
           cmp <(openssl pkey -in "$key" -pubout -outform DER) <(printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -outform DER)
           unset SIGNING_KEY
 
-          signed=()
           publish_component() {
             bun run release:components --project-root "$PWD/out/worktrees/release" \
               --component-output "$1" --destination "$COMPONENT_STORAGE" --signing-key "$key" "${@:2}"
           }
 
           windows=artifacts/boxteam-windows-x64-unsigned
-          for target in linux-x64 macos-arm64 macos-x64; do
-            directory="artifacts/boxteam-$target-unsigned/component-release"
-            publish_component "$directory" --npm-component-url "$COMPONENT_URL" > "$directory/publication.json"
-            signed+=("$directory/publication.json")
-          done
+          linux=artifacts/boxteam-linux-x64-unsigned
+          publish_component "$linux/component-release" --npm-component-url "$COMPONENT_URL" > "$linux/component-release/publication.json"
           publish_component "$windows/component-release" > "$windows/component-release/publication.json"
-          signed+=("$windows/component-release/publication.json")
-          for publication in "${signed[@]}"; do
+          for publication in "$linux/component-release/publication.json" "$windows/component-release/publication.json"; do
             object="$(jq -r .manifest "$publication")"
             digest="$(jq -r .sha256 "$publication")"
             actual="$(curl --fail --silent --show-error --max-time 60 "$COMPONENT_URL$object" | sha256sum | cut -d ' ' -f 1)"
@@ -173,10 +168,8 @@ jobs:
 
           version="${RELEASE_TAG#v}"
           npm_pack "$windows/runtime/tarballs/boxteam-runtime-windows-x64-$version.tgz"
-          for target in linux-x64 macos-arm64 macos-x64; do
-            npm_pack "artifacts/boxteam-$target-unsigned/component-release/npm-tarballs/boxteam-runtime-$target-$version.tgz"
-          done
-          npm_pack "artifacts/boxteam-linux-x64-unsigned/tarballs/boxteam-$version.tgz"
+          npm_pack "$linux/component-release/npm-tarballs/boxteam-runtime-linux-x64-$version.tgz"
+          npm_pack "$linux/tarballs/boxteam-$version.tgz"
 
           if [[ "${#arguments[@]}" -gt 0 ]]; then
             publish_component "$windows/component-release" --channel stable \

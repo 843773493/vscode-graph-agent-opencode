@@ -2,7 +2,7 @@
 
 ### Requirement: 组件发布使用签名固定版本清单
 
-Windows x64 桌面安装版、Linux x64 GNU npm 版和 macOS arm64 / x64 npm 版 SHALL 由固定候选生成对应平台的不可变组件与签名版本清单。清单 MUST 绑定产品、版本、候选提交、平台、架构、必要 ABI、安装协议及组件身份、布局版本、相对安装范围、内容摘要、下载地址、归档大小与归档摘要。组件安装范围 MUST 无重叠且共同覆盖目标运行时所需程序资产。发布 SHALL 先提供组件和固定版本清单，再公布引用它们的安装入口。仍受支持的固定版本及其引用 MUST 保持可取得且内容不可覆写。
+Windows x64 桌面安装版和 Linux x64 GNU npm 版 SHALL 由固定候选生成对应平台的不可变组件与签名版本清单。清单 MUST 绑定产品、版本、候选提交、平台、架构、必要 ABI、安装协议及组件身份、布局版本、相对安装范围、内容摘要、下载地址、归档大小与归档摘要。组件安装范围 MUST 无重叠且共同覆盖目标运行时所需程序资产。发布 SHALL 先提供组件和固定版本清单，再公布引用它们的安装入口。仍受支持的固定版本及其引用 MUST 保持可取得且内容不可覆写。
 
 #### Scenario: 两次构建的运行环境相同
 
@@ -16,7 +16,7 @@ Windows x64 桌面安装版、Linux x64 GNU npm 版和 macOS arm64 / x64 npm 版
 
 ### Requirement: npm 只准备所选精确版本的缺失组件
 
-Linux 和 macOS 的 npm 平台包 SHALL 锁定精确版本清单摘要，并携带验证所需的可信公钥。运行时准备 MUST 核对该清单的签名、摘要、平台、版本、协议及本次使用的组件，并限制归档写入其声明的运行时范围。准备 SHALL 复用已验证且身份匹配的本地组件，在目标完整后原子发布。准备失败 SHALL 报告原因并保持已发布运行时代有效。npm 安装或更新 MUST NOT 停止运行中的 BoxTeam 实例或选择 npm 所选版本以外的版本。
+Linux x64 GNU 的 npm 平台包 SHALL 锁定精确版本清单摘要，并携带验证所需的可信公钥。运行时准备 MUST 核对该清单的签名、摘要、平台、版本、协议及本次使用的组件，并限制归档写入其声明的运行时范围。准备 SHALL 复用已验证且身份匹配的本地组件，在目标完整后原子发布。准备失败 SHALL 报告原因并保持已发布运行时代有效。npm 安装或更新 MUST NOT 停止运行中的 BoxTeam 实例或选择 npm 所选版本以外的版本。
 
 #### Scenario: npm 更新只改了工作台
 
@@ -35,18 +35,32 @@ Linux 和 macOS 的 npm 平台包 SHALL 锁定精确版本清单摘要，并携�
 
 ### Requirement: npm 运行时代独立存放并有界回收
 
-Linux 和 macOS 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
+Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
 
 #### Scenario: npm 卸载后回收
 
 - **WHEN** 用户卸载 npm 包并按明确的维护入口停止实例、清理安装资源
 - **THEN** 清理核对实际进程归属和引用，在用资产仍受保护，无引用安装资源可移除，用户配置和工作区数据仍可使用
 
+### Requirement: 公开发布使用对应渠道与独立授权
+
+公开发布 SHALL 使用明确授权的任务，核对产物的固定候选 SHA、版本、摘要及对应原生验收。已准备的直接下载安装产物和 SHA-256 SHALL 发布到同版本的 GitHub Release。npm 平台包及主包 SHALL 使用 npm registry 的发布身份。Windows 增量更新 SHALL 使用独立的签名组件渠道。隔离候选验证 MUST NOT 推进公开 Release、npm 版本或稳定更新渠道。
+
+#### Scenario: 从相同候选发布两个原生目标
+
+- **WHEN** Windows x64 与 Linux x64 GNU 的产物已通过对应原生验收且公开发布已授权
+- **THEN** 发布任务核对两端候选身份及产物摘要，按各分发入口的契约发布，核实 npm 平台包均可获得后再公布唯一同版本主包
+
+#### Scenario: 尚未交付 Linux 独立桌面安装器
+
+- **WHEN** Linux 桌面产物只有可解包运行的归档
+- **THEN** 任何直接下载以桌面归档标注，并提供对应的解包和启动说明。独立安装器在完成原生安装、升级和卸载验收后发布。
+
 ## MODIFIED Requirements
 
 ### Requirement: 自包含 Linux Python runtime
 
-Linux x64 GNU 和 macOS arm64 / x64 的 npm 发行运行时 SHALL 提供对应平台的可重定位 Python 3.12、锁定的 Python 依赖、BoxTeam 应用代码、Gateway/Workspace 普通 JSONC 模板和对应 schema。准备完成后启动 MUST NOT 调用系统 Python、uv 或在线安装 Python 依赖。
+Linux x64 GNU 的 npm 发行运行时 SHALL 提供可重定位的 Python 3.12、锁定的 Python 依赖、BoxTeam 应用代码、Gateway/Workspace 普通 JSONC 模板和对应 schema。准备完成后启动 MUST NOT 调用系统 Python、uv 或在线安装 Python 依赖。
 
 #### Scenario: 隐藏系统 Python
 
@@ -55,7 +69,7 @@ Linux x64 GNU 和 macOS arm64 / x64 的 npm 发行运行时 SHALL 提供对应�
 
 ### Requirement: 打包 Chromium
 
-Linux 和 macOS npm 运行时 SHALL 提供与对应平台及 Playwright 兼容的 Chromium，并在运行时准备完成后直接使用该浏览器。
+Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容的 Chromium，并在运行时准备完成后直接使用该浏览器。
 
 #### Scenario: 浏览器 smoke test
 
@@ -64,17 +78,22 @@ Linux 和 macOS npm 运行时 SHALL 提供与对应平台及 Playwright 兼容�
 
 ### Requirement: 平台包选择
 
-每个版本 SHALL 只发布一个 `boxteam` 主包，并在已承诺目标的匹配平台包均可获得后公布。主包 SHALL 通过 npm 平台元数据，从精确版本的平台依赖中选择 Linux x64 GNU、macOS arm64、macOS x64 或 Windows x64 的对应包。Linux 与 macOS 平台包 SHALL 依照本规范的组件准备合同提供运行时。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
+每个版本 SHALL 只发布一个 `boxteam` 主包，并在本版本承诺目标的匹配平台包均可获得后公布。首批公开发行 SHALL 只声明 Linux x64 GNU 和 Windows x64。主包 SHALL 通过 npm 平台元数据从同版本依赖中选择对应平台包。Linux 平台包 SHALL 依照本规范的组件准备合同提供运行时，Windows npm 平台包沿用既有后台发行合同。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
 
-#### Scenario: 安装 Linux 或 macOS 平台包
+#### Scenario: 安装已发布的平台包
 
-- **WHEN** npm 在 Linux x64 GNU 或受支持的 macOS 架构上安装一个精确版本的 `boxteam`
-- **THEN** Launcher 解析本次安装选中的匹配平台包和版本清单
+- **WHEN** npm 在 Linux x64 GNU 或 Windows x64 上安装一个精确版本的 `boxteam`
+- **THEN** Launcher 解析本次安装选中的同版本平台包，并按对应发行合同取得运行时
 
 #### Scenario: 运行环境或平台包不匹配
 
 - **WHEN** 当前平台不受支持或匹配的平台依赖被跳过
 - **THEN** `boxteam` 报告平台或缺包原因后退出，不搜索系统 Python
+
+#### Scenario: macOS 发行暂缓
+
+- **WHEN** 构建首批 Windows x64 和 Linux x64 GNU 的公开候选
+- **THEN** 构建与发布矩阵、主包的平台声明和同版本依赖均只列这两个目标。macOS 通过对应架构的原生验收后，由后续版本显式启用。
 
 ### Requirement: 可重定位且经过验证的产物
 
@@ -87,16 +106,16 @@ Linux 和 macOS npm 运行时 SHALL 提供与对应平台及 Playwright 兼容�
 
 ### Requirement: 可复现的本地与 CI 打包
 
-本地打包和 CI 打包 SHALL 调用同一构建入口，为 Linux x64 GNU 和 macOS arm64 / x64 生成版本匹配的主包、平台包、固定版本清单和可独立传输的组件。产物发布 MUST 由显式发布步骤触发。
+本地打包和 CI 打包 SHALL 调用同一构建入口。正式 Windows x64 和 Linux x64 GNU 产物 SHALL 在匹配目标的原生构建主机上生成，随包交付的 MCP stdio 插件也以该目标的 Python 和 ABI 构建。Windows x64 生成桌面完整离线 EXE、增量组件和后台 npm 平台包。Linux x64 GNU 生成 npm 组件和平台包。CI 跨平台构建 SHALL 使用相同的固定候选 SHA 和版本。本地构建 MUST 能独立完成，产物发布 MUST 由显式发布步骤触发。
 
 #### Scenario: 本地构建包
 
 - **WHEN** 开发者运行文档指定的目标打包命令
-- **THEN** 构建生成可经真实 npm 安装的 tarball 和组件产物，并可在不公开发布的情况下验证
+- **THEN** 在原生主机上生成该平台的完整发行产物，其中 npm tarball 可经真实 npm 安装，全部产物可在不公开发布的情况下验证
 
 ### Requirement: 未来独立 Node 扩展点
 
-独立安装产物及 Linux、macOS npm 运行时代 SHALL 随包提供 Node 可执行文件，并使用同一 manifest 字段声明其相对路径。Node 的实际解析遵循 `runtime-launcher`。
+独立安装产物及 Linux x64 GNU 的 npm 运行时代 SHALL 随包提供 Node 可执行文件，并使用同一 manifest 字段声明其相对路径。Node 的实际解析遵循 `runtime-launcher`。
 
 #### Scenario: 启动 npm 安装的服务
 

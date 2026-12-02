@@ -74,8 +74,6 @@ describe("发布包版本注入", () => {
     expect(packageJson.scripts).toEqual({ doctor: "node bin/boxteam.mjs doctor" });
     expect(packageJson.optionalDependencies).toEqual({
       "@boxteam/runtime-linux-x64": BOXTEAM_VERSION,
-      "@boxteam/runtime-macos-arm64": BOXTEAM_VERSION,
-      "@boxteam/runtime-macos-x64": BOXTEAM_VERSION,
       "@boxteam/runtime-windows-x64": BOXTEAM_VERSION,
     });
   });
@@ -405,8 +403,6 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.equal(JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8")).scripts.test, "bun test src");
   assert.deepEqual(launcherManifest.optionalDependencies, {
     "@boxteam/runtime-linux-x64": fixtureVersion,
-    "@boxteam/runtime-macos-arm64": fixtureVersion,
-    "@boxteam/runtime-macos-x64": fixtureVersion,
     "@boxteam/runtime-windows-x64": fixtureVersion,
   });
   const runtimePackage = path.join(runtimePackageRoot, "package.json");

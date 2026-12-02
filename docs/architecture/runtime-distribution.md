@@ -207,13 +207,13 @@ Windows 安装和启动验收在实际交互用户下执行。从 `releases/` �
 ```text
 boxteam
 ├── @boxteam/runtime-linux-x64
-├── @boxteam/runtime-macos-arm64
-├── @boxteam/runtime-macos-x64
 └── @boxteam/runtime-windows-x64
 ```
 
-Linux 和 macOS 的 npm 平台包固定匹配版本的签名清单、公钥和组件源。普通 `npm install -g boxteam`、`npm update -g boxteam` 和 `npm install -g boxteam@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `boxteam start` 或 `boxteam restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `boxteam restart --no-open` 显式启用。使用 `boxteam doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。
+Linux x64 GNU 的 npm 平台包固定匹配版本的签名清单、公钥和组件源。普通 `npm install -g boxteam`、`npm update -g boxteam` 和 `npm install -g boxteam@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `boxteam start` 或 `boxteam restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `boxteam restart --no-open` 显式启用。使用 `boxteam doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。Windows x64 沿用 npm 后台运行时。macOS 两种架构保留本地组件化打包入口，公开发行等待对应原生验收。
 
 安装资源位于 `${BOXTEAM_HOME}/installations/`。卸载前先执行 `boxteam stop`，再执行 `boxteam installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代运行 `node/bin/node launcher/bin/boxteam.mjs stop`，然后通过同一入口执行 `installations clean`。旧 Linux 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
 签名发布使用可原子写入的静态文件根。Windows 打包通过 `--windows-channel-url`、`--windows-channel-name` 和 `--windows-channel-public-key` 嵌入渠道信任根。签名发布先写固定组件与清单，再公布依赖入口或渠道。稳定渠道只允许明确验收且无需转换持久数据的来源提交。隔离验收单独使用测试公钥、测试渠道和回环地址，通过 `--isolated-channel` 指定。公开 CI 发布由受控的 `boxteam-release` 环境显式触发，使用其静态存储和签名权限，先核对所有匹配平台包可用，再公布同版本的唯一 npm 主包。
+
+首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。发布这个版本时留空在线来源、序号和有效期，保留现有渠道。后续在线发布填写已验收来源，发布前先核对其持久化格式与目标版本兼容。

@@ -41,8 +41,6 @@ export function stampReleasePackageManifest(packageRoot, { launcher = false } = 
     packageJson.optionalDependencies = {
       "@boxteam/runtime-linux-x64": BOXTEAM_VERSION,
       "@boxteam/runtime-windows-x64": BOXTEAM_VERSION,
-      "@boxteam/runtime-macos-arm64": BOXTEAM_VERSION,
-      "@boxteam/runtime-macos-x64": BOXTEAM_VERSION,
     };
   }
   writeFileSync(
