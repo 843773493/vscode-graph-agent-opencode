@@ -138,12 +138,15 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   }
   await waitForProcessExit(secondRun.pid);
   await setDeveloperPluginBinding(requestJson, { ...binding, enabled: false });
-  const packageStatus = await requestJson("/api/gateway/service-plugins/status", {
-    method: "POST", body: JSON.stringify({ gateway_id: gatewayId }),
-  });
-  if (packageStatus.data.plugins?.some((item) => item.binding?.package_id === "boxteam.developer-tools"
-      && item.binding?.plugin_id === "debugging" && item.state !== "stopped")) {
-    throw new Error("Debug 插件解绑后实例没有停止");
+  await waitForProcessExit(restart.instance.process_id);
+  const unbindDeadline = performance.now() + 5_000;
+  let remaining = await status();
+  while (remaining && remaining.state !== "stopped" && performance.now() < unbindDeadline) {
+    await delay(100);
+    remaining = await status();
+  }
+  if (remaining && remaining.state !== "stopped") {
+    throw new Error(`Debug 插件解绑后实例没有停止: ${JSON.stringify(remaining)}`);
   }
   process.stdout.write(`Windows发行Debug验收通过: runs=${startPayload.run_id},${secondRun.run_id}; pids=${startPayload.pid},${secondRun.pid}\n`);
 }
