@@ -518,7 +518,8 @@ async function main() {
     ), nodeExecutable: standaloneNode,
       launcherEntry: path.join(standalonePackageRoot, "launcher/bin/boxteam.mjs"),
       cwd: standalonePackageRoot,
-      env: standaloneEnvironment,
+      env: { ...standaloneEnvironment,
+        BOXTEAM_RUNTIME_MANIFEST: path.join(standalonePackageRoot, "runtime/runtime-manifest.json") },
     },
   );
   for (const name of [
