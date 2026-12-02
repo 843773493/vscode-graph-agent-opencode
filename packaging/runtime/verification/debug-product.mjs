@@ -19,10 +19,10 @@ async function waitForProcessExit(pid) {
   if (processAlive(pid)) throw new Error(`Debug 目标进程未退出: pid=${pid}`);
 }
 
-export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, nodeExecutable }) {
+export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, packageVersion, nodeExecutable }) {
   if (!nodeExecutable) throw new Error("发行 Debug 验收缺少目标 Node executable");
   const headers = { "X-BoxTeam-Workspace-Id": workspaceId };
-  const binding = { gatewayId, workspaceId, pluginId: "debugging" };
+  const binding = { gatewayId, workspaceId, pluginId: "debugging", packageVersion };
   await setDeveloperPluginBinding(requestJson, { ...binding, enabled: true });
 
   const status = async () => (await requestJson("/api/gateway/service-plugins/status", {
@@ -121,7 +121,7 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   }
   const restart = (await requestJson("/api/gateway/service-plugins/restart", { method: "POST",
     body: JSON.stringify({ gateway_id: gatewayId, package_id: "boxteam.developer-tools",
-      package_version: "0.1.1", plugin_id: "debugging", workspace_id: workspaceId,
+      package_version: packageVersion, plugin_id: "debugging", workspace_id: workspaceId,
       revision: beforeRestart.revision }) })).data;
   if (restart.state !== "ready" || restart.instance?.instance_id === beforeRestart.instance.instance_id) {
     throw new Error(`发行 Debug 插件显式重启失败: ${JSON.stringify(restart)}`);

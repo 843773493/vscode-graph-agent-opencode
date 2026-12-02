@@ -59,6 +59,7 @@ export async function buildMcpStdioDirectory(options) {
   if (!path.isAbsolute(output) || existsSync(output)) throw new Error(`MCP 插件目录必须是未使用的绝对路径: ${output}`);
   const packageRoot = path.join(projectRoot, "resources/plugins/mcp-stdio");
   const manifest = parseJsonc(readFileSync(path.join(packageRoot, "plugin.jsonc"), "utf8"));
+  manifest.version = options.packageVersion ?? manifest.version;
   const targetManifest = validateTarget(target, pythonExecutable);
   const sdk = options.sdk ?? buildPluginSdk({ projectRoot, language: "python", uvExecutable });
   const hash = createHash("sha256").update(JSON.stringify({ target, sdk: sdk.digest, uvExecutable, pythonExecutable }));

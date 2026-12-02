@@ -10,7 +10,6 @@ import {
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { extract as extractTar } from "tar";
-import { parse as parseJsonc } from "jsonc-parser";
 
 import {
   BOXTEAM_VERSION,
@@ -24,9 +23,7 @@ import {
 } from "./runtime-release-assets.mjs";
 import { downloadPinnedPosixPython, downloadPinnedPosixNode } from "./pinned-archive-download.mjs";
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
-import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
-import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
-import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
+import { stageBundledPlugins } from "./bundled-plugins.mjs";
 import { buildComponentRelease } from "./component-release.mjs";
 import { finalizePythonStaging } from "./python-staging.mjs";
 import {
@@ -149,9 +146,7 @@ function installChromium(applicationRoot, chromiumRoot, nodeExecutable) {
   return packagedExecutable;
 }
 
-function writeRuntimeMetadata({ chromiumExecutable }) {
-  const plugin = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/developer-tools/plugin.jsonc"), "utf8"));
-  const theme = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/alpine-lake/plugin.jsonc"), "utf8"));
+function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
   const manifest = {
     schema_version: 1,
     distribution: "npm",
@@ -165,9 +160,7 @@ function writeRuntimeMetadata({ chromiumExecutable }) {
       workspace_schema: "application/configs/workspace_schema.jsonc",
     },
     skill_resources: "application/resources/skills",
-    bundled_plugins: [{ package_id: plugin.package_id, package_version: plugin.version,
-      archive: "application/resources/plugins/developer-tools.zip" },
-    { package_id: theme.package_id, package_version: theme.version, archive: "application/resources/plugins/alpine-lake.zip" }],
+    bundled_plugins: bundledPlugins,
     web_assets: "web",
     chromium_executable: path.relative(runtimePackageRoot, chromiumExecutable),
     node: {
@@ -283,9 +276,7 @@ async function main() {
       python: { version: pinned.python.version, abi: "cp312" },
     },
   };
-  await packDeveloperTools({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/developer-tools.zip") });
-  await packMcpStdio({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/mcp-stdio.zip") });
-  await packAlpineLake({ projectRoot, output: path.join(applicationRoot, "resources/plugins/alpine-lake.zip") });
+  const bundledPlugins = await stageBundledPlugins(applicationRoot, pluginBuild);
 
   run("bun", ["run", "build"], {
     cwd: path.join(projectRoot, "src", "clients", "workbench"),
@@ -300,7 +291,7 @@ async function main() {
     path.join(runtimePackageRoot, "chromium"),
     nodeExecutable,
   );
-  writeRuntimeMetadata({ chromiumExecutable });
+  writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
   if (isMac) {
     for (const binary of [path.join(runtimePackageRoot, "python/bin/python3.12"), nodeExecutable, chromiumExecutable]) {
       run("codesign", ["--verify", "--strict", binary]);

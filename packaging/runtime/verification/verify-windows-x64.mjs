@@ -247,6 +247,7 @@ async function verifyRunningProduct({ pluginArchive, nodeExecutable }) {
   await verifyDebugProduct(requestJson, {
     gatewayId: workspace.gateway_id,
     workspaceId: workspace.workspace_id,
+    packageVersion: browser.packageVersion,
     nodeExecutable,
   });
 

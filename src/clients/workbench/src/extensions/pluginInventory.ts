@@ -1,4 +1,4 @@
-import { rcompare } from '../../upstream/src/vs/base/common/semver/semver.js';
+import { compareBuild } from '../../upstream/src/vs/base/common/semver/semver.js';
 import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, ServicePluginManifest } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import type { PluginThemeSelection } from '../../../web/src/theme/appearance.js';
 
@@ -17,7 +17,7 @@ export function installedPluginGroups(inventory: PluginInventoryResultDTO, bindi
     packages.set(item.manifest.package_id, versions);
   }
   return [...packages.values()].map(versions => {
-    versions.sort((left, right) => rcompare(left.version, right.version));
+    versions.sort((left, right) => compareBuild(right.version, left.version));
     const ids = new Set(versions.flatMap(manifest => manifest.plugins.filter(plugin => plugin.instance_scope === scope).map(plugin => plugin.id)));
     const plugins: InstalledPlugin[] = [];
     for (const id of ids) {

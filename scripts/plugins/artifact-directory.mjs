@@ -27,7 +27,8 @@ export function pluginDirectoryDigest(root) {
 
 export async function archivePluginDirectory(directory, output) {
   const zip = new yazl.ZipFile();
-  for (const [file, relative] of pluginFiles(directory)) zip.addFile(file, relative, { compress: true });
+  const mtime = new Date("2000-01-01T00:00:00Z");
+  for (const [file, relative] of pluginFiles(directory)) zip.addFile(file, relative, { compress: true, mtime });
   const stream = createWriteStream(output, { flags: "wx" });
   const closed = finished(stream);
   zip.outputStream.pipe(stream);

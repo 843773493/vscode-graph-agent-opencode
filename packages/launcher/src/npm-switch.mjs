@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { initializeUserConfiguration } from "./config-bootstrap.mjs";
@@ -91,8 +92,8 @@ export async function switchNpmRuntime(runtime, boxteamHome, environment) {
       if (active && active.pid === target?.child.pid && active.manifest_path === runtime.manifestPath) {
         await stopLauncher({ boxteamHome, expectedToken: active.token });
       }
-      if (target?.child.pid && processIsAlive(target.child.pid)) {
-        throw new Error(`目标进程 ${target.child.pid} 尚未确认退出`);
+      if (target?.child.pid && target.child.exitCode === null && target.child.signalCode === null) {
+        await once(target.child, "exit", { signal: AbortSignal.timeout(5_000) });
       }
       assertRuntimeCanSwitch(current.oldRuntime, environment);
       const recovery = startGeneration(current.oldRuntime, environment, token);
