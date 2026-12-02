@@ -738,12 +738,12 @@ try {
   await expect.poll(paintedTexture).toBe('none');
   await selectBaseTheme('Dark Modern', 'vs-dark');
   await expect.poll(paintedTexture).toContain(textureUrl);
-  // 同时模拟系统明暗偏好，让原生宿主选择对应的高对比主题。
-  await page.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
-  await expect(root).toHaveClass(/\bhc-black\b/);
+  // 系统强制配色需要独立生效，原生高对比主题已在上方单独验证。
+  await page.emulateMedia({ forcedColors: 'active' });
   await expect(root).toHaveClass(/boxteam-accessible-colors/);
   await expect.poll(paintedTexture).toBe('none');
   await page.emulateMedia({ forcedColors: 'none' });
+  await expect(root).not.toHaveClass(/boxteam-accessible-colors/);
   await expect(root).toHaveClass(/\bvs-dark\b/);
   await expect.poll(paintedTexture).toContain(textureUrl);
   // 重新显示图片时 Chromium 可以从缓存重新交付响应。Gateway 实际处理过的请求以回执去重。
