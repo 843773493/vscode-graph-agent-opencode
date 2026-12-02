@@ -10,11 +10,14 @@ export function copyApplicationSources(projectRoot, applicationRoot) {
   buildRipgrep({ projectRoot, outputRoot: applicationRoot });
   const copyOptions = {
     recursive: true,
+    verbatimSymlinks: true,
     filter(source) {
       const relative = path.relative(projectRoot, source);
       const paddedRelative = `${path.sep}${relative}${path.sep}`;
       return (
         !paddedRelative.includes(PYTHON_CACHE_DIRECTORY_PATH) &&
+        !paddedRelative.includes(`${path.sep}node_modules${path.sep}`) &&
+        !paddedRelative.includes(`${path.sep}.venv${path.sep}`) &&
         !relative.endsWith(".pyc")
       );
     },

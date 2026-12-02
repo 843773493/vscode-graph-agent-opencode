@@ -234,8 +234,8 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   await module.link(async (specifier) => {
     let exports;
     if (specifier === "./pinned-archive-download.mjs") exports = {
-      downloadPinnedLinuxPython: async () => { downloadCalls.push("linux-python"); return "fixture-python.tgz"; },
-      downloadPinnedLinuxNode: async () => { downloadCalls.push("linux-node"); return "fixture-node.tgz"; },
+      downloadPinnedPosixPython: async () => { downloadCalls.push("linux-python"); return "fixture-python.tgz"; },
+      downloadPinnedPosixNode: async () => { downloadCalls.push("linux-node"); return "fixture-node.tgz"; },
       downloadPinnedWindowsPython: async () => { downloadCalls.push("windows-python"); return "fixture-python.tgz"; },
       downloadPinnedWindowsNode: async () => { downloadCalls.push("windows-node"); return "fixture-node.zip"; },
     };
@@ -449,7 +449,7 @@ describe("两平台构建入口共用Launcher发布内容", () => {
       ? "Linux --cross 在创建staging前拒绝"
       : `${mode}排除开发文件，保留产品正文与真实Launcher入口`, () => {
       const directories = createScenarioDirectories(`package-staging-${mode}`);
-      const builderUrl = new URL(mode === "linux" ? "./build-linux-x64.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
+      const builderUrl = new URL(mode === "linux" ? "./build-posix.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
       const inputPath = path.join(directories.artifacts, "input.json");
       writeFileSync(inputPath, `${JSON.stringify([builderUrl, mode, path.join(projectRoot, "packages/launcher"),
         path.join(projectRoot, "resources/plugins/alpine-lake")])}\n`, { flag: "wx" });

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 
 from boxteam_plugin_sdk.commands import PluginCommandEventDTO
 from boxteam_plugin_sdk.http import get_request_id
@@ -56,6 +58,26 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_windows_trial_file = os.environ.get("BOXTEAM_WINDOWS_INSTALLATION_TRIAL")
+if _windows_trial_file:
+    _trial_marker: Path | None = Path(_windows_trial_file)
+
+    @app.middleware("http")
+    async def hold_trial_writes(request: Request, call_next):
+        global _trial_marker
+        if _trial_marker is not None and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if _trial_marker.exists():
+                request_id = get_request_id(request)
+                return JSONResponse(
+                    status_code=423,
+                    headers={"X-Request-ID": request_id},
+                    content={"detail": "Windows 更新试启动期间暂停业务写入", "request_id": request_id},
+                )
+            _trial_marker = None
+        return await call_next(request)
+
+
 def _observe_request(scope: Scope, status_code: int, duration_ms: float, failed: bool) -> None:
     observation = getattr(scope["app"].state, "runtime_observation", None)
     if observation is not None:

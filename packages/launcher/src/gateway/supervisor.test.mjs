@@ -414,7 +414,8 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
         if (calls.length === 1) return gateway;
         expect(ready).toBe(true);
         expect(command).toBe("/installed/runtime/desktop/boxteam.exe");
-        expect(args).toEqual(["--gateway=http://127.0.0.1:8014"]);
+        expect(args).toEqual(["--gateway=http://127.0.0.1:8014",
+          ...(process.platform === "win32" ? ["--installed-tray"] : [])]);
         expect(options.detached).toBe(true);
         queueMicrotask(() => {
           if (scenario === "desktop-error") desktop.emit("error", new Error("desktop spawn failed"));

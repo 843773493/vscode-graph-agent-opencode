@@ -39,6 +39,13 @@ export function createWorkbenchServer({ root: directory, gateway }) {
     // SSE 请求体结束后，页面关闭只触发响应 close；同步释放该请求的上游连接。
     response.once('close', () => outgoing.destroy());
   });
+  proxy.on('proxyReqWs', (outgoing, _request, client) => {
+    // 升级连接任一端关闭时释放另一端，适用于窗口关闭和宿主退出。
+    client.once('close', () => outgoing.destroy());
+    outgoing.once('upgrade', (_response, upstream) => {
+      upstream.once('close', () => client.destroy());
+    });
+  });
   proxy.on('error', (cause, request, response) => {
     // 路径足以定位失败；WebSocket 查询参数包含凭据，不得写入日志。
     const path = new URL(request.url ?? '/', 'http://localhost').pathname;

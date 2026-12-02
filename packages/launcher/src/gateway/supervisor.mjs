@@ -233,6 +233,7 @@ export function spawnGateway({
       // POSIX 终端会把 Ctrl+C 发给整个前台进程组。让 Gateway 进入独立
       // 进程组后，由 Launcher 成为唯一信号所有者并只转发一次。
       detached: platform !== "win32",
+      windowsHide: true,
     },
   );
 }
@@ -369,6 +370,7 @@ export async function superviseGateway({
   runtime,
   environment,
   openBrowser = true,
+  onReady,
   spawnImpl = spawn,
   fetchImpl = fetch,
   logger,
@@ -579,6 +581,7 @@ export async function superviseGateway({
       publicListener.setTarget({ host: endpoint.host, port: initialChild.childPort });
     }
     startupFinished.resolve();
+    onReady?.(endpoint.url);
     if (openBrowser) {
       // 客户端只有连接归属；桌面关闭或无法打开，都不停止已经就绪的后台。
       void openGatewayClient({ runtime, environment, url: endpoint.url, logger, spawnImpl })

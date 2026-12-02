@@ -37,8 +37,11 @@ export async function connectLauncher({ boxteamHome, instance, timeoutMs = LAUNC
 
 export async function openGatewayClient({ runtime, environment, url, logger, spawnImpl = spawn }) {
   if (runtime.desktopExecutable) {
-    const child = spawnImpl(runtime.desktopExecutable, [`--gateway=${url}`], {
-      env: environment, stdio: "inherit", detached: true, windowsHide: true,
+    const args = [`--gateway=${url}`];
+    if (process.platform === "win32") args.push("--installed-tray");
+    const child = spawnImpl(runtime.desktopExecutable, args, {
+      // Windows 的隐藏启动标记也会隐藏 Electron 首次显示的主窗口。
+      env: environment, stdio: "inherit", detached: true,
     });
     await once(child, "spawn");
     child.unref();

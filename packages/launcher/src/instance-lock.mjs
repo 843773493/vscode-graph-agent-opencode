@@ -9,14 +9,37 @@ import {
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
-export async function acquireLauncherInstance(options) {
+export async function withLauncherAdmission(boxteamHome, action) {
   const { Lock, openLock } = await import("@lickle/lock");
-  const { boxteamHome, runtime, killImpl = process.kill } = options;
   const lockPath = launcherLockPath(boxteamHome);
   mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   // 串行检查和发布实例身份，避免两个启动入口同时替换失效锁或读到半份记录。
   const guard = await openLock(`${lockPath}.admission`, Lock.Exclusive, { timeout: 5_000 });
+  try { return await action(); }
+  finally { await guard.drop(); }
+}
+
+export function npmSwitchPath(boxteamHome) {
+  return path.join(boxteamHome, "state", "npm-switch.json");
+}
+
+export function readNpmSwitch(boxteamHome) {
   try {
+    return JSON.parse(readFileSync(npmSwitchPath(boxteamHome), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export async function acquireLauncherInstance(options) {
+  const { boxteamHome, runtime, killImpl = process.kill, npmSwitchToken } = options;
+  return withLauncherAdmission(boxteamHome, () => {
+    const switching = readNpmSwitch(boxteamHome);
+    if (switching && (switching.token !== npmSwitchToken ||
+        ![switching.from, switching.to].includes(runtime.manifestPath))) {
+      throw new Error(`本 Home 的安装切换尚未结清，请检查 ${npmSwitchPath(boxteamHome)}`);
+    }
     const current = readLauncherLock(boxteamHome);
     if (current && processIsAlive(current.value.pid, killImpl)) {
       if (current.value.version !== runtime.version ||
@@ -29,7 +52,7 @@ export async function acquireLauncherInstance(options) {
       return { owned: false, ...current };
     }
     return { owned: true, ...acquireLauncherLock(options) };
-  } finally { await guard.drop(); }
+  });
 }
 
 export function launcherLockPath(boxteamHome) {
@@ -79,6 +102,7 @@ export function removeLauncherLock(boxteamHome, token) {
 export function acquireLauncherLock({
   boxteamHome,
   runtime,
+  npmEntry,
   processObject = process,
   killImpl = process.kill,
 }) {
@@ -93,6 +117,7 @@ export function acquireLauncherLock({
     distribution: runtime.distribution,
     version: runtime.version,
     manifest_path: runtime.manifestPath,
+    ...(npmEntry ? { npm_entry: npmEntry } : {}),
   };
 
   for (let attempt = 0; attempt < 2; attempt += 1) {

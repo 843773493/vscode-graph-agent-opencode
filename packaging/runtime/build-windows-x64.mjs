@@ -92,14 +92,19 @@ function precompilePythonBytecode(pythonExecutable, applicationRoot) {
     "-j",
     "0",
     "-f",
+    // 发行的源码与字节码成对替换，去掉构建路径和时间戳，使跨版本的同一依赖可复用。
+    "--invalidation-mode",
+    "unchecked-hash",
+    "-s",
+    runtimePackageRoot,
   ];
   const sourceRoots = [
     path.join(runtimePackageRoot, "python", "Lib", "site-packages"),
     path.join(applicationRoot, "app"),
+    path.join(applicationRoot, "boxteam_plugin_sdk"),
   ];
   if (crossBuild) {
     // 目标 Python 无法在 Linux 上执行；主次版本相同时，主机 compileall 生成的字节码可由 Windows 运行时使用。
-    compileArguments.push("-s", runtimePackageRoot);
     run("uv", ["run", "python", ...compileArguments, ...sourceRoots]);
     return;
   }

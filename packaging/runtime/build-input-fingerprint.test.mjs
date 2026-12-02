@@ -384,7 +384,7 @@ describe("构建输入指纹的文件读取", () => {
       const buildOwnerPath = path.join(
         projectRoot,
         "packaging/runtime",
-        targetPlatform === "linux-x64" ? "build-linux-x64.mjs" : "build-windows-x64.mjs",
+        targetPlatform === "linux-x64" ? "build-posix.mjs" : "build-windows-x64.mjs",
       );
       writeFileSync(buildOwnerPath, "原构建入口\n");
       const withBuildOwner = fingerprint();

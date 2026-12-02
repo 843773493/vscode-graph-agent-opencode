@@ -12,6 +12,8 @@
 #include <shldisp.h>
 #include <shlguid.h>
 #include <servprov.h>
+#include <shellapi.h>
+#include <aclapi.h>
 
 static BOOL append_text(
     wchar_t *buffer,
@@ -119,7 +121,7 @@ static int fail_with_message(const wchar_t *message) {
 }
 
 /* 安装器通过交互桌面的 Shell 启动应用，不继承安装器的管理员令牌。 */
-static int launch_from_desktop_shell(const wchar_t *executable) {
+static int launch_from_desktop_shell(const wchar_t *executable, const wchar_t *argument) {
     IShellWindows *windows = NULL;
     IDispatch *desktop = NULL, *background = NULL, *application = NULL;
     IServiceProvider *provider = NULL;
@@ -127,9 +129,10 @@ static int launch_from_desktop_shell(const wchar_t *executable) {
     IShellView *view = NULL;
     IShellFolderViewDual *folder = NULL;
     IShellDispatch2 *shell = NULL;
-    VARIANT location, empty;
+    VARIANT location, empty, parameters;
     VariantInit(&location);
     VariantInit(&empty);
+    VariantInit(&parameters);
     location.vt = VT_I4;
     location.lVal = CSIDL_DESKTOP;
     long window = 0;
@@ -152,8 +155,12 @@ static int launch_from_desktop_shell(const wchar_t *executable) {
     SHELL_CHECK(IDispatch_QueryInterface(application, &IID_IShellDispatch2, (void **)&shell));
     file = SysAllocString(executable);
     if (file == NULL) { status = E_OUTOFMEMORY; goto done; }
-    SHELL_CHECK(IShellDispatch2_ShellExecute(shell, file, empty, empty, empty, empty));
+    parameters.vt = VT_BSTR;
+    parameters.bstrVal = SysAllocString(argument);
+    if (parameters.bstrVal == NULL) { status = E_OUTOFMEMORY; goto done; }
+    SHELL_CHECK(IShellDispatch2_ShellExecute(shell, file, parameters, empty, empty, empty));
 done:
+    VariantClear(&parameters);
     SysFreeString(file);
     if (shell) IShellDispatch2_Release(shell);
     if (application) IDispatch_Release(application);
@@ -175,14 +182,123 @@ done:
     return 0;
 }
 
+static int request_component_update(const wchar_t *executable, const wchar_t *descriptor) {
+    wchar_t parameters[32768] = L"--apply-component-update ";
+    size_t used = wcslen(parameters);
+    if (!append_quoted_argument(parameters, _countof(parameters), &used, descriptor)) {
+        return fail_with_message(L"update plan path is too long");
+    }
+    SHELLEXECUTEINFOW request = {0};
+    request.cbSize = sizeof(request);
+    request.fMask = SEE_MASK_NOASYNC;
+    request.lpVerb = L"runas";
+    request.lpFile = executable;
+    request.lpParameters = parameters;
+    request.nShow = SW_HIDE;
+    if (ShellExecuteExW(&request)) return 0;
+    const DWORD error = GetLastError();
+    if (error == ERROR_CANCELLED) return ERROR_CANCELLED;
+    return fail_with_message(L"cannot start the protected update executor");
+}
+
+static BOOL direct_program_path(const wchar_t *file) {
+    wchar_t name[32768];
+    if (wcslen(file) >= _countof(name)) return FALSE;
+    wcscpy_s(name, _countof(name), file);
+    /* 逐层拒绝重解析点；通过系统 Program Files 的正常 ACL 保护安装执行器。 */
+    for (wchar_t *cursor = name + 3; ; ++cursor) {
+        if (*cursor != L'\\' && *cursor != L'\0') continue;
+        const wchar_t saved = *cursor;
+        *cursor = L'\0';
+        const DWORD attributes = GetFileAttributesW(name);
+        *cursor = saved;
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return FALSE;
+        if (!saved) return TRUE;
+    }
+}
+
+static BOOL protected_program_directory(wchar_t *root) {
+    PACL acl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetNamedSecurityInfoW(root, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+        NULL, NULL, &acl, NULL, &descriptor) != ERROR_SUCCESS || !acl) {
+        LocalFree(descriptor);
+        return FALSE;
+    }
+    const WELL_KNOWN_SID_TYPE groups[] = { WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid };
+    BOOL protected = TRUE;
+    for (size_t index = 0; index < _countof(groups); ++index) {
+        BYTE sid[SECURITY_MAX_SID_SIZE];
+        DWORD size = sizeof(sid);
+        if (!CreateWellKnownSid(groups[index], NULL, sid, &size)) { protected = FALSE; break; }
+        TRUSTEE_W trustee = {0};
+        BuildTrusteeWithSidW(&trustee, sid);
+        ACCESS_MASK mask = 0;
+        if (GetEffectiveRightsFromAclW(acl, &trustee, &mask) != ERROR_SUCCESS ||
+            (mask & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER))) {
+            protected = FALSE;
+            break;
+        }
+    }
+    LocalFree(descriptor);
+    return protected;
+}
+
+static int apply_component_update(const wchar_t *root, const wchar_t *descriptor) {
+    PWSTR program_files = NULL;
+    wchar_t expected[32768], node[32768], script[32768], command[32768] = L"";
+    if (FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, 0, NULL, &program_files))) {
+        return fail_with_message(L"cannot resolve the protected Program Files directory");
+    }
+    const BOOL located = join_path(expected, _countof(expected), program_files, L"BoxTeam");
+    CoTaskMemFree(program_files);
+    if (!located || _wcsicmp(root, expected) || !protected_program_directory(expected) ||
+        !join_path(node, _countof(node), root, L"runtime\\node\\node.exe") ||
+        !join_path(script, _countof(script), root, L"launcher\\windows-apply-update.mjs") ||
+        !direct_program_path(node) || !direct_program_path(script)) {
+        return fail_with_message(L"online repair requires the protected BoxTeam system installation");
+    }
+    wchar_t system_directory[MAX_PATH];
+    if (!GetSystemDirectoryW(system_directory, _countof(system_directory))) return 1;
+    PWSTR profile = NULL;
+    if (FAILED(SHGetKnownFolderPath(&FOLDERID_Profile, 0, NULL, &profile))) return 1;
+    const BOOL set_profile = SetEnvironmentVariableW(L"USERPROFILE", profile);
+    CoTaskMemFree(profile);
+    if (!set_profile) return 1;
+    SetEnvironmentVariableW(L"PATH", system_directory);
+    SetEnvironmentVariableW(L"NODE_OPTIONS", NULL);
+    SetEnvironmentVariableW(L"NODE_PATH", NULL);
+    SetEnvironmentVariableW(L"NODE_V8_COVERAGE", NULL);
+    SetEnvironmentVariableW(L"NODE_COMPILE_CACHE", NULL);
+    SetEnvironmentVariableW(L"NODE_DEBUG", NULL);
+    SetEnvironmentVariableW(L"BOXTEAM_HOME", NULL);
+    size_t used = 0;
+    if (!append_quoted_argument(command, _countof(command), &used, node) ||
+        !append_text(command, _countof(command), &used, L" ") ||
+        !append_quoted_argument(command, _countof(command), &used, script) ||
+        !append_text(command, _countof(command), &used, L" ") ||
+        !append_quoted_argument(command, _countof(command), &used, descriptor)) return 1;
+    STARTUPINFOW startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION spawned;
+    if (!CreateProcessW(node, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &startup, &spawned)) {
+        return fail_with_message(L"cannot start signed component validation");
+    }
+    CloseHandle(spawned.hThread);
+    CloseHandle(spawned.hProcess);
+    return 0;
+}
+
 int wmain(int argument_count, wchar_t **arguments) {
     wchar_t module_path[32768];
     DWORD module_length = GetModuleFileNameW(NULL, module_path, _countof(module_path));
     if (module_length == 0 || module_length >= _countof(module_path)) {
         return fail_with_message(L"cannot resolve the launcher path");
     }
-    if (argument_count == 2 && wcscmp(arguments[1], L"--installer-launch") == 0) {
-        return launch_from_desktop_shell(module_path);
+    if (argument_count == 4 && wcscmp(arguments[1], L"--installer-launch") == 0) {
+        return launch_from_desktop_shell(arguments[2], arguments[3]);
+    }
+    if (argument_count == 3 && wcscmp(arguments[1], L"--request-component-update") == 0) {
+        return request_component_update(module_path, arguments[2]);
     }
     wchar_t *last_separator = wcsrchr(module_path, L'\\');
     if (last_separator == NULL) {
@@ -191,6 +307,9 @@ int wmain(int argument_count, wchar_t **arguments) {
     wchar_t executable_name[256];
     wcsncpy_s(executable_name, _countof(executable_name), last_separator + 1, _TRUNCATE);
     *last_separator = L'\0';
+    if (argument_count == 3 && wcscmp(arguments[1], L"--apply-component-update") == 0) {
+        return apply_component_update(module_path, arguments[2]);
+    }
 
     wchar_t manifest_path[32768];
     wchar_t node_path[32768];

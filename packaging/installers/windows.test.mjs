@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const wine = Bun.which('wine');
@@ -55,12 +55,13 @@ function windowsPath(file) { return 'Z:' + file.replaceAll('/', '\\'); }
 
 // 真实系统 API 的退出行为另需 Windows 实机验收；不把 Wine 替身当成该证据。
 test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
-  '真实 NSIS 完成覆盖升级、拒绝降级和停止失败、部分备份回滚及保留数据卸载', async () => {
+  '真实 NSIS 复用升级组件、修复同版本安装、失败回滚并保留用户数据', async () => {
     const workspace = path.join(output, 'workspace', runId);
     const artifacts = path.join(output, 'artifacts', runId);
     const installed = path.join(workspace, 'BoxTeam-installed');
     const environment = { ...process.env, WINEPREFIX: path.join(workspace, 'wine'), WINEARCH: 'win64', WINEDEBUG: '-all',
-      WINEDLLOVERRIDES: 'rstrtmgr=n;mscoree,mshtml=', BOXTEAM_HOME: windowsPath(path.join(workspace, 'user-home')) };
+      WINEDLLOVERRIDES: 'rstrtmgr=n;mscoree,mshtml=', BOXTEAM_HOME: windowsPath(path.join(workspace, 'user-home')),
+      BOXTEAM_TEST_INSTALL_WRITE_FAILURE: '0' };
     for (const directory of [workspace, artifacts]) mkdirSync(directory, { recursive: true });
     let sequence = 0;
     function run(command, args, env = environment, timeout = 20_000) {
@@ -85,24 +86,45 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
     expect(run(compiler32, ['-municode', '-O2', source, '-o', binary, '-ladvapi32']).status).toBe(0);
     writeFileSync(path.join(workspace, 'restart-manager.c'), restartManager);
     expect(run(compiler32, ['-shared', '-Wl,--kill-at', path.join(workspace, 'restart-manager.c'), '-o', path.join(workspace, 'rstrtmgr.dll')]).status).toBe(0);
-    const template = path.join(workspace, 'windows.nsi');
-    writeFileSync(template, readFileSync('packaging/installers/windows.nsi'));
-    writeFileSync(path.join(workspace, 'windows-lifecycle.mjs'), readFileSync('packaging/installers/windows-lifecycle.mjs'));
+    const templates = path.join(workspace, 'packaging/installers');
+    mkdirSync(templates, { recursive: true });
+    const template = path.join(templates, 'windows.nsi');
+    const installerSource = readFileSync('packaging/installers/windows.nsi', 'utf8');
+    const writeUninstaller = '  WriteUninstaller "$INSTDIR\\Uninstall.exe"';
+    // 在程序已经切换后模拟维护入口写入失败，只替换测试模板中的 I/O 边界。
+    expect(installerSource).toContain(writeUninstaller);
+    writeFileSync(template, installerSource.replace(writeUninstaller, [
+      '  ReadEnvStr $0 "BOXTEAM_TEST_INSTALL_WRITE_FAILURE"',
+      '  ${If} $0 == "1"',
+      '    SetErrors',
+      '  ${Else}',
+      '  ' + writeUninstaller,
+      '  ${EndIf}',
+    ].join('\n')));
+    writeFileSync(path.join(templates, 'windows-lifecycle.mjs'), readFileSync('packaging/installers/windows-lifecycle.mjs'));
     // 明确替换 OS DLL 边界，不改变安装事务的任何指令或条件。
-    writeFileSync(path.join(workspace, 'windows-processes.nsh'), readFileSync('packaging/installers/windows-processes.nsh', 'utf8')
+    writeFileSync(path.join(templates, 'windows-processes.nsh'), readFileSync('packaging/installers/windows-processes.nsh', 'utf8')
       .replaceAll('rstrtmgr::', windowsPath(path.join(workspace, 'rstrtmgr.dll')) + '::'));
+    const builder = path.join(artifacts, 'compile.mjs');
+    writeFileSync(builder, `import { compileWindowsInstaller } from ${JSON.stringify(new URL('./windows-package.mjs', import.meta.url).href)};
+const [packageRoot, output, version] = process.argv.slice(2);
+await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output, version });
+`);
     function build(version) {
       const payload = path.join(workspace, 'payload-' + version);
       const files = { 'runtime/version.txt': version, 'launcher/version.txt': version, 'runtime/runtime-manifest.json': '{}',
         'runtime/application/resources/branding/icon.ico': readFileSync('resources/branding/icon.ico'),
         'BoxTeam.exe': readFileSync(binary), 'BoxTeamDoctor.exe': readFileSync(binary),
-        'runtime/desktop/boxteam.exe': readFileSync(binary), 'runtime/node/node.exe': readFileSync(binary) };
+        'runtime/desktop/boxteam.exe': readFileSync(binary), 'runtime/node/node.exe': readFileSync(binary),
+        'runtime/python/python.exe': '同一解释器', 'runtime/python/Lib/site-packages/dependency/source.py': '同一依赖',
+        'runtime/application/boxteam_plugin_sdk/source.py': version,
+        'runtime/chromium/Bin/chrome.exe': '同一浏览器' };
       if (version === '1.2.3') files['runtime/obsolete.txt'] = '旧版已删除的程序文件';
       for (const [name, body] of Object.entries(files)) {
         const file = path.join(payload, name); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, body);
       }
       const setup = path.join(workspace, `setup-${version}.exe`);
-      const result = run(nsis, [`-DVERSION=${version}`, `-DINPUTDIR=${payload}`, `-DOUTPUT=${setup}`, template]);
+      const result = run(process.execPath, [builder, payload, setup, version], { ...environment, BOXTEAM_NSIS_BIN: nsis });
       if (result.status !== 0) throw new Error(result.stderr);
       return setup;
     }
@@ -124,6 +146,7 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
     }
     const version = () => run(wine, [binary, '--version-from-registry']).stdout.trim();
     expect(version()).toBe('1.2.3');
+    unlinkSync(path.join(installed, 'runtime/.boxteam-components.ini'));
     expect(run(wine, [second, '/S']).status).toBe(0);
     expect(version()).toBe('1.2.4');
     expect(readFileSync(path.join(installed, 'runtime/version.txt'), 'utf8')).toBe('1.2.4');
@@ -155,6 +178,22 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
       writeFileSync(release, 'release');
       if (locker.exitCode === null && locker.signalCode === null) await new Promise(resolve => locker.once('exit', resolve));
     }
+    const reused = ['runtime/node/node.exe', 'runtime/python/python.exe', 'runtime/python/Lib/site-packages/dependency/source.py'];
+    const fileId = file => statSync(path.join(installed, file), { bigint: true }).ino;
+    const previousIds = reused.map(fileId);
+    expect(run(wine, [third, '/S'], { ...environment, BOXTEAM_TEST_INSTALL_WRITE_FAILURE: '1' }).status).not.toBe(0);
+    expect(version()).toBe('1.2.4');
+    expect(reused.map(fileId)).toEqual(previousIds);
+    const sdk = path.join(installed, 'runtime/application/boxteam_plugin_sdk/source.py');
+    expect(readFileSync(sdk, 'utf8')).toBe('1.2.4');
+    expect(existsSync(path.join(installed, '.boxteam-previous'))).toBe(false);
+    expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
+    rmSync(path.join(installed, 'runtime/chromium'), { recursive: true });
+    expect(run(wine, [third, '/S']).status).toBe(0);
+    expect(version()).toBe('1.2.5');
+    expect(reused.map(fileId)).toEqual(previousIds);
+    expect(readFileSync(sdk, 'utf8')).toBe('1.2.5');
+    expect(readFileSync(path.join(installed, 'runtime/chromium/Bin/chrome.exe'), 'utf8')).toBe('同一浏览器');
     const uninstaller = path.join(installed, 'Uninstall.exe');
     expect(run(wine, [uninstaller, '/S']).status).toBe(0);
     const uninstallDeadline = performance.now() + 10_000;

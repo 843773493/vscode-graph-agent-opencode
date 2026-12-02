@@ -119,7 +119,12 @@ function removeSourcePackageLinuxExtensionsAndRejectOthers(sitePackagesRoot) {
 export function installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot, crossBuild, run }) {
   run("bun", ["scripts/plugins/prepare-product-sdk.mjs", "--check", "python"]);
   const requirementsPath = path.join(outputRoot, "requirements.locked.txt");
-  run("bun", ["scripts/plugins/export-python-requirements.mjs", requirementsPath]);
+  const sdkRequirements = path.join(outputRoot, "sdk-requirements.locked.txt");
+  run("bun", ["scripts/plugins/export-python-requirements.mjs", requirementsPath, sdkRequirements]);
+  run("uv", [
+    "pip", "install", "--target", path.join(runtimePackageRoot, "application"),
+    "--python-version", PYTHON_RUNTIME_WINDOWS_X64.version, "--no-deps", "--requirements", sdkRequirements,
+  ]);
   if (crossBuild) {
     const sitePackagesRoot = path.join(
       runtimePackageRoot,

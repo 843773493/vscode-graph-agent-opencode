@@ -15,21 +15,19 @@ import { parse as parseJsonc } from "jsonc-parser";
 import {
   BOXTEAM_VERSION,
   NODE_RUNTIME_DEPENDENCIES,
-  NODE_RUNTIME_LINUX_X64,
-  PYTHON_RUNTIME,
+  POSIX_RUNTIMES,
 } from "./versions.mjs";
 import {
   sha256File,
-  runtimeAssetUrl,
-  stageRuntimeDownloaderPackage,
-  stageRuntimeAndLauncherPackages,
+  stageLauncherPackage,
   writeRuntimeSizeReport,
 } from "./runtime-release-assets.mjs";
-import { downloadPinnedLinuxPython, downloadPinnedLinuxNode } from "./pinned-archive-download.mjs";
+import { downloadPinnedPosixPython, downloadPinnedPosixNode } from "./pinned-archive-download.mjs";
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
 import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
 import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
 import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
+import { buildComponentRelease } from "./component-release.mjs";
 import {
   beginRuntimeBuild,
   publishRuntimeBuildResult,
@@ -39,18 +37,21 @@ const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
 const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
-const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "linux-x64"));
+const isMac = process.platform === "darwin";
+const targetPlatform = `${isMac ? "macos" : process.platform}-${process.arch}`;
+const pinned = POSIX_RUNTIMES[targetPlatform];
+const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", targetPlatform));
 const downloadRoot = path.join(outputRoot, "downloads");
 const stageRoot = path.join(outputRoot, "stage");
-const runtimePackageRoot = path.join(stageRoot, "runtime-linux-x64", "package");
+const runtimePackageRoot = path.join(stageRoot, `runtime-${targetPlatform}`, "package");
 const launcherPackageRoot = path.join(stageRoot, "launcher", "package");
 const tarballRoot = path.join(outputRoot, "tarballs");
-const releaseAssetRoot = path.join(outputRoot, "release-assets");
+const releaseAssetRoot = path.join(outputRoot, "component-release");
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? projectRoot,
-    env: options.env ?? process.env,
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...options.env },
     encoding: "utf8",
     stdio: options.capture ? "pipe" : "inherit",
   });
@@ -67,14 +68,24 @@ function run(command, args, options = {}) {
 function installPythonDependencies(pythonExecutable) {
   run("bun", ["scripts/plugins/prepare-product-sdk.mjs", "--check", "python"]);
   const requirementsPath = path.join(outputRoot, "requirements.locked.txt");
-  run("bun", ["scripts/plugins/export-python-requirements.mjs", requirementsPath]);
+  const sdkRequirements = path.join(outputRoot, "sdk-requirements.locked.txt");
+  const sitePackages = path.join(runtimePackageRoot, "python/lib/python3.12/site-packages");
+  run("bun", ["scripts/plugins/export-python-requirements.mjs", requirementsPath, sdkRequirements]);
   run("uv", [
     "pip",
     "install",
     "--python",
     pythonExecutable,
+    "--target",
+    sitePackages,
     "--requirements",
     requirementsPath,
+  ]);
+  // 分发入口直接调用模块。构建机绝对 shebang 的第三方命令包装器不进入运行时。
+  rmSync(path.join(sitePackages, "bin"), { recursive: true, force: true });
+  run("uv", [
+    "pip", "install", "--python", pythonExecutable, "--target", path.join(runtimePackageRoot, "application"),
+    "--no-deps", "--requirements", sdkRequirements,
   ]);
 }
 
@@ -130,7 +141,7 @@ function installChromium(applicationRoot, chromiumRoot, nodeExecutable) {
   cpSync(
     path.join(chromiumCacheRoot, browserDirectory),
     path.join(chromiumRoot, browserDirectory),
-    { recursive: true },
+    { recursive: true, verbatimSymlinks: true },
   );
   const packagedExecutable = path.join(chromiumRoot, executableRelativePath);
   if (!existsSync(packagedExecutable)) {
@@ -146,7 +157,6 @@ function writeRuntimeMetadata({ chromiumExecutable }) {
     schema_version: 1,
     distribution: "npm",
     version: BOXTEAM_VERSION,
-    // npm pack 会排除包内符号链接，因此必须指向实际解释器文件。
     python_executable: "python/bin/python3.12",
     application_root: "application",
     config_resources: {
@@ -174,8 +184,8 @@ function writeRuntimeMetadata({ chromiumExecutable }) {
     path.join(runtimePackageRoot, "THIRD_PARTY_LICENSES.json"),
     `${JSON.stringify(
       {
-        python: PYTHON_RUNTIME,
-        node_runtime: NODE_RUNTIME_LINUX_X64,
+        python: pinned.python,
+        node_runtime: pinned.node,
         node_dependencies: NODE_RUNTIME_DEPENDENCIES,
         playwright: "Apache-2.0",
         chromium: "Chromium 项目随附许可文件，仅打包 manifest 指向的浏览器资源",
@@ -200,14 +210,14 @@ function npmPack(packageRoot, destinationRoot) {
 }
 
 async function main() {
-  if (process.platform !== "linux" || process.arch !== "x64") {
+  if (!pinned) {
     throw new Error(
-      `linux-x64 构建器不支持当前平台: ${process.platform}-${process.arch}`,
+      `POSIX 运行时构建不支持当前平台: ${process.platform}-${process.arch}`,
     );
   }
   const startingSourceFingerprint = beginRuntimeBuild({
     projectRoot,
-    targetPlatform: "linux-x64",
+    targetPlatform,
     buildResultPath: path.join(outputRoot, "build-result.json"),
   });
   rmSync(stageRoot, { recursive: true, force: true });
@@ -217,7 +227,7 @@ async function main() {
   mkdirSync(tarballRoot, { recursive: true });
   mkdirSync(releaseAssetRoot, { recursive: true });
 
-  const pythonArchive = await downloadPinnedLinuxPython(downloadRoot);
+  const pythonArchive = await downloadPinnedPosixPython(downloadRoot, pinned.python);
   await extractTar({ file: pythonArchive, cwd: runtimePackageRoot, strict: true });
   const pythonExecutable = path.join(
     runtimePackageRoot,
@@ -229,12 +239,12 @@ async function main() {
     throw new Error(`解压后缺少 Python: ${pythonExecutable}`);
   }
 
-  const nodeArchive = await downloadPinnedLinuxNode(downloadRoot);
+  const nodeArchive = await downloadPinnedPosixNode(downloadRoot, pinned.node);
   const bundledNodeRoot = path.join(runtimePackageRoot, "node");
   mkdirSync(bundledNodeRoot, { recursive: true });
   await extractTar({ file: nodeArchive, cwd: bundledNodeRoot, strip: 1, strict: true }, [
-    `node-v${NODE_RUNTIME_LINUX_X64.version}-linux-x64/bin/node`,
-    `node-v${NODE_RUNTIME_LINUX_X64.version}-linux-x64/LICENSE`,
+    `node-v${pinned.node.version}-${pinned.nodePlatform}/bin/node`,
+    `node-v${pinned.node.version}-${pinned.nodePlatform}/LICENSE`,
   ]);
   const nodeExecutable = path.join(bundledNodeRoot, "bin", "node");
   if (!existsSync(nodeExecutable)) throw new Error(`Node 压缩包缺少 bin/node: ${nodeArchive}`);
@@ -244,7 +254,7 @@ async function main() {
   copyApplicationSources(projectRoot, applicationRoot);
   // 内建 SQLite 不导出 C 符号；探针只使用连接注入的 SQLite extension API。
   run("cc", [
-    "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+    isMac ? "-dynamiclib" : "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
     "-o", path.join(applicationRoot, "app/core/sqlite_vfs_probe.so"),
     path.join(applicationRoot, "app/core/sqlite_vfs_probe.c"),
   ]);
@@ -262,15 +272,16 @@ async function main() {
   const nodeRuntime = JSON.parse(run(nodeExecutable, ["--print",
     "JSON.stringify({version:process.versions.node,abi:process.versions.modules,glibc:process.report.getReport().header.glibcVersionRuntime})",
   ], { capture: true }));
-  if (!nodeRuntime.glibc) throw new Error("linux-x64 发布构建需要 GNU libc 目标");
+  if (!isMac && !nodeRuntime.glibc) throw new Error("linux-x64 发布构建需要 GNU libc 目标");
   installNodeDependencies(applicationRoot, nodeExecutable);
   const pluginBuild = {
     projectRoot, nodeExecutable, bunExecutable, uvExecutable, pythonExecutable,
     nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js"),
     target: {
-      os: "linux", architecture: "x64", system_baseline: `glibc-${nodeRuntime.glibc}`,
+      os: isMac ? "macos" : "linux", architecture: process.arch,
+      system_baseline: isMac ? `macos-${run("sw_vers", ["-productVersion"], { capture: true })}` : `glibc-${nodeRuntime.glibc}`,
       node: { version: nodeRuntime.version, abi: nodeRuntime.abi },
-      python: { version: PYTHON_RUNTIME.version, abi: "cp312" },
+      python: { version: pinned.python.version, abi: "cp312" },
     },
   };
   await packDeveloperTools({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/developer-tools.zip") });
@@ -291,68 +302,48 @@ async function main() {
     nodeExecutable,
   );
   writeRuntimeMetadata({ chromiumExecutable });
-  stageRuntimeAndLauncherPackages({
-    projectRoot, platform: "linux-x64", runtimePackageRoot, launcherPackageRoot,
+  if (isMac) {
+    for (const binary of [path.join(runtimePackageRoot, "python/bin/python3.12"), nodeExecutable, chromiumExecutable]) {
+      run("codesign", ["--verify", "--strict", binary]);
+    }
+  }
+  stageLauncherPackage(projectRoot, launcherPackageRoot);
+  const installedLauncher = path.join(runtimePackageRoot, "launcher");
+  cpSync(launcherPackageRoot, installedLauncher, { recursive: true });
+  const installedPackage = path.join(installedLauncher, "package.json");
+  const packageJson = JSON.parse(readFileSync(installedPackage, "utf8"));
+  delete packageJson.optionalDependencies;
+  writeFileSync(installedPackage, JSON.stringify(packageJson, null, 2) + "\n");
+  run("bun", ["install", "--production", "--ignore-scripts"], { cwd: installedLauncher });
+  const launcherTarball = npmPack(launcherPackageRoot, tarballRoot);
+  const npmTarballs = [launcherTarball];
+  const release = await buildComponentRelease({
+    root: runtimePackageRoot, output: releaseAssetRoot, target: targetPlatform,
+    version: BOXTEAM_VERSION, commit: process.env.BOXTEAM_RELEASE_COMMIT,
   });
-
-  const fullRuntimeTarball = npmPack(runtimePackageRoot, releaseAssetRoot);
-  const downloader = await stageRuntimeDownloaderPackage({
-    projectRoot,
-    sourcePackagePath: path.join(
-      projectRoot,
-      "packages",
-      "runtime-linux-x64",
-      "package.json",
-    ),
-    stageRoot: path.join(stageRoot, "runtime-downloader-linux-x64"),
-    platform: "linux-x64",
-    releaseAssetPath: fullRuntimeTarball,
-  });
-  const npmTarballs = [
-    npmPack(downloader.packageRoot, tarballRoot),
-    npmPack(launcherPackageRoot, tarballRoot),
-  ];
-  const releaseAssets = [
-    {
-      filename: path.basename(fullRuntimeTarball),
-      path: fullRuntimeTarball,
-      url: runtimeAssetUrl("linux-x64"),
-      sha256: downloader.releaseAsset.sha256,
-    },
-  ];
+  const releaseAssets = release.components.map((entry) => ({
+    filename: path.basename(entry.archive), path: path.join(releaseAssetRoot, entry.archive), sha256: entry.archive_sha256,
+  }));
   writeRuntimeSizeReport({
     runtimePackageRoot, outputRoot, npmTarballs,
-    assetGroups: { release_assets: releaseAssets },
+    assetGroups: { components_archives: releaseAssets },
   });
-  const launcherTarball = npmTarballs.find(
-    (tarball) => path.basename(tarball) === `boxteam-${BOXTEAM_VERSION}.tgz`,
-  );
-  const runtimeAsset = releaseAssets.find(
-    (asset) =>
-      asset.filename === `boxteam-runtime-linux-x64-${BOXTEAM_VERSION}.tgz`,
-  );
-  if (!launcherTarball || !runtimeAsset) {
-    throw new Error("本地安装 tarball 清单缺少 Launcher 或 Linux runtime");
-  }
   publishRuntimeBuildResult({
     projectRoot,
-    targetPlatform: "linux-x64",
+    targetPlatform,
     buildResultPath: path.join(outputRoot, "build-result.json"),
     startingSourceFingerprint,
     metadata: {
-      platform: "linux-x64",
+      platform: targetPlatform,
       version: BOXTEAM_VERSION,
       install_tarballs: {
         launcher: {
           filename: path.basename(launcherTarball),
           sha256: await sha256File(launcherTarball),
         },
-        runtime: {
-          filename: runtimeAsset.filename,
-          sha256: runtimeAsset.sha256,
-        },
       },
       npm_tarballs: npmTarballs,
+      component_manifest: path.join(releaseAssetRoot, "manifest.unsigned.json"),
       release_assets: releaseAssets,
     },
   });

@@ -1,17 +1,25 @@
 import { parseArgs } from "node:util";
 import {
+  createReadStream,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
-  rmSync,
+  mkdtempSync,
+  statSync,
+  writeFileSync,
 } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:http";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 
 import { BOXTEAM_VERSION } from "../versions.mjs";
+import { publishComponentRelease } from "../component-release.mjs";
+import { packComponentNpmPackage, stageComponentNpmPackage } from "../component-npm.mjs";
+import { generationLocation } from "../../../packages/launcher/src/configuration/component-installation.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
 
@@ -19,10 +27,11 @@ const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
 const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
-const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "linux-x64"));
+const target = `${process.platform === "darwin" ? "macos" : process.platform}-${process.arch}`;
+const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", target));
 const tarballRoot = path.join(outputRoot, "tarballs");
-const releaseAssetRoot = path.join(outputRoot, "release-assets");
-const verificationRoot = path.join(outputRoot, "verification");
+mkdirSync(path.join(outputRoot, "verification"), { recursive: true });
+const verificationRoot = mkdtempSync(path.join(outputRoot, "verification", "runtime-"));
 const installRoot = path.join(verificationRoot, "installed");
 const relocatedRoot = path.join(verificationRoot, "relocated");
 const boxteamHome = path.join(verificationRoot, "home");
@@ -53,18 +62,6 @@ function requiredTarball(prefix) {
     .map((name) => path.join(tarballRoot, name));
   if (result.length !== 1) {
     throw new Error(`期望一个 ${prefix} tarball，实际: ${result.join(", ")}`);
-  }
-  return result[0];
-}
-
-function requiredReleaseAsset(prefix) {
-  const result = readdirSync(releaseAssetRoot)
-    .filter((name) => name.startsWith(prefix) && name.endsWith(".tgz"))
-    .map((name) => path.join(releaseAssetRoot, name));
-  if (result.length !== 1) {
-    throw new Error(
-      `期望一个 ${prefix} release asset，实际: ${result.join(", ")}`,
-    );
   }
   return result[0];
 }
@@ -194,33 +191,47 @@ async function verifyRunningProduct(child, readLauncherOutput, pluginArchive) {
 
 async function main() {
   const mainTarball = requiredTarball(`boxteam-${BOXTEAM_VERSION}`);
-  const runtimeTarball = requiredTarball(
-    `boxteam-runtime-linux-x64-${BOXTEAM_VERSION}`,
-  );
-  const releaseAssetPath = requiredReleaseAsset(
-    `boxteam-runtime-linux-x64-${BOXTEAM_VERSION}`,
-  );
-
-  rmSync(verificationRoot, { recursive: true, force: true });
   mkdirSync(installRoot, { recursive: true });
   mkdirSync(emptyPath, { recursive: true });
+  const origin = path.join(verificationRoot, "origin");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const signed = await publishComponentRelease({ source: path.join(outputRoot, "component-release"),
+    destination: origin, privateKey: privateKey.export({ type: "pkcs8", format: "pem" }) });
+  const downloads = [];
+  const server = createServer((request, response) => {
+    const relative = request.url?.slice(1);
+    const file = relative && /^[a-z\d][a-z\d/.-]+$/.test(relative) && !relative.split("/").includes("..")
+      ? path.join(origin, relative) : null;
+    if (request.method !== "GET" || !file || !existsSync(file) || !statSync(file).isFile()) {
+      response.writeHead(404).end();
+      return;
+    }
+    const bytes = statSync(file).size;
+    response.writeHead(200, { "Content-Length": bytes });
+    response.once("finish", () => downloads.push({ object: relative, bytes }));
+    const stream = createReadStream(file);
+    stream.on("error", (error) => response.destroy(error));
+    response.once("close", () => stream.destroy());
+    stream.pipe(response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const platformPack = await stageComponentNpmPackage({ projectRoot, directory: path.join(verificationRoot, "npm-stage"), signed, baseUrl });
+  const runtimeTarball = await packComponentNpmPackage(platformPack, path.join(verificationRoot, "tarballs"));
   run(
     "npm",
     [
       "install",
       "--no-audit",
       "--no-fund",
+      "--ignore-scripts",
       "--prefix",
       installRoot,
       mainTarball,
       runtimeTarball,
     ],
-    {
-      env: {
-        ...process.env,
-        BOXTEAM_RUNTIME_ASSET_PATH: releaseAssetPath,
-      },
-    },
   );
   renameSync(installRoot, relocatedRoot);
 
@@ -234,7 +245,8 @@ async function main() {
   if (!existsSync(launcherEntry)) {
     throw new Error(`relocation 后缺少 Launcher: ${launcherEntry}`);
   }
-  const nodeExecutable = path.join(relocatedRoot, "node_modules", "@boxteam", "runtime-linux-x64", "node/bin/node");
+  const nodeExecutable = Bun.which("node");
+  if (!nodeExecutable) throw new Error("原生 npm 验证需要 Node 22.17 或以上");
   const environment = {
     ...process.env,
     BOXTEAM_HOME: boxteamHome,
@@ -246,9 +258,12 @@ async function main() {
     capture: true,
   });
   const doctorPayload = JSON.parse(doctor);
-  if (doctorPayload.distribution !== "npm") {
-    throw new Error(`doctor 未使用 npm runtime: ${doctor}`);
+  if (doctorPayload.npm?.selected !== BOXTEAM_VERSION || doctorPayload.npm.prepared !== null) {
+    throw new Error(`doctor 未显示准确的未准备状态: ${doctor}`);
   }
+  const installedRuntimeRoot = generationLocation(boxteamHome, {
+    target, version: BOXTEAM_VERSION, manifest_sha256: signed.digest,
+  });
 
   const child = spawn(nodeExecutable, [launcherEntry, "--no-open"], {
     cwd: relocatedRoot,
@@ -270,7 +285,7 @@ async function main() {
       child, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: 60_000,
     });
     await verifyRunningProduct(child, () => launcherOutput, path.join(
-      relocatedRoot, "node_modules/@boxteam/runtime-linux-x64/application/resources/plugins/developer-tools.zip",
+      installedRuntimeRoot, "application/resources/plugins/developer-tools.zip",
     ));
   } finally {
     await stopLauncher(child);
@@ -291,21 +306,9 @@ async function main() {
   }
   const manifest = JSON.parse(
     readFileSync(
-      path.join(
-        relocatedRoot,
-        "node_modules",
-        "@boxteam",
-        "runtime-linux-x64",
-        "runtime-manifest.json",
-      ),
+      path.join(installedRuntimeRoot, "runtime-manifest.json"),
       "utf8",
     ),
-  );
-  const installedRuntimeRoot = path.join(
-    relocatedRoot,
-    "node_modules",
-    "@boxteam",
-    "runtime-linux-x64",
   );
   for (const resource of [
     manifest.python_executable,
@@ -322,6 +325,11 @@ async function main() {
     );
   }
   process.stdout.write(`relocation 验证通过: ${relocatedRoot}\n`);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+    writeFileSync(path.join(verificationRoot, "downloads.json"), JSON.stringify(downloads, null, 2) + "\n");
+  }
 }
 
 await main();
