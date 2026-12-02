@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 
 !ifndef VERSION
   !error "VERSION is required"
