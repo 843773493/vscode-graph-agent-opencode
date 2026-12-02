@@ -36,7 +36,8 @@ const installRoot = path.join(verificationRoot, "installed");
 const relocatedRoot = path.join(verificationRoot, "relocated");
 const boxteamHome = path.join(verificationRoot, "home");
 const emptyPath = path.join(verificationRoot, "empty-path");
-const gatewayUrl = "http://127.0.0.1:8014";
+const gatewayPort = process.env.BOXTEAM_VERIFICATION_GATEWAY_PORT ?? "8014";
+const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
 const headers = {};
 
 function run(command, args, options = {}) {
@@ -250,6 +251,7 @@ async function main() {
   const environment = {
     ...process.env,
     BOXTEAM_HOME: boxteamHome,
+    BOXTEAM_GATEWAY_PORT: gatewayPort,
     PATH: emptyPath,
   };
   const doctor = run(nodeExecutable, [launcherEntry, "doctor", "--json"], {
