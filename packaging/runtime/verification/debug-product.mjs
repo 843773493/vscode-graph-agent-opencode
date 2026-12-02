@@ -1,20 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { setDeveloperPluginBinding } from "./plugin-config.mjs";
-
-function assertTargetNode(pid, executable) {
-  const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-  const script = `$ErrorActionPreference='Stop'; [System.Diagnostics.Process]::GetProcessById(${pid}).MainModule.FileName`;
-  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-    encoding: "utf8", stdio: "pipe", timeout: 10_000,
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0 || result.stdout.trim().toLowerCase() !== executable.toLowerCase()) {
-    throw new Error(`Debug 目标不是发行 Node: ${result.stdout.trim()} ${result.stderr.trim()}`);
-  }
-}
 
 function processAlive(pid) {
   try {
@@ -55,6 +42,18 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   const session = (await requestJson("/api/v1/sessions", { method: "POST", headers,
     body: JSON.stringify({ title: "Windows 发行 Debug" }) })).data;
   const owner = { session_id: session.session_id, thread_id: session.initial_thread_selection.thread_id };
+  const evaluate = async (expression) => {
+    const { data } = await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
+      body: JSON.stringify({ ...owner, action: "evaluate", params: { expression } }) });
+    return data.last_evaluation;
+  };
+  async function assertTargetNode(pid) {
+    const result = await evaluate("({ pid: process.pid, executable: process.execPath })");
+    const target = result?.value ? JSON.parse(result.value) : null;
+    if (target?.pid !== pid || target.executable?.toLowerCase() !== nodeExecutable.toLowerCase()) {
+      throw new Error(`Debug 目标不是发行 Node: ${JSON.stringify(result)}`);
+    }
+  }
   const workspaceFiles = (await requestJson("/api/v1/workspace/files?scope=workspace", { headers })).data;
   const directory = workspaceFiles.directory_key;
   const filePath = "distribution-debug.mjs";
@@ -93,11 +92,10 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   if (startPayload.debugger_binding?.instance_id !== plugin.instance?.instance_id) {
     throw new Error(`发行 Debug 启动未复用绑定实例: ${JSON.stringify(startPayload.debugger_binding)}`);
   }
-  assertTargetNode(startPayload.pid, nodeExecutable);
+  await assertTargetNode(startPayload.pid);
   if (!processAlive(startPayload.pid)) throw new Error("发行 Node 在断点暂停前已退出");
-  const evaluation = (await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
-    body: JSON.stringify({ ...owner, action: "evaluate", params: { expression: "state.counter += 10" } }) })).data;
-  if (evaluation.last_evaluation?.value !== "11") throw new Error(`发行 Debug 求值错误: ${JSON.stringify(evaluation.last_evaluation)}`);
+  const evaluation = await evaluate("state.counter += 10");
+  if (evaluation?.value !== "11") throw new Error(`发行 Debug 求值错误: ${JSON.stringify(evaluation)}`);
   await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
     body: JSON.stringify({ ...owner, action: "continue" }) });
   const outputDeadline = Date.now() + 10_000;
@@ -129,7 +127,7 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   if (secondRun.status !== "paused" || secondRun.debugger_binding?.instance_id !== restart.instance.instance_id) {
     throw new Error(`发行 Debug 重启后运行归属错误: ${JSON.stringify(secondRun)}`);
   }
-  assertTargetNode(secondRun.pid, nodeExecutable);
+  await assertTargetNode(secondRun.pid);
   if (!processAlive(secondRun.pid)) throw new Error("发行 Node 第二次启动后已退出");
   const secondStop = (await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
     body: JSON.stringify({ ...owner, action: "stop" }) })).data;
