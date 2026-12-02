@@ -1,5 +1,6 @@
 interface AvailableUpdate {
   status: 'available';
+  installed: { version: string };
   manifest: { version: string };
   bytes: number;
 }

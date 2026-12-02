@@ -37,7 +37,7 @@ export function installedUpdateMenu({ installRoot, boxteamHome, tray }) {
       }
       const download = await dialog.showMessageBox({
         type: "info", title: "BoxTeam 更新", message: `发现 BoxTeam ${plan.manifest.version}`,
-        detail: `预计下载 ${new Intl.NumberFormat().format(plan.bytes)} 字节。下载时可继续使用工作台。`,
+        detail: `当前版本 ${plan.installed.version}。预计下载 ${new Intl.NumberFormat().format(plan.bytes)} 字节。下载时可继续使用工作台。`,
         buttons: ["下载", "稍后"], cancelId: 1,
       });
       if (download.response !== 0) return;
