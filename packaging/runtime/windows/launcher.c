@@ -15,6 +15,9 @@
 #include <shellapi.h>
 #include <aclapi.h>
 
+// COM 的 IShellDispatch2 方法名不带 Win32 API 的 A/W 后缀。
+#undef ShellExecute
+
 static BOOL append_text(
     wchar_t *buffer,
     size_t capacity,
