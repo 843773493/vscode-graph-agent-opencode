@@ -41,7 +41,7 @@
     },
     "sdk/node": {
       "name": "@boxteam/plugin-sdk",
-      "version": "0.0.24",
+      "version": "0.0.25",
       "dependencies": {
         "@bufbuild/protobuf": "^2.14.0",
         "ajv": "^8.20.0",
