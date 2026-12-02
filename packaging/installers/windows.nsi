@@ -185,6 +185,19 @@ FunctionEnd
   Push "$1"
   Call LogMessage
 !macroend
+
+Function CloseUpdateDesktop
+  ; 向原 Electron 实例请求正常退出，并等待其保存工作台状态和释放程序文件。
+  nsExec::ExecToStack /TIMEOUT=15000 '"$INSTDIR\runtime\desktop\boxteam.exe" --installed-tray --update-quit=$UpdateId'
+  Pop $0
+  Pop $1
+  Push "$1"
+  Call LogMessage
+  ${If} $0 != 0
+    !insertmacro Fail "" "无法向桌面发送更新退出请求（$0），详见安装日志。"
+  ${EndIf}
+  Call WaitForUpdateDesktopRelease
+FunctionEnd
 !endif
 
 Function ValidateInstallationDirectory
@@ -343,7 +356,7 @@ Function RollbackInstallation
     ${EndIf}
     StrCpy $RollingBack 1
     ${If} $TrialStarted == 1
-      Call CloseInstalledApplications
+      Call CloseUpdateDesktop
       !insertmacro StopOwnedLauncher
       ${If} $0 != 0
         Push "试启动进程仍在使用新版，保留原程序与安装事务 $UpdateRoot。"
@@ -488,7 +501,11 @@ Section "BoxTeam" MainSection
     StrCpy $UpdateAccepted 1
   !endif
   ${If} $PreviousInstall != ""
-    Call CloseInstalledApplications
+    !ifdef ONLINE_UPDATE
+      Call CloseUpdateDesktop
+    !else
+      Call CloseInstalledApplications
+    !endif
     StrCpy $0 "$Incoming\runtime\node\node.exe"
     IfFileExists "$0" +2
       StrCpy $0 "$INSTDIR\runtime\node\node.exe"

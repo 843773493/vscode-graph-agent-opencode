@@ -78,3 +78,27 @@ FunctionEnd
 !macroend
 !insertmacro ProcessFunctions ""
 !insertmacro ProcessFunctions "un."
+
+!ifdef ONLINE_UPDATE
+Function WaitForUpdateDesktopRelease
+  Call BeginRestartManager
+  Push "$INSTDIR\runtime\desktop\boxteam.exe"
+  Call RegisterExecutable
+  StrCpy $4 90
+  poll:
+    System::Call 'rstrtmgr::RmGetList(i $RmSession, *i .r0, *i 0, p 0, *i .r2) i .r3'
+    ${If} $3 == 0
+    ${AndIf} $0 == 0
+      System::Call 'rstrtmgr::RmEndSession(i $RmSession)'
+      Return
+    ${EndIf}
+    ${If} $3 == 234 ; ERROR_MORE_DATA：仍有进程持有桌面程序。
+    ${AndIf} $4 > 0
+      Sleep 500
+      IntOp $4 $4 - 1
+      Goto poll
+    ${EndIf}
+    System::Call 'rstrtmgr::RmEndSession(i $RmSession)'
+    !insertmacro Fail "" "桌面未释放程序文件（$3）。请保存工作并退出 BoxTeam 后重试。"
+FunctionEnd
+!endif

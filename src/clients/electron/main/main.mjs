@@ -15,8 +15,10 @@ const runtimeRoot = resolve(dirname(process.execPath), '..');
 const installRoot = resolve(runtimeRoot, '..');
 const trialToken = app.commandLine.getSwitchValue('update-trial');
 const trayMode = process.platform === 'win32' && app.isPackaged && app.commandLine.hasSwitch('installed-tray');
-const trial = trayMode ? readWindowsTrial(installRoot, trialToken) : null;
-const boxteamHome = resolve(trial?.boxteamHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), '.boxteams'));
+const quitToken = trayMode ? app.commandLine.getSwitchValue('update-quit') : '';
+const update = trayMode ? readWindowsTrial(installRoot, quitToken || trialToken) : null;
+const trial = quitToken ? null : update;
+const boxteamHome = resolve(update?.boxteamHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), '.boxteams'));
 const profile = join(boxteamHome, 'clients/electron');
 const gatewayValue = app.commandLine.getSwitchValue('gateway');
 const trayOnly = trayMode && !gatewayValue;
@@ -25,7 +27,7 @@ app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('BoxTeam');
 
-if (!app.requestSingleInstanceLock({ trayOnly })) {
+if (!app.requestSingleInstanceLock({ trayOnly, quitToken }) || quitToken) {
   app.exit(0);
 } else {
   // 入口求值必须先结束，Electron 才能派发 ready；不能顶层等待 whenReady。
@@ -59,6 +61,14 @@ async function start() {
   let showOnReady = !trayOnly || app.commandLine.hasSwitch('show-client') || trial !== null;
   let showClient = () => { showOnReady = true; };
   app.on('second-instance', (_event, _args, _directory, data) => {
+    if (trayMode && data && typeof data === 'object' && 'quitToken' in data && typeof data.quitToken === 'string' && data.quitToken) {
+      try {
+        if (readWindowsTrial(installRoot, data.quitToken)?.boxteamHome === boxteamHome) app.quit();
+      } catch (cause) {
+        console.error('更新退出请求与安装事务不一致', cause);
+      }
+      return;
+    }
     if (data && typeof data === 'object' && 'trayOnly' in data && data.trayOnly === true) {
       if (!trayMode) dialog.showErrorBox('BoxTeam', '请关闭当前便携客户端，再启动已安装的 BoxTeam 托盘。');
     } else showClient();
