@@ -83,6 +83,9 @@ async function stageStandalonePackage({ projectRoot, runtimePackageRoot, launche
     delete launcherManifest.optionalDependencies;
     writeFileSync(launcherManifestPath, `${JSON.stringify(launcherManifest, null, 2)}\n`);
     run("bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"], { cwd: launcherRoot });
+    // Windows 从原生扩展所在目录查找其 MSVC 依赖，沿用固定 Python 发行包内的 x64 DLL。
+    cpSync(path.join(runtimeRoot, "python", "vcruntime140.dll"),
+      path.join(launcherRoot, "node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"));
     const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run });
     cpSync(windowsLauncher, path.join(packageRoot, "BoxTeam.exe"));
     cpSync(windowsLauncher, path.join(packageRoot, "BoxTeamDoctor.exe"));

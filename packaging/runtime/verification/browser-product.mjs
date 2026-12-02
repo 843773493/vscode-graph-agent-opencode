@@ -40,9 +40,10 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
     const browser = status.plugins?.find((item) =>
       item.binding?.package_id === "boxteam.developer-tools"
       && item.binding?.plugin_id === "browser"
+      && item.binding?.package_version === packageVersion
       && item.binding?.workspace_id === workspaceId,
     );
-    if (browser?.state === "ready") break;
+    if (browser?.state === "ready" && browser.instance?.package_version === packageVersion) break;
     if (browser?.state === "failed") {
       throw new Error(`Browser 插件启动失败: ${JSON.stringify(browser)}`);
     }
