@@ -117,7 +117,7 @@ out/tests/packaging/runtime/application-sources/
 
 先按输入与观察结果分层，再用同一运行ID和场景连接两者；运行和场景目录独占创建，正式fixture及结果保留，子进程原始结果先落盘再判断成功。不复制插件服务端；真实服务从完整插件 ZIP 运行，应用目录只保留 Gateway attach 资产、协议与 Launcher 共享日志模块。源码外页面和业务验证由正式发行集成测试完成，本机通过不能替代 Windows/macOS 原生验证。
 
-`verification/verify-linux-x64.mjs`与`verification/verify-windows-x64.mjs`共用`verification-readiness.mjs`，各入口显式传入Launcher、健康URL、认证头及原有60/180秒预算；Windows便携版使用自己的Launcher句柄。请求、重试与迟到响应共用单调期限，状态码探针取消未消费正文及传输，失败保留最后原因，成功交付前复核进程退出码和终止信号；观测超时不表示产品已停止或回滚。Windows停止等待、产品API验收与进程终止仍归各自验证入口，不混入就绪owner。
+`verification/verify-posix.mjs`与`verification/verify-windows-x64.mjs`共用`verification-readiness.mjs`，各入口显式传入Launcher、健康URL、认证头及POSIX 首次准备及启动的 300 秒预算与 Windows 验证预算；Windows便携版使用自己的Launcher句柄。请求、重试与迟到响应共用单调期限，状态码探针取消未消费正文及传输，失败保留最后原因，成功交付前复核进程退出码和终止信号；观测超时不表示产品已停止或回滚。Windows停止等待、产品API验收与进程终止仍归各自验证入口，不混入就绪owner。
 
 就绪测试只在`out/tests/packaging/runtime/verification/verification-readiness/workspace/<run_id>/<case_id>/`中启动独立Node和随机本地HTTP，Launcher状态为替身；覆盖挂起请求、未结束正文、503重试、信号退出、迟到成功与墙钟跳变。fixture清理本次连接，保留场景目录及对应的原始stdout/stderr和result，不操作用户端口或服务，不代替发行包安装与原生平台验收。Windows停止观察测试使用`out/tests/packaging/runtime/verification/verification-shutdown/workspace/<run_id>/`；计时器测试在相应`verification-shutdown-timers/{workspace,artifacts}/<run_id>/<scenario>/`保留独立Node的可重放输入和原始结果，具体边界见子目录AGENTS。
 

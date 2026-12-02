@@ -3,7 +3,8 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { publishComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packComponentNpmPackage, stageComponentNpmPackage } from "../../packaging/runtime/component-npm.mjs";
-import { assertReleaseSource } from "./source-policy.mjs";
+import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
+import { repositoryContext } from "../launch/worktree/repository.mjs";
 
 const { values } = parseArgs({ options: {
   "project-root": { type: "string" },
@@ -15,6 +16,7 @@ const { values } = parseArgs({ options: {
   "sequence": { type: "string" },
   "expires-at": { type: "string" },
   "from": { type: "string", multiple: true },
+  "isolated-channel": { type: "boolean" },
   "development": { type: "boolean" },
 } });
 for (const option of ["component-output", "destination", "signing-key"]) {
@@ -29,8 +31,25 @@ const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "
 if (manifest.commit !== release.commit || manifest.version !== version) {
   throw new Error(`组件构建来源与选定发行候选不一致: ${manifest.commit}@${manifest.version}`);
 }
-if (!values.channel && (values.sequence || values["expires-at"] || values.from)) {
+if (!values.channel && (values.sequence || values["expires-at"] || values.from || values["isolated-channel"])) {
   throw new Error("发布序号、有效期及允许来源需要显式指定 --channel");
+}
+if (values["isolated-channel"] && values.channel === "stable") {
+  throw new Error("隔离签名渠道不能使用 stable 名称");
+}
+if (values.channel) {
+  const context = repositoryContext(root);
+  for (const from of values.from ?? []) {
+    if (!/^[a-f\d]{40}$/.test(from)) throw new Error(`在线来源必须是完整提交 SHA：${from}`);
+    const comparison = migrationComparison(context, { source: from, candidate: release.commit });
+    if (!values["isolated-channel"] && !comparison.source_in_release_window) {
+      throw new Error(`在线来源不在最近两次已验收发布中：${from}`);
+    }
+    const differences = comparison.contracts.filter((entry) => entry.status !== "unchanged");
+    if (differences.length) {
+      throw new Error(`此来源需要显式维护，不能发布为在线更新：${from} ${JSON.stringify(differences)}`);
+    }
+  }
 }
 const signed = await publishComponentRelease({
   source, destination,

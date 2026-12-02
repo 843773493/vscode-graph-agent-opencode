@@ -6,6 +6,7 @@ import {
 import { extractComponent, fetchComponent, fetchReleaseDocument } from "./component-files.mjs";
 
 const complete = ".boxteam-complete.json";
+const digestName = /^[a-f\d]{64}$/;
 
 function optionalFile(file) {
   return readFile(file, "utf8").catch((error) => {
@@ -45,18 +46,109 @@ async function linkTree(source, destination) {
   }
 }
 
-export async function prepareRuntimeGeneration({ boxteamHome, release, onComponent }) {
-  const prepared = await preparedGeneration(boxteamHome, release);
-  if (prepared !== null) return prepared;
-  const root = generationLocation(boxteamHome, release);
-  const installationRoot = path.join(boxteamHome, "installations");
-  await mkdir(path.dirname(root), { recursive: true, mode: 0o700 });
+async function withInstallations(boxteamHome, operation) {
+  const root = path.join(boxteamHome, "installations");
+  await mkdir(root, { recursive: true, mode: 0o700 });
   const { Lock, openLock } = await import("@lickle/lock");
-  // 下载和回收使用准备锁，运行实例准入仍由 Launcher 的同 Home 入口持有。
-  const guard = await openLock(path.join(installationRoot, "prepare.lock"), Lock.Exclusive, { timeout: 20 * 60_000 });
+  const guard = await openLock(path.join(root, "prepare.lock"), Lock.Exclusive, { timeout: 20 * 60_000 });
+  try { return await operation(root); }
+  finally { await guard.drop(); }
+}
+
+function pidIsAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true;
+    throw error;
+  }
+}
+
+async function collect(installationRoot, boxteamHome, retain, keepRecent) {
+  const roots = path.join(installationRoot, "generations");
+  const pins = path.join(installationRoot, "uses");
+  const components = path.join(installationRoot, "components");
+  const names = async (directory) => readdir(directory).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return [];
+  });
+  const retained = new Set(retain ? [retain] : []);
+  for (const name of await names(pins)) {
+    if (!/^[1-9]\d*\.json$/.test(name)) continue;
+    const pin = path.join(pins, name);
+    if (pidIsAlive(Number.parseInt(name, 10))) {
+      const generation = await readFile(pin, "utf8");
+      if (!digestName.test(generation)) throw new Error(`运行使用记录无效：${pin}`);
+      retained.add(generation);
+    } else {
+      await rm(pin);
+    }
+  }
+  const protectManifest = (file) => {
+    if (typeof file !== "string") return;
+    const directory = path.dirname(file);
+    if (path.dirname(directory) === roots && digestName.test(path.basename(directory))) {
+      retained.add(path.basename(directory));
+    }
+  };
+  const state = path.join(boxteamHome, "state");
+  const switching = JSON.parse(await optionalFile(path.join(state, "npm-switch.json")));
+  if (switching) {
+    protectManifest(switching.from);
+    protectManifest(switching.to);
+  }
+  const launcher = JSON.parse(await optionalFile(path.join(state, "launcher.lock")));
+  if (launcher && Number.isInteger(launcher.pid) && launcher.pid > 0 && pidIsAlive(launcher.pid)) {
+    protectManifest(launcher.manifest_path);
+  }
+  const records = await Promise.all((await names(roots)).filter((name) => digestName.test(name)).map(async (name) => {
+    const file = path.join(roots, name, complete);
+    const stat = await lstat(file);
+    const record = JSON.parse(await readFile(file, "utf8"));
+    if (record.digest !== name || !Array.isArray(record.cacheKeys)) throw new Error(`运行时代登记无效：${file}`);
+    return { name, time: stat.mtimeMs, keys: record.cacheKeys };
+  }));
+  const references = new Set();
+  for (const record of records.sort((a, b) => b.time - a.time)) {
+    if (retained.has(record.name) || keepRecent-- > 0) {
+      for (const key of record.keys) references.add(key);
+    } else {
+      await rm(path.join(roots, record.name), { recursive: true });
+    }
+  }
+  for (const name of await names(components)) {
+    if (/^[a-z\d-]+-[a-f\d]{64}$/.test(name) && !references.has(name)) {
+      await rm(path.join(components, name), { recursive: true });
+    }
+  }
+  for (const name of await names(installationRoot)) {
+    if (name.startsWith(".preparing-")) await rm(path.join(installationRoot, name), { recursive: true });
+  }
+}
+
+export async function cleanRuntimeInstallations(boxteamHome) {
+  await withInstallations(boxteamHome, (root) => collect(root, boxteamHome, null, 0));
+}
+
+export async function prepareRuntimeGeneration({ boxteamHome, release, onComponent, pin = false }) {
+  const root = generationLocation(boxteamHome, release);
+  return withInstallations(boxteamHome, async (installationRoot) => {
+    if (!await preparedGeneration(boxteamHome, release)) {
+      await assembleRuntimeGeneration(boxteamHome, installationRoot, root, release, onComponent);
+      await collect(installationRoot, boxteamHome, release.manifest_sha256, 2);
+    }
+    if (pin) {
+      const uses = path.join(installationRoot, "uses");
+      await mkdir(uses, { mode: 0o700, recursive: true });
+      await writeFile(path.join(uses, process.pid + ".json"), release.manifest_sha256, { mode: 0o600 });
+    }
+    return root;
+  });
+}
+
+async function assembleRuntimeGeneration(boxteamHome, installationRoot, root, release, onComponent) {
   let temporary;
   try {
-    if (await preparedGeneration(boxteamHome, release)) return root;
     const base = componentOrigin(release.base_url);
     const object = manifestObject(release.target, release.version, release.manifest_sha256);
     const { document, digest } = readSignedObject(await fetchReleaseDocument(base, object), release.public_key, release.manifest_sha256);
@@ -93,10 +185,9 @@ export async function prepareRuntimeGeneration({ boxteamHome, release, onCompone
     await writeFile(path.join(stage, complete), JSON.stringify({
       digest, version: manifest.version, target: manifest.target, commit: manifest.commit, cacheKeys,
     }));
+    await mkdir(path.dirname(root), { mode: 0o700, recursive: true });
     await rename(stage, root);
-    return root;
   } finally {
-    try { if (temporary) await rm(temporary, { force: true, recursive: true }); }
-    finally { await guard.drop(); }
+    if (temporary) await rm(temporary, { force: true, recursive: true });
   }
 }

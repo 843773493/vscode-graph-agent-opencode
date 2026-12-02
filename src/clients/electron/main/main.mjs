@@ -205,7 +205,8 @@ async function start() {
         await sleep(150);
       }
       if (performance.now() >= deadline) throw new Error('试启动工作台未完成加载');
-      await window.webContents.executeJavaScript('globalThis.boxteamWorkbenchLifecycle.waitUntilReady()');
+      const workspaceId = await window.webContents.executeJavaScript('globalThis.boxteamWorkbenchLifecycle.waitUntilReady()');
+      if (workspaceId !== ready.workspaceId) throw new Error('试启动桌面与 Gateway 的当前工作区不一致');
       const receipt = { id: trial.id, version: app.getVersion(), pid: process.pid, boxteamHome,
         workspaceId: ready.workspaceId, requestId: ready.requestId };
       const { rename } = await import('node:fs/promises');

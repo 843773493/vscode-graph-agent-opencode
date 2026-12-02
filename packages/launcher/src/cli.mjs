@@ -10,6 +10,7 @@ const SUPPORTED_COMMANDS = new Set([
   "doctor",
   "config",
   "gateway",
+  "installations",
 ]);
 
 function resolvePackageVersion() {
@@ -80,6 +81,15 @@ export async function main(args, { onReady } = {}) {
     defaultBoxteamHome(explicitManifest ? discoverRuntime({ environment }).distribution : "npm"),
   );
   environment.BOXTEAM_HOME = boxteamHome;
+  if (command === "installations") {
+    if (!["linux", "darwin"].includes(process.platform) || effectiveArgs.length !== 1 || effectiveArgs[0] !== "clean") {
+      throw new Error("用法：boxteam installations clean（Linux / macOS npm 安装）");
+    }
+    const { cleanRuntimeInstallations } = await import("./configuration/component-installation.mjs");
+    await cleanRuntimeInstallations(boxteamHome);
+    process.stdout.write("已清理未使用的 npm 运行时安装资源。\n");
+    return;
+  }
   if (command === "stop") {
     const { stopLauncher } = await import("./stop.mjs");
     if (effectiveArgs.length > 0) {
@@ -102,9 +112,8 @@ export async function main(args, { onReady } = {}) {
   if (installedNpm) {
     const release = discoverNpmComponentRelease(packageVersion());
     const { preparedGeneration, prepareRuntimeGeneration } = await import("./configuration/component-installation.mjs");
-    const existing = await preparedGeneration(boxteamHome, release);
-    const selected = command === "doctor" ? existing :
-      existing ?? await prepareRuntimeGeneration({ boxteamHome, release, onComponent(event) {
+    const selected = command === "doctor" ? await preparedGeneration(boxteamHome, release) :
+      await prepareRuntimeGeneration({ boxteamHome, release, pin: true, onComponent(event) {
         process.stderr.write(`BoxTeam 组件 ${event.id}: ${event.reused ? "复用" : `下载 ${event.transferred} 字节`}\n`);
       } });
     const { readLauncherLock, processIsAlive } = await import("./instance-lock.mjs");

@@ -19,7 +19,7 @@ verification/
 
 # 可修改内容
 
-- `verify-linux-x64.mjs`、`verify-windows-x64.mjs` 两个平台的安装验收流程。
+- `verify-posix.mjs`、`verify-windows-x64.mjs` 两个平台的安装验收流程。
 - `verification-readiness.mjs` 及其安装验证、Launcher 关闭测试。
 
 # 不可修改内容

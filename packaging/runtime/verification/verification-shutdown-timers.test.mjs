@@ -42,7 +42,7 @@ function runNodeObservation(scenario, script, input) {
 }
 
 function extractFunction(platform, name) {
-  const filename = `packaging/runtime/verification/verify-${platform}-x64.mjs`;
+  const filename = `packaging/runtime/verification/verify-${platform === "linux" ? "posix" : "windows-x64"}.mjs`;
   const source = readFileSync(path.join(projectRoot, filename), "utf8");
   const parsed = ts.createSourceFile(
     filename,
@@ -135,7 +135,7 @@ function makeBaseContext(platform, timers, child) {
     headers: {},
     fetch: async (input) => {
       if (String(input) === "http://127.0.0.1:8014/") {
-        return { ok: true, text: async () => "root" };
+        return { ok: true, text: async () => '<div id="workbench"></div>' };
       }
       if (String(input).endsWith("/api/gateway/auth/local-credential")) {
         return { ok: true, json: async () => ({ data: { token: "fixture-token" } }) };

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   COMPONENT_PROTOCOL, compareReleaseVersions, componentOrigin, missingComponents,
@@ -96,19 +96,27 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {
   if (plan.status !== "available" || Date.parse(plan.index.expires_at) <= Date.now()) throw new Error("Windows 更新计划已经失效");
   const folder = path.join(cache, plan.index.digest);
   await mkdir(folder, { mode: 0o700, recursive: true });
+  for (const entry of await readdir(cache, { withFileTypes: true })) {
+    if (entry.isDirectory() && sha.test(entry.name) && entry.name !== plan.index.digest) {
+      await rm(path.join(cache, entry.name), { recursive: true });
+    }
+  }
   let received = 0;
+  let reused = 0;
   for (const component of plan.transfers) {
     signal?.throwIfAborted();
     const target = path.join(folder, component.archive_sha256 + ".tar.gz");
     try {
       await verifyComponentArchive(target, component);
+      reused += component.archive_bytes;
+      onProgress?.({ component: component.id, received: received + reused, planned: plan.bytes });
       continue;
     } catch (error) {
       if (error.code !== "ENOENT") await rm(target);
     }
     await fetchComponent(plan.base, component, target, { signal, onBytes(bytes) {
       received += bytes;
-      onProgress?.({ component: component.id, received, planned: plan.bytes });
+      onProgress?.({ component: component.id, received: received + reused, planned: plan.bytes });
     } });
   }
   const temporary = path.join(folder, `plan-${randomUUID()}.part`);

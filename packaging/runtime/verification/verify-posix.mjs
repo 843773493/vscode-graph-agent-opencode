@@ -36,8 +36,7 @@ const installRoot = path.join(verificationRoot, "installed");
 const relocatedRoot = path.join(verificationRoot, "relocated");
 const boxteamHome = path.join(verificationRoot, "home");
 const emptyPath = path.join(verificationRoot, "empty-path");
-const gatewayPort = process.env.BOXTEAM_VERIFICATION_GATEWAY_PORT ?? "8014";
-const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
+const gatewayUrl = "http://127.0.0.1:8014";
 const headers = {};
 
 function run(command, args, options = {}) {
@@ -115,7 +114,7 @@ async function stopLauncher(child) {
 
 async function verifyRunningProduct(child, readLauncherOutput, pluginArchive) {
   const rootResponse = await fetch(`${gatewayUrl}/`);
-  if (!rootResponse.ok || !(await rootResponse.text()).includes("root")) {
+  if (!rootResponse.ok || !(await rootResponse.text()).includes('id="workbench"')) {
     throw new Error("安装版 Gateway 未提供打包 Web UI");
   }
   const credentialResponse = await fetch(
@@ -162,6 +161,7 @@ async function verifyRunningProduct(child, readLauncherOutput, pluginArchive) {
     throw new Error(`Backend 重启后 Browser 页面身份改变: ${JSON.stringify(restored.data)}`);
   }
 
+  const shutdownOffset = readLauncherOutput().length;
   child.kill("SIGINT");
   let exitResult;
   let timer;
@@ -184,7 +184,7 @@ async function verifyRunningProduct(child, readLauncherOutput, pluginArchive) {
       `Launcher 关闭结果异常: exit=${String(exitCode)} signal=${String(signal)}`,
     );
   }
-  const launcherOutput = readLauncherOutput();
+  const launcherOutput = readLauncherOutput().slice(shutdownOffset);
   if (/Traceback|KeyboardInterrupt|CancelledError/.test(launcherOutput)) {
     throw new Error(`Launcher Ctrl+C 输出包含异常堆栈:\n${launcherOutput}`);
   }
@@ -251,7 +251,6 @@ async function main() {
   const environment = {
     ...process.env,
     BOXTEAM_HOME: boxteamHome,
-    BOXTEAM_GATEWAY_PORT: gatewayPort,
     PATH: emptyPath,
   };
   const doctor = run(nodeExecutable, [launcherEntry, "doctor", "--json"], {
@@ -284,7 +283,8 @@ async function main() {
   }
   try {
     await waitForInstalledGateway({
-      child, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: 60_000,
+      // --ignore-scripts 将组件准备延后到首次启动，预算包含本地传输、落盘与服务启动。
+      child, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: 300_000,
     });
     await verifyRunningProduct(child, () => launcherOutput, path.join(
       installedRuntimeRoot, "application/resources/plugins/developer-tools.zip",

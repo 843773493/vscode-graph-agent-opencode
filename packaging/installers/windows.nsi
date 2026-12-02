@@ -117,6 +117,8 @@ Function .onInit
     ${EndIf}
   ${EndIf}
   !ifdef ONLINE_UPDATE
+    ; 提升引导程序只保留系统路径，工作进程的就绪核对也需要系统 PowerShell。
+    System::Call 'kernel32::SetEnvironmentVariableW(w "PATH", w "$WINDIR\System32;$WINDIR\System32\WindowsPowerShell\v1.0")'
     ${GetParameters} $0
     ${GetOptions} $0 "/BOXTEAM_UPDATE=" $UpdateId
     System::Call 'rpcrt4::UuidFromStringW(w $UpdateId, *g .r1) i .r2'
@@ -538,6 +540,8 @@ Section "BoxTeam" MainSection
     ${If} $0 != 0
       !insertmacro Fail "" "新版安装未能确认，将恢复原程序。"
     ${EndIf}
+    Push "在线安装就绪并已提交：${VERSION} ($UpdateId)"
+    Call LogMessage
   !endif
   StrCpy $Replacing ""
   Push "$Backup"
