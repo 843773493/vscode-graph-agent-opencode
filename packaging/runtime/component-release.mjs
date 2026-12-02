@@ -31,7 +31,7 @@ export async function componentLayout(root, target) {
         await partition(entry);
         continue;
       }
-      const isPython = entry.startsWith(prefix + "python/") && entry !== prefix + "python/Scripts";
+      const isPython = entry.startsWith(prefix + "python/");
       const id = group ?? (isPython ? "python" : "application");
       if (!groups.has(id)) groups.set(id, []);
       groups.get(id).push(entry);

@@ -28,6 +28,7 @@ import {
   writeRuntimeSizeReport,
 } from "./runtime-release-assets.mjs";
 import { installWindowsPythonDependencies } from "./windows-python-dependencies.mjs";
+import { finalizePythonStaging } from "./python-staging.mjs";
 import {
   downloadPinnedWindowsPython,
   downloadPinnedWindowsNode,
@@ -86,6 +87,7 @@ function precompilePythonBytecode(pythonExecutable, applicationRoot) {
   // 编译第三方依赖（site-packages）与应用源码的字节码缓存，随安装包分发，
   // 避免用户首次运行时现场编译导致冷启动超时（Windows 上可能超过 120 秒）。
   const compileArguments = [
+    "-B",
     "-m",
     "compileall",
     "-q",
@@ -364,6 +366,7 @@ async function main() {
     nodeExecutable,
   );
   writeRuntimeMetadata({ chromiumExecutable });
+  finalizePythonStaging(path.join(runtimePackageRoot, "python"), "windows-x64");
   stageRuntimeAndLauncherPackages({
     projectRoot, platform: "windows-x64", runtimePackageRoot, launcherPackageRoot,
   });

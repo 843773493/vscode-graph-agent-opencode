@@ -241,7 +241,11 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     };
     else if (specifier === "tar") exports = {
       async extract(options, entries) {
-        if (options.file === "fixture-python.tgz") write(path.relative(fixtureRoot, pythonExecutable), "fixture-python");
+        if (options.file === "fixture-python.tgz") {
+          write(path.relative(fixtureRoot, pythonExecutable), "fixture-python");
+          const library = mode === "linux" ? "lib/python3.12" : "Lib";
+          fs.mkdirSync(path.join(runtimePackageRoot, "python", library, "site-packages"), { recursive: true });
+        }
         else {
           assert.equal(options.file, "fixture-node.tgz");
           assert.equal(options.cwd, path.join(runtimePackageRoot, "node"));

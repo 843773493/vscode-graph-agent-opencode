@@ -8,17 +8,17 @@ on:
         type: string
         required: true
       online-source:
-        description: "允许在线升级的已验收 Windows 来源提交 SHA，可用空格分隔"
+        description: "允许在线升级的已验收 Windows 来源提交 SHA，可用空格分隔。首个离线版本留空。"
         type: string
-        required: true
+        required: false
       sequence:
         description: "Windows 渠道发布序号"
         type: string
-        required: true
+        required: false
       expires-at:
         description: "Windows 渠道有效期（UTC ISO 时间）"
         type: string
-        required: true
+        required: false
 
 permissions:
   contents: write
@@ -89,6 +89,20 @@ jobs:
           : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}" "${COMPONENT_URL:?}" "${COMPONENT_STORAGE:?}"
           [[ "$COMPONENT_URL" == https://*/ && "$COMPONENT_STORAGE" == /* && -d "$COMPONENT_STORAGE" ]]
           [[ "$RELEASE_TAG" == "v$(jq -r .version package.json)" ]]
+          read -r -a commits <<< "$ONLINE_SOURCES"
+          arguments=()
+          if [[ "${#commits[@]}" -gt 0 ]]; then
+            [[ "$CHANNEL_SEQUENCE" =~ ^[1-9][0-9]*$ && -n "$CHANNEL_EXPIRES_AT" ]]
+            node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+            for commit in "${commits[@]}"; do
+              [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+              bun run --silent release:policy compare "$commit" "$RELEASE_TAG" |
+                jq -e '.source_in_release_window and all(.contracts[]; .status == "unchanged")' >/dev/null
+              arguments+=(--from "$commit")
+            done
+          else
+            [[ -z "$CHANNEL_SEQUENCE" && -z "$CHANNEL_EXPIRES_AT" ]]
+          fi
           key="$(mktemp "${RUNNER_TEMP}/boxteam-component-key.XXXXXX")"
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$SIGNING_KEY" > "$key"
@@ -164,12 +178,7 @@ jobs:
           done
           npm_pack "artifacts/boxteam-linux-x64-unsigned/tarballs/boxteam-$version.tgz"
 
-          read -r -a commits <<< "$ONLINE_SOURCES"
-          [[ "${#commits[@]}" -gt 0 ]]
-          arguments=()
-          for commit in "${commits[@]}"; do
-            [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-            arguments+=(--from "$commit")
-          done
-          publish_component "$windows/component-release" --channel stable \
-            --sequence "$CHANNEL_SEQUENCE" --expires-at "$CHANNEL_EXPIRES_AT" "${arguments[@]}"
+          if [[ "${#arguments[@]}" -gt 0 ]]; then
+            publish_component "$windows/component-release" --channel stable \
+              --sequence "$CHANNEL_SEQUENCE" --expires-at "$CHANNEL_EXPIRES_AT" "${arguments[@]}"
+          fi

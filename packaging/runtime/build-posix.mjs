@@ -28,6 +28,7 @@ import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.m
 import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
 import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
 import { buildComponentRelease } from "./component-release.mjs";
+import { finalizePythonStaging } from "./python-staging.mjs";
 import {
   beginRuntimeBuild,
   publishRuntimeBuildResult,
@@ -81,8 +82,6 @@ function installPythonDependencies(pythonExecutable) {
     "--requirements",
     requirementsPath,
   ]);
-  // 分发入口直接调用模块。构建机绝对 shebang 的第三方命令包装器不进入运行时。
-  rmSync(path.join(sitePackages, "bin"), { recursive: true, force: true });
   run("uv", [
     "pip", "install", "--python", pythonExecutable, "--target", path.join(runtimePackageRoot, "application"),
     "--no-deps", "--requirements", sdkRequirements,
@@ -317,6 +316,7 @@ async function main() {
   run("bun", ["install", "--production", "--ignore-scripts"], { cwd: installedLauncher });
   const launcherTarball = npmPack(launcherPackageRoot, tarballRoot);
   const npmTarballs = [launcherTarball];
+  finalizePythonStaging(path.join(runtimePackageRoot, "python"), targetPlatform);
   const release = await buildComponentRelease({
     root: runtimePackageRoot, output: releaseAssetRoot, target: targetPlatform,
     version: BOXTEAM_VERSION, commit: process.env.BOXTEAM_RELEASE_COMMIT,
