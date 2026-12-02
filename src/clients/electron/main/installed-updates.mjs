@@ -55,7 +55,7 @@ export function installedUpdateMenu({ installRoot, boxteamHome, tray }) {
       controller.signal.throwIfAborted();
       const install = await dialog.showMessageBox({
         type: "info", title: "BoxTeam 更新", message: `BoxTeam ${plan.manifest.version} 已准备好`,
-        detail: "请保存工作，确认后将关闭并重新打开本机 BoxTeam。",
+        detail: "请先保存工作。切换前会校验更新，随后自动关闭并重新打开 BoxTeam。",
         buttons: ["退出并安装", "稍后"], cancelId: 1,
       });
       if (install.response !== 0) return;
