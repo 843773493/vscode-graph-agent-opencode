@@ -82,13 +82,12 @@ function run(command, args, options = {}) {
 function precompilePythonBytecode(pythonExecutable, applicationRoot) {
   // 编译第三方依赖（site-packages）与应用源码的字节码缓存，随安装包分发，
   // 避免用户首次运行时现场编译导致冷启动超时（Windows 上可能超过 120 秒）。
+  // 串行编译固定模块处理顺序，避免 marshal 的引用编码随 worker 调度变化。
   const compileArguments = [
     "-B",
     "-m",
     "compileall",
     "-q",
-    "-j",
-    "0",
     "-f",
     // 发行的源码与字节码成对替换，去掉构建路径和时间戳，使跨版本的同一依赖可复用。
     "--invalidation-mode",
