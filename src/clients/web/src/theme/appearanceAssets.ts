@@ -1,3 +1,4 @@
+import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../api/http.js';
 import { errorMessage } from '../utils/errorMessage.js';
 import { ornamentRoles, resolveComposerOrnament } from './appearance.js';
 import { preloadThemeImage, type AppearanceBackground, type ImageDimensions } from './theme.js';
@@ -39,28 +40,55 @@ async function readTexture(url: string, signal: AbortSignal): Promise<ImageDimen
   finally { URL.revokeObjectURL(objectUrl); }
 }
 
-export async function prepareAppearanceAssets(
-  input: AppearanceAssetInputs,
+export function createAppearanceAssetReader(
   previous: PreparedAppearanceImages,
   unavailable: ReadonlySet<string>,
   signal: AbortSignal,
+) {
+  // 主题及用户覆盖的回退投影共用读取结果，每张图只可因超时重试一次。
+  const reads = new Map<string, Promise<ImageDimensions>>();
+  return (url: string, texture: boolean, cachedOnly: boolean): Promise<ImageDimensions> => {
+    const key = texture ? `texture:${url}` : url;
+    if (unavailable.has(url)) return Promise.reject(new Error(`图片已删除或不属于当前 Gateway: ${url}`));
+    const cached = previous.get(key);
+    if (cached) return Promise.resolve(cached);
+    if (cachedOnly) return Promise.reject(new Error('图片尚未准备'));
+
+    let pending = reads.get(key);
+    if (!pending) {
+      const load = texture ? readTexture : preloadThemeImage;
+      const attempt = async () => {
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_API_REQUEST_TIMEOUT_MS)]);
+        try { return await load(url, deadline); }
+        catch (error) {
+          deadline.throwIfAborted();
+          throw error;
+        }
+      };
+      pending = attempt().catch(async error => {
+        signal.throwIfAborted();
+        if (!(error instanceof DOMException) || error.name !== 'TimeoutError') throw error;
+        // 先让浏览器释放旧的 Image 请求，避免同 URL 的重试再次挂在原请求上。
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        signal.throwIfAborted();
+        return attempt();
+      });
+      reads.set(key, pending);
+    }
+    return pending;
+  };
+}
+
+export async function prepareAppearanceAssets(
+  input: AppearanceAssetInputs,
+  readImage: ReturnType<typeof createAppearanceAssetReader>,
   cachedOnly = false,
 ): Promise<PreparedAppearanceAssets> {
   const result: PreparedAppearanceAssets = { background: input.background, ornament: {}, textures: new Map(),
     images: new Map(), warnings: new Set(), withdrawTheme: false };
-  const reads = new Map<string, Promise<ImageDimensions>>();
   const read = (url: string, texture = false) => {
-    const key = texture ? `texture:${url}` : url;
-    let pending = reads.get(key);
-    if (!pending) {
-      const cached = previous.get(key);
-      pending = unavailable.has(url) ? Promise.reject(new Error(`图片已删除或不属于当前 Gateway: ${url}`))
-        : cached ? Promise.resolve(cached)
-          : cachedOnly ? Promise.reject(new Error('图片尚未准备'))
-            : texture ? readTexture(url, signal) : preloadThemeImage(url, signal);
-      reads.set(key, pending);
-    }
-    return pending.then(dimensions => {
+    return readImage(url, texture, cachedOnly).then(dimensions => {
+      const key = texture ? `texture:${url}` : url;
       result.images.set(key, dimensions);
       return dimensions;
     });

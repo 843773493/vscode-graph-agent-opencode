@@ -895,6 +895,8 @@
 .chat-process-header { display: flex; align-items: center; gap: 4px; }
 :host-context(.boxteam-theme-background) .chat-turn-activity > .chat-process-header {
   --bt-text-muted: var(--bt-reading-muted);
+}
+:host-context(.boxteam-theme-background:not(.boxteam-plugin-theme)) .chat-turn-activity > .chat-process-header {
   padding-inline: 5px;
   border-radius: var(--bt-radius-small);
   background: var(--bt-reading-background);
@@ -909,6 +911,31 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   flex: 1;
   min-width: 0;
+}
+
+:host-context(.boxteam-plugin-theme.boxteam-theme-background) .chat-turn-activity .chat-thinking-toggle {
+  flex: 0 1 auto;
+  width: fit-content;
+  max-width: 100%;
+  --bt-text-muted: var(--bt-reading-foreground);
+  padding-inline: 6px;
+  border-radius: var(--bt-radius-small);
+  background: color-mix(in srgb, var(--chat-activity-accent, var(--bt-status-success)) 24%, var(--bt-reading-background));
+  color: var(--bt-reading-foreground);
+  text-shadow: none;
+}
+
+:host-context(.boxteam-plugin-theme.boxteam-theme-background) .chat-turn-activity:is([data-status-kind="turn-failed"], [data-status-kind="failed"]) > .chat-process-header {
+  --chat-activity-accent: var(--bt-status-danger);
+}
+
+:host-context(.boxteam-plugin-theme.boxteam-theme-background) .chat-turn-activity .chat-thinking-toggle[aria-expanded]:is(:hover, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--chat-activity-accent, var(--bt-status-success)) 38%, var(--bt-reading-background));
+}
+
+:host-context(.boxteam-plugin-theme.boxteam-theme-background) .chat-turn-activity .chat-thinking-toggle:focus-visible {
+  outline: 1px solid var(--bt-focus-border);
+  outline-offset: 1px;
 }
 
 .chat-process-header > .chat-thinking-toggle:not([aria-expanded]) {
@@ -1082,6 +1109,9 @@
 }
 .chat-process-header > .chat-thinking-toggle.has-live-activity > .chat-activity-summary {
   flex: 0 1 auto;
+}
+:host-context(.boxteam-plugin-theme.boxteam-theme-background) .chat-turn-activity .chat-thinking-toggle > .chat-live-activity {
+  flex-basis: auto;
 }
 .chat-live-activity {
   display: flex;

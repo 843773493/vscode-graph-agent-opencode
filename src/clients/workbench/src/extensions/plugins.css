@@ -27,8 +27,6 @@
 .service-plugin-editor {
   container-type: inline-size;
   font-family: var(--bt-font-family);
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
 }
 .service-plugin-editor > .body > .navbar .action-label:not(.checked, :hover) { color: var(--bt-reading-muted); }
 .service-plugin-editor > .header > .details { min-width: 0; }

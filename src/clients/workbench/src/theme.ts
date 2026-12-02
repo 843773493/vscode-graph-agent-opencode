@@ -13,12 +13,12 @@ import { watchPluginInventory } from '../../web/src/api/pluginInventory.js';
 import type { PluginInventoryResultDTO } from '../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import { upgradeAppearanceSelection } from '../../web/src/theme/migrations/v1_json_to_v2_json.js';
 import { workspaceContext } from './workspaceContext.js';
-import { DEFAULT_API_REQUEST_TIMEOUT_MS, onGatewayTokenInvalidated } from '../../web/src/api/http.js';
+import { onGatewayTokenInvalidated } from '../../web/src/api/http.js';
 import './pluginTheme.css';
 import './productTheme.css';
 import { DEFAULT_APPEARANCE, readAppearanceSettings, mergeAppearanceSurfaces, resolveSurfaceMaterial, surfaceRoles, ornamentRoles, type AppearanceSettings } from '../../web/src/theme/appearance.js';
 import { assetIdPattern, buttonSlots, mergeButtonTextures, onAppearanceAssetChanged } from '../../web/src/theme/buttonTextures.js';
-import { prepareAppearanceAssets, type AppearanceAssetInputs, type PreparedAppearanceAssets, type PreparedAppearanceImages } from '../../web/src/theme/appearanceAssets.js';
+import { createAppearanceAssetReader, prepareAppearanceAssets, type AppearanceAssetInputs, type PreparedAppearanceAssets, type PreparedAppearanceImages } from '../../web/src/theme/appearanceAssets.js';
 import type { IJSONSchema } from '../upstream/src/vs/base/common/jsonSchema.js';
 import { Registry } from '../upstream/src/vs/platform/registry/common/platform.js';
 import { ConfigurationScope, Extensions, type IConfigurationRegistry } from '../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
@@ -392,23 +392,23 @@ class AppearanceContribution extends Disposable {
       this.inventoryWatch.clear(); this.inventory = undefined;
       if (selection && this.gatewayId) warnings.add(t('appearance.themeGatewayChanged'));
     }
-    const prepareSignal = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_API_REQUEST_TIMEOUT_MS)]);
+    const readImage = createAppearanceAssetReader(this.images, this.unavailableImages, signal);
     const input = this.inputs(settings, resolved);
     // 只有仍要读取用户素材时，才先撤掉旧主题并保留已准备的用户外观。
     if (!resolved && this.projection?.active && (
       (input.background.image && !this.images.has(input.background.image))
       || Object.values(input.ornaments ?? {}).some(url => !this.images.has(url))
       || [...input.textures.values()].some(asset => asset && !asset.error && !this.images.has(`texture:${asset.url}`)))) {
-      const cached = await prepareAppearanceAssets(input, this.images, this.unavailableImages, prepareSignal, true);
+      const cached = await prepareAppearanceAssets(input, readImage, true);
       signal.throwIfAborted();
       this.publish(settings, null, cached);
     }
-    let assets = await prepareAppearanceAssets(input, this.images, this.unavailableImages, prepareSignal);
+    let assets = await prepareAppearanceAssets(input, readImage);
     signal.throwIfAborted();
     for (const warning of assets.warnings) warnings.add(warning);
     if (resolved && assets.withdrawTheme) {
       resolved = null;
-      assets = await prepareAppearanceAssets(this.inputs(settings, null), assets.images, this.unavailableImages, prepareSignal);
+      assets = await prepareAppearanceAssets(this.inputs(settings, null), readImage);
       signal.throwIfAborted();
       for (const warning of assets.warnings) warnings.add(warning);
     }
@@ -423,6 +423,12 @@ class AppearanceContribution extends Disposable {
     const theme = resolved?.theme;
     const colors: IColorMap = {};
     for (const [id, value] of Object.entries({ ...theme?.colors, ...settings.overrides.colors })) colors[id] = Color.fromHex(value);
+    // 浮层覆盖沿原生默认关系继承，避免基础主题的显式悬停色与插件配色混用。
+    for (const channel of ['background', 'foreground'] as const) {
+      const hover = `editorHoverWidget.${channel}`;
+      const widget = colors[`editorWidget.${channel}`];
+      if (widget) colors[hover] ??= widget;
+    }
     const styles = new Map<string, string>();
     const classes = new Set<string>();
     for (const [role, surface] of Object.entries(mergeAppearanceSurfaces(theme?.surfaces, settings.overrides.surfaces))) {

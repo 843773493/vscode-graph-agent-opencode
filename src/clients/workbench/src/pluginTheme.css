@@ -30,8 +30,13 @@
   backdrop-filter: none;
 }
 /* 工作台留白透出壁纸，编辑器正文由各自的渲染器绘制。 */
-.monaco-workbench.boxteam-theme-background .part.editor {
+.monaco-workbench.boxteam-theme-background :is(.part.editor, .part.editor > .content) {
   background-color: transparent !important;
+}
+/* 壁纸模式下标签栏直接使用主题底色，保留原本会被编辑器底色合成为实色的透明度。 */
+.monaco-workbench.boxteam-theme-background.modern-ui-connected-editor-tabs .part.editor {
+  --modern-ui-connected-tab-strip-background: var(--vscode-editorGroupHeader-connectedTabsBackground);
+  --modern-ui-connected-tab-upper-hover-background: var(--vscode-modernEditorTab-hoverBackground);
 }
 .monaco-workbench.boxteam-theme-background .part.editor .editor-container:has(> .editor-instance > .boxteam-thread) {
   background-color: var(--vscode-editorPane-background, var(--vscode-editor-background)) !important;

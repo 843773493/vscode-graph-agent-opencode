@@ -77,6 +77,7 @@ class PluginEditorPane extends EditorPane {
     super(PluginEditorPane.ID, group, telemetry, themes, storage);
   }
   protected override createEditor(parent: HTMLElement): void {
+    parent.classList.add('boxteam-reading-editor');
     this.container = append(parent, $('section.extension-editor.service-plugin-editor', { role: 'document', tabIndex: 0 }));
   }
   override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {

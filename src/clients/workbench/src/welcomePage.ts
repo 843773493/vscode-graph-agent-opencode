@@ -47,7 +47,7 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
   const selectWorkspace = execute('boxteam.quickAccess.workspaces');
   const workspaceName = $('strong');
   const workspaceStatus = $('span.boxteam-welcome-status', { role: 'status' });
-  const switchWorkspace = button(t('welcome.switchWorkspace'), 'arrow-swap', selectWorkspace, '.quiet');
+  const switchWorkspace = button(t('welcome.switchWorkspace'), 'arrow-swap', selectWorkspace);
   const create = { label: t('navigation.sessions.new'), icon: 'add', run: execute('boxteam.sessions.createSession') };
   const choose = { label: t('welcome.selectWorkspace'), icon: 'folder', run: selectWorkspace };
   const connections = { label: t('welcome.manageConnections'), icon: 'remote', run: execute('boxteam.gateway.connections') };
@@ -61,19 +61,24 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
   const files = button(t('welcome.openFile'), 'go-to-file', () => services.quickInput.quickAccess.show('', { providerOptions: fileOptions }));
   const recentList = $('ul');
   const recent = $('section.boxteam-welcome-recent', {}, $('h2', {}, t('welcome.recentSessions')), recentList);
-  const footer = $('footer.boxteam-welcome-footer', {},
-    $('.boxteam-welcome-actions', {},
-      button(t('workbench.settings.modelsProviders'), 'settings-gear', models.run, '.quiet'),
-      button(t('welcome.agents'), 'organization', execute('boxteam.settings.agents'), '.quiet'),
-      button('Gateway', 'remote', connections.run, '.quiet'),
-      button(t('welcome.guide'), 'book', () => services.openGuide(), '.quiet')),
-    startup);
+  const actions = $('section.boxteam-welcome-start', {},
+    $('h2', {}, t('welcome.start')),
+    $('.boxteam-welcome-actions', {}, primary, search, files));
+  const settings = $('section.boxteam-welcome-resources', {},
+    $('h2', {}, t('welcome.settingsAndHelp')),
+    $('.boxteam-welcome-settings', {},
+      button(t('workbench.settings.modelsProviders'), 'settings-gear', models.run),
+      button(t('welcome.agents'), 'organization', execute('boxteam.settings.agents')),
+      button('Gateway', 'remote', connections.run),
+      button(t('welcome.guide'), 'book', () => services.openGuide())));
+  const footer = $('footer.boxteam-welcome-footer', {}, startup);
   const page = $('article.boxteam-welcome', {},
-    $('header', {}, $('h1', {}, 'BoxTeam'),
+    $('header.boxteam-welcome-header', {},
+      $('h1', {}, 'BoxTeam'),
       $('.boxteam-welcome-workspace', {},
         icon('folder'), $('.boxteam-welcome-workspace-name', {}, workspaceName, workspaceStatus), switchWorkspace)),
-    $('.boxteam-welcome-actions', {}, primary, search, files),
-    recent, footer);
+    $('.boxteam-welcome-content', {}, actions, recent),
+    settings, footer);
   reset(container, page);
 
   let shown: { input: IResourceEditorInput | ThreadInput; title: string }[] = [];
@@ -126,7 +131,7 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
         if (input instanceof ThreadInput) recentDisposables.add(input.onDidChangeLabel(render));
         const open = () => input instanceof ThreadInput ? editor.openEditor(input, { pinned: true }, group)
           : editor.openEditor({ ...input, options: { ...input.options, pinned: true } }, group);
-        return $('li', {}, button(title, 'comment-discussion', open, '.quiet', recentDisposables));
+        return $('li', {}, button(title, 'comment-discussion', open, '', recentDisposables));
       }));
       shown = next;
     }

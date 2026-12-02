@@ -4967,6 +4967,8 @@
   "welcome.openFile": "Open file…",
   "welcome.recentSessions": "Recent sessions",
   "welcome.selectWorkspace": "Select workspace",
+  "welcome.settingsAndHelp": "Settings and help",
+  "welcome.start": "Start",
   "welcome.switchWorkspace": "Switch workspace",
   "welcome.workspacePath": "{0} / {1}"
 }

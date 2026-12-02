@@ -80,8 +80,8 @@
 .product-tooltip {
   padding: 4px 8px;
   max-width: min(280px, var(--anchored-overlay-available-width, 280px));
-  color: var(--bt-reading-foreground);
-  background: var(--bt-reading-background);
+  color: var(--bt-tooltip-foreground);
+  background: var(--bt-tooltip-background);
   border: 1px solid var(--bt-popover-border, var(--bt-overlay-border));
   border-radius: var(--bt-radius-small);
   box-shadow: var(--bt-surface-shadow);

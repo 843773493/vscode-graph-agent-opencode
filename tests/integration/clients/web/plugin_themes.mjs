@@ -80,7 +80,7 @@ const colorsAt = locator => locator.evaluate(node => {
   const bounds = node.getBoundingClientRect().toJSON();
   const { color, outlineColor, outlineStyle } = getComputedStyle(node);
   const backgrounds = [];
-  for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+  for (let ancestor = node; ancestor; ancestor = ancestor.parentElement ?? ancestor.getRootNode().host) {
     const { backgroundColor, backgroundImage } = getComputedStyle(ancestor);
     if (backgroundColor !== 'rgba(0, 0, 0, 0)' || backgroundImage !== 'none') {
       backgrounds.push({ backgroundColor, backgroundImage });
@@ -159,6 +159,9 @@ const capturePluginSurfaces = async () => {
     colorsAt(heading), colorsAt(overviewTab), colorsAt(contributionsTab),
     colorsAt(details.locator('.service-plugin-owner').first()),
   ]);
+  const detailsPane = page.locator('.editor-instance').filter({ has: details });
+  const paneBackdrop = (await colorsAt(detailsPane)).backgrounds[0];
+  assert.deepEqual(paneBackdrop, measurements.details[0].backgrounds[0], '插件详情正文和两侧留白应处在同一阅读底面');
   await page.screenshot({ path: path.join(input.artifacts, 'light-plugin-details.png') });
   await contributionsTab.click();
   const contribution = details.locator('.service-plugin-document:visible');
@@ -395,7 +398,8 @@ try {
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
   await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await expect(thread.locator('.chat-thinking-toggle').first()).toHaveCSS('text-shadow', 'rgb(8, 36, 43) 0px 1px 2px');
+  const threadBackdrop = (await colorsAt(thread.locator('.native-thread-picker'))).backgrounds[0];
+  assert.equal(threadBackdrop.backgroundImage, active.background, '会话标题与壁纸之间不应有额外的遮挡底面');
   const activityColors = await colorsAt(thread.locator('.chat-activity-summary').first());
   const inputColors = await thread.locator('.new-chat-input-area').evaluate(node => {
     const textarea = node.querySelector('textarea');
@@ -734,9 +738,9 @@ try {
   await expect.poll(paintedTexture).toBe('none');
   await selectBaseTheme('Dark Modern', 'vs-dark');
   await expect.poll(paintedTexture).toContain(textureUrl);
-  await page.emulateMedia({ forcedColors: 'active' });
-  // 等原生宿主完成自动高对比切换，再恢复系统配色。
-  await expect(root).toHaveClass(/\bhc-(?:black|light)\b/);
+  // 同时模拟系统明暗偏好，让原生宿主选择对应的高对比主题。
+  await page.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
+  await expect(root).toHaveClass(/\bhc-black\b/);
   await expect(root).toHaveClass(/boxteam-accessible-colors/);
   await expect.poll(paintedTexture).toBe('none');
   await page.emulateMedia({ forcedColors: 'none' });
@@ -873,15 +877,6 @@ try {
   const sessionWidth = (await sessionTitle.boundingBox()).width;
   await sessionAction.focus();
   await expect(sessionAction).toHaveCSS('opacity', '1');
-  const touch = await page.context().newCDPSession(page);
-  try {
-    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-    await sessionAction.evaluate(node => node.blur());
-    await expect(sessionAction).toHaveCSS('opacity', '1');
-    assert.equal((await sessionTitle.boundingBox()).width, sessionWidth);
-  } finally {
-    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
-  }
   await sessionTitle.click({ button: 'right' });
   await page.getByRole('menuitem', { name: '归档会话', exact: true }).click();
   await expect(sessionRow).toHaveCount(0);
@@ -893,30 +888,33 @@ try {
   const title = row.getByRole('button', { name: /雪山湖泊主题预览/ });
   const reveal = row.getByRole('button', { name: '恢复会话', exact: true });
   await search.hover();
+  await search.focus();
   await expect(reveal).toHaveCSS('opacity', '0');
   const restingWidth = (await title.boundingBox()).width;
   await row.hover();
   await expect(reveal).toHaveCSS('opacity', '1');
   assert.equal((await title.boundingBox()).width, restingWidth);
   await search.hover();
-  await search.focus();
   await page.keyboard.press('Tab');
   await expect(title).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(reveal).toBeFocused();
   await expect(reveal).toHaveCSS('opacity', '1');
+  // Chromium 退出触屏模拟后可能仍报告无悬停能力，先完成鼠标和键盘验收。
+  const touch = await page.context().newCDPSession(page);
   try {
     await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
     await search.focus();
     assert(await page.evaluate(() => matchMedia('(pointer: coarse)').matches));
     await expect(reveal).toHaveCSS('opacity', '1');
     assert.equal((await title.boundingBox()).width, restingWidth);
+    await reveal.click();
+    await expect(sessionRow).toBeVisible();
+    await expect(sessionAction).toHaveCSS('opacity', '1');
+    assert.equal((await sessionTitle.boundingBox()).width, sessionWidth);
   } finally {
-    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     await touch.detach();
   }
-  await reveal.click();
-  await expect(sessionRow).toBeVisible();
   result.archiveActions = { keyboard: true, coarsePointer: true, stableTitleWidth: restingWidth, sessionWidth };
   assert.deepEqual(result.pageErrors, []);
   result.phase = 'complete';

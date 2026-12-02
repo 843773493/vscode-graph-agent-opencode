@@ -70,6 +70,8 @@
   --bt-match-background: var(--vscode-editor-findMatchBackground);
   --bt-match-foreground: var(--vscode-editor-findMatchForeground);
   --bt-editor-font-family: var(--vscode-editor-font-family);
+  --bt-tooltip-background: var(--vscode-editorHoverWidget-background);
+  --bt-tooltip-foreground: var(--vscode-editorHoverWidget-foreground);
   --bt-popover-border: var(--vscode-editorHoverWidget-border);
   --bt-text-body: var(--vscode-foreground);
   --bt-input-placeholder: var(--vscode-input-placeholderForeground);
@@ -100,9 +102,16 @@
   --bt-settings-select-border: var(--vscode-settings-dropdownBorder, var(--vscode-dropdown-border, transparent));
 }
 
-.monaco-workbench.boxteam-theme-background .part.editor > .content .gettingStartedContainer {
+/* 阅读底面由整个编辑器页绘制，正文可独立保留边距。 */
+.boxteam-reading-editor,
+.monaco-workbench.boxteam-theme-background .editor-instance:has(> .gettingStartedContainer) {
   background: var(--bt-reading-background);
   color: var(--bt-reading-foreground);
+}
+
+.monaco-workbench.boxteam-theme-background .part.editor > .content .gettingStartedContainer {
+  color: var(--bt-reading-foreground);
+  --vscode-welcomePage-background: var(--bt-reading-background);
   --vscode-welcomePage-tileBackground: var(--bt-reading-background);
   --vscode-welcomePage-tileHoverBackground: var(--bt-hover-background);
   --vscode-walkthrough-stepTitle-foreground: var(--bt-reading-foreground);

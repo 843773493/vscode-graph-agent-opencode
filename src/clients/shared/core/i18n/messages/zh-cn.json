@@ -4967,6 +4967,8 @@
   "welcome.openFile": "打开文件…",
   "welcome.recentSessions": "最近会话",
   "welcome.selectWorkspace": "选择工作区",
+  "welcome.settingsAndHelp": "设置与帮助",
+  "welcome.start": "开始",
   "welcome.switchWorkspace": "切换工作区",
   "welcome.workspacePath": "{0} / {1}"
 }
