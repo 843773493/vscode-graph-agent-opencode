@@ -135,7 +135,12 @@ Function .onInit
     System::Call 'kernel32::SetEnvironmentVariableW(w "PATH", w "$WINDIR\System32;$WINDIR\System32\WindowsPowerShell\v1.0")'
     ${GetParameters} $0
     ${GetOptions} $0 "/BOXTEAM_UPDATE=" $UpdateId
-    System::Call 'rpcrt4::UuidFromStringW(w $UpdateId, *g .r1) i .r2'
+    StrCpy $0 $UpdateId
+    ; RPC 将 UUID 写入调用者提供的 16 字节缓冲区。
+    System::Alloc 16
+    Pop $1
+    System::Call 'rpcrt4::UuidFromStringW(w r0, p r1) i .r2'
+    System::Free $1
     ${If} $2 != 0
     ${OrIf} $PreviousInstall == ""
       !insertmacro Fail "" "增量执行器必须由已安装的 BoxTeam 受保护入口启动。"
