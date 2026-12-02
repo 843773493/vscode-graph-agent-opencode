@@ -71,5 +71,5 @@ export function installedUpdateMenu({ installRoot, boxteamHome, tray }) {
       if (!tray.isDestroyed()) tray.setToolTip("BoxTeam");
     }
   };
-  return { label: "检查 BoxTeam 更新…", click: () => { void check(); } };
+  return { label: "检查更新…", click: () => { void check(); } };
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -95,7 +95,6 @@ async function prepareWindowsUpdate(descriptorPath) {
     await copyFile(process.argv[1], path.join(runRoot, "worker.mjs"));
     const current = await readWindowsComponentInstallation(root);
     if (current?.installed.generation !== installation.installed.generation) throw new Error("准备期间安装代次已改变");
-    await writeFile(path.join(runRoot, "accepted.json"), JSON.stringify({ sequence: plan.index.sequence, digest: plan.index.digest }));
     await writeFile(path.join(runRoot, "transaction.ini"), Buffer.from("\uFEFF" + iniSection("transaction", {
       id, home: boxteamHome, from: installation.installed.generation, to: plan.manifest.version,
       installer_pid: process.pid, expires_at: Date.parse(plan.index.expires_at),
@@ -142,6 +141,16 @@ async function worker(phase, root, runRoot) {
         path.resolve(oldLauncher.manifest_path).toLowerCase() !== path.join(root, "runtime", "runtime-manifest.json").toLowerCase()) {
       throw new Error("更新期间 Launcher 的归属或版本已变化");
     }
+    // 此时安装器已持有系统安装互斥，只回收明确结清的旧事务。
+    for (const entry of await readdir(path.dirname(runRoot), { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === plan.id || !/^[a-f\d-]{36}$/.test(entry.name)) continue;
+      const previous = path.join(path.dirname(runRoot), entry.name);
+      const completed = await lstat(path.join(previous, "finished")).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      });
+      if (completed?.isFile()) await rm(previous, { recursive: true });
+    }
     await writeFile(path.join(root, stateName, plan.id + ".accept"), JSON.stringify({
       sequence: plan.sequence, digest: plan.indexDigest,
     }), { flag: "wx" });
@@ -152,8 +161,7 @@ async function worker(phase, root, runRoot) {
   if (phase === "finish") {
     const owned = JSON.parse(await readFile(active, "utf8"));
     if (owned.id !== plan.id) throw new Error("安装事务归属变化");
-    await rm(active);
-    await writeFile(path.join(runRoot, "finished"), new Date().toISOString(), { flag: "wx" });
+    await rename(active, path.join(runRoot, "finished"));
     return;
   }
   if (phase !== "ready") throw new Error(`未知安装事务阶段：${phase}`);
