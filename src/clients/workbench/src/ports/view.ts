@@ -17,7 +17,7 @@ import { IClipboardService } from '../../upstream/src/vs/platform/clipboard/comm
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import type { IProgressRunner } from '../../upstream/src/vs/platform/progress/common/progress.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { publishPanelToolbar, releasePanelToolbar } from '../panelToolbar.js';
+import { publishPanelToolbar, releasePanelToolbar } from '../panels/panelToolbar.js';
 import { ADD, NEW, PortModel, editableFields, type Field, type Row } from './model.js';
 import { PortRenderer, gridColumns, columns, type Column, type Edit, type GridDelegate } from './renderer.js';
 import './view.css';

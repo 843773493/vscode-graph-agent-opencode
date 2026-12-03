@@ -35,11 +35,11 @@ async function declarations(path, names) {
   });
   return ts.transpile(selected.join('\n'), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 }
-const ownerCode = await declarations('src/clients/workbench/src/settings/sourceOwner.ts', ['sourceBaseline', 'sourceStatus', 'sourceFailure', 'sourceFanoutStatus', 'ConfigurationSourceOwner']);
-const filesCode = await declarations('src/clients/workbench/src/settings/sourceEditor.ts', ['configSourceScheme', 'validationMarkerOwner', 'configSourceEditorUri', 'sourceLocation', 'ConfigurationSourceFiles']);
+const ownerCode = await declarations('src/clients/workbench/src/settings/sources/sourceOwner.ts', ['sourceBaseline', 'sourceStatus', 'sourceFailure', 'sourceFanoutStatus', 'ConfigurationSourceOwner']);
+const filesCode = await declarations('src/clients/workbench/src/settings/sources/sourceEditor.ts', ['configSourceScheme', 'validationMarkerOwner', 'configSourceEditorUri', 'sourceLocation', 'ConfigurationSourceFiles']);
 afterAll(() => writeFile(join(run.artifactsDir, 'source-fingerprints.json'), JSON.stringify(fingerprints, null, 2) + '\n'));
 
-const sourceUriCode = await declarations('src/clients/workbench/src/settings/sourceEditor.ts', ['configSourceScheme', 'configSourceEditorUri', 'sourceLocation']);
+const sourceUriCode = await declarations('src/clients/workbench/src/settings/sources/sourceEditor.ts', ['configSourceScheme', 'configSourceEditorUri', 'sourceLocation']);
 const { configSourceEditorUri, sourceLocation } = localizedFunction('URI', `${sourceUriCode}\nreturn { configSourceEditorUri, sourceLocation };`)(URI);
 
 test('来源编辑器只编码一次 URI，Tab 路径保留真实来源键', () => {
@@ -217,11 +217,9 @@ test('共享来源预览说明观察范围，未上报结果不伪报成功', ()
   expect(status).toContain('workspace-b: conflict · 候选基线冲突');
   expect(status).toContain('workspace-c: 本代尚未观察');
   expect(status).toContain('original-fanout');
-  expect(sourceFanoutStatus({ ...document, fanout: undefined })).toContain('应用结果未知');
-  for (const layer of ['user_local', 'source']) {
-    expect(sourceFanoutStatus({ ...document, layer, fanout: undefined })).toContain('应用结果未知');
-  }
-  for (const layer of ['inline', 'workspace']) {
+  expect(sourceFanoutStatus({ ...document, fanout: { ...document.fanout, result: 'unobserved', workspaces: [] } }))
+    .toContain('应用结果未知');
+  for (const layer of ['user', 'user_local', 'source', 'inline', 'workspace']) {
     expect(sourceFanoutStatus({ ...document, layer, fanout: undefined })).toBe('');
   }
 });

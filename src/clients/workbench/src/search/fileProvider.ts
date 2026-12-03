@@ -13,8 +13,8 @@ import { streamFederatedSearch, searchBranchKey } from '../../../web/src/api/str
 import type { FederatedSearchContinuationDTO, FederatedSearchEventDTO } from '../../../web/src/types/protocol_generated/boxteam/search/v1/public.js';
 import type { GatewaySearchScopeDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { workspaceFileSource, workspaceFileUri } from '../workspaceFiles.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import { canonicalFileQuery, fileOptions, openResources, resourceInFolder, resourceInQuery, validateQuery, validateTextQuery } from './query.js';
 
 type SearchRetry = (token: CancellationToken, onProgress: (item: ISearchProgressItem) => void) => Promise<ISearchComplete>;

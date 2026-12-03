@@ -1,6 +1,6 @@
 import { createDecorator } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../upstream/src/vs/platform/instantiation/common/extensions.js';
-import type { SourceSettings } from './editor.js';
+import type { SourceSettings } from './sources/editor.js';
 import type { GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 
 export interface TargetSettingsLocation extends GatewayRequestTarget {

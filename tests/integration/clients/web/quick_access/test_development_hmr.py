@@ -41,7 +41,7 @@ def development_snapshot(request: pytest.FixtureRequest) -> Path:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     runtime = context.runtime_root_for_node(request.node.nodeid)
     snapshot, receipt = snapshot_workbench_sources(context.project_root, runtime)
-    source = snapshot / "src/clients/workbench/src/react/navigationView.tsx"
+    source = snapshot / "src/clients/workbench/src/sessions/navigation/navigationView.tsx"
     original = source.read_text(encoding="utf-8")
     anchor = '<div className="native-session-navigation"'
     assert original.count(anchor) == 1
@@ -108,7 +108,7 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
         with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
             browser = await asyncio.to_thread(subprocess.run, protected, cwd=context.project_root,
                 env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": base,
-                     "BOXTEAM_HMR_SOURCE": str(development_snapshot / "src/clients/workbench/src/react/navigationView.tsx"),
+                     "BOXTEAM_HMR_SOURCE": str(development_snapshot / "src/clients/workbench/src/sessions/navigation/navigationView.tsx"),
                      "BOXTEAM_HMR_SHARED_SOURCE": str(development_snapshot / "src/clients/web/src/api/http.ts"),
                      "BOXTEAM_HMR_TRANSLATIONS": str(development_snapshot / "src/clients/workbench/resources/localization/zh-cn-upstream-main.json"),
                      "BOXTEAM_HMR_SHARED_I18N_URL": shared_i18n_url,

@@ -6,7 +6,7 @@ Electron 桌面客户端的最小宿主边界；桌面 renderer 入口位于同�
 
 ## 可修改内容
 
-- `main/` 中的窗口、应用生命周期、固定存储和共享静态服务启动。
+- `main/` 中的窗口、应用生命周期、固定存储和共享静态服务启动，以及 `preload/` 中的窗口按钮配色桥接。
 
 ## 不可修改内容
 
@@ -21,4 +21,4 @@ Electron 桌面客户端的最小宿主边界；桌面 renderer 入口位于同�
 
 首次执行 `bun install --cwd src/clients/electron` 安装宿主依赖和运行时；`bun run build:electron` 构建共享工作台，`bun run dev:electron --gateway=<Gateway HTTP(S) 地址>` 启动。`bun run package:desktop` 生成当前平台的便携目录、压缩包和 SHA-256；Windows 还生成包含本机 Gateway、后端与 Electron 的完整 NSIS 安装器；桌面快捷方式经原 Launcher 自动启动服务组和桌面。输出位于 `out/packaging/electron/`。解压后执行 `boxteam --gateway=<Gateway HTTP(S) 地址>`；主进程不代替已有 Gateway/工作区服务启动器。
 
-默认与 npm 后台共用当前用户 `.boxteams`；Launcher 统一处理同 Home 的等待/连接和版本冲突，Electron 只持有客户端连接。关闭桌面不停止后台；停止与切换版本分别通过原 `boxteam stop` / `boxteam restart` 执行。当前仍在 Gateway 就绪后打开桌面，服务启动前的原生加载窗口尚未实现。
+默认与 npm 后台共用当前用户 `.boxteams`；Launcher 统一处理同 Home 的等待/连接和版本冲突，Electron 只持有客户端连接。Windows 安装快捷方式在 Gateway 就绪后显示托盘，用户从托盘打开共享工作台。关闭客户端或退出托盘后后台继续运行；停止与切换版本分别通过原 `boxteam stop` / `boxteam restart` 执行。

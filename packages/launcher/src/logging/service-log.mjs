@@ -61,7 +61,8 @@ function windowsLogHasOpenHandles(logPath) {
   `;
   const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
     env: { ...process.env, BOXTEAM_LOG_PROBE_PATH: path.toNamespacedPath(logPath) },
-    encoding: "utf8", windowsHide: true, timeout: 5000,
+    // 冷启动 PowerShell 在离线安装后可能超过 5 秒，仍需得到实际的共享句柄检查结果。
+    encoding: "utf8", windowsHide: true, timeout: 20_000,
   });
   if (result.error) throw new Error(`无法核实日志共享句柄: ${logPath}`, { cause: result.error });
   if (result.status === 32) return true;

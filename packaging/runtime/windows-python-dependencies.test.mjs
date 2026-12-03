@@ -71,7 +71,7 @@ async function observeDependencies(moduleUrl, scenario) {
           write("litellm_extra-1.0.0.dist-info/METADATA", "unrelated metadata");
           write("other/native.pyd", "Windows extension");
           if (scenario === "target-failure") throw failureMarker;
-        } else if (args.includes("--no-deps")) {
+        } else if (args.includes("--no-deps") && !args.includes("--requirements")) {
           for (const file of oldPackageFiles) assert.equal(fs.existsSync(path.join(sitePackagesRoot, file)), false);
           assert.equal(fs.existsSync(path.join(sitePackagesRoot, "lark")), false);
           assert.equal(fs.readFileSync(path.join(sitePackagesRoot, "litellm_extra/__init__.py"), "utf8"), "unrelated package");
@@ -92,7 +92,10 @@ async function observeDependencies(moduleUrl, scenario) {
     });
     assert.equal(result, undefined);
   } catch (error) { failure = error; }
-  const exportCommand = ["bun", ["scripts/plugins/export-python-requirements.mjs", requirementsPath]];
+  const sdkRequirements = path.join(outputRoot, "sdk-requirements.locked.txt");
+  const exportCommand = ["bun", ["scripts/plugins/export-python-requirements.mjs", requirementsPath, sdkRequirements]];
+  const sdkCommand = ["uv", ["pip", "install", "--target", path.join(runtimePackageRoot, "application"),
+    "--python-version", PYTHON_RUNTIME_WINDOWS_X64.version, "--no-deps", "--requirements", sdkRequirements]];
   assert.deepEqual(calls.shift(), ["bun", ["scripts/plugins/prepare-product-sdk.mjs", "--check", "python"]]);
   const targetCommand = ["uv", ["pip", "install", "--target", sitePackagesRoot, "--python-version",
     PYTHON_RUNTIME_WINDOWS_X64.version, "--python-platform", "x86_64-pc-windows-msvc", "--no-build", "--requirements", crossRequirementsPath]];
@@ -100,12 +103,12 @@ async function observeDependencies(moduleUrl, scenario) {
     "commentjson==0.9.0", "lark_parser==0.12.0", "litellm==1.2.0"]];
   if (scenario === "native") {
     assert.equal(failure, undefined);
-    assert.deepEqual(calls, [exportCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--requirements", requirementsPath]]]);
+    assert.deepEqual(calls, [exportCommand, sdkCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--requirements", requirementsPath]]]);
     assert.equal(fs.existsSync(crossRequirementsPath), false);
     assert.equal(fs.readFileSync(path.join(sitePackagesRoot, "preexisting.so"), "utf8"), "native build leaves package content alone");
   } else {
-    const count = scenario === "export-failure" ? 1 : scenario === "target-failure" ? 2 : 3;
-    assert.deepEqual(calls, [exportCommand, targetCommand, sourceCommand].slice(0, count));
+    const count = scenario === "export-failure" ? 1 : scenario === "target-failure" ? 3 : 4;
+    assert.deepEqual(calls, [exportCommand, sdkCommand, targetCommand, sourceCommand].slice(0, count));
     if (scenario.endsWith("-failure")) assert.equal(failure, failureMarker);
     else if (scenario === "unexpected-native") {
       assert.match(failure?.message ?? "", /Windows 目标 Python 包含 Linux 原生扩展/);

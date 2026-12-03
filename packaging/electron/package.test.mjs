@@ -146,7 +146,7 @@ test.skipIf(!nsis)('Windows 安装器合并本机 runtime，构建失败则不�
     const result = probe.package();
     if (failure) {
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain('Electron 安装器构建失败');
+      expect(result.stderr).toContain('Windows 安装器构建失败');
       expect(() => readFileSync(path.join(probe.output, 'release.json'))).toThrow();
       continue;
     }

@@ -1,4 +1,4 @@
-import './typography.css';
+import './shell/typography.css';
 import { setLocaleResources, t, type DisplayLocale, type MessageCatalog } from '../../shared/core/i18n/index.js';
 import bootstrapMessages from '../../shared/core/i18n/bootstrapMessages.json';
 import { loadWorkbenchNlsMessages } from './nlsResources.js';

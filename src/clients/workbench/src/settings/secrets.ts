@@ -7,7 +7,7 @@ import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinp
 import type { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { generateUuid } from '../../upstream/src/vs/base/common/uuid.js';
-import { createManagementTargetLifecycle, listManagementTargets, managementTargetDisplayName } from '../managementTarget.js';
+import { createManagementTargetLifecycle, listManagementTargets, managementTargetDisplayName } from '../workspace/managementTarget.js';
 
 type Lifetime = ReturnType<typeof createManagementTargetLifecycle>;
 const reference = (item: SecretMetadataDTO) => 'secret:' + item.id;

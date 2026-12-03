@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import cache
 from typing import Any, cast
 
@@ -62,8 +62,6 @@ def message_stream_to_proto(
     if emitted_at is not None:
         if not isinstance(emitted_at, str):
             raise TypeError("消息流 emitted_at 必须是 ISO 字符串")
-        from datetime import datetime
-
         parsed = datetime.fromisoformat(emitted_at)
         event.emitted_at.CopyFrom(timestamp_from_datetime(parsed))
     identity_fields = _identity_fields(cast(Descriptor, event.DESCRIPTOR))
@@ -126,6 +124,8 @@ def message_stream_to_json(
     restore_message_integers(payload, payload_message)
     if value.type == "stream.snapshot":
         payload = _denormalize_snapshot(payload)
+    else:
+        _restore_activity_timing_zero(payload)
     result: dict[str, Any] = {field.name: getattr(value, field.name)
                               for field in _required_envelope_fields(cast(Descriptor, value.DESCRIPTOR))}
     result["payload"] = payload
@@ -263,7 +263,16 @@ def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             "request_id": interrupt_request_id,
             "status": interrupt_status,
         }
+    for collection in ("blocks", "tool_executions"):
+        for entity in payload.get(collection, []):
+            _restore_activity_timing_zero(entity)
     return payload
+
+
+def _restore_activity_timing_zero(payload: Mapping[str, Any]) -> None:
+    # 样本消息的 presence 已经区分缺失和零；Proto JSON 会省略其中的零值。
+    if isinstance(timing := payload.get("activity_timing"), dict):
+        timing.setdefault("elapsed_ms", 0)
 
 
 def _elapsed_sample(start: object, end: object) -> dict[str, int] | None:
@@ -276,7 +285,7 @@ def _elapsed_sample(start: object, end: object) -> dict[str, int] | None:
 
 
 def _with_activity_timing(event_type: str, payload: Mapping[str, Any], emitted_at: object) -> Mapping[str, Any]:
-    """只在原序列化边界派生样本；恢复中的 running 镜像不证明执行仍活着。"""
+    """从原事件的时间事实派生样本；恢复中的 running 镜像不证明执行仍活着。"""
     if event_type == "stream.snapshot":
         snapshot = dict(payload)
         for collection in ("blocks", "tool_executions"):
@@ -286,11 +295,12 @@ def _with_activity_timing(event_type: str, payload: Mapping[str, Any], emitted_a
             )) is not None else {})} for entity in payload.get(collection, [])]
         return snapshot
     if event_type == "tool.started":
-        sample = _elapsed_sample(payload.get("started_at"), datetime.now(UTC).isoformat())
+        sample = _elapsed_sample(payload.get("started_at"), emitted_at)
     elif event_type == "tool.completed":
         sample = _elapsed_sample(payload.get("started_at"), payload.get("execution_completed_at"))
     elif event_type == "block.started":
-        sample = _elapsed_sample(emitted_at, datetime.now(UTC).isoformat())
+        # 块在此事件打开，此刻的累计耗时为零。
+        sample = {"elapsed_ms": 0} if emitted_at is not None else None
     else:
         sample = None
     return {**payload, "activity_timing": sample} if sample is not None else payload

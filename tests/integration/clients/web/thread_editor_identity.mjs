@@ -98,6 +98,7 @@ async function verifyUnavailableRecovery(context, baseUrl, owner, threadSelector
   for (let round = 0; round < 2; round++) {
     page = await context.newPage(); attach(page); watch(page);
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
     await expect(page.locator('.tabs-container .tab')).toHaveCount(baselineTabs + faults.length);
     await expect(page.locator(threadSelector).getByTestId('composer-input').first()).toHaveValue('刷新后保留的草稿');
     for (const [label, reason] of [
@@ -171,6 +172,8 @@ try {
   // 同一资源再由真实导航打开，不能因入口或标题不同创建另一标签。
   await page.locator('.pane-header').filter({ has: page.locator('h3.title').filter({ hasText: /^会话$/ }) }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: '刷新资源树', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitem', { name: '刷新资源树', exact: true })).toBeHidden();
   await page.locator(`button[data-session-id="${owner.sessionId}"]`).dblclick();
   await expect(tabs).toHaveCount(1);
   result.stableOpenDeduplicated = true;
@@ -236,7 +239,9 @@ try {
     page.off('request', observe);
   }
   await command('workbench.action.closeActiveEditor');
-  await expect(page.locator(threadSelector).first().getByTestId('composer-input')).toBeVisible();
+  const restoredComposer = page.locator(threadSelector).getByTestId('composer-input').filter({ visible: true });
+  await expect(restoredComposer).toHaveCount(1);
+  await expect(restoredComposer).toHaveValue('刷新后保留的草稿');
   expect(result.pageErrors).toEqual([]);
   result.phase = 'complete';
 } catch (error) { failure = error; result.failure = String(error.stack ?? error); }

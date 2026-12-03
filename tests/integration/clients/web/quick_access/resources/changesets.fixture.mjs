@@ -6,10 +6,10 @@ import { IClipboardService } from '../../../../../../src/clients/workbench/upstr
 import { IEditorService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IQuickInputService } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { ResourceQuickAccess } from '../../../../../../src/clients/workbench/src/resources/quickAccess.js';
-import { ThreadInput } from '../../../../../../src/clients/workbench/src/threadInput.js';
-import { ThreadPane } from '../../../../../../src/clients/workbench/src/threadPane.js';
-import '../../../../../../src/clients/workbench/src/composerActions.js';
-import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspaceContext.js';
+import { ThreadInput } from '../../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { ThreadPane } from '../../../../../../src/clients/workbench/src/sessions/threadPane.js';
+import '../../../../../../src/clients/workbench/src/sessions/composerActions.js';
+import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';

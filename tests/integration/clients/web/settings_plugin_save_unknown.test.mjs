@@ -11,9 +11,9 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 const localizedFunction = (...parts) => new Function('t', ...parts).bind(undefined, t);
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/settings_plugin_save_unknown.test.mjs').prepare();
-const sourcePath = 'src/clients/workbench/src/settings/pluginConfiguration.ts';
+const sourcePath = 'src/clients/workbench/src/settings/sources/pluginConfiguration.ts';
 const source = await readFile(sourcePath, 'utf8');
-const sourceOwnerPath = 'src/clients/workbench/src/settings/sourceOwner.ts';
+const sourceOwnerPath = 'src/clients/workbench/src/settings/sources/sourceOwner.ts';
 const sourceOwnerSource = await readFile(sourceOwnerPath, 'utf8');
 const fingerprints = [sourcePath, sourceOwnerPath].map(path => ({
   path,

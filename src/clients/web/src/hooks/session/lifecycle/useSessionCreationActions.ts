@@ -15,6 +15,7 @@ import { appendFrontendEvent } from "../../../state/traceEvents";
 import { resetAgentStateFields } from "../../runtime/useAgentStateSnapshot";
 import { resetSessionScopedFields } from "../sessionScopedState";
 import { errorMessage } from "../../../utils/errorMessage";
+import { browserUuid } from "../../../utils/browserUuid";
 import { requireGatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
 import type { SessionLifecycleContext } from "./sessionLifecycleContext";
 import {
@@ -48,7 +49,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
           normalizedTitle,
           targetWorkspaceId,
           folderId,
-          { ...options, operation_id: options?.operation_id ?? crypto.randomUUID() },
+          { ...options, operation_id: options?.operation_id ?? browserUuid() },
         );
         setState((prev) => {
           const next = cloneMaps(prev);

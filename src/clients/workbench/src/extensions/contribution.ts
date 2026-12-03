@@ -5,11 +5,11 @@ import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiat
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IWorkspaceEditingService } from '../../upstream/src/vs/workbench/services/workspaces/common/workspaceEditing.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { gateway } from '../agentApi.js';
+import { gateway } from '../workspace/agentApi.js';
 import { loadSearchScope } from '../search/target.js';
-import { workspaceFileUri } from '../workspaceFiles.js';
+import { workspaceFileUri } from '../workspace/workspaceFiles.js';
 import type { PluginTarget } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import { manageServicePluginSources } from './servicePluginManagement.js';
+import { manageServicePluginSources } from './packages/servicePluginManagement.js';
 
 registerAction2(class extends Action2 {
   constructor() { super({ id: 'boxteam.plugins.manageSources', title: { value: t('plugins.manageSources'), original: actionTitles['plugins.manageSources'] }, f1: true }); }

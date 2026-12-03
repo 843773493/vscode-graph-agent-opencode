@@ -7,12 +7,12 @@ import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import type { SkillSourcesRefreshDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/skill_sources.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { ConfigurationSourceOwner } from '../settings/sourceOwner.js';
-import { openConfigurationSourceCommand } from '../settings/commands.js';
+import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
+import { openConfigurationSourceCommand } from '../settings/sources/commands.js';
 import type { TargetSettingsLocation } from '../settings/scope.js';
-import { createManagementTargetLifecycle } from '../managementTarget.js';
-import { gateway } from '../agentApi.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { createManagementTargetLifecycle } from '../workspace/managementTarget.js';
+import { gateway } from '../workspace/agentApi.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 
 type ActionKey = 'workbench.skills.openGatewaySources' | 'workbench.skills.openWorkspaceSources'
   | 'workbench.skills.refreshGatewaySources' | 'workbench.skills.refreshWorkspaceSources';

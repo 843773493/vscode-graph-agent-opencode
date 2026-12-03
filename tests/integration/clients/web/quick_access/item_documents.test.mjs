@@ -10,9 +10,9 @@ const root = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, '
 const upstream = './src/clients/workbench/upstream/src/vs/';
 await build({ stdin: { contents: `
 import './tests/harness/js/workbench-locale.ts';
-export { ItemDocuments, contextContentUri, itemContentUri } from './src/clients/workbench/src/itemDocuments.js';
-export { gateway } from './src/clients/workbench/src/agentApi.js';
-export { workspaceContext } from './src/clients/workbench/src/workspaceContext.js';
+export { ItemDocuments, contextContentUri, itemContentUri } from './src/clients/workbench/src/resources/itemDocuments.js';
+export { gateway } from './src/clients/workbench/src/workspace/agentApi.js';
+export { workspaceContext } from './src/clients/workbench/src/workspace/workspaceContext.js';
 export { FileService } from '${upstream}platform/files/common/fileService.js';
 export { NullLogService } from '${upstream}platform/log/common/log.js';
 export { CancellationTokenSource } from '${upstream}base/common/cancellation.js';

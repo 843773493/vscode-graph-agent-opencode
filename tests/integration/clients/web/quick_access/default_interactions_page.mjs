@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
@@ -41,6 +41,42 @@ try {
   const roots = await api('/api/v1/workspace/files/roots', { headers });
   expect(workspace.data.workspace_id).toBe(active.workspace_id);
   result.initialization = { workspace: workspace.request_id, roots: roots.request_id, owner: active.workspace_id };
+  result.phase = 'product-surface';
+  const commandIds = () => page.evaluate(async () =>
+    (await globalThis.workbench.commands.executeCommand('_getAllCommands')).map(entry => entry.command));
+  await expect.poll(commandIds).toContain('workbench.action.openIssueReporter');
+  const commands = await commandIds();
+  for (const id of ['simpleBrowser.show', 'workbench.action.askVScode', 'workbench.action.quickchat.toggle',
+    'workbench.action.welcomeOnboarding2026', 'workbench.action.openAgentSessionsWelcome',
+    'workbench.action.remote.showWebStartEntryActions', 'remoteExplorer.toggleForwardedPortsView']) {
+    expect(commands).not.toContain(id);
+  }
+  await command('workbench.action.openWalkthrough');
+  await expect(page.locator('.boxteam-welcome h1')).toHaveText('BoxTeam');
+  const software = JSON.parse(await readFile('package.json', 'utf8'));
+  const feedback = page.evaluate(async () => {
+    const open = window.open;
+    let target = '';
+    window.open = url => { target = String(url); return null; };
+    try {
+      await globalThis.workbench.commands.executeCommand('workbench.action.openIssueReporter');
+      return target;
+    } finally {
+      window.open = open;
+    }
+  });
+  const prompt = page.getByRole('dialog').filter({ hasText: software.bugs.url });
+  const [feedbackUrl] = await Promise.all([
+    feedback,
+    prompt.getByRole('button', { name: /^(打开|Open)(?:\s|\(|$)/ }).click({ timeout: 15000 }),
+  ]);
+  const { origin, pathname, searchParams } = new URL(feedbackUrl);
+  result.feedbackDestination = origin + pathname;
+  expect(result.feedbackDestination).toBe(software.bugs.url);
+  const { product } = await page.evaluate(async () => (await fetch('/version.json')).json());
+  const feedbackBody = searchParams.get('body');
+  expect(feedbackBody).toContain(`Version: ${software.version}\n`);
+  expect(feedbackBody).toContain(`Commit: ${product.commit}\n`);
   const root = roots.data.workspace_uri;
   const uri = name => `boxteam-file://${active.gateway_id}/${active.workspace_id}/${encodeURIComponent(root)}/${name}`;
   await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: 'interaction-session-alpha' }) });

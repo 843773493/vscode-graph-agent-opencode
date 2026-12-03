@@ -5,8 +5,8 @@ import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { getGatewayToken, onGatewayTokenInvalidated, type HttpFailureContext } from '../../../web/src/api/http.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import type { NodeDebugDebuggerContributionDTO, NodeDebugStartRequest, NodeDebugStateDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import { gateway, type ThreadOwner } from '../agentApi.js';
-import { workspaceFileSource, workspaceFileUri } from '../workspaceFiles.js';
+import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
+import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 
 export interface PluginDebugLaunch {
   launchId: string;

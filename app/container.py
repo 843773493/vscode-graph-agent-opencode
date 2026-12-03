@@ -184,6 +184,9 @@ from app.services.infrastructure.workspace_files.paths import (
     GatewayNativeDirectoryClient,
     WorkspaceFilePaths,
 )
+from app.services.infrastructure.workspace_files.sending import (
+    WorkspaceServerFileSender,
+)
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
@@ -254,6 +257,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         mcp_connection_service: McpConnectionService,
         resource_navigation: ResourceNavigation,
         text_mutations: WorkspaceTextMutationOwner,
+        file_sender: WorkspaceServerFileSender,
         gateway_channel_client: GatewayChannelClient,
     ) -> None:
         self._message_service = message_service
@@ -269,6 +273,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         self._mcp_connection_service = mcp_connection_service
         self._resource_navigation = resource_navigation
         self._text_mutations = text_mutations
+        self._file_sender = file_sender
         self._gateway_channel_client = gateway_channel_client
         self._node_debug_service: NodeDebugService | None = None
         self._job_service: JobServiceProtocol | None = None
@@ -306,6 +311,9 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
 
     def get_text_mutations(self) -> WorkspaceTextMutationOwner:
         return self._text_mutations
+
+    def get_file_sender(self) -> WorkspaceServerFileSender:
+        return self._file_sender
 
     def get_terminal_resource_owner(self) -> TerminalResourceOwner:
         return self._terminal_resource_owner
@@ -930,6 +938,7 @@ def _build_app_container(
         resource_navigation=resource_navigation,
         mcp_connection_service=mcp_connection_service,
         text_mutations=text_mutations,
+        file_sender=workspace_service.file_operations.server_sender,
         gateway_channel_client=GatewayChannelClient(workspace_id=workspace_id,
             connection=GatewayTransportConnection(gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service)),
     )

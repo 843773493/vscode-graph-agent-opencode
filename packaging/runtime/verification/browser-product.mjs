@@ -7,7 +7,7 @@ import { setDeveloperPluginBinding } from "./plugin-config.mjs";
 
 export async function verifyBrowserResource(requestJson, { gatewayId, workspaceId, packagePath, url }) {
   const packageDigest = createHash("sha256").update(await readFile(packagePath)).digest("hex");
-  await installPlugin(
+  const installation = await installPlugin(
     async (pathname, options) => (await requestJson(pathname, {
       ...options,
       body: JSON.stringify(options.body),
@@ -28,7 +28,8 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
     if (performance.now() >= configurationDeadline) throw new Error("工作区插件初始配置未在期限内就绪");
     await delay(100);
   }
-  await setDeveloperPluginBinding(requestJson, { gatewayId, workspaceId, pluginId: "browser", enabled: true });
+  const packageVersion = installation.artifact.package_version;
+  await setDeveloperPluginBinding(requestJson, { gatewayId, workspaceId, pluginId: "browser", packageVersion, enabled: true });
 
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
@@ -39,9 +40,10 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
     const browser = status.plugins?.find((item) =>
       item.binding?.package_id === "boxteam.developer-tools"
       && item.binding?.plugin_id === "browser"
+      && item.binding?.package_version === packageVersion
       && item.binding?.workspace_id === workspaceId,
     );
-    if (browser?.state === "ready") break;
+    if (browser?.state === "ready" && browser.instance?.package_version === packageVersion) break;
     if (browser?.state === "failed") {
       throw new Error(`Browser 插件启动失败: ${JSON.stringify(browser)}`);
     }
@@ -64,5 +66,5 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
   if (resource.status !== "running" || !resource.metadata?.page_id) {
     throw new Error(`安装版 Gateway 未通过 Browser 产品入口启动页面: ${JSON.stringify(resource)}`);
   }
-  return { resource_id: resource.resource_id, page_id: resource.metadata.page_id };
+  return { resource_id: resource.resource_id, page_id: resource.metadata.page_id, packageVersion };
 }

@@ -180,8 +180,8 @@ try {
   await expect(page.locator('.native-session-navigation')).toHaveAttribute('data-hmr-acceptance', 'version-2', { timeout: 45000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands);
   result.sharedContributionUrls = await page.evaluate(() => performance.getEntriesByType('resource')
-    .map(entry => entry.name).filter(url => /\/src\/(?:mcp\/commands|settings\/sourceEditor)\.ts(?:\?|$)/.test(url)));
-  for (const name of ['mcp/commands', 'settings/sourceEditor']) {
+    .map(entry => entry.name).filter(url => /\/src\/(?:mcp\/commands|settings\/sources\/sourceEditor)\.ts(?:\?|$)/.test(url)));
+  for (const name of ['mcp/commands', 'settings/sources/sourceEditor']) {
     expect(result.sharedContributionUrls.filter(url => url.includes(`/src/${name}.ts`))).toHaveLength(1);
   }
   expect(result.consoleErrors.filter(message => /(?:Cannot register two commands|Can't register multiple contributions)/.test(message))).toEqual([]);
@@ -243,7 +243,7 @@ try {
   await expect(page.locator('.native-session-navigation')).toHaveAttribute('data-hmr-acceptance', 'version-2', { timeout: 45000 });
   await command('workbench.action.configureLocale');
   await expect(quick.locator('input').first()).toHaveAttribute('placeholder', updatedPlaceholder);
-  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
   expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBeNull();
   result.translationUpdate = { originalPlaceholder, updatedPlaceholder };
   await page.keyboard.press('Escape');

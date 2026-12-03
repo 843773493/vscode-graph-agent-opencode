@@ -8,9 +8,9 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { listGatewayWorkspaces } from '../../../web/src/gatewayApi.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import type { GatewayRuntimeGroupRequest } from '../../../web/src/types/backend.js';
-import type { SessionNavigation } from '../sessionNavigation.js';
+import type { SessionNavigation } from '../sessions/navigation/sessionNavigation.js';
 import { captureSearchOwner } from './target.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import messages from '../../../shared/core/i18n/messages/en.json';

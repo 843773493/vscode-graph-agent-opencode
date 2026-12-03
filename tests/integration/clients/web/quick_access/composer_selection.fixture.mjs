@@ -1,15 +1,15 @@
 import '../../../../harness/js/workbench-locale.ts';
-import '../../../../../src/clients/workbench/src/composerActions.js';
+import '../../../../../src/clients/workbench/src/sessions/composerActions.js';
 import { Event } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { EditorType } from '../../../../../src/clients/workbench/upstream/src/vs/editor/common/editorCommon.js';
 import { CommandsRegistry } from '../../../../../src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
 import { IQuickInputService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IEditorService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
-import { ThreadPane } from '../../../../../src/clients/workbench/src/threadPane.js';
-import { ThreadInput } from '../../../../../src/clients/workbench/src/threadInput.js';
-import { workspaceFileUri } from '../../../../../src/clients/workbench/src/workspaceFiles.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
-import { ATTACH_RESOURCE_URI, PASTE_SELECTED_CONTENT } from '../../../../../src/clients/workbench/src/resourceActions.js';
+import { ThreadPane } from '../../../../../src/clients/workbench/src/sessions/threadPane.js';
+import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { workspaceFileUri } from '../../../../../src/clients/workbench/src/workspace/workspaceFiles.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
+import { ATTACH_RESOURCE_URI, PASTE_SELECTED_CONTENT } from '../../../../../src/clients/workbench/src/resources/resourceActions.js';
 
 /** 实际 Composer 命令与 URI 客户端；HTTP 回执、宿主 Pane 和 writer 为具名服务装具。 */
 export async function composerResourceSelectionContract(mode) {

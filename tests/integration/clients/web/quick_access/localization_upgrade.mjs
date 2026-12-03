@@ -59,8 +59,11 @@ try {
   await cdp.send('Network.enable');
   const command = id => page.evaluate(id => globalThis.workbench.commands.executeCommand(id), id);
   const ready = async () => {
-    await expect(page.getByRole('button', { name: expected.product, exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await page.locator('.pane-header').filter({ has: page.getByRole('heading', { name: '会话', exact: true }) })
+      .click({ button: 'right', timeout: 30_000 });
+    await expect(page.getByRole('menuitem', { name: expected.product, exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
     expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBeNull();
     await command('workbench.action.configureLocale');
     const quick = page.locator('.quick-input-widget');

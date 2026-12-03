@@ -20,7 +20,7 @@ import { IViewsService } from '../../../../../src/clients/workbench/upstream/src
 import { IReplaceService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/search/browser/replace.js';
 import { INotebookSearchService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/search/common/notebookSearch.js';
 import { INotebookEditorService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/notebook/browser/services/notebookEditorService.js';
-import { WorkspaceTextQuickAccess } from '../../../../../src/clients/workbench/src/search/textQuickAccess.js';
+import { WorkspaceTextQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/textQuickAccess.js';
 import { QuickInputController } from '../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/browser/quickInputController.js';
 import { ContextKeyService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/contextkey/browser/contextKeyService.js';
 import { IContextMenuService, IContextViewService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/contextview/browser/contextView.js';

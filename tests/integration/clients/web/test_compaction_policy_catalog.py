@@ -635,7 +635,7 @@ def test_compaction_policy_catalog_real_workbench_flow(
     )
     fingerprint_paths = [
         compaction_catalog_web_assets / "out/main.js",
-        project / "src/clients/workbench/src/settings/compactionPolicyCatalog.tsx",
+        project / "src/clients/workbench/src/settings/models/compactionPolicyCatalog.tsx",
         project / "src/clients/web/src/api/compactionPolicy.ts",
         project / "app/services/business/compaction_policy_catalog_service.py",
         Path(request.node.path),

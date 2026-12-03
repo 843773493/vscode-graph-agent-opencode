@@ -18,11 +18,13 @@ Web 与 Electron 共用的唯一完整 Code OSS 工作台入口。复用同级 w
 
 `sourceTransform.mjs` 同时服务正式构建和 Vite。日志及设置共用的 IndexedDB 连接随浏览器文档释放，不能在同步 shutdown 开始时主动关闭并中止仍在提交的日志；不得屏蔽存储错误或替换持久日志。正式元数据页面回归同时验证真实刷新恢复与受控生命周期后的日志提交。
 
+根目录保留构建、启动、静态服务和转换总入口。领域转换与定向测试分布在 `extensions/`、`mcp/`、`panels/`、`plugins/`、`search/`、`settings/`、`shell/` 和 `workspace/`。领域转换声明覆盖的上游路径，由 `sourceTransform.mjs` 汇入构建、Vite 和类型检查共用的清单。
+
 原 Layout 隐藏底部面板前先记录焦点是否属于该面板；仅此时交回编辑器，自动恢复不得抢走 Quick Input 等外部控件焦点。工作区面板的标签／尺寸恢复仍沿原 owner 和原生面板服务，不能另存选中状态或靠隐藏后重新 focus 补偿。
 
 `dev.mjs` 为统一开发栈提供 JSON `/health`；`--outdir` 沿用构建入口的静态资源输出语义，`--cache` 只指定 Vite 派生缓存目录。正常开发默认使用本目录 dist 和 Vite 默认缓存，正式测试必须显式传入自己 runtime 下的输出／缓存目录；两者都不能改变业务工作区或用户配置。
 
-`devConfig.mjs` 使用 Vite 原生源码服务。`devDependencies.mjs` 从 Workbench 业务入口收集直接引用的上游模块，以单次 esbuild 多入口 split build 共享上游模块身份；业务源码继续由 Vite／React SWC 按需转换和热更新，上游反向引用业务模块时保留真实 `/src` 或 `/@fs` URL。esbuild 与 Vite 复用 `sourceTransform`，保留参数装饰器及类字段赋值语义。依赖预构建关闭自动发现，只显式预构建 React owner 和含 CommonJS 传递依赖的 Web package；大型纯 ESM 依赖由 Vite 按需服务。开发输出位于显式 `--outdir` 下的 `out/dev-upstream/`，启动或配置重载时重建，普通模块热更新不触发重建。
+`devConfig.mjs` 使用 Vite 原生源码服务。`devDependencies.mjs` 从 Workbench 业务入口收集直接引用的上游模块，以单次 esbuild 多入口 split build 共享上游模块身份；业务源码继续由 Vite／React SWC 按需转换和热更新，上游反向引用业务模块时保留真实 `/src` 或 `/@fs` URL。esbuild 与 Vite 复用 `sourceTransform`，保留参数装饰器及类字段赋值语义。依赖预构建关闭自动发现，显式预构建业务源码使用的 React 与直接或间接依赖 CommonJS 的包；大型纯 ESM 依赖由 Vite 按需服务。开发输出位于显式 `--outdir` 下的 `out/dev-upstream/`，启动或配置重载时重建，普通模块热更新不触发重建。
 
 开发服务的 health 等待源码入口预热及依赖预构建完成后才返回 200／ok，错误保留原原因；源码和转换脚本仍由 Vite 监视、热更新或配置重载，不用发布 bundle 回退代替开发入口。
 
@@ -48,7 +50,7 @@ Webview 允许根中的 HTTP 扩展资源沿原 `asWebviewUri`／隔离 Worker�
 
 `pluginCommandTransform.mjs` 将自有命令接入原 CommandService、菜单动作和 Quick Access 的冻结参数，并为原 KeybindingsRegistry 提供可释放的单条登记及 resolver 失效通知；保留键盘布局和用户覆盖。不得按目标调用全量 `setExtensionKeybindings` 或复制原解析器，不修改固定上游。新增接缝纳入实际转换源码类型检查。
 
-`harnessWelcomeTransform.mjs` 将 Getting Started 首页交给 `src/welcomePage.ts`，保留原编辑器、启动设置和指南详情。只改构建／开发时转换结果，独立测试调用完整 sourceTransform 并确认固定上游文件未被修改。
+`harnessWelcomeTransform.mjs` 将 Getting Started 首页交给 `src/shell/welcomePage.ts`，保留原编辑器、启动设置和指南详情。只改构建／开发时转换结果，独立测试调用完整 sourceTransform 并确认固定上游文件未被修改。
 
 
 原用户 Node／Web Extension Host、VSIX／Gallery 安装与专用构建脚本已退役。浏览器 scanner 只保留产品内置贡献和派生缓存，原 Worker 与 Registry 继续运行；自有包管理沿原配置及 Gateway 插件 owner。

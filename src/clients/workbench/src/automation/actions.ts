@@ -15,7 +15,7 @@ import { availableTaskActions, taskActionLabels, taskActionMessageKeys, requestT
 import { taskName, taskType, taskLabel } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
 import { configurationProblem } from '../../../web/src/components/workspace/persistentTasks/TaskEditor.js';
 import { captureSearchOwner } from '../search/target.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import { AutomationInput } from './input.js';
 import type { AutomationEditorOptions } from './pane.js';
 

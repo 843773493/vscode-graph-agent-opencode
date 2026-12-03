@@ -8,8 +8,8 @@ import { INotificationService } from '../../../../../../src/clients/workbench/up
 import { IEditorService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { AutomationQuickAccess } from '../../../../../../src/clients/workbench/src/automation/quickAccess.js';
 import { taskActionCommand } from '../../../../../../src/clients/workbench/src/automation/actions.js';
-import { ThreadInput } from '../../../../../../src/clients/workbench/src/threadInput.js';
-import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspaceContext.js';
+import { ThreadInput } from '../../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { availableTaskActions } from '../../../../../../src/clients/web/src/hooks/persistentTasks/taskActions.js';

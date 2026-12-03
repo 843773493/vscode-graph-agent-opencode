@@ -17,6 +17,7 @@ import { BOXTEAM_VERSION } from "../versions.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
 import { verifyDebugProduct } from "./debug-product.mjs";
+import { verifyFileTransferProduct } from "./file-transfer-product.mjs";
 
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
@@ -237,6 +238,7 @@ async function verifyRunningProduct({ pluginArchive, nodeExecutable }) {
   if (!workspace) {
     throw new Error("安装版 Gateway 未创建默认托管工作区");
   }
+  await verifyFileTransferProduct(requestJson, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id });
 
   const browser = await verifyBrowserResource(requestJson, {
     gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id,
@@ -247,6 +249,7 @@ async function verifyRunningProduct({ pluginArchive, nodeExecutable }) {
   await verifyDebugProduct(requestJson, {
     gatewayId: workspace.gateway_id,
     workspaceId: workspace.workspace_id,
+    packageVersion: browser.packageVersion,
     nodeExecutable,
   });
 

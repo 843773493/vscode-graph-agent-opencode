@@ -2,12 +2,16 @@
   "name": "vscode-graph-agent",
   "displayName": "BoxTeam",
   "description": "A local workspace-aware AI coding assistant with a FastAPI backend and Web client.",
-  "version": "0.0.7",
+  "bugs": {
+    "url": "https://github.com/843773493/vscode-graph-agent-opencode/issues/new"
+  },
+  "version": "0.0.39",
   "type": "module",
   "scripts": {
     "worktree": "bun scripts/launch/worktree.mjs",
     "workspace": "bun scripts/launch/workspace.mjs",
     "release:policy": "bun scripts/release/policy.mjs",
+    "release:components": "bun scripts/release/publish-components.mjs",
     "dev:backend": "bun run scripts/launch/dev.mjs --service=backend",
     "dev:gateway": "bun run scripts/launch/dev.mjs --service=gateway",
     "test:matrix": "bun tests/runner/run-tests.mjs",
@@ -56,7 +60,6 @@
     "http-proxy": "^1.18.1",
     "json-schema-to-typescript": "^15.0.4",
     "jsonc-parser": "^3.3.1",
-    "mocha": "^11.7.1",
     "node-gyp": "10.3.1",
     "node-pty": "^1.1.0",
     "open": "11.0.4",

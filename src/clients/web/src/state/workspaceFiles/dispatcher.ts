@@ -82,7 +82,8 @@ export async function dispatchWorkspaceFileIntent(port: number, record: StoredFi
 }
 
 export function isWorkspaceFileOperationTerminal(receipt: WorkspaceFileOperationReceipt): boolean {
-  return NAVIGATION_MUTATION_TERMINAL_STATES.includes(receipt.state);
+  return receipt.state !== "receiving" && receipt.state !== "paused"
+    && NAVIGATION_MUTATION_TERMINAL_STATES.includes(receipt.state);
 }
 
 async function waitForRelatedReceipt(port: number, record: StoredFileIntent, operationId: string,

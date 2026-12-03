@@ -104,8 +104,8 @@
 }
 
 .composer-agent-menu :is(.composer-agent-menu-item, .composer-agent-menu-manage):is(:hover, :focus-visible) {
-  background: var(--bt-hover-background);
-  color: var(--bt-hover-foreground);
+  background: var(--bt-menu-selection-background);
+  color: var(--bt-menu-selection-foreground);
 }
 
 .composer-agent-menu button:focus-visible {

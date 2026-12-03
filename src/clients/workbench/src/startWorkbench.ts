@@ -1,27 +1,25 @@
-import './itemDocuments.js';
+import './resources/itemDocuments.js';
 import { create, URI, commands } from '../upstream/src/vs/workbench/workbench.web.main.internal.js';
-import { workspaceFolder } from './filesystem.js';
-import './thread.contribution.js';
-import './resourceOpener.js';
-import './composerActions.js';
-import './changeFiles.js';
-import { installReadonlyDocumentSerialization } from './readonlyDocuments.js';
-import './readonlyDocuments.contribution.js';
-import './search/nameModes.js';
-import './search/workspaceQuickAccess.js';
+import { workspaceFolder } from './workspace/filesystem.js';
+import './sessions/thread.contribution.js';
+import './resources/resourceOpener.js';
+import './sessions/composerActions.js';
+import './resources/changeFiles.js';
+import { installReadonlyDocumentSerialization } from './resources/readonlyDocuments.js';
+import './resources/readonlyDocuments.contribution.js';
+import './search/quickAccess/nameModes.js';
+import './search/quickAccess/workspaceQuickAccess.js';
 import './automation/contribution.js';
 import './resources/quickAccess.js';
 import './resources/skillManagement.js';
 import './extensions/contribution.js';
 import './extensions/pluginCommands.js';
 import './debug/contribution.js';
-import './managementTarget.js';
-import './theme.js';
-import './statusbar.js';
-import './layout.js';
-import './panelToolbar.js';
-
-declare const __BOXTEAM_PRODUCT__: { nameShort: string; nameLong: string; version: string; commit: string; date: string };
+import './workspace/managementTarget.js';
+import './theme/appearance.contribution.js';
+import './shell/statusbar.js';
+import './shell/layout.js';
+import './panels/panelToolbar.js';
 
 installReadonlyDocumentSerialization();
 
@@ -35,7 +33,6 @@ export async function startWorkbench(): Promise<void> {
   const container = document.getElementById('workbench');
   if (!container) throw new Error('缺少 Workbench 容器');
   create(container, {
-    productConfiguration: { nameShort: __BOXTEAM_PRODUCT__.nameShort, nameLong: __BOXTEAM_PRODUCT__.nameLong },
     // 避开底部 Composer，防止错误通知在消失前阻挡输入和发送。
     configurationDefaults: { 'workbench.notifications.position': 'top-right' },
     // TODO：辅助侧边栏的 Agent 内容待后续设计；会话资源只放入对应 Thread 编辑器。

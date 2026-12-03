@@ -100,7 +100,7 @@ try {
     await expect(view.getByRole('combobox', { name: locale === 'en' ? 'Management Gateway' : '管理 Gateway', exact: true })).toBeVisible();
     const workspace = view.getByRole('combobox', { name: locale === 'en' ? 'Plugin Management Workspace' : '插件管理工作区', exact: true });
     await expect(workspace).toBeEnabled();
-    expect(await workspace.inputValue()).not.toBe('');
+    await expect(workspace).toHaveValue(/\S/);
     const scopeSelector = view.getByRole('combobox', { name: locale === 'en' ? 'Plugin management scope' : '插件管理范围', exact: true });
     await expect(scopeSelector).toBeVisible();
     for (const name of locale === 'en' ? ['Current Workspace', 'Current Gateway', 'Future Workspaces']
@@ -113,7 +113,7 @@ try {
     await command('workbench.view.explorer');
   };
   let started = performance.now();
-  await page.goto(base, { waitUntil: 'domcontentloaded' }); await ready('zh-CN');
+  await page.goto(base, { waitUntil: 'domcontentloaded' }); await ready('zh-Hans');
   result.timings.push({ operation: 'cold-start', elapsedMs: performance.now() - started });
   await verifyPluginLanguage('zh-cn');
   expect(await page.evaluate(() => navigator.language)).toBe('en-US');
@@ -191,7 +191,7 @@ try {
   await quick.locator('.monaco-list-row').filter({ hasText: 'English' }).click();
   await expect(page.locator('.notifications-toasts')).toContainText('language preference denied /home/alice {0}');
   expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBeNull();
-  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
   await expect(reloadDialog).not.toBeVisible();
   expect(result.reloads.length).toBe(reloadCount);
   result.writeFailureVisible = true;
@@ -201,7 +201,7 @@ try {
   expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBeNull();
   await chooseLanguage('English');
   await reloadDialog.getByRole('button', { name: /取消|Cancel/ }).click();
-  await ready('zh-CN');
+  await ready('zh-Hans');
   expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBe('en');
   await expect(editor(groups.last()).locator('.view-lines')).toContainText('未保存的正文 {0}');
   result.cancelPreserved = true;
@@ -251,7 +251,7 @@ try {
   await reloadDialog.getByRole('button', { name: /重新加载|重载|Reload/ }).click();
   await expect(page.locator('.notifications-toasts')).toContainText('language reload view commit denied /home/alice {0}');
   expect(result.reloads.length).toBe(beforeCommitFailure);
-  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
   result.commitFailure = await page.evaluate(() => globalThis.localizationCommitFailure);
   expect(result.commitFailure.writes).toHaveLength(1);
   await expect(pane(runningIdentity).getByTestId('composer-input')).toBeVisible();
@@ -270,7 +270,7 @@ try {
     expect(result.dirtyReloadDialog.willPreventUnload.at(-1).defaultPrevented).toBe(false);
     await host.settlePreventedReload();
     expect(result.reloads.length).toBe(beforeDirtyCancellation);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
     for (const group of await groups.all()) await expect(group.getByRole('tab', { name: /locale\.txt/ })).toHaveClass(/dirty/);
   } else {
     const dialogShown = page.waitForEvent('dialog');
@@ -281,7 +281,7 @@ try {
     await dialog.dismiss();
     await clicking;
     expect(result.reloads.length).toBe(beforeDirtyCancellation);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
     for (const group of await groups.all()) await expect(group.getByRole('tab', { name: /locale\.txt/ })).toHaveClass(/dirty/);
   }
   await writeUserSettings({ page, command }, { 'files.hotExit': 'onExitAndWindowClose' });
@@ -333,7 +333,7 @@ try {
   result.phase = 'chinese-reload';
   await Promise.all([page.waitForEvent('domcontentloaded'),
     reloadDialog.getByRole('button', { name: /Reload/ }).click()]);
-  await ready('zh-CN');
+  await ready('zh-Hans');
   result.timings.push({ operation: 'reload-zh-cn', elapsedMs: performance.now() - started });
   await verifyPluginLanguage('zh-cn');
   await verifyLateMarkdownPreview('zh-CN', '已禁用此文档中的部分内容', '已禁用内容安全警告', 'late-markdown-preview-zh-CN', true);
@@ -366,7 +366,7 @@ try {
     await host.restore();
     quick = page.locator('.quick-input-widget');
     groups = page.locator('.editor-group-container');
-    await ready('zh-CN');
+    await ready('zh-Hans');
     expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBeNull();
     await verifyRecovered('发送消息');
     result.nativeRestartRestored = true;

@@ -98,6 +98,7 @@ from configs.plugin_parameters import plugin_parameters
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+WORKSPACE_PLUGIN_REFRESH_PATH = "/api/internal/service-plugins/workspaces/{workspace_id}/refresh"
 
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/schemas", include_in_schema=False,
@@ -119,7 +120,7 @@ async def workspace_parameter_schemas(workspace_id: CanonicalWorkspaceId, bindin
         workspace_id=workspace_id, plugins=plugins), request_id=get_request_id(request))
 
 
-@router.post("/api/internal/service-plugins/workspaces/{workspace_id}/refresh", include_in_schema=False,
+@router.post(WORKSPACE_PLUGIN_REFRESH_PATH, include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
 async def refresh_workspace(workspace_id: CanonicalWorkspaceId, candidate: WorkspacePluginRefreshRequest, request: Request,
     wait_for_handoff: bool = False,

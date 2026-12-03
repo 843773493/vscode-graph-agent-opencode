@@ -18,9 +18,9 @@ import { listPersistentTasks, type PersistentTaskDTO } from '../../../web/src/ap
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { taskActionLabels } from '../../../web/src/hooks/persistentTasks/taskActions.js';
 import { taskLabel, taskName, taskType } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
-import { gateway } from '../agentApi.js';
-import { chooseSearchOwners } from '../search/quickAccessScope.js';
-import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccessInvocation.js';
+import { gateway } from '../workspace/agentApi.js';
+import { chooseSearchOwners } from '../search/quickAccess/quickAccessScope.js';
+import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccess/quickAccessInvocation.js';
 import type { SearchInvocationOptions } from '../search/target.js';
 import { automationActions, taskActionCommand } from './actions.js';
 

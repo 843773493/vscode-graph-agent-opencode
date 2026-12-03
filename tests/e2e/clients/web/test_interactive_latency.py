@@ -77,9 +77,9 @@ async def test_navigation_session_and_file_have_total_latency_budgets(
     source_files = [
         str(Path(request.node.path).relative_to(scope.project_root)),
         "tests/e2e/clients/web/interactive_latency.mjs",
-        "src/clients/workbench/src/react/chatView.tsx",
-        "src/clients/workbench/src/agentApi.ts",
-        "src/clients/workbench/src/workspaceFiles.ts",
+        "src/clients/workbench/src/sessions/chatView.tsx",
+        "src/clients/workbench/src/workspace/agentApi.ts",
+        "src/clients/workbench/src/workspace/workspaceFiles.ts",
     ]
     head = await asyncio.to_thread(subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=scope.project_root, text=True)
     (scope.artifacts_dir / "source.json").write_text(json.dumps({

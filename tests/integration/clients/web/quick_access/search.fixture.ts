@@ -24,10 +24,10 @@ export { textSearchResultToMatches } from '../../../../../src/clients/workbench/
 export { WorkspaceSearchProvider, WorkspaceSearchBranchError, workspaceSearchBranchErrors, textMatch } from '../../../../../src/clients/workbench/src/search/fileProvider.js';
 export { resourceInQuery } from '../../../../../src/clients/workbench/src/search/query.js';
 export { ExtUri, extUri } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/resources.js';
-export { gateway } from '../../../../../src/clients/workbench/src/agentApi.js';
-export { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
+export { gateway } from '../../../../../src/clients/workbench/src/workspace/agentApi.js';
+export { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 export { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
-export { workspaceFileUri, workspaceFileSource } from '../../../../../src/clients/workbench/src/workspaceFiles.js';
+export { workspaceFileUri, workspaceFileSource } from '../../../../../src/clients/workbench/src/workspace/workspaceFiles.js';
 export { URI, WorkspaceSearchService };
 
 /** 只提供内存文本存取，匹配使用真实上游引擎；不加载浏览器编辑器 UI。 */

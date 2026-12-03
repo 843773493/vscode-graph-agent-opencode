@@ -11,10 +11,10 @@ import { writeMcpPrivateHeader } from '../../../web/src/api/mcpConnections.js';
 import type { APIResponse } from '../../../web/src/types/backend.js';
 import type { ConfigSourceDocumentDTO, McpPrivateHeaderRefDTO, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import { gateway } from '../agentApi.js';
-import type { ManagementTarget } from '../managementTarget.js';
-import { workspaceContext } from '../workspaceContext.js';
-import { workspaceFileSource } from '../workspaceFiles.js';
+import { gateway } from '../workspace/agentApi.js';
+import type { ManagementTarget } from '../workspace/managementTarget.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import { workspaceFileSource } from '../workspace/workspaceFiles.js';
 import { mcpConfigurationSourceKey, saveMcpWorkspaceConfiguration } from './configuration.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 

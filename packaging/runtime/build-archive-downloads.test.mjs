@@ -120,8 +120,8 @@ with tarfile.open(node_archive, 'w:gz') as output:
     let exports;
     if (specifier === "./pinned-archive-download.mjs") {
       exports = Object.fromEntries([
-        ["downloadPinnedLinuxPython", "linux-python"],
-        ["downloadPinnedLinuxNode", "linux-node"],
+        ["downloadPinnedPosixPython", "linux-python"],
+        ["downloadPinnedPosixNode", "linux-node"],
         ["downloadPinnedWindowsPython", "windows-python"],
         ["downloadPinnedWindowsNode", "windows-node"],
       ].map(([name, kind]) => [name, async (root) => {
@@ -236,7 +236,7 @@ describe("构建入口将下载目录交给唯一归档owner", () => {
         mkdirSync(path.dirname(directory), { recursive: true });
         mkdirSync(directory);
       }
-      const scriptUrl = new URL(mode === "linux" ? "./build-linux-x64.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
+      const scriptUrl = new URL(mode === "linux" ? "./build-posix.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
       const inputPath = path.join(artifactsRoot, "input.json");
       writeFileSync(inputPath, `${JSON.stringify([scriptUrl, mode, overrideRoots, extraction, process.cwd()])}\n`, { flag: "wx" });
       const args = ["--experimental-vm-modules", observerPath, inputPath];

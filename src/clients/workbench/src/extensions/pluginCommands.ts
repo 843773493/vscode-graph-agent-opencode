@@ -11,7 +11,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/s
 import { onGatewayTokenInvalidated, DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../web/src/api/http.js';
 import type { PluginContributionTarget } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/plugin_commands.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import { captureSearchOwner } from '../search/target.js';
 import { PluginCommandContributions, pluginGatewayContextKey, pluginWorkspaceContextKey, pluginTargetKey,
   type FrozenPluginCommand, type PluginCommandOwner } from './pluginCommandRegistry.js';

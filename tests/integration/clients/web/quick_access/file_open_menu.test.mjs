@@ -9,8 +9,8 @@ const run = await TestRunContext.fromTestFile('tests/integration/clients/web/qui
 const root = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'file-open-menu.fixture.mjs');
 await build({ stdin: { contents: `
 import './tests/harness/js/workbench-locale.ts';
-export { showFileOpenMenu } from './src/clients/workbench/src/fileOpenMenu.js';
-export { workspaceFileSource } from './src/clients/workbench/src/workspaceFiles.js';
+export { showFileOpenMenu } from './src/clients/workbench/src/resources/fileOpenMenu.js';
+export { workspaceFileSource } from './src/clients/workbench/src/workspace/workspaceFiles.js';
 export { IEditorGroupsService, GroupDirection } from './src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 export { findGroup } from './src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupFinder.js';
 export { ACTIVE_GROUP, SIDE_GROUP } from './src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';

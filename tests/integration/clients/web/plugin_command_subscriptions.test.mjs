@@ -13,8 +13,8 @@ await build({ stdin: { contents: `
 import './tests/harness/js/workbench-locale.ts';
 export { PluginCommands, notifyPluginCommandGatewayReconnected } from './src/clients/workbench/src/extensions/pluginCommands.js';
 export { pluginCommandId } from './src/clients/workbench/src/extensions/pluginCommandRegistry.js';
-export { workspaceContext } from './src/clients/workbench/src/workspaceContext.js';
-export { ThreadInput } from './src/clients/workbench/src/threadInput.js';
+export { workspaceContext } from './src/clients/workbench/src/workspace/workspaceContext.js';
+export { ThreadInput } from './src/clients/workbench/src/sessions/threadInput.js';
 export { gatewayWorkspaceKey } from './src/clients/web/src/api/workspaceIdentity.js';
 export { CommandsRegistry } from './src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
 export { MenuId, MenuRegistry } from './src/clients/workbench/upstream/src/vs/platform/actions/common/actions.js';

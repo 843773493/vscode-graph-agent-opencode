@@ -9,8 +9,8 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { IDebugService, type IDebugAdapterFactory } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
 import type { NodeDebugConfigurationDTO, NodeDebugDebuggerContributionsDTO, NodeDebugStartRequest, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { gateway, type ThreadOwner } from '../agentApi.js';
-import { ThreadPane } from '../threadPane.js';
+import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
+import { ThreadPane } from '../sessions/threadPane.js';
 import { PluginDebugAdapter, launchContext, type PluginDebugConfiguration } from './adapter.js';
 
 /** 所有逻辑类型复用此 dispatcher，目标只来自原 session 的冻结启动上下文。 */

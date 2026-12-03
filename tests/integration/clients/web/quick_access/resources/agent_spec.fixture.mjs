@@ -6,11 +6,11 @@ import { IClipboardService } from '../../../../../../src/clients/workbench/upstr
 import { QuickAccessController } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/browser/quickAccess.js';
 import { PickerHost } from '../callers/picker.fixture.mjs';
 import { ResourceQuickAccess } from '../../../../../../src/clients/workbench/src/resources/quickAccess.js';
-import { ResourceOpener } from '../../../../../../src/clients/workbench/src/resourceOpener.js';
-import { sourceDocumentSource } from '../../../../../../src/clients/workbench/src/sourceDocuments.js';
-import { ThreadInput } from '../../../../../../src/clients/workbench/src/threadInput.js';
-import { workspaceFileSource } from '../../../../../../src/clients/workbench/src/workspaceFiles.js';
-import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspaceContext.js';
+import { ResourceOpener } from '../../../../../../src/clients/workbench/src/resources/resourceOpener.js';
+import { sourceDocumentSource } from '../../../../../../src/clients/workbench/src/resources/sourceDocuments.js';
+import { ThreadInput } from '../../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { workspaceFileSource } from '../../../../../../src/clients/workbench/src/workspace/workspaceFiles.js';
+import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';

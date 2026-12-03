@@ -18,35 +18,36 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 const localizedFunction = (...parts) => new Function('t', 'pluginStateLabel', 'errorMessage', 'errorDiagnostic', 'copyTextToClipboard', ...parts).bind(undefined, t, pluginStateLabel, errorMessage, errorDiagnostic, copyTextToClipboard);
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/service_plugin_management_ownership.test.mjs').prepare();
-const sourcePath = 'src/clients/workbench/src/extensions/servicePluginManagement.ts';
+const sourcePath = 'src/clients/workbench/src/extensions/packages/servicePluginManagement.ts';
 const source = await readFile(sourcePath, 'utf8');
-const scopePath = 'src/clients/workbench/src/extensions/pluginScope.ts';
+const installationPath = 'src/clients/workbench/src/extensions/packages/pluginInstallation.ts';
+const installationSource = await readFile(installationPath, 'utf8');
+const scopePath = 'src/clients/workbench/src/extensions/packages/pluginScope.ts';
 const scopeSource = await readFile(scopePath, 'utf8');
-const editorPath = 'src/clients/workbench/src/extensions/pluginEditor.ts';
+const editorPath = 'src/clients/workbench/src/extensions/packages/pluginEditor.ts';
 const editorSource = await readFile(editorPath, 'utf8');
-const managementTargetPath = 'src/clients/workbench/src/managementTarget.ts';
+const managementTargetPath = 'src/clients/workbench/src/workspace/managementTarget.ts';
 const managementTargetSource = await readFile(managementTargetPath, 'utf8');
-const configurationPath = 'src/clients/workbench/src/settings/pluginConfiguration.ts';
+const configurationPath = 'src/clients/workbench/src/settings/sources/pluginConfiguration.ts';
 const configurationSource = await readFile(configurationPath, 'utf8');
-const sourceOwnerPath = 'src/clients/workbench/src/settings/sourceOwner.ts';
+const sourceOwnerPath = 'src/clients/workbench/src/settings/sources/sourceOwner.ts';
 const sourceOwnerSource = await readFile(sourceOwnerPath, 'utf8');
 const mcpCommandPath = 'src/clients/workbench/src/mcp/commands.ts';
 const mcpCommandSource = await readFile(mcpCommandPath, 'utf8');
-const sourceFingerprint = createHash('sha256').update(source).update(scopeSource).update(editorSource)
+const sourceFingerprint = createHash('sha256').update(source).update(installationSource).update(scopeSource).update(editorSource)
   .update(configurationSource).update(sourceOwnerSource).update(mcpCommandSource).digest('hex');
 
-function declaration(name) {
-  const scopeOwner = ['pluginStateLabel', 'pluginActions', 'PluginScope'].includes(name);
-  const parsed = ts.createSourceFile(scopeOwner ? scopePath : sourcePath, scopeOwner ? scopeSource : source, ts.ScriptTarget.Latest, true);
+function declaration(name, path = installationPath, code = installationSource) {
+  const parsed = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true);
   const node = parsed.statements.find(statement => statement.name?.text === name
     || (ts.isVariableStatement(statement)
       && statement.declarationList.declarations.some(declaration => declaration.name.getText(parsed) === name)));
-  if (!node) throw new Error(`实际源码缺少 ${sourcePath}#${name}`);
+  if (!node) throw new Error(`实际源码缺少 ${path}#${name}`);
   const printed = ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, parsed).replace(/^export /gm, '');
   return ts.transpile(printed, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 }
 
-const pluginStateLabel = new Function('t', `${declaration('pluginStateLabel')}\nreturn pluginStateLabel;`)(t);
+const pluginStateLabel = new Function('t', `${declaration('pluginStateLabel', scopePath, scopeSource)}\nreturn pluginStateLabel;`)(t);
 
 test('插件已知运行态在展示时翻译，未知服务状态保留原文', () => {
   expect(['stopped', 'starting', 'ready', 'stopping', 'failed', 'waiting'].map(pluginStateLabel))
@@ -602,7 +603,7 @@ test('卸载菜单在发起确认与请求流程前立即禁用，结算后恢�
 
 function actionHarness(state, request = async () => {}, manage = async () => {}) {
   const make = localizedFunction('Action', 'manageConfig', 'writeOnlyFields', 'gateway', 'pluginError',
-    `${declaration('pluginActions')}\nreturn pluginActions;`)(Action, manage,
+    `${declaration('pluginActions', scopePath, scopeSource)}\nreturn pluginActions;`)(Action, manage,
     () => [{ pointer: '/credential' }], { request }, error => error.message);
   return make(state, { package_id: 'sample', version: state.version ?? '1.0.0' },
     { id: 'command', runtime: 'python' }, {}, { error: message => state.errors.push(message) });
@@ -707,7 +708,7 @@ function runtimeScope(workspaceId, gatewayId = 'gateway-original') {
   const controller = new AbortController();
   const Scope = localizedFunction('Disposable', 'toDisposable', 'Emitter', 'DeferredPromise', 'raceTimeout',
     'DEFAULT_API_REQUEST_TIMEOUT_MS', 'createManagementTargetLifecycle', 'watchPluginRuntimeStatus', 'readPluginBindings', 'pluginError',
-    `${declaration('PluginScope')}\nreturn PluginScope;`)(Disposable, toDisposable, Emitter, DeferredPromise, raceTimeout, 1000,
+    `${declaration('PluginScope', scopePath, scopeSource)}\nreturn PluginScope;`)(Disposable, toDisposable, Emitter, DeferredPromise, raceTimeout, 1000,
     () => ({ signal: controller.signal, dispose() { controller.abort(); } }),
     (target, signal, next) => new Promise((resolve, reject) => {
       streams.push({ target, signal, next, reject }); signal.addEventListener('abort', resolve, { once: true });
@@ -940,7 +941,7 @@ test('下载源入口冻结 Gateway 路由与发起组，只打开同一正式�
   const groups = { activeGroup: { id: 17 }, getGroup: id => id === 17 ? {} : undefined };
   class Input {}
   const run = localizedFunction('IInstantiationService', 'IEditorService', 'IEditorGroupsService', 'createManagementTargetLifecycle',
-    'managementGateway', 'captureSettingsLocation', 'SettingsEditor2Input', `${declaration('manageServicePluginSources')}\nreturn manageServicePluginSources;`)(
+    'managementGateway', 'captureSettingsLocation', 'SettingsEditor2Input', `${declaration('manageServicePluginSources', sourcePath, source)}\nreturn manageServicePluginSources;`)(
     parentToken, editorToken, groupsToken, () => lifecycle, () => { throw new Error('明确目标不能读取另一入口'); },
     async (_parent, _token, target, scope) => { calls.push({ target, scope }); return waiting.promise; }, Input);
   const promise = run({ get: token => token === parentToken ? parent : token === editorToken ? editors : groups }, target);

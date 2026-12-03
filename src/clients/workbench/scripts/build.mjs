@@ -29,6 +29,7 @@ const softwarePackage = JSON.parse(await readFile(join(repository, 'package.json
 const productIdentity = {
   nameShort: softwarePackage.displayName,
   nameLong: softwarePackage.displayName,
+  reportIssueUrl: softwarePackage.bugs.url,
   version: softwarePackage.version,
   commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim(),
   date: execFileSync('git', ['show', '-s', '--format=%cI', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim(),

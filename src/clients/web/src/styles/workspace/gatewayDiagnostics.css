@@ -72,82 +72,29 @@
 }
 
 .gateway-diagnostics-runtime [role="alert"] {
-  color: var(--bt-status-danger);
-}
-
-.gateway-diagnostics-log-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  margin-top: 12px;
-}
-
-.gateway-diagnostics-log-list {
-  min-width: 0;
-  border-right: 1px solid var(--bt-widget-border);
-}
-
-.gateway-diagnostics-log-list > header {
-  padding: 8px;
-}
-
-.gateway-diagnostics-log-list > header > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.gateway-diagnostics-log-list > header :is(small, span) {
-  color: var(--bt-text-muted);
+  color: var(--bt-text-body);
+  border-inline-start: 2px solid var(--bt-status-danger);
+  padding-inline-start: 8px;
 }
 
 .gateway-diagnostics-log-list > div {
-  max-height: 320px;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.gateway-diagnostics-log-list button {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 8px;
-  width: 100%;
   padding: 6px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--bt-text-body);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  border-bottom: 1px solid var(--bt-widget-border);
 }
 
-.gateway-diagnostics-log-list button:hover {
-  background: var(--bt-hover-background);
-}
-
-.gateway-diagnostics-log-list button.active {
-  background: var(--bt-inactive-selection-background);
-  color: var(--bt-inactive-selection-foreground);
-}
-
-.gateway-diagnostics-log-copy {
+.gateway-diagnostics-log-list strong {
   min-width: 0;
-}
-
-.gateway-diagnostics-log-copy :is(strong, small) {
-  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.gateway-diagnostics-log-copy small,
-.gateway-diagnostics-log-status {
+.gateway-diagnostics-log-list span {
   color: var(--bt-text-muted);
-}
-
-.gateway-diagnostics-log-status.unavailable {
-  color: var(--bt-status-danger);
 }
 
 .gateway-diagnostics-viewer-empty,
@@ -157,12 +104,11 @@
 }
 
 @container (max-width: 480px) {
-  .gateway-diagnostics-log-layout {
-    grid-template-columns: minmax(0, 1fr);
+  .gateway-diagnostics-log-list > div {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .gateway-diagnostics-log-list {
-    border-right: 0;
-    border-bottom: 1px solid var(--bt-widget-border);
+  .gateway-diagnostics-log-list strong {
+    grid-column: 1 / -1;
   }
 }

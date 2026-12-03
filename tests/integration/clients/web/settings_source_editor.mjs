@@ -135,6 +135,45 @@ try {
   assert(gatewayDocument.jsonc.includes('// Gateway 来源注释'));
   assert(gatewayDocument.edit === null || gatewayDocument.edit === undefined);
   result.gateway_saved = true;
+  result.phase = 'manifest-settings-without-runtime';
+  await installPlugin(api, { gateway_id: health.gateway_id, path: input.packagePath });
+  const beforeBinding = await api(gatewayPath, { headers: gatewayHeaders });
+  const binding = { package_id: 'source.settings-probe', package_version: '1.0.0', plugin_id: 'preference', enabled: false };
+  const bindingIntent = { gateway_id: health.gateway_id, source_key: beforeBinding.source_key,
+    jsonc: update(beforeBinding.jsonc, ['settings', 'gateway', 'plugins', 'runtime', 'entries'], [binding]), base_file_digest: beforeBinding.file_digest,
+    base_layer_revision: beforeBinding.layer_revision, base_layer_digest: beforeBinding.layer_digest,
+    expected_active_revision: beforeBinding.active_revision, expected_active_digest: beforeBinding.active_digest, idempotency_key: randomUUID() };
+  await api(gatewayPath + '/preflight', { method: 'POST', headers: gatewayHeaders, body: bindingIntent });
+  await api(gatewayPath, { method: 'PUT', headers: gatewayHeaders, body: bindingIntent });
+  // 原 JSON 标签仍持有旧 CAS；先沿正式 revert 读回新来源，不能由测试给模型注入基线。
+  await open('Gateway 配置', 'gateway_mutable_override');
+  await command('workbench.action.files.revert');
+
+  {
+    const settings = page.locator('.settings-editor:visible').last();
+    await command('workbench.view.extensions');
+    const plugins = page.locator('.service-plugin-packages-view');
+    await plugins.getByRole('combobox', { name: '插件管理范围', exact: true }).selectOption({ label: '当前 Gateway' });
+    const preference = plugins.locator('[data-package-id="source.settings-probe"][data-plugin-id="preference"]');
+    await preference.getByRole('button', { name: /^管理 / }).click();
+    await page.getByRole('menuitem', { name: '插件设置', exact: true }).click({ delay: 160 });
+    await expect(settings.locator('.settings-header .view-lines')).toHaveText('@ext:source.settings-probe/preference');
+    const parameter = settings.locator('[data-key="plugins.configuration.values.source%2Esettings-probe.preference.visible"]');
+    await expect(parameter).toBeVisible();
+    await parameter.getByRole('checkbox').click();
+    const writablePluginSource = '/api/gateway/config/sources/gateway_local_mutable_override';
+    const parameterSaved = command('workbench.action.files.save');
+    await expect(modal).toContainText('保存目标配置来源');
+    await modal.getByRole('button', { name: '保存来源', exact: true }).click(); await parameterSaved;
+    assert.equal(result.writes.at(-1).path, writablePluginSource);
+    const pluginDocument = await api(writablePluginSource, { headers: gatewayHeaders });
+    assert.equal(parse(pluginDocument.jsonc).settings.gateway.plugins.configuration.values['source.settings-probe'].preference.visible, true);
+    const runtime = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: health.gateway_id } });
+    assert(runtime.plugins.filter(plugin => plugin.binding.package_id === binding.package_id).every(plugin => !plugin.instance));
+    result.plugin_schema_saved_without_runtime = true;
+    await command('workbench.action.closeActiveEditor');
+    await command('workbench.view.explorer');
+  }
 
   result.phase = 'shared-workspace-source-save';
   const sharedPath = '/api/v1/config/sources/workspace_mutable_override';
@@ -263,9 +302,11 @@ try {
     await lateSave;
   }
   await command('workbench.action.closePanel');
-  await replace(validBeforeValidation);
-  await save();
+  // 两次无效预检均未写入，直接恢复已保存版本，再开始独立的冲突场景。
+  await command('workbench.action.files.revert');
+  await expect(tab).not.toHaveClass(/\bdirty\b/);
   workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
+  assert.equal(workspaceDocument.jsonc, validBeforeValidation);
 
   result.phase = 'real-cas-conflict';
   const draft = workspaceDocument.jsonc + '\n// 冲突时必须保留的草稿\n';
@@ -323,20 +364,6 @@ try {
   result.unknown_not_replayed = true;
   result.transportFault = '真实 PUT 提交成功后由 Playwright 丢弃响应；原键 GET 确认，不重发 PUT';
 
-  result.phase = 'manifest-settings-without-runtime';
-  await installPlugin(api, { gateway_id: health.gateway_id, path: input.packagePath });
-  const beforeBinding = await api(gatewayPath, { headers: gatewayHeaders });
-  const binding = { package_id: 'source.settings-probe', package_version: '1.0.0', plugin_id: 'preference', enabled: false };
-  const bindingIntent = { gateway_id: health.gateway_id, source_key: beforeBinding.source_key,
-    jsonc: update(beforeBinding.jsonc, ['settings', 'gateway', 'plugins', 'runtime', 'entries'], [binding]), base_file_digest: beforeBinding.file_digest,
-    base_layer_revision: beforeBinding.layer_revision, base_layer_digest: beforeBinding.layer_digest,
-    expected_active_revision: beforeBinding.active_revision, expected_active_digest: beforeBinding.active_digest, idempotency_key: randomUUID() };
-  await api(gatewayPath + '/preflight', { method: 'POST', headers: gatewayHeaders, body: bindingIntent });
-  await api(gatewayPath, { method: 'PUT', headers: gatewayHeaders, body: bindingIntent });
-  // 原 JSON 标签仍持有旧 CAS；先沿正式 revert 读回新来源，不能由测试给模型注入基线。
-  await open('Gateway 配置', 'gateway_mutable_override');
-  await command('workbench.action.files.revert');
-
   result.phase = 'original-settings-editor';
   const oldHostRequests = [];
   const hostRequest = request => { if (new URL(request.url()).pathname.includes('/extension-configurations/')) oldHostRequests.push(request.url()); };
@@ -384,20 +411,6 @@ try {
   await command('settings.action.search');
   await page.keyboard.press('Control+A'); await page.keyboard.insertText('@modified @id:logging.runtime.pretty');
   await expect(pretty).toBeVisible();
-  await command('settings.action.search');
-  await page.keyboard.press('Control+A'); await page.keyboard.insertText('@ext:source.settings-probe/preference');
-  const parameter = settings.locator('[data-key="plugins.configuration.values.source%2Esettings-probe.preference.visible"]');
-  await expect(parameter).toBeVisible();
-  await parameter.getByRole('checkbox').click();
-  await expect(tab).toHaveClass(/\bdirty\b/);
-  const parameterSaved = command('workbench.action.files.save');
-  await expect(modal).toContainText('保存目标配置来源');
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click(); await parameterSaved;
-  const pluginDocument = await api(gatewayPath, { headers: gatewayHeaders });
-  assert.equal(parse(pluginDocument.jsonc).settings.gateway.plugins.configuration.values['source.settings-probe'].preference.visible, true);
-  const runtime = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: health.gateway_id } });
-  assert(runtime.plugins.filter(plugin => plugin.binding.package_id === binding.package_id).every(plugin => !plugin.instance));
-  result.plugin_schema_saved_without_runtime = true;
   await command('settings.switchToJSON');
   await expect(text).toBeVisible();
   await expect(tab).toContainText('gateway_mutable_override');

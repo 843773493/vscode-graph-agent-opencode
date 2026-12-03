@@ -821,6 +821,7 @@ def test_config_source_layer_consistent_across_read_paths(
 
 def test_workspace_config_restarts_from_active_snapshot_after_source_json_changes(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_path = _write_workspace_config(tmp_path, _base_config())
     workspace_root = tmp_path / "workspace"
@@ -836,6 +837,9 @@ def test_workspace_config_restarts_from_active_snapshot_after_source_json_change
         first.validate_workspace_config()
         assert store.get_active_config_snapshot("workspace") is not None
         assert first.get_snapshot().to_dict()["mcp"]["supervision"]["sealed_call_timeout_seconds"] == 1800
+        next_manifest = tmp_path / "next-runtime-manifest.json"
+        next_manifest.write_text('{"distribution":"npm","version":"0.0.23"}', encoding="utf-8")
+        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(next_manifest))
         config_path.write_text("{ this is not valid jsonc", encoding="utf-8")
         second = ConfigService(
             config_dir=Path.cwd() / "configs",

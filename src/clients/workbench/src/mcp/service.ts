@@ -21,8 +21,8 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
-import { workspaceContext } from '../workspaceContext.js';
-import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../managementTarget.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { WorkspaceMcpCatalog, mcpCatalogKey, pendingMcpOperation, type McpWorkspaceRequestTarget } from './catalog.js';
 import { WorkspaceMcpServer } from './server.js';
 import { watchPluginRuntimeStatus } from '../../../web/src/api/pluginRuntimeStatus.js';

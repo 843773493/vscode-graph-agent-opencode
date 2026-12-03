@@ -7,20 +7,20 @@ import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type Works
 import { gatewayWorkspaceRequestHeaders, onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { awaitWithAbort } from '../../../web/src/utils/abortable.js';
 import type { WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import { gateway } from '../agentApi.js';
-import { changeFileSource } from '../readonlyDocuments.js';
-import { ThreadInput } from '../threadInput.js';
+import { gateway } from '../workspace/agentApi.js';
+import { changeFileSource } from '../resources/readonlyDocuments.js';
+import { ThreadInput } from '../sessions/threadInput.js';
 import { AutomationInput } from '../automation/input.js';
-import { workspaceContext } from '../workspaceContext.js';
-import { workspaceFileSource } from '../workspaceFiles.js';
-import { sourceDocumentSource } from '../sourceDocuments.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import { workspaceFileSource } from '../workspace/workspaceFiles.js';
+import { sourceDocumentSource } from '../resources/sourceDocuments.js';
 import type { SearchScope } from './scope.js';
 import { pluginCommandContextKeys } from '../extensions/pluginCommandRegistry.js';
 import type { IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import type { AnythingQuickAccessProviderRunOptions, IQuickAccessOptions } from '../../upstream/src/vs/platform/quickinput/common/quickAccess.js';
 
-import { SearchInvocation } from "./quickAccessInvocation.js";
-export { SearchInvocation, bindSearchInvocation, handoffSearchInput } from "./quickAccessInvocation.js";
+import { SearchInvocation } from "./quickAccess/quickAccessInvocation.js";
+export { SearchInvocation, bindSearchInvocation, handoffSearchInput } from "./quickAccess/quickAccessInvocation.js";
 
 /** 同一次模式转接保留发起归属，不重新采样后来获得焦点的编辑器。 */
 export interface SearchInvocationOptions extends AnythingQuickAccessProviderRunOptions {

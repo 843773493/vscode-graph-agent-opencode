@@ -8,7 +8,7 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { ICommonQueryProps, IFolderQuery, ITextQuery } from '../../upstream/src/vs/workbench/services/search/common/search.js';
 import type { ResourceNavigationSearchOptions } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import { canonicalWorkspaceFileResources, workspaceFileSource } from '../workspaceFiles.js';
+import { canonicalWorkspaceFileResources, workspaceFileSource } from '../workspace/workspaceFiles.js';
 
 export const fileScheme = 'boxteam-file';
 

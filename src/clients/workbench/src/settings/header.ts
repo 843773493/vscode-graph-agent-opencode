@@ -8,9 +8,9 @@ import { IInstantiationService } from '../../upstream/src/vs/platform/instantiat
 import { Link } from '../../upstream/src/vs/platform/opener/browser/link.js';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { ITargetSettingsContext } from './scope.js';
-import { ConfigurationSourceOwner, sourceStatus } from './sourceOwner.js';
-import { createManagementTargetLifecycle } from '../managementTarget.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { ConfigurationSourceOwner, sourceStatus } from './sources/sourceOwner.js';
+import { createManagementTargetLifecycle } from '../workspace/managementTarget.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import { createElement, type ChangeEvent } from 'react';
 import { ReactSurface } from '../react/surface.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
@@ -58,7 +58,7 @@ export class SettingsContextHeader extends Disposable {
       const summary = document.createElement('summary');
       summary.title = t('workbench.settings.configurationStatus');
       summary.setAttribute('aria-label', summary.title);
-      summary.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;list-style:none;color:var(--vscode-descriptionForeground)';
+      summary.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;list-style:none;color:var(--bt-text-muted)';
       const chevron = document.createElement('span'); chevron.className = 'codicon codicon-chevron-right';
       const label = document.createElement('span'); label.textContent = t('workbench.settings.configurationStatus');
       summary.append(chevron, label);

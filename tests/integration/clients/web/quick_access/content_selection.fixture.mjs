@@ -1,9 +1,9 @@
-import { ContentQuickAccess } from '../../../../../src/clients/workbench/src/search/nameModes.js';
+import { ContentQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/nameModes.js';
 import { PickerEditorState } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/browser/quickaccess.js';
 import { Event, Emitter } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { CancellationTokenSource } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { setLocaleResources } from '../../../../../src/clients/shared/core/i18n/index.js';
 import english from '../../../../../src/clients/shared/core/i18n/messages/en.json';
 import chinese from '../../../../../src/clients/shared/core/i18n/messages/zh-cn.json';

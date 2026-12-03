@@ -114,6 +114,8 @@ def test_builtin_sqlite_vfs_probe_uses_current_connection_api(
     probe_root = staged_application / "app/core"
     compiled = subprocess.run([
         "cc", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+        # 模拟 Apple SDK 禁用重定向宏，拒绝直接依赖 SQLite 动态符号。
+        "-DSQLITE_OMIT_LOAD_EXTENSION", "-Wl,-z,defs",
         "-o", str(probe_root / "sqlite_vfs_probe.so"),
         str(probe_root / "sqlite_vfs_probe.c"),
     ], capture_output=True, text=True, timeout=30, check=False)

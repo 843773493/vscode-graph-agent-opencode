@@ -1,36 +1,85 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, shell, Tray } from 'electron';
+import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { resolve, join } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
 import { once } from 'node:events';
 import { createWorkbenchServer } from '../../workbench/scripts/server.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { installedUpdateMenu } from './installed-updates.mjs';
+import { readWindowsTrial } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
+import { verifyInstalledWorkspace } from '../../../../packages/launcher/src/gateway/product-readiness.mjs';
 
-const profile = resolve(process.env.BOXTEAM_HOME || join(homedir(), '.boxteams'), 'clients/electron');
+const runtimeRoot = resolve(dirname(process.execPath), '..');
+const installRoot = resolve(runtimeRoot, '..');
+const trialToken = app.commandLine.getSwitchValue('update-trial');
+const trayMode = process.platform === 'win32' && app.isPackaged && app.commandLine.hasSwitch('installed-tray');
+const quitToken = trayMode ? app.commandLine.getSwitchValue('update-quit') : '';
+const update = trayMode ? readWindowsTrial(installRoot, quitToken || trialToken) : null;
+const trial = quitToken ? null : update;
+const boxteamHome = resolve(update?.boxteamHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), '.boxteams'));
+const profile = join(boxteamHome, 'clients/electron');
+const gatewayValue = app.commandLine.getSwitchValue('gateway');
+const trayOnly = trayMode && !gatewayValue;
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('BoxTeam');
 
-if (!app.requestSingleInstanceLock()) {
+if (!app.requestSingleInstanceLock({ trayOnly, quitToken }) || quitToken) {
   app.exit(0);
 } else {
   // 入口求值必须先结束，Electron 才能派发 ready；不能顶层等待 whenReady。
   void start().catch(cause => {
     console.error('Electron 工作台启动失败', cause);
+    if (process.platform === 'win32') dialog.showErrorBox('BoxTeam 启动失败', String(cause));
     app.exit(1);
   });
 }
 
+function connectInstalledGateway() {
+  const child = spawn(join(runtimeRoot, 'node/node.exe'), [
+    join(installRoot, 'launcher/bin/boxteam.mjs'),
+    '--no-open', '--runtime-manifest', join(runtimeRoot, 'runtime-manifest.json'),
+  ], { cwd: installRoot, env: { ...process.env, BOXTEAM_HOME: boxteamHome,
+    ...(trial ? { BOXTEAM_WINDOWS_TRIAL_TOKEN: trial.id } : {}) },
+    // Windows 下独立启动 Launcher，使它在退出托盘后继续运行。
+    detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  return new Promise(/** @param {(url: string) => void} fulfill */ (fulfill, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(new Error(`Launcher 启动中退出：${signal ?? code}`)));
+    child.once('disconnect', () => reject(new Error('Launcher 未返回 Gateway 就绪结果')));
+    child.once('message', (/** @type {{ url?: string; error?: string }} */ result) => {
+      if (result.url) fulfill(result.url);
+      else reject(new Error(result.error ?? 'Launcher 未返回 Gateway 地址'));
+    });
+  }).finally(() => child.unref());
+}
+
 async function start() {
-  // Electron 会重排 Chromium 开关和应用位置，不能对 process.argv 固定切片。
-  const gatewayValue = app.commandLine.getSwitchValue('gateway');
-  if (!gatewayValue) throw new Error('请通过 --gateway=<HTTP(S)地址> 指定已有 Workspace Gateway');
-  const gateway = new URL(gatewayValue);
+  let showOnReady = !trayOnly || app.commandLine.hasSwitch('show-client') || trial !== null;
+  let showClient = () => { showOnReady = true; };
+  app.on('second-instance', (_event, _args, _directory, data) => {
+    if (trayMode && data && typeof data === 'object' && 'quitToken' in data && typeof data.quitToken === 'string' && data.quitToken) {
+      try {
+        if (readWindowsTrial(installRoot, data.quitToken)?.boxteamHome === boxteamHome) app.quit();
+      } catch (cause) {
+        console.error('更新退出请求与安装事务不一致', cause);
+      }
+      return;
+    }
+    if (data && typeof data === 'object' && 'trayOnly' in data && data.trayOnly === true) {
+      if (!trayMode) dialog.showErrorBox('BoxTeam', '请关闭当前便携客户端，再启动已安装的 BoxTeam 托盘。');
+    } else showClient();
+  });
+  if (!gatewayValue && !trayOnly) throw new Error('请通过 --gateway=<HTTP(S)地址> 指定已有 Workspace Gateway');
+  await app.whenReady();
+  if (process.platform === 'win32') Menu.setApplicationMenu(null);
+  const gateway = new URL(trayOnly ? await connectInstalledGateway() : gatewayValue);
   if (!['http:', 'https:'].includes(gateway.protocol) || gateway.username || gateway.password) {
     throw new Error('Gateway 必须是无内嵌凭据的 HTTP(S) 地址');
   }
-  await app.whenReady();
   const stateFile = join(profile, 'renderer-origin.json');
   const saved = await readFile(stateFile, 'utf8').catch(cause => {
     if (cause.code === 'ENOENT') return null;
@@ -46,6 +95,12 @@ async function start() {
   app.dock?.setIcon(icon);
   await access(join(rendererRoot, 'index.html'));
   const server = createWorkbenchServer({ root: rendererRoot, gateway: gateway.href });
+  /** @type {Set<import('node:stream').Duplex>} */
+  const upgradedSockets = new Set();
+  server.on('upgrade', (_request, socket) => {
+    upgradedSockets.add(socket);
+    socket.once('close', () => upgradedSockets.delete(socket));
+  });
   server.listen(state?.port ?? 0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -59,35 +114,82 @@ async function start() {
     callback(details.requestingUrl.startsWith(origin + '/') && permission === 'clipboard-sanitized-write');
   });
   let quitting = false;
+  /** @type {BrowserWindow | null} */
+  let mainWindow = null;
+  const tray = trayMode ? new Tray(join(rendererRoot, 'out/branding/icon.ico')) : null;
+  tray?.setToolTip('BoxTeam');
+  if (tray) tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开 Web 端', click: () => {
+      void shell.openExternal(gateway.href).catch(cause => dialog.showErrorBox('无法打开 BoxTeam Web 端', String(cause)));
+    } },
+    { label: '打开客户端', click: () => showClient() },
+    installedUpdateMenu({ installRoot, boxteamHome, tray }),
+    { type: 'separator' },
+    { label: '退出', click: () => app.quit() },
+  ]));
+  tray?.on('double-click', () => showClient());
   app.on('before-quit', () => { quitting = true; });
-  app.on('will-quit', () => { server.close(); server.closeAllConnections(); });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitting) app.quit(); });
-  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow(); });
-  app.on('second-instance', () => {
-    const window = BrowserWindow.getAllWindows()[0];
-    if (window?.isMinimized()) window.restore();
-    window?.focus();
+  app.on('will-quit', () => {
+    tray?.destroy();
+    server.close();
+    server.closeAllConnections();
+    // Node 的 closeAllConnections 只回收 HTTP，实时连接已升级为 WebSocket。
+    for (const socket of upgradedSockets) socket.destroy();
   });
+  app.on('window-all-closed', () => {
+    if (quitting || (!trayMode && process.platform !== 'darwin')) app.quit();
+  });
+  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) showClient(); });
   const webPreferences = { partition: 'persist:boxteam', nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false };
+  /** @type {Electron.BrowserWindowConstructorOptions} */
+  const workbenchChrome = process.platform === 'win32' ? {
+    // 共享工作台通过 Window Controls Overlay 自行预留按钮空间。
+    titleBarStyle: 'hidden', titleBarOverlay: { height: 35 },
+    webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'window-controls.cjs') },
+  } : {};
 
-  /** @param {BrowserWindow} window @param {string} navigationOrigin */
-  function attachWindow(window, navigationOrigin) {
+  /** @param {BrowserWindow} window @param {string} navigationOrigin @param {boolean} workbench */
+  function attachWindow(window, navigationOrigin, workbench) {
     const contents = window.webContents;
+    if (workbench && workbenchChrome.titleBarOverlay) {
+      let activeColor = '';
+      let inactiveColor = '';
+      let paintedColor = '';
+      const updateOverlay = () => {
+        const symbolColor = window.isFocused() ? activeColor : inactiveColor;
+        if (symbolColor && symbolColor !== paintedColor) {
+          window.setTitleBarOverlay({ color: '#00000000', symbolColor });
+          paintedColor = symbolColor;
+        }
+      };
+      const isColor = (/** @type {unknown} */ value) => typeof value === 'string' && /^#[\da-f]{8}$/i.test(value);
+      contents.ipc.on('boxteam:window-control-colors', (event, active, inactive) => {
+        if (event.senderFrame !== contents.mainFrame || event.senderFrame?.origin !== origin) return;
+        if (!isColor(active) || !isColor(inactive)) return;
+        activeColor = active;
+        inactiveColor = inactive;
+        updateOverlay();
+      });
+      window.on('focus', updateOverlay);
+      window.on('blur', updateOverlay);
+    }
     /** @param {Electron.Event} event @param {string} url */
     const restrictNavigation = (event, url) => { if (new URL(url).origin !== navigationOrigin) event.preventDefault(); };
     contents.on('will-navigate', restrictNavigation);
     contents.on('will-redirect', restrictNavigation);
     contents.setWindowOpenHandler(({ url }) => {
       // 扩展工作台窗口从 about:blank 继承 opener 的同源文档，由工作台在其中挂载编辑器。
-      if ((url === 'about:blank' && navigationOrigin === origin) || ['https:', 'http:'].includes(new URL(url).protocol)) {
-        return { action: 'allow', overrideBrowserWindowOptions: { webPreferences, icon } };
+      const childWorkbench = workbench && url === 'about:blank';
+      if (childWorkbench || ['https:', 'http:'].includes(new URL(url).protocol)) {
+        return { action: 'allow', overrideBrowserWindowOptions: { webPreferences, ...(childWorkbench ? workbenchChrome : {}), icon } };
       }
       console.error(`拒绝不受支持的窗口协议：${new URL(url).protocol}`);
       return { action: 'deny' };
     });
     contents.on('will-attach-webview', event => event.preventDefault());
     contents.on('did-create-window', (child, details) => {
-      attachWindow(child, details.url === 'about:blank' ? navigationOrigin : new URL(details.url).origin);
+      const childWorkbench = workbench && details.url === 'about:blank';
+      attachWindow(child, childWorkbench ? origin : new URL(details.url).origin, childWorkbench);
     });
     contents.on('render-process-gone', (_event, details) => {
       console.error('Electron renderer 退出', details);
@@ -123,11 +225,36 @@ async function start() {
       });
     });
   }
-  function openWindow() {
-    const window = new BrowserWindow({ width: 1440, height: 960, title: 'BoxTeam', icon, webPreferences });
-    attachWindow(window, origin);
-    void window.loadURL(`${origin}/`).catch(cause => { console.error('加载 Electron 工作台失败', cause); app.exit(1); });
-  }
-  // TODO：Windows/macOS 原生安装、签名与系统能力需各自平台验收。
-  openWindow();
+  showClient = () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      return;
+    }
+    const window = new BrowserWindow({ webPreferences, ...workbenchChrome, width: 1440, height: 960, title: 'BoxTeam', icon });
+    mainWindow = window;
+    window.on('closed', () => { mainWindow = null; });
+    attachWindow(window, origin, true);
+    void window.loadURL(`${origin}/`).then(async () => {
+      if (!trial) return;
+      if (app.getVersion() !== trial.to) throw new Error('试启动桌面版本与安装事务不一致');
+      const ready = await verifyInstalledWorkspace(gateway.href);
+      const deadline = performance.now() + 75_000;
+      while (performance.now() < deadline &&
+             !await window.webContents.executeJavaScript('Boolean(globalThis.boxteamWorkbenchLifecycle?.waitUntilReady)')) {
+        await sleep(150);
+      }
+      if (performance.now() >= deadline) throw new Error('试启动工作台未完成加载');
+      const workspaceId = await window.webContents.executeJavaScript('globalThis.boxteamWorkbenchLifecycle.waitUntilReady()');
+      if (workspaceId !== ready.workspaceId) throw new Error('试启动桌面与 Gateway 的当前工作区不一致');
+      const receipt = { id: trial.id, version: app.getVersion(), pid: process.pid, boxteamHome,
+        workspaceId: ready.workspaceId, requestId: ready.requestId };
+      const { rename } = await import('node:fs/promises');
+      const staged = trial.receipt + '.tmp';
+      await writeFile(staged, JSON.stringify(receipt), { flag: 'wx', mode: 0o600 });
+      await rename(staged, trial.receipt);
+    }).catch(cause => { console.error('加载 Electron 工作台失败', cause); app.exit(1); });
+  };
+  if (showOnReady) showClient();
 }

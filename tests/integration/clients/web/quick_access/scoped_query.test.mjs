@@ -53,15 +53,20 @@ const boundaryModules = new Map([
 ]);
 // 唯一 AST owner 和具名边界保留自己的拒绝原因，其余文本 seam 必须明确报告“恰好一次”。
 const anchorErrors = new Map([
+  ['src/vs/editor/browser/editorExtensions.ts', ['原查找锚点数量不匹配', '原查找锚点数量不匹配']],
   ['src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts', ['缺少 provider 插件来源安装动作', 'InstallFromSourceAction precondition锚点数量错误']],
   ['src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts', ['原扩展管理 owner 不唯一：WebExtensionsScannerService', '原扩展管理 owner 不唯一：WebExtensionsScannerService']],
   ['src/vs/workbench/contrib/mcp/browser/mcpCommands.ts', ['上游 MCP 命令 seam 缺失：McpAgentHostServerOptionsCommand']],
   ['src/vs/workbench/contrib/mcp/browser/mcpServerActions.ts', ['上游 MCP InstallAction 边界缺失']],
-  ['src/vs/workbench/contrib/mcp/browser/mcpServerEditor.ts', ['上游 MCP 详情 action import 锚点缺失']],
+  ['src/vs/workbench/contrib/mcp/browser/mcpServerEditor.ts', ["上游转换锚点必须恰好一次：import './media/mcpServerEditor.css';"]],
   ['src/vs/workbench/contrib/extensions/browser/extensionsViewlet.ts', ['原扩展管理 owner 不唯一：ExtensionsViewletViewsContribution', '原扩展管理 owner 不唯一：ExtensionsViewletViewsContribution']],
   ['src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplaceInstallService.ts', ['缺少 CustomizationMarketplaceInstallService']],
   ['src/vs/platform/customizationMarketplace/electron-browser/customizationMarketplaceService.ts', ['上游 MCP 转换边界缺失']],
   ['src/vs/workbench/services/extensions/browser/extensionService.ts', ['内置 Worker 转换边界缺失']],
+  ['src/vs/workbench/services/extensions/browser/webWorkerExtensionHost.ts', ['内置 Worker 地址转换边界缺失']],
+  ['src/vs/workbench/contrib/chat/browser/remoteAgentHost/remoteAgentHost.contribution.ts', ['原 Agent 自动贡献数量与固定上游不匹配', '原 Agent 自动贡献数量与固定上游不匹配']],
+  ['src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHost.contribution.ts', ['原 Agent 自动贡献数量与固定上游不匹配', '原 Agent 自动贡献数量与固定上游不匹配']],
+  ['src/vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted.ts', ['无法定位欢迎页上游源码']],
   ['src/vs/workbench/browser/parts/statusbar/statusbarActions.ts', ['待删除的旧扩展详情类缺失：ManageExtensionAction', '待删除的旧扩展详情类缺失：ManageExtensionAction']],
   ['src/vs/workbench/contrib/extensions/browser/extensionsActions.ts', ['按 Extension ID 搜索的旧 Workbench 命令与固定上游不匹配', '按 Extension ID 搜索的旧 Workbench 命令与固定上游不匹配']],
   ['src/vs/workbench/contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.ts', ['Remote Tunnel 的旧扩展详情动作数量或结构不符', 'Remote Tunnel 的旧扩展详情动作数量或结构不符']],

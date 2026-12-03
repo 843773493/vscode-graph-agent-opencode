@@ -62,7 +62,7 @@ for (const mode of ['retry-pending', 'discard-pending', 'discard-conflict']) tes
   expect(write.path).toBe(`/api/v1/config/pending/${mode === 'retry-pending' ? 'retry' : 'discard'}`);
   if (mode !== 'retry-pending') expect(write.body).toEqual({ expected_active_revision: 4, expected_active_digest: 'active-old' });
   if (mode === 'discard-conflict') expect(result.notifications.at(-1)).toMatchObject({ kind: 'error',
-    message: expect.stringContaining('request_id=pending-conflict') });
+    message: expect.stringContaining('active CAS 已改变'), diagnostic: expect.stringContaining('request_id: pending-conflict') });
 });
 
 test('读取配置状态只展示原后端事实，不进行来源写入', async () => {

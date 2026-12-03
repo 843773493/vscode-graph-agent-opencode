@@ -194,6 +194,7 @@ export async function buildDeveloperToolsDirectory(options) {
       cpSync(path.join(projectRoot, source), path.join(directory, relative));
     }
     const manifest = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/developer-tools/plugin.jsonc"), "utf8"));
+    manifest.version = options.packageVersion ?? manifest.version;
     manifest.target = { os: target.os, architecture: target.architecture, system_baseline: target.system_baseline, node: target.node };
     writeFileSync(path.join(directory, "plugin.jsonc"), JSON.stringify(manifest, null, 2) + "\n");
     renameSync(directory, output);

@@ -9,7 +9,6 @@ import os
 import shutil
 import subprocess
 import sys
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -31,17 +30,16 @@ from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 
 
-@pytest.fixture(autouse=True)
-def localization_gateway_composition(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 本组现在验证实际执行，沿原测试 composition 绑定调用 ID 与响应屏障。
-    monkeypatch.setattr(metadata_support, 'start_gateway_process', partial(
-        metadata_support.start_gateway_process, asgi_app='tests.support.e2e_control.gateway_app:app',
-    ))
-
-
 @pytest.fixture
-def localization_execution_interaction(request: pytest.FixtureRequest) -> str:
-    model = 'e2e-stub-model'
+def localization_execution_interaction(
+    request: pytest.FixtureRequest,
+    metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
+) -> str:
+    _, _, workspace, _ = metadata_case
+    config = json.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    llm = config["settings"]["workspace"]["llm"]
+    primary = llm["model_plans"]["default"]["primary"]
+    model = llm["providers"][primary["provider_id"]]["models"][primary["model_id"]]["model"]
     cassette = build_cassette(
         asset_id='localization-running-execution', model=model,
         url=f'http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions',
@@ -65,6 +63,7 @@ def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
+@pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
 async def test_builtin_languages_reload_preserves_thread_drafts_and_dirty_file(
     request: pytest.FixtureRequest,
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
@@ -80,6 +79,7 @@ async def test_builtin_languages_reload_preserves_thread_drafts_and_dirty_file(
         "![blocked remote image](http://127.0.0.1:9/blocked.png)\n",
         encoding="utf-8",
     )
+    await metadata_support.metadata_data(client, "/api/gateway/workspaces")
     result_path = context.artifacts_dir / "localization.json"
     supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",

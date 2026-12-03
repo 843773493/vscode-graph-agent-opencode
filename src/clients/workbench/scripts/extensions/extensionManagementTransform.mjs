@@ -73,7 +73,7 @@ export function transformExtensionManagement(root, path, source, replaceOnce) {
   if (path === join(root, 'upstream/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts')) return pluginManagementContribution(root, path, source, replaceOnce);
   const extensionsViewlet = join(root, 'upstream/src/vs/workbench/contrib/extensions/browser/extensionsViewlet.ts');
   if (path === extensionsViewlet) {
-    let contents = `import { ServicePluginPackagesView } from ${JSON.stringify(join(root, 'src/extensions/servicePluginManagement.js'))};\n` + source;
+    let contents = `import { ServicePluginPackagesView } from ${JSON.stringify(join(root, 'src/extensions/packages/servicePluginManagement.js'))};\n` + source;
     contents = replaceMembers(path, contents, 'ExtensionsViewletViewsContribution', new Map([['registerViews', `
   private registerViews(): void {
     const viewDescriptors: IViewDescriptor[] = [{ id: 'boxteam.views.extensionPackages', name: localize2('workbench.plugins.servicePluginPackages', "Plugin Packages"),
@@ -382,7 +382,7 @@ registerAction2(class extends Action2 {
 });
 `;
   return pruneUnusedImportsAndConstants(path,
-    `import { installServicePluginPackage } from ${JSON.stringify(join(root, 'src/extensions/servicePluginManagement.js'))};\n`
+    `import { installServicePluginPackage } from ${JSON.stringify(join(root, 'src/extensions/packages/pluginInstallation.js'))};\n`
       + `import type { PluginTarget } from ${JSON.stringify(join(root, '../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js'))};\n` + contents);
 }
 

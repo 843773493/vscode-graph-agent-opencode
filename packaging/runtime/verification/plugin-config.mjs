@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parse } from "jsonc-parser";
 
-export async function setDeveloperPluginBinding(requestJson, { gatewayId, workspaceId, pluginId, enabled }) {
+export async function setDeveloperPluginBinding(requestJson, { gatewayId, workspaceId, pluginId, packageVersion, enabled }) {
   const headers = { "X-BoxTeam-Workspace-Id": workspaceId };
   const sourceKey = "workspace_root_mutable_override";
   const sourcePath = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/config/sources/${sourceKey}`;
@@ -17,7 +17,7 @@ export async function setDeveloperPluginBinding(requestJson, { gatewayId, worksp
     (entry) => entry.package_id !== packageId || entry.plugin_id !== pluginId,
   );
   if (enabled) {
-    runtime.entries.push({ package_id: packageId, package_version: "0.1.1", plugin_id: pluginId, enabled: true });
+    runtime.entries.push({ package_id: packageId, package_version: packageVersion, plugin_id: pluginId, enabled: true });
   }
   const { data } = await requestJson(sourcePath, {
     method: "PUT",

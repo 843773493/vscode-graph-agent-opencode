@@ -1,5 +1,8 @@
 {
   "contents": {
+    "vs/workbench/contrib/chat/common/model/chatSessionStore": {
+      "chatSessionStore.writeError": "无法序列化聊天会话。关闭窗口后这条会话会丢失。请报告此问题。\n\n{0}"
+    },
     "vs/workbench/services/editor/common/editorGroupFinder": {
       "editorSourceGroupClosed": "发起打开的编辑器组已关闭"
     },

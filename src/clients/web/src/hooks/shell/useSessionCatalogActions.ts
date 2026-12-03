@@ -1,6 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { browserUuid } from "../../utils/browserUuid";
 import { catalogOutboxParentCreation } from "../../state/session/sessionCatalogOutbox";
 import {
   DEFAULT_SESSION_TITLE,
@@ -119,7 +120,7 @@ export function useSessionCatalogActions({
     if (workspaceId !== activeGatewayWorkspaceId) await activateGatewayWorkspace(workspaceId);
     const identity = JSON.stringify([workspaceId, parentNodeId]);
     const attempt = creationAttempt.current?.identity === identity ? creationAttempt.current
-      : { identity, operationId: crypto.randomUUID() };
+      : { identity, operationId: browserUuid() };
     creationAttempt.current = attempt;
     try {
       await createSession(DEFAULT_SESSION_TITLE, workspaceId, parentNodeId, { operation_id: attempt.operationId });

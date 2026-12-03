@@ -148,12 +148,20 @@ class ConfigSourceLayersMixin:
     def _build_source_graph(
         self, *, source_documents=None, document_overrides=None, read_source=read_stable_config_file,
         runtime_override: dict[str, object] | None = None,
+        frozen_inline_uri: str | None = None,
     ) -> ConfigGraph:
         schema = self._load_schema()
         entry = (get_workspace_config_path(self._workspace_root) if self._workspace_root is not None
                  else self._get_workspace_local_config_path())
         known = self._source_locations()
         overrides = self._runtime_config_overrides if runtime_override is None else runtime_override
+        inline_path = self._inline_config_path.resolve()
+
+        def source_uri(path: Path) -> str:
+            if frozen_inline_uri is not None and path == inline_path:
+                return frozen_inline_uri
+            return self._source_uri_for_path(path)
+
         return ConfigGraph(
             domain="workspace", version=WORKSPACE_CONFIG_VERSION,
             owner_id=self._source_owner_workspace_id or (load_or_create_workspace_id(self._workspace_root)
@@ -163,10 +171,10 @@ class ConfigSourceLayersMixin:
                 "user:workspace_local": self._get_workspace_local_config_path()},
             settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": schema["$defs"]},
             options_schema={"$ref": "#/$defs/effectiveOptions", "$defs": schema["$defs"]},
-            source_uri=self._source_uri_for_path, source_key=lambda path: self._source_identity(path)[0],
+            source_uri=source_uri, source_key=lambda path: self._source_identity(path)[0],
             authorize_source=lambda path: ".boxteam" not in path.parts or self._workspace_root is not None
                 and path.is_relative_to(self._workspace_root),
-            registered_uris={self._source_uri_for_path(path): path for path in known},
+            registered_uris={source_uri(path): path for path in known},
             read_source=read_source, source_documents=source_documents, document_overrides=document_overrides,
             scope_settings_override={"workspace": {"ui": overrides}} if overrides else None,
             proxy_environment=capture_proxy_environment(),

@@ -58,7 +58,9 @@ try {
   await quick.locator('.monaco-list-row').filter({ hasText: sourceKey }).click();
   await settings;
   const categories = page.locator('.editor-group-container.active .settings-toc-container');
-  for (const title of ['产品日志与保留', 'Gateway 遥测', 'Gateway 运行统计']) await expect(categories).toContainText(title);
+  await categories.getByText('日志与遥测', { exact: true }).click();
+  const editor = page.locator('.editor-group-container.active .settings-editor');
+  for (const title of ['产品日志与保留', 'Gateway 遥测', 'Gateway 运行统计']) await expect(editor.getByText(title, { exact: true })).toBeVisible();
   const source = (await api(sourceUrl)).data;
   let jsonc = source.jsonc;
   for (const field of ['telemetry', 'statistics']) jsonc = applyEdits(jsonc, modify(jsonc, ['settings', 'gateway', field, 'runtime', 'enabled'], true,
@@ -136,7 +138,7 @@ try {
   assert.equal(result.initialization[2].data.data_directory, fixture.workspaceData);
   await details.getByRole('button', { name: '关闭工作区详情', exact: true }).first().click();
   await openDiagnostics(fixture.workspaceId);
-  await expect(control.getByRole('combobox', { name: '配置范围', exact: true })).toHaveValue('后端默认设置');
+  await expect(control.getByRole('combobox', { name: '配置范围', exact: true })).toHaveValue('工作区');
   const settingsTabs = await page.locator('.tabs-container .tab').count();
   await storage.locator('summary').click();
   await panel.getByRole('button', { name: '打开 Gateway 日志保留设置', exact: true }).click();
@@ -147,7 +149,7 @@ try {
   const sources = (await api('/api/gateway/config/sources')).data;
   const selectedSource = sources.sources.find(item => item.source_key === sourceKey);
   assert(selectedSource && sources.schema_uri);
-  await header.locator('summary').click();
+  await header.getByLabel('来源、保存与生效状态', { exact: true }).click();
   await header.getByRole('button', { name: '查看配置来源位置', exact: true }).click();
   await expect(quick).toContainText(selectedSource.uri ?? '原 owner 未提供');
   await expect(quick).toContainText(sources.schema_uri);

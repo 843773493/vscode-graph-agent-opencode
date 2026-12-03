@@ -29,20 +29,20 @@ import type { GatewaySkillSourcesMetadataDTO } from '../../../web/src/types/prot
 import { listWorkspaceResources, type ResourceAction, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
 import { resourceActionLabels, workspaceResourceName } from '../../../web/src/hooks/workspace/resourceActions.js';
 import { getMcpCatalog } from '../../../web/src/api/mcpConnections.js';
-import { gateway } from '../agentApi.js';
-import { ThreadPane, type ThreadEditorOptions } from '../threadPane.js';
-import type { ResourceOpenOptions } from '../resourceOpener.js';
-import { chooseSearchOwners } from '../search/quickAccessScope.js';
-import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccessInvocation.js';
+import { gateway } from '../workspace/agentApi.js';
+import { ThreadPane, type ThreadEditorOptions } from '../sessions/threadPane.js';
+import type { ResourceOpenOptions } from './resourceOpener.js';
+import { chooseSearchOwners } from '../search/quickAccess/quickAccessScope.js';
+import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccess/quickAccessInvocation.js';
 import type { SearchInvocationOptions } from '../search/target.js';
-import { ThreadInput } from '../threadInput.js';
-import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI, type ResourceReferenceOwner } from '../resourceActions.js';
-import type { ComposerResourceTarget } from '../composerActions.js';
-import { sourceDocumentUri } from '../sourceDocuments.js';
+import { ThreadInput } from '../sessions/threadInput.js';
+import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI, type ResourceReferenceOwner } from './resourceActions.js';
+import type { ComposerResourceTarget } from '../sessions/composerActions.js';
+import { sourceDocumentUri } from './sourceDocuments.js';
 import { resourceActionCommand, resourceFocusCommand } from './runtimeActions.js';
 import { openWorkspaceMcpServerCommand } from '../mcp/commands.js';
-import { ConfigurationSourceOwner } from '../settings/sourceOwner.js';
-import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/commands.js';
+import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
+import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/sources/commands.js';
 
 interface SourcePick extends IPickerQuickAccessItem { id: string; filterLabel?: string; resourceId?: string; resource?: URI; resourceOwner?: ResourceReferenceOwner }
 export interface ResourceAccessOptions extends SearchInvocationOptions { resourceThread?: SourceRun['thread']; resourceRecipient?: ComposerResourceTarget | null; resourceReferencesOnly?: boolean; resourceReferenceBack?: () => void }

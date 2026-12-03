@@ -60,7 +60,9 @@ export default async function () {
           config.configFileDependencies.push(...[
             join(root, 'scripts/build.mjs'),
             join(root, 'scripts/extensions.mjs'),
+            join(root, 'scripts/dependencies.mjs'),
             join(root, 'scripts/actionTitles.mjs'),
+            join(root, '../../../package.json'),
             ...['icon.png', 'favicon.png', 'icon.ico', 'icon.icns'].map(name => join(brandingRoot, name)),
             join(root, 'upstream/product.json'),
             join(root, '../shared/core/i18n/messages/en.json'),
@@ -173,10 +175,11 @@ export default async function () {
       ],
     },
     define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BOXTEAM_PRODUCT__: JSON.stringify(version.product) },
-    // 上游模块在同次 esbuild split build 中共享身份，React 继续由 Vite 预构建。
+    // 业务源码直接依赖的 CommonJS 包由 Vite 转为浏览器可用的 ESM。
     optimizeDeps: {
       include: [
         'react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client',
+        'oss-semver-7.5.2',
         ...webPackages,
       ],
       noDiscovery: true,

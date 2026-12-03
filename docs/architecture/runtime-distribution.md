@@ -108,9 +108,13 @@ ${BOXTEAM_HOME}/
 
 Windows 安装器从 64 位系统安装记录读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级先解包新资产，再让旧桌面通过 Restart Manager 正常保存退出，然后调用原安装的 Launcher 停止当前 Home 的后台。停止失败或文件仍被占用时保留旧程序；其它安装（含 npm）占用同一 Home 时明确拒绝代停，使用该安装的其它 Home 仍有进程占用时也拒绝替换。
 
-程序替换只处理固定程序资产，先改名备份到 `.boxteam-previous`，再从 `.boxteam-incoming` 安装；普通安装失败恢复旧资产，成功清除旧文件。断电等进程外中断留下的目录保留并明确报错，不猜测恢复方向。配置、密钥、会话及工作区数据不参与程序替换；`BOXTEAM_HOME` 位于 `runtime/` 或 `launcher/` 内时拒绝升级或卸载。持久化格式转换继续由各数据 owner 执行，安装器不增加数据迁移。
+程序替换只处理固定程序资产，先改名备份到 `.boxteam-previous`，再从 `.boxteam-incoming` 安装。跨版本升级按安装组件摘要复用仍在原目录的 Python 解释器和独立依赖、Node、Chromium 等组件。相同组件跳过解包，停旧后通过目录内重命名进入新版。无组件摘要的旧安装和同版本修复完整解包。安装包仍各自包含完整程序资产，可离线首次安装。
+
+普通安装失败将复用组件归还后恢复旧资产，成功清除旧文件。断电等进程外中断留下的目录保留并明确报错，不猜测恢复方向。配置、密钥、会话及工作区数据不参与程序替换；`BOXTEAM_HOME` 位于 `runtime/` 或 `launcher/` 内时拒绝升级或卸载。持久化格式转换继续由各数据 owner 执行，安装器不增加数据迁移。
 
 安装结束默认勾选“启动 BoxTeam”，通过交互桌面 Shell 启动，避免继承管理员身份；静默安装不自动启动。卸载也先正常关闭桌面并停止所属后台，只删除程序资产，保留 Home、工作区和安装目录中的其它文件。安装或卸载错误显示原因，并追加到 `%TEMP%\BoxTeam-install.log`。NSIS 事务的 Wine 测试使用明确的 OS API 替身；真实 Restart Manager、UAC 和后台停机仍需 Windows 产品验收。
+
+启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。没有这些记录或选择自定义安装位置时，使用同版或新版完整 EXE 维护。系统默认位置的用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交，失败时先确认新版退出，再恢复旧程序。若诊断显示存在未结清的事务，保留日志及备份目录并按维护入口核对原安装。
 
 ## 配置生命周期
 
@@ -181,34 +185,35 @@ installed 模式不启动 Vite，由 Gateway 同源托管静态 Web 资源。Ele
 | 执行环境 | 目标 | 构建方式 |
 | --- | --- | --- |
 | 入口支持的宿主 | 省略 `--platform` 或指定与宿主一致的目标 | 在当前机器原生构建 |
-| Linux | `--platform windows-x64` | 在当前 Linux 机器交叉构建 Windows x64 产物 |
 | Windows x64 | `--platform windows-x64` | 在当前 Windows 机器原生构建 |
-
-按此约定，Linux 上的 Windows 交叉构建由现有打包入口选择，无需额外参数，也无需连接 Windows 构建机。当前 Windows 原生构建入口可用，公开入口仍会拒绝跨平台目标，Linux 交叉构建 Windows 安装包尚待接通。
 
 | 命令 | 产物和验收 |
 | --- | --- |
 | `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256。Windows 还生成包含 Gateway、后端和桌面的完整安装器。Linux/macOS 桌面连接已有 Gateway。 |
-| `bun run package:runtime` | 本机 Linux x64／Windows x64 的 npm tarball 与独立 runtime 归档，并执行原安装、目录迁移和产品验收；Windows 另含便携 ZIP 与后台安装器。 |
+| `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 包、便携 ZIP 和后台完整 EXE。 |
+| `bun run release:components` | 从固定候选打包结果以显式 Ed25519 私钥签署组件版本清单。可按目标生成精确版本 npm 平台包，或原子切换 Windows 更新渠道。 |
 | `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中使用已经构建的 npm 与便携版归档，独立检查安装、目录迁移、Gateway、Browser 和 Debug。 |
 
 两个打包命令的 `--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
 
-Windows 安装和启动验收在隔离 Windows 环境执行，可直接使用原生构建或交叉构建生成的原产物。桌面验收从 `releases/` 取 `setup.exe`，核对 SHA-256，打开安装向导并经完成页启动 BoxTeam，确认工作台能打开默认工作区。后台验收独立读原归档，修复验收脚本后可直接重跑。验收会重建产物根下的 `verification/`，并使用本机的 8010 和 8014 端口。
+Windows 安装和启动验收在实际交互用户下执行。从 `releases/` 取完整 EXE，核对 SHA-256，并从真实桌面入口检查和安装下一固定候选。记录 Gateway、工作区、会话和组件传输。后台验收可独立读取原归档。发布签名前，各平台先完成对应原生验收。
 
 命令不自动执行 npm publish 或登记用户验收基线。公开脚本位于 `scripts/release/`，共用阶段编排位于 `scripts/release/internal/package-product.mjs`。平台实现位于 `packaging/`，其中 `packaging/runtime/windows/` 负责 Windows 后台便携包与原生启动器。共用 ZIP 实现在 `packaging/archives/`，桌面与后台共用的 NSIS 模板在 `packaging/installers/windows.nsi`。
 
 发行文件统一使用小写产品、平台、架构和版本，区分 `boxteam-desktop-windows-x64-<版本>-setup.exe`、`boxteam-runtime-windows-x64-<版本>-setup.exe` 与 `boxteam-runtime-windows-x64-<版本>.zip`。桌面归档同样使用 `boxteam-desktop-<平台>-<架构>-<版本>.tar.gz`；npm 包名和 runtime manifest 字段保持原契约。
 
-## Linux npm 分发
-
-首发平台为 Linux x86_64 GNU：
+## npm 组件分发
 
 ```text
 boxteam
-└── optional dependency: @boxteam/runtime-linux-x64
+├── @boxteam/runtime-linux-x64
+└── @boxteam/runtime-windows-x64
 ```
 
-平台包包含可重定位 Python 3.12、锁定 Python 依赖、BoxTeam 应用、生产 Node 依赖、Playwright Chromium、Web dist 和 manifest。构建过程不能复制仓库 `.venv`，且必须在与构建目录不同的路径完成 relocation smoke test。
+Linux x64 GNU 的 npm 平台包固定匹配版本的签名清单、公钥和组件源。普通 `npm install -g boxteam`、`npm update -g boxteam` 和 `npm install -g boxteam@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `boxteam start` 或 `boxteam restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `boxteam restart --no-open` 显式启用。使用 `boxteam doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。Windows x64 沿用 npm 后台运行时。macOS 两种架构保留本地组件化打包入口，公开发行等待对应原生验收。
 
-默认打包命令只生成和验证 npm tarball，不执行 `npm publish`。公开发布必须是独立、显式的 CI 操作。
+安装资源位于 `${BOXTEAM_HOME}/installations/`。卸载前先执行 `boxteam stop`，再执行 `boxteam installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代运行 `node/bin/node launcher/bin/boxteam.mjs stop`，然后通过同一入口执行 `installations clean`。旧 Linux 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
+
+签名发布使用可原子写入的静态文件根。Windows 打包通过 `--windows-channel-url`、`--windows-channel-name` 和 `--windows-channel-public-key` 嵌入渠道信任根。签名发布先写固定组件与清单，再公布依赖入口或渠道。稳定渠道只允许明确验收且无需转换持久数据的来源提交。隔离验收单独使用测试公钥、测试渠道和回环地址，通过 `--isolated-channel` 指定。公开 CI 发布由受控的 `boxteam-release` 环境显式触发，使用其静态存储和签名权限，先核对所有匹配平台包可用，再公布同版本的唯一 npm 主包。
+
+首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。发布这个版本时留空在线来源、序号和有效期，保留现有渠道。后续在线发布填写已验收来源，发布前先核对其持久化格式与目标版本兼容。

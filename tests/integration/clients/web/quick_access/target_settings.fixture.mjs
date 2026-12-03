@@ -2,9 +2,10 @@ import '../../../../harness/js/workbench-locale.ts';
 import { CommandsRegistry, ICommandService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
 import { INotificationService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/common/quickInput.js';
-import { defaultAgentSourceCommand } from '../../../../../src/clients/workbench/src/settings/commands.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
+import { defaultAgentSourceCommand } from '../../../../../src/clients/workbench/src/settings/sources/commands.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
+import { errorDiagnostic, errorSummary } from '../../../../../src/clients/web/src/utils/errorMessage.js';
 
 const ownerA = { gateway_id: 'gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workspace_id: '019a0000-0000-7000-8000-000000000001' };
 const ownerB = { gateway_id: ownerA.gateway_id, workspace_id: '019a0000-0000-7000-8000-000000000002' };
@@ -79,7 +80,7 @@ export async function targetSettingsContract(mode) {
     }
     if (service === IQuickInputService) return quick;
     if (service === INotificationService) return { info: message => notifications.push({ kind: 'info', message }),
-      error: message => notifications.push({ kind: 'error', message }) };
+      error: error => notifications.push({ kind: 'error', message: errorSummary(error), diagnostic: errorDiagnostic(error) }) };
     if (service === ICommandService) return { executeCommand: (id, ...args) => { commandCalls.push({ id, args }); } };
     throw new Error(`默认 Agent 命令请求额外宿主服务：${service}`);
   } };

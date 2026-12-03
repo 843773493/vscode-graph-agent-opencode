@@ -1,6 +1,6 @@
 import * as services from './query.fixture.ts';
-import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
+import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { Emitter, Event } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { CancellationTokenSource } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';

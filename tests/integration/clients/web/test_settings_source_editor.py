@@ -78,13 +78,14 @@ async def test_settings_source_editor_preserves_owner_and_draft(
                 "artifacts": str(context.artifacts_dir), "resultPath": str(result_path), "packagePath": str(package_path)}),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
+        command = ["node", "tests/integration/clients/web/settings_source_editor.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
-            run = await asyncio.to_thread(subprocess.run, ["bun", "tests/integration/clients/web/settings_source_editor.mjs"],
+            run = await asyncio.to_thread(subprocess.run, command,
                 cwd=Path.cwd(), env=environment | temporary, capture_output=True, text=True, timeout=210, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(run.stdout, encoding="utf-8")
         (context.artifacts_dir / "browser.stderr.raw").write_text(run.stderr, encoding="utf-8")
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"exit_code": run.returncode,
-            "command": ["bun", "tests/integration/clients/web/settings_source_editor.mjs"]}, indent=2) + "\n", encoding="utf-8")
+            "command": command}, indent=2) + "\n", encoding="utf-8")
         assert run.returncode == 0, f"真实设置来源 UI 失败：\n{run.stdout}\n{run.stderr}\n{result_path}"
         result = json.loads(result_path.read_text(encoding="utf-8"))
         assert result["phase"] == "complete" and not result["pageErrors"]

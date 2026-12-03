@@ -2,13 +2,11 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { parse as parseJsonc } from "jsonc-parser";
 import crossSpawn from "cross-spawn";
 import { extract as extractTar } from "tar";
 import { extractZipArchive } from "../archives/zip.mjs";
@@ -28,14 +26,13 @@ import {
   writeRuntimeSizeReport,
 } from "./runtime-release-assets.mjs";
 import { installWindowsPythonDependencies } from "./windows-python-dependencies.mjs";
+import { finalizePythonStaging } from "./python-staging.mjs";
 import {
   downloadPinnedWindowsPython,
   downloadPinnedWindowsNode,
 } from "./pinned-archive-download.mjs";
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
-import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
-import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
-import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
+import { stageBundledPlugins } from "./bundled-plugins.mjs";
 import {
   beginRuntimeBuild,
   publishRuntimeBuildResult,
@@ -85,21 +82,26 @@ function run(command, args, options = {}) {
 function precompilePythonBytecode(pythonExecutable, applicationRoot) {
   // 编译第三方依赖（site-packages）与应用源码的字节码缓存，随安装包分发，
   // 避免用户首次运行时现场编译导致冷启动超时（Windows 上可能超过 120 秒）。
+  // 串行编译固定模块处理顺序，避免 marshal 的引用编码随 worker 调度变化。
   const compileArguments = [
+    "-B",
     "-m",
     "compileall",
     "-q",
-    "-j",
-    "0",
     "-f",
+    // 发行的源码与字节码成对替换，去掉构建路径和时间戳，使跨版本的同一依赖可复用。
+    "--invalidation-mode",
+    "unchecked-hash",
+    "-s",
+    runtimePackageRoot,
   ];
   const sourceRoots = [
     path.join(runtimePackageRoot, "python", "Lib", "site-packages"),
     path.join(applicationRoot, "app"),
+    path.join(applicationRoot, "boxteam_plugin_sdk"),
   ];
   if (crossBuild) {
     // 目标 Python 无法在 Linux 上执行；主次版本相同时，主机 compileall 生成的字节码可由 Windows 运行时使用。
-    compileArguments.push("-s", runtimePackageRoot);
     run("uv", ["run", "python", ...compileArguments, ...sourceRoots]);
     return;
   }
@@ -209,10 +211,8 @@ async function installChromium(applicationRoot, chromiumRoot, nodeExecutable) {
   return packagedExecutable;
 }
 
-function writeRuntimeMetadata({ chromiumExecutable }) {
+function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
   const runtimeRoot = runtimePackageRoot;
-  const plugin = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/developer-tools/plugin.jsonc"), "utf8"));
-  const theme = parseJsonc(readFileSync(path.join(projectRoot, "resources/plugins/alpine-lake/plugin.jsonc"), "utf8"));
   const manifest = {
     schema_version: 1,
     distribution: "npm",
@@ -227,9 +227,7 @@ function writeRuntimeMetadata({ chromiumExecutable }) {
       workspace_schema: "application/configs/workspace_schema.jsonc",
     },
     skill_resources: "application/resources/skills",
-    bundled_plugins: [{ package_id: plugin.package_id, package_version: plugin.version,
-      archive: "application/resources/plugins/developer-tools.zip" },
-    { package_id: theme.package_id, package_version: theme.version, archive: "application/resources/plugins/alpine-lake.zip" }],
+    bundled_plugins: bundledPlugins,
     web_assets: "web",
     chromium_executable:
       path.relative(runtimeRoot, chromiumExecutable),
@@ -249,6 +247,7 @@ function writeRuntimeMetadata({ chromiumExecutable }) {
         python: PYTHON_RUNTIME_WINDOWS_X64,
         node_runtime: NODE_RUNTIME_WINDOWS_X64,
         node_dependencies: NODE_RUNTIME_DEPENDENCIES,
+        copyparty: "MIT（许可证随锁定 Python wheel 分发）",
         playwright: "Apache-2.0",
         chromium: "Chromium 项目随附许可文件，仅打包 manifest 指向的浏览器资源",
       },
@@ -341,9 +340,7 @@ async function main() {
       python: { version: PYTHON_RUNTIME_WINDOWS_X64.version, abi: "cp312" },
     },
   };
-  await packDeveloperTools({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/developer-tools.zip") });
-  await packMcpStdio({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/mcp-stdio.zip") });
-  await packAlpineLake({ projectRoot, output: path.join(applicationRoot, "resources/plugins/alpine-lake.zip") });
+  const bundledPlugins = await stageBundledPlugins(applicationRoot, pluginBuild);
 
   run("bun", ["run", "build"], {
     cwd: path.join(projectRoot, "src", "clients", "workbench"),
@@ -358,7 +355,8 @@ async function main() {
     path.join(runtimePackageRoot, "chromium"),
     nodeExecutable,
   );
-  writeRuntimeMetadata({ chromiumExecutable });
+  writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
+  finalizePythonStaging(path.join(runtimePackageRoot, "python"), "windows-x64");
   stageRuntimeAndLauncherPackages({
     projectRoot, platform: "windows-x64", runtimePackageRoot, launcherPackageRoot,
   });

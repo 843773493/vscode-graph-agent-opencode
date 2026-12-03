@@ -12,7 +12,7 @@ import {
   McpServerInstallState,
 } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { WorkspaceMcpCatalog, pendingMcpOperation } from './catalog.js';
-import { pluginStateLabel } from '../extensions/pluginScope.js';
+import { pluginStateLabel } from '../extensions/packages/pluginScope.js';
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { errorDiagnostic, errorSummary } from '../../../web/src/utils/errorMessage.js';
 

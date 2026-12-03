@@ -1688,7 +1688,7 @@ async def test_callback_ui_and_real_start_flow_through_original_attempt(stream_w
     assert "activity_timing" not in event.args[1]  # 计时只在交付时派生，不写入日志。
 
 
-def test_activity_timing_is_derived_at_public_boundary_not_persisted(monkeypatch):
+def test_activity_timing_uses_event_time_and_stays_stable_on_replay(monkeypatch):
     from datetime import UTC, datetime
 
     from app.protocol.codecs import message_stream as codec
@@ -1698,9 +1698,11 @@ def test_activity_timing_is_derived_at_public_boundary_not_persisted(monkeypatch
         TurnResponseSourceDTO,
     )
     class ObservationTime(datetime):
+        observed = 6
+
         @classmethod
         def now(cls, tz=None):
-            return cls(2026, 11, 26, 0, 0, 5, tzinfo=UTC)
+            return cls(2026, 11, 26, 0, 0, cls.observed, tzinfo=UTC)
     monkeypatch.setattr(codec, "datetime", ObservationTime)
     start = "2026-11-26T00:00:00+00:00"
     end = "2026-11-26T00:00:05+00:00"
@@ -1712,6 +1714,19 @@ def test_activity_timing_is_derived_at_public_boundary_not_persisted(monkeypatch
     wire = message_stream_to_json(message_stream_to_proto(event))
     assert wire["payload"]["activity_timing"] == {"elapsed_ms": 5000}
     assert "activity_timing" not in event["payload"]
+    block = {**event, "type":"block.started", "payload":{"block_id":"block", "carrier_type":"thinking"}}
+    block_wire = message_stream_to_json(message_stream_to_proto(block))
+    assert block_wire["payload"]["activity_timing"] == {"elapsed_ms": 0}
+    ObservationTime.observed = 30
+    assert message_stream_to_json(message_stream_to_proto(event)) == wire
+    assert message_stream_to_json(message_stream_to_proto(block)) == block_wire
+    snapshot = {**event, "type":"stream.snapshot", "payload":{"blocks":[
+        {**block["payload"], "status":"completed", "started_at":start, "completed_at":start},
+        {**block["payload"], "block_id":"running", "status":"running", "started_at":start},
+    ]}}
+    completed, running = message_stream_to_json(message_stream_to_proto(snapshot))["payload"]["blocks"]
+    assert completed["activity_timing"] == {"elapsed_ms": 0}
+    assert "activity_timing" not in running
     event["payload"]["started_at"] = end
     assert message_stream_to_json(message_stream_to_proto(event))["payload"]["activity_timing"] == {"elapsed_ms": 0}
     part = TurnResponseItemDTO(id="draft", kind="tool_call", projection="streaming",

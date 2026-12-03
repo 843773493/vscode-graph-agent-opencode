@@ -74,7 +74,7 @@ async function exercise(name, callback, prepare) {
 for (const locale of ['zh-cn', 'en']) test(`${locale} bootstrap在业务首次求值前设置资源与HTML语言，仅加载当前全文`, async () => {
   await exercise(locale, async (page, requests) => {
     await page.waitForFunction(() => globalThis.bootstrapContract);
-    expect(await page.evaluate(() => globalThis.bootstrapContract)).toEqual({ locale, htmlLang: locale === 'en' ? 'en' : 'zh-CN',
+    expect(await page.evaluate(() => globalThis.bootstrapContract)).toEqual({ locale, htmlLang: locale === 'en' ? 'en' : 'zh-Hans',
       productText: locale === 'en' ? 'Install Plugin Package' : '安装插件包', nlsLanguage: locale, nlsPrepared: true });
     expect(await page.evaluate(() => navigator.language)).toBe('en-US');
     expect(requests).toContain(localeChunks[locale]);
@@ -135,7 +135,8 @@ for (const stage of ['catalog', 'nls']) test(`${stage}加载失败明确阻止�
     await page.waitForFunction(() => document.getElementById('startup-status')?.textContent === 'Unable to load English resources');
     expect(failed).toBe(true);
     expect(await page.evaluate(() => globalThis.bootstrapContract)).toBeUndefined();
-    await page.getByRole('button').click();
+    const recovery = stage === 'catalog' ? 'Retry' : 'Clear display language preference and use Simplified Chinese';
+    await page.getByRole('button', { name: recovery, exact: true }).click();
     await page.waitForFunction(locale => globalThis.bootstrapContract?.locale === locale, stage === 'nls' ? 'zh-cn' : 'en');
   }, async (context, page) => {
     await context.addInitScript(() => { if (!sessionStorage.getItem('prepared')) { sessionStorage.setItem('prepared', '1'); localStorage.setItem('vscode.nls.locale', 'en'); } });

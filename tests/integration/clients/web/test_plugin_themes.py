@@ -124,7 +124,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                 assert unauthenticated.get(image_path).status_code == 403
         chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
         assert chromium, "主题产品验收需要 Chromium"
-        driver = ["bun", "tests/integration/clients/web/plugin_themes.mjs"]
+        driver = ["node", "tests/integration/clients/web/plugin_themes.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
             result = await asyncio.to_thread(subprocess.run, driver, cwd=Path.cwd(), check=False,
                 capture_output=True, text=True, timeout=240, env={**os.environ, **temporary, **replay.environment,

@@ -19,7 +19,7 @@ export { ConfigurationScope, Extensions } from '${upstream}platform/configuratio
 export { WorkbenchState } from '${upstream}platform/workspace/common/workspace.js';
 export { UriIdentityService } from '${upstream}platform/uriIdentity/common/uriIdentityService.js';
 export { Event } from '${upstream}base/common/event.js';
-export { workspaceFileUri } from './src/clients/workbench/src/workspaceFiles.js';
+export { workspaceFileUri } from './src/clients/workbench/src/workspace/workspaceFiles.js';
 export { FileService } from '${upstream}platform/files/common/fileService.js';
 export { InMemoryFileSystemProvider } from '${upstream}platform/files/common/inMemoryFilesystemProvider.js';
 export { NullLogService } from '${upstream}platform/log/common/log.js';

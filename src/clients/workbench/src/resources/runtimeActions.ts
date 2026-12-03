@@ -11,12 +11,12 @@ import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { controlWorkspaceResource, getWorkspaceResource, listWorkspaceResources, type ResourceAction, type ResourceThreadRef, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceActionLabels, resourceActionMessageKeys, settleWorkspaceResourceOperation, workspaceResourceName, type WorkspaceResourceActionSource } from '../../../web/src/hooks/workspace/resourceActions.js';
-import { gateway } from '../agentApi.js';
+import { gateway } from '../workspace/agentApi.js';
 import { captureSearchOwner, type SearchInvocationOptions } from '../search/target.js';
-import type { ResourcePick } from '../search/quickAccessPicks.js';
-import { ThreadInput } from '../threadInput.js';
-import { workspaceContext } from '../workspaceContext.js';
-import type { WorkspacePanel } from '../workspacePanel.js';
+import type { ResourcePick } from '../search/quickAccess/quickAccessPicks.js';
+import { ThreadInput } from '../sessions/threadInput.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import type { WorkspacePanel } from '../panels/workspacePanel.js';
 
 export const resourceActionCommand = (action: ResourceAction) => `boxteam.resource.${action}`;
 export const resourceFocusCommand = 'boxteam.resource.focus';

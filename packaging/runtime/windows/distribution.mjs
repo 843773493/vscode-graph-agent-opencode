@@ -2,11 +2,12 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import path from "node:path";
 import { BOXTEAM_VERSION } from "../versions.mjs";
 import { createZipArchive } from "../../archives/zip.mjs";
+import { compileWindowsInstaller } from "../../installers/windows-package.mjs";
 
 export async function buildWindowsDistribution(options) {
   const { standaloneArchive, packageRoot, packageStageRoot } = await stageStandalonePackage(options);
   try {
-    const installerArchive = buildWindowsInstaller({ ...options, packageRoot });
+    const installerArchive = await buildWindowsInstaller({ ...options, packageRoot });
     return { standaloneArchive, installerArchive };
   } finally {
     rmSync(packageStageRoot, { recursive: true, force: true });
@@ -82,6 +83,9 @@ async function stageStandalonePackage({ projectRoot, runtimePackageRoot, launche
     delete launcherManifest.optionalDependencies;
     writeFileSync(launcherManifestPath, `${JSON.stringify(launcherManifest, null, 2)}\n`);
     run("bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"], { cwd: launcherRoot });
+    // Windows 从原生扩展所在目录查找其 MSVC 依赖，沿用固定 Python 发行包内的 x64 DLL。
+    cpSync(path.join(runtimeRoot, "python", "vcruntime140.dll"),
+      path.join(launcherRoot, "node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"));
     const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run });
     cpSync(windowsLauncher, path.join(packageRoot, "BoxTeam.exe"));
     cpSync(windowsLauncher, path.join(packageRoot, "BoxTeamDoctor.exe"));
@@ -125,7 +129,7 @@ function buildWindowsLauncher({ projectRoot, stageRoot, run }) {
     iconResource,
     "-o",
     launcherOutput,
-    "-lole32", "-loleaut32", "-luuid",
+    "-lole32", "-loleaut32", "-luuid", "-lshell32", "-ladvapi32",
   ], { env: compilerEnvironment });
   if (!existsSync(launcherOutput)) {
     throw new Error(`Windows 原生启动器未生成: ${launcherOutput}`);
@@ -133,27 +137,13 @@ function buildWindowsLauncher({ projectRoot, stageRoot, run }) {
   return launcherOutput;
 }
 
-function buildWindowsInstaller({ projectRoot, installerRoot, packageRoot, run }) {
+async function buildWindowsInstaller({ projectRoot, installerRoot, packageRoot }) {
   const standaloneDirectoryName = `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`;
   const installerArchive = path.join(
     installerRoot,
     `${standaloneDirectoryName}-setup.exe`,
   );
-  const nsisCommand = process.env.BOXTEAM_NSIS_BIN ?? "makensis";
-  const nsisEnvironment = process.env.BOXTEAM_NSIS_ROOT
-    ? { ...process.env, NSISDIR: process.env.BOXTEAM_NSIS_ROOT }
-    : process.env;
   mkdirSync(installerRoot, { recursive: true });
-  run(nsisCommand, [
-    `-DVERSION=${BOXTEAM_VERSION}`,
-    `-DINPUTDIR=${packageRoot}`,
-    `-DOUTPUT=${installerArchive}`,
-    path.join(projectRoot, "packaging", "installers", "windows.nsi"),
-  ], {
-    env: nsisEnvironment,
-  });
-  if (!existsSync(installerArchive)) {
-    throw new Error(`Windows 安装器未生成: ${installerArchive}`);
-  }
+  await compileWindowsInstaller({ projectRoot, packageRoot, version: BOXTEAM_VERSION, output: installerArchive });
   return installerArchive;
 }

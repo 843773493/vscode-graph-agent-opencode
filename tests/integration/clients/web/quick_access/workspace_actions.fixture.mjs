@@ -7,10 +7,10 @@ import { ICommandService } from '../../../../../src/clients/workbench/upstream/s
 import { IQuickInputService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IEditorService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/services/views/common/viewsService.js';
-import { WorkspaceControlQuickAccess } from '../../../../../src/clients/workbench/src/search/workspaceQuickAccess.js';
+import { WorkspaceControlQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/workspaceQuickAccess.js';
 import { workspaceActionCommands } from '../../../../../src/clients/workbench/src/search/workspaceActions.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
-import { ThreadInput } from '../../../../../src/clients/workbench/src/threadInput.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
+import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/threadInput.js';
 import { gatewayWorkspaceKey } from '../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';

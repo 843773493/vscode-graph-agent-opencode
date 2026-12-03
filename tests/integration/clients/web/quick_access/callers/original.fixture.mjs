@@ -1,7 +1,7 @@
 import '../../../../../harness/js/workbench-locale.ts';
 import * as q from '../query.fixture.ts';
 import { PickerHost } from './picker.fixture.mjs';
-import { WorkspaceQuickAccess } from '../../../../../../src/clients/workbench/src/search/quickAccess.js';
+import { WorkspaceQuickAccess } from '../../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
 import { EmptyFileEditorSearch } from '../../../../../../src/clients/workbench/upstream/src/vs/sessions/contrib/editor/browser/emptyFileEditorSearch.js';
 import { AttachContextAction } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/chat/browser/actions/chatContextActions.js';
 import { QuickAccessController } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/browser/quickAccess.js';

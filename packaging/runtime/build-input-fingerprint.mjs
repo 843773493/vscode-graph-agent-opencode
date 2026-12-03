@@ -91,7 +91,7 @@ export function computeBuildInputFingerprint({
   projectRoot = process.cwd(),
   targetPlatform,
 } = {}) {
-  if (!new Set(["linux-x64", "windows-x64"]).has(targetPlatform)) {
+  if (!["linux-x64", "windows-x64", "macos-arm64", "macos-x64"].includes(targetPlatform)) {
     throw new Error(`不支持的打包目标: ${String(targetPlatform)}`);
   }
 
@@ -99,7 +99,7 @@ export function computeBuildInputFingerprint({
   const inputPaths = [];
   for (const inputPath of [
     ...FIXED_BUILD_INPUTS,
-    `packages/runtime-${targetPlatform}/package.json`,
+    ...(targetPlatform.startsWith("macos-") ? [] : [`packages/runtime-${targetPlatform}/package.json`]),
     "scripts/release/package-runtime.mjs",
     "scripts/release/internal/package-product.mjs",
     "scripts/release/source-policy.mjs",

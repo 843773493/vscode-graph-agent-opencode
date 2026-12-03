@@ -17,8 +17,8 @@ import { QueryBuilder, type ITextQueryBuilderOptions } from '../../upstream/src/
 import type { IPatternInfo, ITextQuery } from '../../upstream/src/vs/workbench/services/search/common/search.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { gateway } from '../agentApi.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { gateway } from '../workspace/agentApi.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import { parseSearchEditorScope, searchEditorScopeKey, type SearchEditorScope } from './editorScope.js';
 import { SearchWorkspaceContext, type SearchScope } from './scope.js';
 import { captureSearchOwner, loadSearchScope } from './target.js';

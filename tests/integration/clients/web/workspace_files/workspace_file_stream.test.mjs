@@ -17,8 +17,8 @@ export { FileService } from './src/clients/workbench/upstream/src/vs/platform/fi
 export { NullLogService } from './src/clients/workbench/upstream/src/vs/platform/log/common/log.js';
 export { UriIdentityService } from './src/clients/workbench/upstream/src/vs/platform/uriIdentity/common/uriIdentityService.js';
 export { CancellationTokenSource } from './src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
-export { installBackendFiles,workspaceFileUri } from './src/clients/workbench/src/workspaceFiles.js';
-export { workspaceContext } from './src/clients/workbench/src/workspaceContext.js';
+export { installBackendFiles,workspaceFileUri } from './src/clients/workbench/src/workspace/workspaceFiles.js';
+export { workspaceContext } from './src/clients/workbench/src/workspace/workspaceContext.js';
 export { invalidateGatewayToken } from './src/clients/web/src/api/http.js';`;
   await build({stdin:{contents:fixture,loader:'ts',resolveDir:process.cwd()},outfile:join(artifacts,'provider.fixture.mjs'),bundle:true,format:'esm',platform:'browser',target:'es2024',
    plugins:[buildSourcePlugin(root,sourceTransform(root,{commit:pinnedUpstreamCommit},[]))],tsconfig:join(root,'tsconfig.jsonc'),logLevel:'silent'});

@@ -10,7 +10,7 @@ import { definitionObject, definitionValue, localProfilePath } from '../../../..
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/settings_model_nodes.test.mjs').prepare();
-const paths = ['src/clients/workbench/src/settings/entities.tsx', 'src/clients/workbench/src/settings/editor.ts'];
+const paths = ['src/clients/workbench/src/settings/models/entities.tsx', 'src/clients/workbench/src/settings/sources/editor.ts'];
 const sources = await Promise.all(paths.map(path => readFile(path, 'utf8')));
 const printer = ts.createPrinter();
 const methods = (index, name, names) => {
@@ -25,7 +25,7 @@ const methods = (index, name, names) => {
 const compile = source => ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 let uuid = 0;
 const Editor = new Function('definitionObject', 'definitionValue', 'localProfilePath', 'generateUuid', 't', compile(`class Editor {
-${methods(0, 'ConfigurationEntityView', ['nodeKey', 'rememberNode', 'nodeReady', 'prepareNodes', 'prepareNode', 'editNode', 'editNodeFields', 'commitConnection', 'createModelNode', 'copyNode', 'copyProvider'])}
+${methods(0, 'ConfigurationEntityView', ['nodeKey', 'rememberNode', 'nodeReady', 'inspectOptions', 'prepareNodes', 'prepareNode', 'editNode', 'editNodeFields', 'commitConnection', 'createModelNode', 'copyNode', 'copyProvider'])}
 }
 `) + '\nreturn Editor;')(definitionObject, definitionValue, localProfilePath, () => `uuid-${++uuid}`, t);
 const Source = new Function('parseTree', 'applyEdits', 'setProperty', 't', compile(`class Source {
@@ -120,7 +120,7 @@ test('父边可连续编辑，独立streaming写入同一Model节点', async () 
   state.editor.editNode(state.selector, ['model_options', 'api_mode', 'streaming'], false);
   expect(state.value.profiles.original.extends).toBe('user:workspace#/profiles/base');
   expect(state.value.profiles.original.settings.model_options.api_mode.streaming).toBe(false);
-  expect(state.selections).toHaveLength(1);
+  expect(state.selections).toEqual([state.selector, state.selector, state.selector]);
 });
 
 test.each([undefined, 'main'])('目录自动获取只跟随Provider连接编辑，参数和Model覆盖不触发：%s', async modelId => {
@@ -158,7 +158,7 @@ test('新Model有独立稳定profile并显式继承Provider上下文，不复制
 
 test('未填完整连接的新Provider增加Model后仍可同步补端点，不依赖失败预检解锁', () => {
   const state = fixture();
-  state.editor.rememberNode({ provider_id: 'service' }, ['profiles', 'original'], {});
+  state.editor.rememberNode({ provider_id: 'service' }, { path: ['profiles', 'original'], resolved: {} });
   state.source.inspectOptions = async () => { throw new Error('Provider尚未填完连接'); };
   state.editor.createModelNode('service', 'new-model', { model: 'new-upstream' });
   expect(state.editor.nodeReady({ provider_id: 'service' })).toBe(true);

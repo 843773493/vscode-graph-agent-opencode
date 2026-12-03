@@ -8,7 +8,7 @@ import type { FuzzyScore } from '../../upstream/src/vs/base/common/filters.js';
 import type { IEditorPane } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IOutlineService, type IOutline, type IOutlineCreator, type IOutlineListConfig, type OutlineChangeEvent, type OutlineTarget } from '../../upstream/src/vs/workbench/services/outline/browser/outline.js';
 import { loadSessionHistory } from '../../../web/src/api/session/sessionTurnHistory.js';
-import { ThreadPane } from '../threadPane.js';
+import { ThreadPane } from '../sessions/threadPane.js';
 
 interface ThreadOutlineEntry {
   readonly turnId?: string;

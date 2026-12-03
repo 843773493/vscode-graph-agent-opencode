@@ -1,13 +1,16 @@
 import { packager } from '@electron/packager';
-import { access, readFile, writeFile, mkdir, rm, cp, mkdtemp } from 'node:fs/promises';
+import { access, readFile, writeFile, mkdir, rm, cp, mkdtemp, stat, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join, basename, parse, sep } from 'node:path';
 import { create as createTar } from 'tar';
 import { parseArgs } from 'node:util';
-import { spawnSync } from 'node:child_process';
 import { extractZipArchive } from '../archives/zip.mjs';
+import { compileWindowsInstaller } from '../installers/windows-package.mjs';
+import { buildComponentRelease } from '../runtime/component-release.mjs';
+import { windowsExecutorObject } from '../../packages/launcher/src/configuration/component-manifest.mjs';
+import { build } from 'esbuild';
 
 const { values } = parseArgs({ options: { 'project-root': { type: 'string' }, 'output-root': { type: 'string' } } });
 const projectRoot = resolve(values['project-root'] || process.env.BOXTEAM_PROJECT_ROOT || process.cwd());
@@ -46,6 +49,7 @@ async function writeChecksum(file) {
   return sha256;
 }
 const installers = [];
+let componentRelease;
 for (const bundle of bundles) {
   const archive = join(output, 'releases', `boxteam-desktop-${targetPlatform}-${process.arch}-${product.version}.tar.gz`);
   await createTar({ gzip: true, file: archive, cwd: resolve(bundle, '..'), strict: true }, [basename(bundle)]);
@@ -66,18 +70,41 @@ for (const bundle of bundles) {
       const runtimeManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
       runtimeManifest.desktop_executable = 'desktop/boxteam.exe';
       await writeFile(manifestPath, JSON.stringify(runtimeManifest, null, 2) + '\n');
-      const result = spawnSync(process.env.BOXTEAM_NSIS_BIN ?? 'makensis', [
-        `-DVERSION=${product.version}`, `-DINPUTDIR=${packageRoot}`, `-DOUTPUT=${installer}`,
-        join(projectRoot, 'packaging/installers/windows.nsi'),
-      ], { stdio: 'inherit', windowsHide: true, env: process.env });
-      if (result.error) throw result.error;
-      if (result.status !== 0 || result.signal) throw new Error(`Electron 安装器构建失败：exit=${result.status}, signal=${result.signal}`);
+      const trust = process.env.BOXTEAM_WINDOWS_UPDATE_TRUST;
+      if (trust) await writeFile(join(packageRoot, 'runtime/.boxteam-update-trust.json'), trust + '\n');
+      const commit = process.env.BOXTEAM_RELEASE_COMMIT;
+      if (commit) {
+        const componentOutput = join(output, 'component-release');
+        await build({ absWorkingDir: projectRoot, entryPoints: ['packaging/installers/windows-apply-update.mjs'],
+          outfile: join(packageRoot, 'launcher/windows-apply-update.mjs'),
+          bundle: true, platform: 'node', format: 'esm', target: 'node22',
+          banner: { js: "import { createRequire as createNativeRequire } from 'node:module'; const require = createNativeRequire(import.meta.url);" } });
+        const components = await buildComponentRelease({
+          root: packageRoot, output: componentOutput, target: 'windows-x64', version: product.version, commit,
+        });
+        componentRelease = join(componentOutput, 'manifest.unsigned.json');
+        await compileWindowsInstaller({ projectRoot, packageRoot, version: product.version, output: installer, release: components });
+        const transaction = join(componentOutput, 'install-online.exe');
+        await compileWindowsInstaller({
+          projectRoot, packageRoot, version: product.version, output: transaction, release: components, online: true,
+        });
+        const archiveSha = await writeChecksum(transaction);
+        const archive = windowsExecutorObject(archiveSha);
+        const { size } = await stat(transaction);
+        await mkdir(join(componentOutput, 'executors'), { recursive: true });
+        await rename(transaction, join(componentOutput, archive));
+        await rm(transaction + '.sha256');
+        components.executor = { id: 'windows-executor', archive, archive_sha256: archiveSha, archive_bytes: size };
+        await writeFile(componentRelease, JSON.stringify(components, null, 2) + '\n');
+      } else {
+        await compileWindowsInstaller({ projectRoot, packageRoot, version: product.version, output: installer });
+      }
       installers.push({ installer, sha256: await writeChecksum(installer) });
     } finally { await rm(stage, { recursive: true, force: true }); }
   }
 }
 const manifest = { ...JSON.parse(await readFile(join(appRoot, 'build.json'), 'utf8')),
   electronVersion, platform: process.platform, arch: process.arch, archives,
-  ...(installers.length ? { installers } : {}) };
+  ...(installers.length ? { installers } : {}), ...(componentRelease ? { componentRelease } : {}) };
 await writeFile(join(output, 'release.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log(JSON.stringify(manifest, null, 2));

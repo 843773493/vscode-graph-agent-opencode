@@ -67,7 +67,7 @@ await import(${JSON.stringify(new URL(`../package-${product}.mjs`, import.meta.u
 }
 
 for (const [product, platform, stages] of [
-  ["runtime", "linux", ["runtime/build-linux-x64.mjs", "runtime/verification/verify-linux-x64.mjs"]],
+  ["runtime", "linux", ["runtime/build-posix.mjs", "runtime/verification/verify-posix.mjs"]],
   ["runtime", "win32", ["runtime/build-windows-x64.mjs", "runtime/verification/verify-windows-x64.mjs"]],
   ["desktop", "win32", ["runtime/build-windows-x64.mjs", "electron/build.mjs", "electron/package.mjs"]],
   ["desktop", "linux", ["electron/build.mjs", "electron/package.mjs"]],

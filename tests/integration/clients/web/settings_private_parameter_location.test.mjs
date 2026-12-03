@@ -12,10 +12,10 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 const localizedFunction = (...parts) => new Function('t', ...parts).bind(undefined, t);
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/settings_private_parameter_location.test.mjs').prepare();
-const path = 'src/clients/workbench/src/settings/pluginConfiguration.ts';
+const path = 'src/clients/workbench/src/settings/sources/pluginConfiguration.ts';
 const source = await readFile(path, 'utf8');
 const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
-const ownerPath = 'src/clients/workbench/src/settings/sourceOwner.ts';
+const ownerPath = 'src/clients/workbench/src/settings/sources/sourceOwner.ts';
 const ownerSource = await readFile(ownerPath, 'utf8');
 const ownerParsed = ts.createSourceFile(ownerPath, ownerSource, ts.ScriptTarget.Latest, true);
 const sourceDocumentPathNode = ownerParsed.statements.find(item => item.name?.text === 'sourceDocumentPath');

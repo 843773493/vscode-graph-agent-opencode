@@ -15,7 +15,7 @@ const localeMessages = Object.fromEntries(await Promise.all(['en', 'zh-cn'].map(
   locale, JSON.parse(await readFile(`src/clients/shared/core/i18n/messages/${locale}.json`, 'utf8')),
 ])));
 const files = [testFile, ...[
-  'src/extensions/pluginCommandRegistry.ts', 'scripts/pluginCommandTransform.mjs', 'scripts/sourceTransform.mjs',
+  'src/extensions/pluginCommandRegistry.ts', 'scripts/plugins/pluginCommandTransform.mjs', 'scripts/sourceTransform.mjs',
   'upstream/src/vs/platform/actions/common/actions.ts', 'upstream/src/vs/platform/action/common/action.ts',
   'upstream/src/vs/platform/commands/common/commands.ts', 'upstream/src/vs/platform/contextkey/common/contextkey.ts',
   'upstream/src/vs/platform/keybinding/common/keybindingsRegistry.ts', 'upstream/src/vs/platform/keybinding/common/keybindingResolver.ts',

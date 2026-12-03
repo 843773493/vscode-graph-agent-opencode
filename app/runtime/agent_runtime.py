@@ -34,6 +34,9 @@ from app.services.infrastructure.resource_platform.sources.resource_navigation i
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
+from app.services.infrastructure.workspace_files.sending import (
+    WorkspaceServerFileSender,
+)
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
@@ -175,6 +178,8 @@ class AgentRuntimeDependencyProvider(Protocol):
     def get_resource_navigation(self) -> ResourceNavigation: ...
 
     def get_text_mutations(self) -> WorkspaceTextMutationOwner: ...
+
+    def get_file_sender(self) -> WorkspaceServerFileSender: ...
 
     def get_terminal_resource_owner(self) -> TerminalResourceOwner: ...
 
@@ -330,6 +335,7 @@ def assemble_agent(
         include_team_tools=include_team_tools,
         resource_navigation=resource_navigation,
         text_mutations=text_mutations,
+        file_sender=dependency_provider.get_file_sender(),
         interrupt_on={tool_name: True for tool_name in direct_confirmation_tool_names},
         custom_tool_confirmation_names=custom_tool_confirmation_names,
         config_service=config_service,

@@ -3,6 +3,7 @@ import { agentSharedGroups, settingsCategories, settingsCategory, settingsGroupL
 import { requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
 import { errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
+import { comparePluginVersionsNewestFirst } from '../../../../src/clients/workbench/src/extensions/packages/pluginInventory.js';
 import { afterAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -92,7 +93,7 @@ const settingsHeaderRequests = [], settingsHeaderDirectory = {
 };
 const settingsHeaderSurfaces = [], settingsHeaderCommands = [];
 let headerLifetimes = 0;
-const { configSourceEditorUri } = evaluate(await source('src/settings/sourceEditor.ts', true),
+const { configSourceEditorUri } = evaluate(await source('src/settings/sources/sourceEditor.ts', true),
   ['configSourceScheme', 'configSourceEditorUri'], { URI });
 const modelParsed = await source('workbench/services/preferences/common/preferencesModels.ts');
 const { nullRange } = evaluate(modelParsed, ['nullRange'], {});
@@ -100,13 +101,13 @@ const modelEnvironment = { EditorModel, SettingMatchType: {}, Emitter, Event, Di
   IConfigurationService, Extensions: { Configuration: 'configuration' }, Registry };
 const { Settings2EditorModel, DefaultSettings } = evaluate(modelParsed,
   ['AbstractSettingsModel', 'Settings2EditorModel', 'DefaultSettings'], modelEnvironment);
-const { sourceDocumentPath, settingsSourceScope, sourceFanoutStatus } = evaluate(await source('src/settings/sourceOwner.ts', true), ['sourceDocumentPath', 'settingsSourceScope', 'sourceFanoutStatus'], {});
+const { sourceDocumentPath, settingsSourceScope, sourceFanoutStatus } = evaluate(await source('src/settings/sources/sourceOwner.ts', true), ['sourceDocumentPath', 'settingsSourceScope', 'sourceFanoutStatus'], {});
 const { settingsEditorIdentity, settingsHistoryLocation, parseSettingsLocation, SourceSettings } =
-  evaluate(await source('src/settings/editor.ts', true),
+  evaluate(await source('src/settings/sources/editor.ts', true),
     ['object', 'at', 'settingsEditorIdentity', 'settingsHistoryLocation', 'parseSettingsLocation', 'SourceDefaults', 'SourceSettings'], {
       Disposable, Emitter, URI, settingsGroupLabel, ConfigurationScope, ConfigurationTarget: { USER_LOCAL: 3, USER_REMOTE: 4, DEFAULT: 7 }, IConfigurationService,
       DefaultSettings, Settings2EditorModel, nullRange, parse, parseTree, findNodeAtLocation, setProperty, applyEdits, configSourceEditorUri,
-      sourceDocumentPath,
+      sourceDocumentPath, comparePluginVersionsNewestFirst,
       configSourceFiles: files => files.getProvider(),
     });
 class HeaderElement {
@@ -155,13 +156,15 @@ const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts'
 });
 const { definitionObject, definitionValue } = evaluate(await source('../web/src/components/settings/ConfigurationEntities.tsx', true),
   ['definitionObject', 'definitionValue'], {});
-const { sourcePlanChoices } = evaluate(await source('src/settings/modelPlans.tsx', true),
+const { sourcePlanChoices } = evaluate(await source('src/settings/models/modelPlans.tsx', true),
   ['modelPlansPath', 'string', 'sourcePlanChoices'], { definitionObject, definitionValue });
+const { agentDraftPath, sourceAgentEntries } = evaluate(await source('src/settings/models/agents.tsx', true),
+  ['string', 'pointer', 'agentDraftPath', 'sourceAgentEntries'], { definitionObject, definitionValue });
 let chooseCredentialImplementation = async () => '';
-const { ConfigurationEntityView } = evaluate(await source('src/settings/entities.tsx', true), ['ConfigurationEntityView'],
+const { ConfigurationEntityView } = evaluate(await source('src/settings/models/entities.tsx', true), ['ConfigurationEntityView'],
   { Disposable, definitionObject, definitionValue, parse, sourcePlanChoices, generateUuid: () => '00000000-0000-4000-8000-000000000001',
-    localProfilePath: () => undefined, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
-  ['create', 'input', 'addModel', 'createModelNode', 'copyNode', 'setSecret', 'check', 'nodeKey', 'rememberNode',
+    localProfilePath: () => undefined, agentDraftPath, sourceAgentEntries, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
+  ['create', 'createAgent', 'input', 'addModel', 'createModelNode', 'copyNode', 'setSecret', 'check', 'nodeKey', 'rememberNode',
     'nodeReady', 'editNode', 'editNodeFields', 'selectProvider', 'assertDraftParent']);
 const parseSearchQuery = evaluate(await source('workbench/contrib/preferences/browser/settingsTreeModels.ts'),
   ['tagRegex', 'extensionRegex', 'featureRegex', 'idRegex', 'languageRegex', 'parseQuery'], {
@@ -256,7 +259,7 @@ function sourceSelectionFixture(layers = [{ source_key: 'workspace_user', layer:
       return Object.assign(document, { source_key: source, layer: detail.layer, source_baseline: {} });
     }
   }
-  const capture = evaluate(sources.get('local:src/settings/editor.ts'), ['captureSettingsLocation'], {
+  const capture = evaluate(sources.get('local:src/settings/sources/editor.ts'), ['captureSettingsLocation'], {
     CancellationTokenSource, CancellationError, IQuickInputService: {}, ConfigurationSourceOwner: SourceOwnerBoundary,
     requireGatewayWorkspaceRequestTarget, settingsSourceScope,
     managementGateway: () => target,
@@ -629,7 +632,7 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
     const context = { target };
     return new SettingsCategoryNavigation(new HeaderElement(), async () => {}, () => { changed++; },
       async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
-        document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] } } : undefined; },
+        document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] }, groups: [] } : undefined; },
       context, {}, {}, { error: error => errors.push(error) }, { show: () => ({ done() {} }) });
   };
   const pane = createPane(undefined);
@@ -774,30 +777,27 @@ scenario('普通设置不读取业务来源；来源层和保存详情折叠在�
   } finally { fixture.source.dispose(); }
 });
 
-scenario('创建同 ID Agent 须确认继承覆盖，取消不编辑，确认后的 inline 提示词解除下层文件覆盖', async () => {
+scenario('创建同名 Agent 使用独立稳定 ID，取消选择方案不编辑来源', async () => {
   for (const confirmed of [false, true]) {
-    const edits = [], confirmations = [];
-    const values = ['coder', '本层名称', '本次输入的提示词'];
+    const edits = [];
+    const values = ['本层名称', '本次输入的提示词'];
     const model_plans = { coding: { name: '代码方案', primary: { provider_id: 'primary', model_id: 'main' } } };
     const draft = { config_version: 5, extends: 'workspace_user', settings: { workspace: { agents: {} } } };
     const source = { readDraft: () => draft,
       model: { textEditorModel: { getVersionId: () => 1 } },
       document: { workspace_id: 'workspace', source_key: 'workspace', jsonc: JSON.stringify(draft),
-        source_inherited: { llm: { model_plans }, agents: { coder: { instructions: { system_prompt_file: 'boxteam-source://gateway/prompt.md' } } } },
-      }, editPath: (...args) => edits.push(args) };
-    const view = Object.assign(new ConfigurationEntityView(), { kind: 'agents', source, check() {}, render() {},
+        source_inherited_origins: [],
+        source_inherited: { llm: { model_plans }, agents: { coder: { name: '本层名称', instructions: { system_prompt_file: 'boxteam-source://gateway/prompt.md' } } } },
+      }, editDocumentPaths: paths => edits.push(...paths) };
+    const view = Object.assign(new ConfigurationEntityView(), { kind: 'agents', visible: true, source, check() {}, render() {},
       lifetime: { token: CancellationToken.None }, input: async () => values.shift(), quick: { pick: async choices => {
         expect(choices.map(choice => choice.id)).toEqual(['coding']);
-        return choices[0];
-      } },
-      dialogs: { confirm: async options => { confirmations.push(options); return { confirmed }; } } });
+        return confirmed ? choices[0] : undefined;
+      } } });
     await view.create();
-    expect(confirmations).toHaveLength(1);
-    expect(confirmations[0].message).toContain('coder');
     expect(edits).toHaveLength(confirmed ? 1 : 0);
-    if (confirmed) expect(edits[0]).toEqual([['agents', 'coder'], { name: '本层名称',
-      instructions: { system_prompt: '本次输入的提示词', system_prompt_file: null },
-      model_plan_id: 'coding' }]);
+    if (confirmed) expect(edits[0]).toEqual({ path: [...agentDraftPath, 'agent-00000000-0000-4000-8000-000000000001'],
+      value: { name: '本层名称', instructions: { system_prompt: '本次输入的提示词' }, model_plan_id: 'coding' } });
     view.dispose();
   }
 });
@@ -842,7 +842,7 @@ scenario('服务模板只补缺失字段，手填不猜协议，协议编辑不�
       model: { textEditorModel: { getVersionId: () => version } },
       editDocumentPaths: values => { edits.push(values); version++; } };
     const view = Object.assign(new ConfigurationEntityView(), { source, check() {}, render() {}, nodeTargets: new Map(), connectionEdits: new Map() });
-    view.rememberNode({ provider_id: 'team' }, ['profiles', 'provider'], inherited);
+    view.rememberNode({ provider_id: 'team' }, { path: ['profiles', 'provider'], resolved: inherited });
     try {
       view.selectProvider('team', choice);
       expect(edits).toEqual([Object.entries(expected).map(([key, value]) => ({ path: ['profiles', 'provider', 'settings', 'model_options', ...key.split('.')], value }))]);
@@ -1185,7 +1185,7 @@ scenario('来源标题仅提示本目标非空未绑定参数，保留 JSONC 入
     expect(installedWarning).toContain('参数未生效');
     expect(installedWarning).toContain('已安装但未绑定');
     expect(installedWarning).toContain('来源 JSONC 编辑或删除');
-    expect(a.source.groups.filter(group => group.extensionInfo)).toEqual([]);
+    expect(a.source.groups.filter(group => group.extensionInfo).map(group => group.id)).toEqual(['schema.probe/preference']);
 
     setValues(b, { [packageId]: { [pluginId]: { mode: 'bound' } } });
     setBinding(b, [{ package_id: packageId, plugin_id: pluginId, package_version: version, enabled: false }]);
@@ -1259,7 +1259,7 @@ scenario('source Input 通过原文本模型报告 dirty、显式 save 与 rever
   } finally { lifetime.dispose(); input.dispose(); targetSettings.dispose(); prepareSettingsPaneImplementation = async () => { throw new Error('该测试尚未提供来源 Pane 准备结果'); }; }
 });
 
-scenario('来源正式保存和还原后替换确切绑定版本的 schema，解除 B 不影响 A', async () => {
+scenario('保存和还原按确切绑定版本显示 schema，解除 B 后显示最新可配置版本', async () => {
   const a = makeSource(location()), b = makeSource(location({ workspace_id: 'workspace-B' }));
   const binding = version => ({ package_id: 'schema.probe', plugin_id: 'preference', package_version: version, enabled: false });
   const schemas = { plugins: [
@@ -1284,8 +1284,9 @@ scenario('来源正式保存和还原后替换确切绑定版本的 schema，解
     expect(mode(sourceB)).toMatchObject({ type: 'string', value: 'first' });
     expect(fields(sourceB).map(setting => setting.key)).not.toContain('plugins.configuration.values.schema%2Eprobe.preference.onlyTwo');
     receipt(b, undefined); await b.model.save();
-    expect(fields(sourceB)).toEqual([]);
-    expect(() => sourceB.edit('plugins.configuration.values.schema%2Eprobe.preference.mode', 'stale')).toThrow('不属于当前来源');
+    expect(mode(sourceB)).toMatchObject({ type: 'boolean', value: true });
+    expect(fields(sourceB).map(setting => setting.key)).not.toContain('plugins.configuration.values.schema%2Eprobe.preference.onlyOne');
+    expect(() => sourceB.edit('plugins.configuration.values.schema%2Eprobe.preference.onlyOne', true)).toThrow('不属于当前来源');
     expect(mode(sourceA)).toMatchObject({ type: 'string', value: 'first' });
     receipt(b, '2.0.0'); await b.model.revert();
     expect(mode(sourceB)).toMatchObject({ type: 'boolean', value: true });
@@ -1308,14 +1309,16 @@ scenario('安装事件替换声明后按当前绑定展示，保存不补读，�
     setBinding('2.0.0'); await f.model.save(); expect(fields()[0].type).toBe('boolean');
     expect(f.schemaRequests).toEqual([]);
     setBinding(undefined); await f.model.save();
-    f.source.replaceSchemas({ plugins: [plugin('1.0.0')] }); expect(fields()).toEqual([]);
+    f.source.replaceSchemas({ plugins: [plugin('1.0.0')] }); expect(fields()[0].type).toBe('string');
+    f.source.replaceSchemas({ plugins: [] }); expect(fields()).toEqual([]);
+    f.source.replaceSchemas({ plugins: [plugin('1.0.0')] });
     setBinding('1.0.0'); await f.model.revert(); expect(fields()[0].type).toBe('string');
     f.source.replaceSchemas(undefined); expect(fields()).toEqual([]);
   } finally { f.source.dispose(); }
 });
 
 scenario('管理入口默认本地且与导航活动工作区独立，失效会捕获离开再返回', async () => {
-  const parsed = await source('src/managementTarget.ts', true);
+  const parsed = await source('src/workspace/managementTarget.ts', true);
   const auth = new Emitter(), context = new Emitter(), selections = new Map();
   let gatewayId = 'gateway-local';
   const snapshot = { get gatewayId() { return gatewayId; }, activeId: 'workspace-other' };
@@ -1342,7 +1345,7 @@ scenario('管理入口默认本地且与导航活动工作区独立，失效会�
 });
 
 scenario('各管理入口按Gateway与入口分别记住远端目标及工作区，不影响活动工作区', async () => {
-  const parsed = await source('src/managementTarget.ts', true);
+  const parsed = await source('src/workspace/managementTarget.ts', true);
   const workspaces = [
     { gateway_id: 'entry-A', workspace_id: 'local-1', name: '本地一', status: 'ready' },
     { gateway_id: 'entry-A', workspace_id: 'local-2', name: '本地二', status: 'ready' },
@@ -1380,7 +1383,7 @@ scenario('各管理入口按Gateway与入口分别记住远端目标及工作区
 });
 
 scenario('凭据失效保留各管理目标并取消在途选择，页面 Gateway 改变才清除选择', async () => {
-  const parsed = await source('src/managementTarget.ts', true);
+  const parsed = await source('src/workspace/managementTarget.ts', true);
   const code = parsed.statements.filter(node => !ts.isImportDeclaration(node))
     .map(node => ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, parsed)).join('\n').replace(/^export /gm, '');
   const auth = new Emitter(), context = new Emitter(), actions = [], changes = [];
@@ -1435,7 +1438,7 @@ scenario('凭据失效保留各管理目标并取消在途选择，页面 Gatewa
 scenario('配置声明沿冻结目标读取并拒绝错误 Gateway 或 workspace 回执', async () => {
   const calls = [];
   let receipt = { gateway_id: 'gateway-B', workspace_id: 'workspace-B', plugins: [] };
-  const Owner = evaluate(await source('src/settings/sourceOwner.ts', true), ['ConfigurationSourceOwner'], {
+  const Owner = evaluate(await source('src/settings/sources/sourceOwner.ts', true), ['ConfigurationSourceOwner'], {
     gateway: { request: async (path, options) => { calls.push({ path, ...options }); return receipt; } },
     watchPluginConfigurationSchemas: async (target, signal) => { calls.push({ target, signal }); },
   }).ConfigurationSourceOwner;
@@ -1456,7 +1459,7 @@ scenario('配置声明沿冻结目标读取并拒绝错误 Gateway 或 workspace
 
 
 scenario('同来源分屏共享声明订阅，最后视图关闭回收，异路由与错误不串用', async () => {
-  const Files = evaluate(await source('src/settings/sourceEditor.ts', true), ['ConfigurationSourceFiles'],
+  const Files = evaluate(await source('src/settings/sources/sourceEditor.ts', true), ['ConfigurationSourceFiles'],
     { Disposable, getErrorMessage: error => error.message, validationMarkerOwner: 'boxteam.configSourceValidation' },
     ['observeConfigurationSchemas', 'release', 'clearValidation']).ConfigurationSourceFiles;
   const files = Object.create(Files.prototype), requests = [], received = [[], [], []], errors = [];
@@ -1719,7 +1722,7 @@ scenario('普通设置分组沿统一 showCategory 精确过滤，并把 context
 });
 
 scenario('压缩策略目录只占用 context 的 Workspace 来源区域，离开后恢复原工具栏布局', async () => {
-  const parsed = await source('src/settings/management.tsx', true);
+  const parsed = await source('src/settings/management/management.tsx', true);
   const { compactionCatalogTarget } = evaluate(parsed, ['compactionCatalogTarget'], { settingsSourceScope });
   const CompactionPolicyCatalog = Symbol('CompactionPolicyCatalog');
   const createElement = (type, props, ...children) => ({ type, props, children });
@@ -1791,7 +1794,7 @@ afterAll(async () => {
 });
 
 test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理页，显式命令仍可切换', async () => {
-  const parsed = await source('src/settings/management.tsx', true);
+  const parsed = await source('src/settings/management/management.tsx', true);
   const { SettingsManagementView } = evaluate(parsed, ['SettingsManagementView'], {
     Disposable, workspaceContext: { getSnapshot: () => ({ gatewayId: 'local' }) },
     pageCategory: { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', theme: 'client' },

@@ -5,8 +5,8 @@ import { Emitter, Event } from '../../../../../src/clients/workbench/upstream/sr
 import { CancellationTokenSource } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { CommandsRegistry } from '../../../../../src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
 import { IQuickInputService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/common/quickInput.js';
-import { selectExtensionManagementTargetCommand } from '../../../../../src/clients/workbench/src/managementTarget.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
+import { selectExtensionManagementTargetCommand } from '../../../../../src/clients/workbench/src/workspace/managementTarget.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
 

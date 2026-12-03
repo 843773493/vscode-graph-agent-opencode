@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { PluginDebugAdapter } from '../../../../src/clients/workbench/src/debug/adapter.ts';
-import { gateway } from '../../../../src/clients/workbench/src/agentApi.ts';
+import { gateway } from '../../../../src/clients/workbench/src/workspace/agentApi.ts';
 import * as http from '../../../../src/clients/web/src/api/http.ts';
 import { errorDiagnostic } from '../../../../src/clients/web/src/utils/errorMessage.ts';
 

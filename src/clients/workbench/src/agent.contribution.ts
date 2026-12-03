@@ -4,21 +4,21 @@ import actionTitles from '../../shared/core/i18n/actionTitles.en.json';
 import { SyncDescriptor } from '../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { Extensions as ViewExtensions, IViewsRegistry, IViewContainersRegistry, ViewContainerLocation } from '../upstream/src/vs/workbench/common/views.js';
 import { VIEW_CONTAINER } from '../upstream/src/vs/workbench/contrib/files/browser/explorerViewlet.js';
-import { ArchivedSessionsPane, SessionNavigation } from './sessionNavigation.js';
+import { ArchivedSessionsPane, SessionNavigation } from './sessions/navigation/sessionNavigation.js';
 import { ViewPaneContainer } from '../upstream/src/vs/workbench/browser/parts/views/viewPaneContainer.js';
 import { Codicon } from '../upstream/src/vs/base/common/codicons.js';
-import { WorkspacePanel } from './workspacePanel.js';
+import { WorkspacePanel } from './panels/workspacePanel.js';
 import { PortsView } from './ports/view.js';
-import './workspaceOutput.js';
+import './panels/workspaceOutput.js';
 import { registerAction2, Action2 } from '../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IViewsService } from '../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { McpServersListView } from '../upstream/src/vs/workbench/contrib/mcp/browser/mcpServersView.js';
-import './workspacePanelState.js';
-import './workspaceIdentityRecovery.js';
-import './localData.js';
+import './panels/workspacePanelState.js';
+import './workspace/workspaceIdentityRecovery.js';
+import './shell/localData.js';
 import './search/searchService.js';
-import './settings/commands.js';
+import './settings/sources/commands.js';
 
 const views = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
 // Agent 入口用会话树替换文件树；文件保留在对应会话编辑器的资源面板中。
@@ -80,6 +80,7 @@ for (const [kind, titleKey, openKey, icon, order] of [
   ['ports', 'workbench.view.ports', 'workbench.view.openPorts', Codicon.serverEnvironment, 4],
   ['mcp', 'workbench.view.mcp', 'workbench.view.openMcp', Codicon.plug, 7],
   ['browser', 'workbench.view.browser', 'workbench.view.openBrowser', Codicon.browser, 5],
+  ['transfers', 'workbench.view.fileTransfers', 'workbench.view.openFileTransfers', Codicon.cloudUpload, 8],
 ] as const) {
   const id = `boxteam.${kind}`;
   const container = containers.registerViewContainer({

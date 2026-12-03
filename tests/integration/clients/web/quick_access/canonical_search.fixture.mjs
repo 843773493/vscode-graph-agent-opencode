@@ -1,8 +1,8 @@
-import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess.js';
-import { ResourceOpener } from '../../../../../src/clients/workbench/src/resourceOpener.js';
-import { ThreadInput } from '../../../../../src/clients/workbench/src/threadInput.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
-import { workspaceFileSource } from '../../../../../src/clients/workbench/src/workspaceFiles.js';
+import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
+import { ResourceOpener } from '../../../../../src/clients/workbench/src/resources/resourceOpener.js';
+import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
+import { workspaceFileSource } from '../../../../../src/clients/workbench/src/workspace/workspaceFiles.js';
 import { PickerEditorState } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/browser/quickaccess.js';
 import { CancellationTokenSource } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { Event, Emitter } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';

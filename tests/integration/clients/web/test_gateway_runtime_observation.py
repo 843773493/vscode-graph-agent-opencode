@@ -47,7 +47,7 @@ async def test_gateway_runtime_settings_and_diagnostic_summary(
     }) + "\n")
     supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
     command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
-        "bun", "tests/integration/clients/web/gateway_runtime_observation.mjs"]
+        "node", "tests/integration/clients/web/gateway_runtime_observation.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
             capture_output=True, text=True, timeout=195, check=False,

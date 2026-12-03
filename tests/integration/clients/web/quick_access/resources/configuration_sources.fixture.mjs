@@ -5,11 +5,11 @@ import { Emitter, Event } from '../../../../../../src/clients/workbench/upstream
 import { CancellationTokenSource } from '../../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { CommandsRegistry } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
 import { IClipboardService } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/clipboard/common/clipboardService.js';
-import { ResourceOpener } from '../../../../../../src/clients/workbench/src/resourceOpener.js';
-import { COPY_RESOURCE_URI, resourceReference } from '../../../../../../src/clients/workbench/src/resourceActions.js';
-import { configSourceEditorUri } from '../../../../../../src/clients/workbench/src/settings/sourceEditor.js';
+import { ResourceOpener } from '../../../../../../src/clients/workbench/src/resources/resourceOpener.js';
+import { COPY_RESOURCE_URI, resourceReference } from '../../../../../../src/clients/workbench/src/resources/resourceActions.js';
+import { configSourceEditorUri } from '../../../../../../src/clients/workbench/src/settings/sources/sourceEditor.js';
 import { ResourceQuickAccess } from '../../../../../../src/clients/workbench/src/resources/quickAccess.js';
-import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspaceContext.js';
+import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';

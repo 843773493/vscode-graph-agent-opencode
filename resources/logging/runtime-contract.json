@@ -6,6 +6,7 @@
     "gateway": ["gateway", "gateway.log"],
     "development-restart": ["launcher", "development-restart.log"],
     "backend": ["backend", "local-backend-{instance}.log"],
+    "workspace-up2k": ["backend", "workspace-up2k-{instance}.log"],
     "terminal": ["terminal", "local-terminal-{instance}.log"],
     "browser": ["browser", "local-browser-{instance}.log"],
     "extension-management": ["extension-management", "extension-management.log"],

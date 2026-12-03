@@ -9,8 +9,8 @@ const run = await TestRunContext.fromTestFile('tests/integration/clients/web/qui
 const workbench = resolve('src/clients/workbench'), upstream = './src/clients/workbench/upstream/src/vs/';
 const bundle = join(run.artifactsDir, 'file-canonical.fixture.mjs');
 await build({ stdin: { contents: `
-export { canonicalWorkspaceFileResources, canonicalRestoredWorkspaceFiles, workspaceFileUri } from './src/clients/workbench/src/workspaceFiles.js';
-export { gateway } from './src/clients/workbench/src/agentApi.js';
+export { canonicalWorkspaceFileResources, canonicalRestoredWorkspaceFiles, workspaceFileUri } from './src/clients/workbench/src/workspace/workspaceFiles.js';
+export { gateway } from './src/clients/workbench/src/workspace/agentApi.js';
 export { URI } from '${upstream}base/common/uri.js';
 export { VSBuffer, bufferToStream, streamToBuffer } from '${upstream}base/common/buffer.js';
 export { dirname } from '${upstream}base/common/resources.js';

@@ -22,6 +22,7 @@ export interface SettingsCategoryOptions {
   settingsGroup?: AgentSharedGroup;
   settingsSection?: string;
   managementPage?: GatewaySettingsPage;
+  themePlugin?: { packageId: string; pluginId: string };
   revealConnection?: { id: string };
   revealRuntimeWorkspace?: WorkspaceOwner;
 }

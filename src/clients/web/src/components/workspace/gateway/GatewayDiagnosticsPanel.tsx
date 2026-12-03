@@ -137,7 +137,7 @@ export default function GatewayDiagnosticsPanel({
             <span className="codicon codicon-error" aria-hidden="true" />
             <strong>{diagnostics ? t("gateway.diagnostics.refreshFailed") : t("gateway.diagnostics.readFailedTitle")}</strong>
             <span className="gateway-console-feedback-message failure-summary">{errorSummary(error)}</span>
-            <button type="button" onClick={() => {
+            <button type="button" className="gateway-compact-button" onClick={() => {
               void copyTextToClipboard(errorDiagnostic(error)).then(() => setCopyNotice(t('gateway.diagnostics.summaryCopied')))
                 .catch(cause => setCopyNotice(errorSummary(cause)));
             }}>{t('shell.copyDiagnostic')}</button>
@@ -218,7 +218,7 @@ export default function GatewayDiagnosticsPanel({
           <section className="gateway-diagnostics-log-list" aria-label={t("gateway.diagnostics.logEntries")}>
             {diagnostics.logs.map(log => <div key={log.log_id}>
               <strong>{log.label}</strong><span>{diagnosticLogStatusLabel(log)}</span>
-              <button type="button" disabled={log.status === 'unavailable'} onClick={() => {
+              <button type="button" className="gateway-compact-button" disabled={log.status === 'unavailable'} onClick={() => {
                 void onOpenLog({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined,
                   workspace_id: log.source === 'workspace' ? log.workspace_id ?? undefined : undefined, log_id: log.log_id })
                   .catch(cause => setError(cause));

@@ -210,20 +210,20 @@ describe("gateway supervisor", () => {
 
   test("实际 child owner 正常关闭只发一次请求，不强杀", async () => {
     const c = childLifetime(true);
-    const result = stopGatewayChild(c.state, "SIGTERM", {timeoutMs:10,forceTimeoutMs:10});
+    const result = stopGatewayChild(c.state, {timeoutMs:10,forceTimeoutMs:10});
     expect(stopGatewayChild(c.state)).toBe(result);
     await result;
-    expect(c.child.killedWith).toEqual(process.platform === "win32" ? [] : ["SIGTERM"]);
-    expect(c.ends()).toBe(process.platform === "win32" ? 1 : 0);
+    expect(c.child.killedWith).toEqual([]);
+    expect(c.ends()).toBe(1);
     expect(c.removed()).toBe(1);
   });
 
   test("实际 child owner 耗尽期限后才强杀并核实close", async () => {
     const c = childLifetime(false);
-    const result = stopGatewayChild(c.state, "SIGTERM", {timeoutMs:10,forceTimeoutMs:10});
+    const result = stopGatewayChild(c.state, {timeoutMs:10,forceTimeoutMs:10});
     expect(c.child.killedWith).not.toContain("SIGKILL");
     await result;
-    expect(c.child.killedWith).toEqual(process.platform === "win32" ? ["SIGKILL"] : ["SIGTERM", "SIGKILL"]);
+    expect(c.child.killedWith).toEqual(["SIGKILL"]);
     expect(c.warnings.join("")).toContain("Gateway 未在 10ms 内退出");
     expect(c.removed()).toBe(1);
   });
@@ -231,7 +231,7 @@ describe("gateway supervisor", () => {
   test("强杀后无close证据明确失败，不结清输出归属", async () => {
     const c = childLifetime(false);
     c.child.kill = signal => c.child.killedWith.push(signal);
-    await expect(stopGatewayChild(c.state, "SIGTERM", {timeoutMs:5,forceTimeoutMs:5})).rejects.toThrow("强制终止后仍未核实退出");
+    await expect(stopGatewayChild(c.state, {timeoutMs:5,forceTimeoutMs:5})).rejects.toThrow("强制终止后仍未核实退出");
     expect(c.removed()).toBe(0);
   });
 
@@ -414,7 +414,8 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
         if (calls.length === 1) return gateway;
         expect(ready).toBe(true);
         expect(command).toBe("/installed/runtime/desktop/boxteam.exe");
-        expect(args).toEqual(["--gateway=http://127.0.0.1:8014"]);
+        expect(args).toEqual(["--gateway=http://127.0.0.1:8014",
+          ...(process.platform === "win32" ? ["--installed-tray"] : [])]);
         expect(options.detached).toBe(true);
         queueMicrotask(() => {
           if (scenario === "desktop-error") desktop.emit("error", new Error("desktop spawn failed"));

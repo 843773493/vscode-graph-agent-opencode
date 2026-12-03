@@ -25,6 +25,11 @@ await build({
   // http-proxy 的 CommonJS 依赖只在主进程 bundle 内解析 Node 内置模块。
   banner: { js: "import { createRequire as createNativeRequire } from 'node:module'; const require = createNativeRequire(import.meta.url);" },
 });
+await build({
+  absWorkingDir: projectRoot, entryPoints: ['src/clients/electron/preload/window-controls.mjs'],
+  outfile: join(appRoot, 'window-controls.cjs'), platform: 'node', format: 'cjs', target: 'node22',
+  bundle: true, external: ['electron'],
+});
 await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'boxteam-desktop', productName: 'BoxTeam',
   version: project.version, type: 'module', main: 'main.mjs', private: true }, null, 2) + '\n');
 await cp(join(renderer, 'LICENSE.txt'), join(appRoot, 'LICENSE.txt'));

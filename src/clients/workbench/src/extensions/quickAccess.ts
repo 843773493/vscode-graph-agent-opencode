@@ -14,10 +14,10 @@ import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
-import { gateway } from '../agentApi.js';
-import { managementGateway, managementTargetDisplayName } from '../managementTarget.js';
-import { workspaceContext } from '../workspaceContext.js';
-import type { ServicePluginPackagesView } from './servicePluginManagement.js';
+import { gateway } from '../workspace/agentApi.js';
+import { managementGateway, managementTargetDisplayName } from '../workspace/managementTarget.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import type { ServicePluginPackagesView } from './packages/servicePluginManagement.js';
 
 interface PluginPick extends IPickerQuickAccessItem { id: string }
 interface PluginQuery {

@@ -116,6 +116,10 @@ for (const mode of ['thread-fork', 'thread-recent-fork']) test(`${mode} 同名�
   const result = await exercise(mode, 'threadPickerContract');
   expect(result.errors).toEqual([]); expect(result.requests).toHaveLength(1);
   expect(result.requests[0].queries.map(query => query.category)).toEqual(['thread']);
+  expect(result.threadReads).toEqual(mode === 'thread-recent-fork' ? [{
+    owner: { gateway_id: `gateway_${'b'.repeat(32)}`, workspace_id: '019a0000-0000-7000-8000-000000000001' },
+    parameters: { limit: '1', scope: 'active', recent: 'same-child-2' },
+  }] : []);
   expect(result.candidates).toHaveLength(2);
   expect(result.commands).toEqual([{ id: 'boxteam.session.fork', target: {
     owner: { gatewayId: `gateway_${'b'.repeat(32)}`, workspaceId: '019a0000-0000-7000-8000-000000000001' },

@@ -23,9 +23,6 @@ from tests.integration.clients.electron.test_packaged_workbench import (
 from tests.integration.clients.web.quick_access.test_localization import (
     localization_execution_interaction as localization_execution_interaction,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_localization import (
-    localization_gateway_composition as localization_gateway_composition,  # noqa: PLC0414
-)
 from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
     metadata_case as metadata_case,  # noqa: PLC0414
 )
@@ -33,6 +30,7 @@ from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
 
 
+@pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
 async def test_packaged_electron_builtin_languages_and_renderer_reload(
     request: pytest.FixtureRequest,
     packaged_electron: Path,

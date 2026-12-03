@@ -14,7 +14,7 @@ import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/settings_source_diagnostics.test.mjs').prepare();
-const path = 'src/clients/workbench/src/settings/sourceEditor.ts';
+const path = 'src/clients/workbench/src/settings/sources/sourceEditor.ts';
 const source = await readFile(path, 'utf8');
 const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
 const owner = parsed.statements.find(node => node.name?.text === 'ConfigurationSourceFiles');

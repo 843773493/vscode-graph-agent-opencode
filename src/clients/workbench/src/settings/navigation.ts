@@ -11,13 +11,13 @@ import { SettingsTreeGroupElement } from '../../upstream/src/vs/workbench/contri
 import type { ITreeElement } from '../../upstream/src/vs/base/browser/ui/tree/tree.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { ITargetSettingsContext } from './scope.js';
-import { captureSettingsLocation } from './editor.js';
+import { captureSettingsLocation } from './sources/editor.js';
 import type { TargetSettingsLocation } from './scope.js';
-import { settingsSourceScope, type SourceDocument } from './sourceOwner.js';
+import { settingsSourceScope, type SourceDocument } from './sources/sourceOwner.js';
 import { agentSharedGroups, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
 import { createManagementTargetLifecycle, listManagementTargets, managementGateway, managementWorkspace,
-  selectManagementTarget, managementTargetDisplayName, type ManagementTarget } from '../managementTarget.js';
-import { workspaceContext } from '../workspaceContext.js';
+  selectManagementTarget, managementTargetDisplayName, type ManagementTarget } from '../workspace/managementTarget.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import type { GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import './navigation.css';
 
@@ -152,12 +152,13 @@ export class SettingsCategoryNavigation extends Disposable {
     };
     const selected = this.selectedNode;
     for (const node of this.nodes) if (node !== selected) node.children = [];
+    const pluginGroups = new Set(this.context.target?.groups.filter(group => group.extensionInfo).map(group => group.id));
     // 高级设置只接收没有专属分类的分组；目录与原设置搜索共用这份成员关系。
     const groups = root.children.filter((child): child is SettingsTreeGroupElement => child instanceof SettingsTreeGroupElement
       && (this.category === 'client' || (this.category === 'runtime'
         ? (child.id === 'resources' && this.currentScope() === 'gateway')
-          || !settingsCategories.some(category => (category.groups as readonly string[]).includes(child.id))
-        : (this.definition.groups as readonly string[]).includes(child.id))));
+          || !pluginGroups.has(child.id) && !settingsCategories.some(category => (category.groups as readonly string[]).includes(child.id))
+        : (this.definition.groups as readonly string[]).includes(child.id) || this.category === 'plugins' && pluginGroups.has(child.id))));
     selected.children = groups;
     this.tocChildren.set(this.category, groups.map(project));
     return this.nodes.map((element, index) => ({ element, children: this.tocChildren.get(settingsCategories[index].id)

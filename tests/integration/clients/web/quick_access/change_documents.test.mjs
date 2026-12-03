@@ -11,10 +11,10 @@ const root = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, '
 const upstream = './src/clients/workbench/upstream/src/vs/';
 await build({ stdin: { contents: `
 import './tests/harness/js/workbench-locale.ts';
-export { ChangeDocuments } from './src/clients/workbench/src/changeFiles.js';
-export { SourceDocuments, sourceDocumentUri } from './src/clients/workbench/src/sourceDocuments.js';
-export { changeFileUri, changeFileSource, normalizeReadonlyInput, ReadonlyDocumentSerializer, UnavailableReadonlyDocumentInput } from './src/clients/workbench/src/readonlyDocuments.js';
-export { ThreadInput, ThreadSerializer, UnavailableThreadInput } from './src/clients/workbench/src/threadInput.js';
+export { ChangeDocuments } from './src/clients/workbench/src/resources/changeFiles.js';
+export { SourceDocuments, sourceDocumentUri } from './src/clients/workbench/src/resources/sourceDocuments.js';
+export { changeFileUri, changeFileSource, normalizeReadonlyInput, ReadonlyDocumentSerializer, UnavailableReadonlyDocumentInput } from './src/clients/workbench/src/resources/readonlyDocuments.js';
+export { ThreadInput, ThreadSerializer, UnavailableThreadInput } from './src/clients/workbench/src/sessions/threadInput.js';
 export { setLocaleResources } from './src/clients/shared/core/i18n/index.js';
 export { default as english } from './src/clients/shared/core/i18n/messages/en.json';
 export { default as chinese } from './src/clients/shared/core/i18n/messages/zh-cn.json';
@@ -23,8 +23,8 @@ export { EditorGroupModel } from '${upstream}workbench/common/editor/editorGroup
 export { EditorExtensions, EditorsOrder } from '${upstream}workbench/common/editor.js';
 export { Registry } from '${upstream}platform/registry/common/platform.js';
 export { ITextEditorService } from '${upstream}workbench/services/textfile/common/textEditorService.js';
-export { gateway } from './src/clients/workbench/src/agentApi.js';
-export { workspaceContext } from './src/clients/workbench/src/workspaceContext.js';
+export { gateway } from './src/clients/workbench/src/workspace/agentApi.js';
+export { workspaceContext } from './src/clients/workbench/src/workspace/workspaceContext.js';
 export { invalidateGatewayToken } from './src/clients/web/src/api/http.js';
 export { installSessionApiFetchMock, unwrapSessionApiFetch } from './src/clients/web/src/api/session/sessionApiFetchMock.js';
 export { TextModelResolverService } from '${upstream}workbench/services/textmodelResolver/common/textModelResolverService.js';

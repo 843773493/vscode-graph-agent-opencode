@@ -239,15 +239,7 @@ async def test_product_fallback_keeps_failed_attempt_and_rejects_unclosed_tool_g
     assert diagnostics and all(record.exc_info is None for record in diagnostics)
     live_store = main.app.state.workspace_container_registry.get(load_or_create_workspace_id(workspace)).message_stream_store
     stored = await live_store.list_events(session_id=session, turn_stream_id=failed["turn_stream_id"])
-    for event, replayed in zip(events, map(_public_event_json, stored), strict=True):
-        if event["type"] in {"block.started", "tool.started"}:
-            timing = event["payload"].get("activity_timing")
-            # 公开投影的运行计时用读取时钟采样，持久事实仍逐字段相等。
-            if timing is not None:
-                assert replayed["payload"].pop("activity_timing")["elapsed_ms"] >= timing["elapsed_ms"] >= 0
-                event = {**event, "payload": {key: value for key, value in event["payload"].items()
-                         if key != "activity_timing"}}
-        assert replayed == event
+    assert list(map(_public_event_json, stored)) == events
     cold_stream = MessageStreamStore(path_resolver=resolver)
     await cold_stream.open_existing(
         session_id=session, thread_id=thread, turn_id=str(accepted["turn_id"]),

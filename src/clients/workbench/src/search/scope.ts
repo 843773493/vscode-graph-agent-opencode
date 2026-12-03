@@ -6,7 +6,7 @@ import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { IWorkspaceContextService, IWorkspaceFolderData, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, Workspace, WorkspaceFolder, WorkbenchState } from '../../upstream/src/vs/platform/workspace/common/workspace.js';
 import type { IFolderQuery } from '../../upstream/src/vs/workbench/services/search/common/search.js';
 import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { workspaceFileSource, workspaceFileUri } from '../workspaceFiles.js';
+import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 
 export interface SearchScope {
   version: 1;

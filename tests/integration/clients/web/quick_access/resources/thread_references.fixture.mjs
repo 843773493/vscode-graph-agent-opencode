@@ -5,10 +5,10 @@ import { CommandsRegistry, ICommandService } from '../../../../../../src/clients
 import { IClipboardService } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/clipboard/common/clipboardService.js';
 import { IEditorService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { PickerEditorState } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/browser/quickaccess.js';
-import { WorkspaceQuickAccess } from '../../../../../../src/clients/workbench/src/search/quickAccess.js';
-import { ThreadInput } from '../../../../../../src/clients/workbench/src/threadInput.js';
-import { resourceReference } from '../../../../../../src/clients/workbench/src/resourceActions.js';
-import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspaceContext.js';
+import { WorkspaceQuickAccess } from '../../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
+import { ThreadInput } from '../../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { resourceReference } from '../../../../../../src/clients/workbench/src/resources/resourceActions.js';
+import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
 import { composerResourceSelectionContract } from '../composer_selection.fixture.mjs';
 

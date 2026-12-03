@@ -1,13 +1,13 @@
 import * as queryFixture from './query.fixture.ts';
-import { queryFederatedSearchBranches } from '../../../../../src/clients/workbench/src/search/quickAccessFederation.js';
-import { workspaceContext } from '../../../../../src/clients/workbench/src/workspaceContext.js';
+import { queryFederatedSearchBranches } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccessFederation.js';
+import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { DisposableStore } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/lifecycle.js';
 import { CancellationTokenSource } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { IconLabel } from '../../../../../src/clients/workbench/upstream/src/vs/base/browser/ui/iconLabel/iconLabel.js';
 import { Event, Emitter } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { PickerEditorState } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/browser/quickaccess.js';
-import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess.js';
-import { ThreadInput } from '../../../../../src/clients/workbench/src/threadInput.js';
+import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
+import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/threadInput.js';
 import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
 
 /** 真实名称／正文分支与共享 SSE 消费器，只有 Gateway 网络响应为显式装具。 */
@@ -39,12 +39,18 @@ async function federatedBranchContract(mode, category, diagnostic) {
     [queryFixture.ILogService, new queryFixture.NullLogService()], [queryFixture.IPathService, { userHome: () => queryFixture.URI.parse('file:///home/native') }],
     [queryFixture.IUriIdentityService, { extUri: queryFixture.extUri, onDidChange: queryFixture.Event.None }],
   ), true) : undefined;
-  const lifetime = new DisposableStore(), token = new CancellationTokenSource(), connections = [], paths = [], rootRequests = [];
+  const lifetime = new DisposableStore(), token = new CancellationTokenSource(), connections = [], paths = [], rootRequests = [], threadReads = [];
   workspaceContext.publish({ ...before, gatewayId: owners[0].gatewayId, workspaces: targets });
   globalThis.fetch = async (url, init) => {
     const path = new URL(String(url), location.origin).pathname; paths.push(path);
     if (path === '/api/gateway/auth/local-credential') return Response.json({ data: { token: 'content-test' } });
     const metadata = data => Response.json({ code: 0, message: 'ok', data, request_id: 'metadata' }, { headers: { 'X-Request-ID': 'metadata' } });
+    if (mode === 'thread-recent-fork' && path === '/api/v1/sessions/same-session/thread-directory') {
+      const headers = new Headers(init.headers), parameters = Object.fromEntries(new URL(String(url), location.origin).searchParams);
+      const owner = { gateway_id: headers.get('X-BoxTeam-Target-Gateway-Id'), workspace_id: headers.get('X-BoxTeam-Workspace-Id') };
+      threadReads.push({ owner, parameters });
+      return metadata({ items: [], recent: [{ session_id: 'same-session', thread_id: 'same-child-2' }] });
+    }
     if (file && path === '/api/gateway/health') return metadata({ gateway_id: owners[0].gatewayId });
     if (file && path === '/api/gateway/workspaces') return metadata({ items: targets, active_workspace: frozen.owners[0] });
     if (file && path === '/api/v1/workspace/files/roots') {
@@ -162,7 +168,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
         const tooltip = mode === 'session-delete' ? '永久删除会话' : mode.endsWith('fork') ? '创建上下文分支' : '重命名会话';
         buttons.fire({ item: target, button: target.buttons.find(button => button.tooltip === tooltip) });
       }
-      return { calls, commands, errors, requests: connections.map(connection => connection.request),
+      return { calls, commands, errors, threadReads, requests: connections.map(connection => connection.request),
         candidates: candidates.map(item => ({ target: item.sessionTarget, resource: item.resource?.toString(), buttons: item.buttons.map(button => button.tooltip) })),
         folder: { hasAccept: typeof folder?.accept === 'function', pickable: folder?.pickable } };
     }
